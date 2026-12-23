@@ -493,7 +493,10 @@ fn a_function_keeps_one_calling_convention() {
                 }
             };
             let prog = compiled.unwrap_or_else(|e| panic!("{target:?} {decls}: {e}"));
-            if let Some(def) = prog.finished_functions.iter().find(|d| d.name == "f") {
+            if let Some(def) = crate::c5::irgen::bodies::finished(&prog)
+                .iter()
+                .find(|d| d.name == "f")
+            {
                 assert_eq!(def.conv, want, "{target:?} {decls}: the definition");
             }
             let funcs =

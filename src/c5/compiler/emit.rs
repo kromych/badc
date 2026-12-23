@@ -2316,8 +2316,8 @@ mod tests {
         // dual-emit + finish hook even though there's no libc.
         let src = alloc::string::String::from("int main(void) { return 7; }\n");
         let program = Compiler::new(src).compile().expect("compile int main");
-        assert_eq!(program.finished_functions.len(), 1);
-        let ast = &program.finished_functions[0].ast;
+        assert_eq!(crate::c5::irgen::bodies::finished(&program).len(), 1);
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
         let lit_count = ast
             .exprs
             .iter()
@@ -2347,8 +2347,8 @@ mod tests {
 
         let src = alloc::string::String::from("int main(void) { return 7 + 3 * 2; }\n");
         let program = Compiler::new(src).compile().expect("compile");
-        assert_eq!(program.finished_functions.len(), 1);
-        let ast = &program.finished_functions[0].ast;
+        assert_eq!(crate::c5::irgen::bodies::finished(&program).len(), 1);
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
 
         let source_lits: alloc::vec::Vec<i64> = ast
             .exprs
@@ -2419,7 +2419,7 @@ mod tests {
         );
         let program = Compiler::new(src).compile().expect("compile");
         // `main` is the second finished function.
-        let ast = &program.finished_functions[1].ast;
+        let ast = &crate::c5::irgen::bodies::finished(&program)[1].ast;
         let calls: alloc::vec::Vec<&Expr> = ast
             .exprs
             .iter()
@@ -2451,7 +2451,7 @@ mod tests {
 
         let src = alloc::string::String::from("int main(int a) { ++a; return a; }\n");
         let program = Compiler::new(src).compile().expect("compile");
-        let ast = &program.finished_functions[0].ast;
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
         let pre_inc_count = ast
             .exprs
             .iter()
@@ -2472,7 +2472,7 @@ mod tests {
 
         let src = alloc::string::String::from("int main(void) { return 5; }\n");
         let program = Compiler::new(src).compile().expect("compile");
-        let ast = &program.finished_functions[0].ast;
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
         let returns: alloc::vec::Vec<&Stmt> = ast
             .stmts
             .iter()
@@ -2508,7 +2508,7 @@ mod tests {
             "int assign(int a) { int x; x = a; return x; }\nint main(void) { return assign(7); }\n",
         );
         let program = Compiler::new(src).compile().expect("compile");
-        let ast = &program.finished_functions[0].ast;
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
         let assign = ast
             .exprs
             .iter()
@@ -2541,7 +2541,7 @@ mod tests {
             "int addr(int a) { int *p; p = &a; return a; }\nint main(void) { return addr(3); }\n",
         );
         let program = Compiler::new(src).compile().expect("compile");
-        let ast = &program.finished_functions[0].ast;
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
         let addr_of = ast
             .exprs
             .iter()
@@ -2579,8 +2579,8 @@ mod tests {
         let program = Compiler::new(src).compile().expect("compile");
         // Two finished functions: `add` then `main`. Identifier
         // captures are checked on `add`'s AST.
-        assert_eq!(program.finished_functions.len(), 2);
-        let ast = &program.finished_functions[0].ast;
+        assert_eq!(crate::c5::irgen::bodies::finished(&program).len(), 2);
+        let ast = &crate::c5::irgen::bodies::finished(&program)[0].ast;
 
         let idents: alloc::vec::Vec<u32> = ast
             .exprs

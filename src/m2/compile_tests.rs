@@ -5361,11 +5361,12 @@ fn statements_name_the_file_of_their_unit() {
     let (defs, impls) = ([unit(def, 2)], [unit(imp, 3)]);
     let program = compile_parsed_modules(&defs, &impls, Some(&unit(main, 1)), opts.clone())
         .expect("compiles");
-    let lines: alloc::collections::BTreeSet<(&str, u32)> = (program.user_ssa_funcs.iter())
-        .flat_map(|f| f.inst_src.iter())
-        .filter(|s| s.line != 0)
-        .map(|s| (program.source_file_name(s.file as usize), s.line))
-        .collect();
+    let lines: alloc::collections::BTreeSet<(&str, u32)> =
+        (crate::c5::codegen::ssa::bodies::prebuilt(&program).iter())
+            .flat_map(|f| f.inst_src.iter())
+            .filter(|s| s.line != 0)
+            .map(|s| (program.source_file_name(s.file as usize), s.line))
+            .collect();
     assert!(
         lines.contains(&("Twice.mod", 4)) && lines.contains(&("hello.mod", 5)),
         "{lines:?}"
@@ -5410,7 +5411,7 @@ fn a_c_tagged_procedure_is_named_by_its_identifier() {
     let opts = CompileOptions::default();
     let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
     let external = |p: &Program, name: &str| {
-        (p.user_ssa_funcs.iter())
+        (crate::c5::codegen::ssa::bodies::prebuilt(p).iter())
             .find(|f| f.name == name)
             .map(|f| !f.is_internal)
     };
@@ -5467,9 +5468,10 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
                 .collect();
             let reports = ["exit", "strlen"].iter().all(|n| bound.contains(n));
             assert_eq!(reports, hosted, "{target:?} hosted={hosted}: {bound:?}");
-            let traps = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts)).any(
-                |i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64),
-            );
+            let traps = (crate::c5::codegen::ssa::bodies::prebuilt(&prog)
+                .iter()
+                .flat_map(|f| &f.insts))
+            .any(|i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64));
             assert!(traps || hosted, "{target:?}: no trap");
         }
     }

@@ -1551,12 +1551,12 @@ fn pragma_export_records_function_on_program() {
     // refuses any other value, so this asserts the same
     // invariant from the caller's side.
     assert!(
-        p.finished_functions
+        crate::c5::irgen::bodies::finished(&p)
             .iter()
             .any(|f| f.ent_pc == p.exports[0].ent_pc),
         "exported PC {} should match one of the finished functions' ent_pc values: {:?}",
         p.exports[0].ent_pc,
-        p.finished_functions
+        crate::c5::irgen::bodies::finished(&p)
             .iter()
             .map(|f| (&f.name, f.ent_pc))
             .collect::<alloc::vec::Vec<_>>(),

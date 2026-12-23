@@ -4636,20 +4636,17 @@ impl Compiler {
             wasm_simd128: self.wasm_simd128,
             strlen_folds,
             subsystem: self.pp_subsystem,
-            // Compile output is pre-optimizer; only the explicit
-            // `optimize()` step flips this on.
-            finished_functions: self.finished_functions,
+            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
+                crate::c5::irgen::bodies::CBodies {
+                    functions: self.finished_functions,
+                    synthetic: self.synthetic_ssa_funcs,
+                },
+            ),
             // Snapshot the symbol table for the SSA walker. Only
             // the `array_size` and `type_` fields are read today,
             // but cloning the full Symbol keeps the walker's view
             // in sync with any later field additions.
             symbols: self.symbols,
-            synthetic_ssa_funcs: self.synthetic_ssa_funcs,
-            // The single-TU compile path doesn't run the walker
-            // eagerly; produce_ssa_funcs invokes it at codegen
-            // time via finished_functions. Leave empty so the
-            // codegen sees the walker as the source of truth.
-            user_ssa_funcs: Vec::new(),
             extern_function_imports: extern_imports,
             init_funcs: self.init_funcs,
             function_aliases,

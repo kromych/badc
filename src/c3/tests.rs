@@ -4520,12 +4520,14 @@ fn asm_block_aarch64_operands_bind_in_written_order() {
                 .with_target(target)
                 .with_stdlib(false);
             let prog = compile_source_with_options(&src, &opts).expect("compiles");
-            let asm = (prog.user_ssa_funcs.iter().flat_map(|f| &f.insts))
-                .find_map(|i| match i {
-                    Inst::InlineAsm { asm, .. } => Some(asm.clone()),
-                    _ => None,
-                })
-                .expect("an asm statement");
+            let asm = (crate::c5::codegen::ssa::bodies::prebuilt(&prog)
+                .iter()
+                .flat_map(|f| &f.insts))
+            .find_map(|i| match i {
+                Inst::InlineAsm { asm, .. } => Some(asm.clone()),
+                _ => None,
+            })
+            .expect("an asm statement");
             let rw = (asm.operands.iter())
                 .all(|o| o.is_output && o.is_rw && o.constraint == AsmConstraint::Reg);
             (String::from_utf8(asm.template).unwrap(), rw)

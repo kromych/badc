@@ -806,7 +806,7 @@ fn compact_and_lower(
     }
     // With no function to probe, or the prune turned off, every object
     // stays and only the placement into regions and zero-fill applies.
-    if program.finished_functions.is_empty() || shadow::data_dce_disabled() {
+    if !program.bodies.prunes() || shadow::data_dce_disabled() {
         let sets = shadow::LiveSets::everything(&program);
         let (laid, bss_size, _map) =
             shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);
@@ -830,13 +830,7 @@ fn compact_and_lower(
         .data_liveness
         .expect("the liveness probe always reports");
     if options.freed_by_exit {
-        let live = &report.sets.func_pcs;
-        let (kept, dead): (alloc::vec::Vec<_>, alloc::vec::Vec<_>) =
-            core::mem::take(&mut program.finished_functions)
-                .into_iter()
-                .partition(|f| live.contains(&f.ent_pc));
-        program.finished_functions = kept;
-        core::mem::forget(dead);
+        program.bodies.retain(&report.sets.func_pcs, true);
     }
     debug_assert!(probe.stopped_at_data_liveness);
     // The probe ran the passes that report; the retry lowers the bodies
@@ -1101,10 +1095,8 @@ pub(crate) mod test_support {
             data_align: 8,
             image_align_error: None,
             subsystem: None,
-            finished_functions: Vec::new(),
+            bodies: Default::default(),
             symbols: Vec::new(),
-            synthetic_ssa_funcs: Vec::new(),
-            user_ssa_funcs: Vec::new(),
             extern_function_imports: Vec::new(),
             init_funcs: Vec::new(),
             function_aliases: Vec::new(),

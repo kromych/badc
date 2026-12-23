@@ -861,8 +861,7 @@ export fn main() void = { _ = test_main(); };
     // 1. Inspect lowered SSA for `read_write_packed`: every multi-byte Load/Store/Mcpy
     //    on `@packed` fields must carry `align = 1`.
     let prog = compile_source(&src, Target::LinuxX64).expect("compile packed");
-    let f = prog
-        .user_ssa_funcs
+    let f = crate::c5::codegen::ssa::bodies::prebuilt(&prog)
         .iter()
         .find(|f| f.name.contains("read_write_packed"))
         .expect("read_write_packed SSA");
@@ -994,7 +993,7 @@ fn emits_dwarf_debug_sections_with_multi_file_source_locations() {
         // Verify lowered SSA carries non-zero line/file rows for both subunits.
         let mut saw_file0 = false;
         let mut saw_file1 = false;
-        for f in &out.program.user_ssa_funcs {
+        for f in crate::c5::codegen::ssa::bodies::prebuilt(&out.program) {
             for s in &f.inst_src {
                 if s.line > 0 && s.file == 0 {
                     saw_file0 = true;
@@ -1295,8 +1294,7 @@ export fn read_emb(o: *outer_emb) i64 = {
 
     // Embedded @packed fields and packed array iteration must emit align=1 loads.
     let prog_emb = crate::hare::lower::lower_unit(&hir_x64, Target::LinuxX64).expect("lower");
-    let read_emb_fn = prog_emb
-        .user_ssa_funcs
+    let read_emb_fn = crate::c5::codegen::ssa::bodies::prebuilt(&prog_emb)
         .iter()
         .find(|f| f.name == "read_emb")
         .expect("read_emb");

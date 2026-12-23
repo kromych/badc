@@ -1203,9 +1203,8 @@ mod jit_impl {
                 ),
             )),
         };
-        let whole = program.image_len() == 0
-            || program.finished_functions.is_empty()
-            || shadow::data_dce_disabled();
+        let whole =
+            program.image_len() == 0 || !program.bodies.prunes() || shadow::data_dce_disabled();
         let (program, prebuilt, probed) = if whole {
             let image_len = program.image_len();
             within_reach(image_len as u64)?;

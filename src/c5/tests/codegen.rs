@@ -12859,8 +12859,7 @@ fn for_init_declaration_is_recorded_as_a_function_local() {
             .find(|v| v.name == name)
             .expect("declared local")
             .fp_slot;
-        program
-            .finished_functions
+        crate::c5::irgen::bodies::finished(&program)
             .iter()
             .flat_map(|f| f.multi_cell_slots.iter())
             .find(|&&(base, _)| base == slot)
@@ -14585,8 +14584,7 @@ fn one_cell_aggregate_is_recorded_as_a_slot_group() {
             .find(|v| v.name == name)
             .expect("declared local")
             .fp_slot;
-        program
-            .finished_functions
+        crate::c5::irgen::bodies::finished(&program)
             .iter()
             .flat_map(|f| f.multi_cell_slots.iter())
             .find(|&&(base, _)| base == slot)

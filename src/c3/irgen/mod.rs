@@ -2037,10 +2037,10 @@ impl<'a> ModuleIrGen<'a> {
             wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
-            finished_functions: Vec::new(),
+            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
+                crate::c5::codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
+            ),
             symbols: self.symbols,
-            synthetic_ssa_funcs: Vec::new(),
-            user_ssa_funcs: self.ssa_funcs,
             extern_function_imports: self.extern_function_imports,
             init_funcs: self.init_funcs,
             function_aliases: Vec::new(),

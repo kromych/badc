@@ -4266,11 +4266,10 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
         allocs: &[super::ssa::reg_alloc::Allocation],
         out: &mut super::ssa::dump::SsaDump,
     ) {
-        let name_by_ent: alloc::collections::BTreeMap<usize, &str> = program
-            .finished_functions
-            .iter()
-            .map(|ff| (ff.ent_pc, ff.name.as_str()))
-            .collect();
+        let name_by_ent: alloc::collections::BTreeMap<usize, &str> =
+            (program.bodies.heads(&program.symbols).into_iter())
+                .filter_map(|h| Some((h.ent_pc, h.source_name?)))
+                .collect();
         for (f, a) in funcs.iter().zip(allocs.iter()) {
             if let Some(name) = name_by_ent.get(&f.ent_pc) {
                 out.push_str(&alloc::format!("; name={name}\n"));

@@ -1147,7 +1147,7 @@ pub fn main() u8 {
         prog.default_libs
     );
     assert!(
-        prog.user_ssa_funcs
+        crate::c5::codegen::ssa::bodies::prebuilt(&prog)
             .iter()
             .any(|f| f.inst_src.iter().any(|s| s.line > 0)),
         "expected non-zero source lines in Zig SSA functions"

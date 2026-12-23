@@ -6,7 +6,7 @@
 //! ## Pipeline
 //!
 //! [`Program`] -> [`ssa::shadow::produce_ssa_funcs`] (per-function
-//! SSA + CFG, sourced from the walker / cached `user_ssa_funcs`) ->
+//! SSA + CFG, from the frontend's [`ssa::bodies::FunctionBodies`]) ->
 //! [`ssa::reg_alloc::allocate_in`] (graph-coloring register allocation) ->
 //! per-arch SSA emit (`ssa_emit_aarch64` / `ssa_emit_x86_64`) ->
 //! raw machine code -> per-OS image writer -> bytes on disk.
@@ -1370,76 +1370,30 @@ impl ResolvedImports {
     /// `LoadLibraryA` (in `kernel32`) gets two dylibs in that
     /// declaration order.
     ///
-    /// Sources: every walker AST `Expr::Call` with a `Sys` callee
-    /// plus every `Inst::CallExt` / `Terminator::TailExt`
-    /// reachable from `synthetic_ssa_funcs` and `user_ssa_funcs`.
-    /// The two SSA vectors cover both fresh compiles (AST +
-    /// synth) and archive reloads (round-tripped user SSA + synth).
+    /// Sources: the imports [`Program::bodies`] name.
     pub fn resolve(program: &Program) -> Result<Self, C5Error> {
         Self::resolve_with(program, &[])
     }
 
     /// [`resolve`](Self::resolve) plus `bodies`, the SSA a caller is about
-    /// to lower in place of the AST walk. Those bodies are the authority
-    /// on which imports the object references: an inlined callee's
+    /// to lower in place of the program's own. Those bodies are the
+    /// authority on which imports the object references: an inlined callee's
     /// `Inst::CallExt` / `Inst::ImmExtCode` survives in its caller after
-    /// the callee itself is gone, so scanning only the ASTs would leave
-    /// the binding unresolved and the emit with nothing to point at.
+    /// the callee itself is gone, so scanning only the program's bodies
+    /// would leave the binding unresolved and the emit with nothing to point at.
     pub fn resolve_with(
         program: &Program,
         bodies: &[crate::c5::ir::FunctionSsa],
     ) -> Result<Self, C5Error> {
         let mut seen: alloc::collections::BTreeSet<i64> = alloc::collections::BTreeSet::new();
         let mut used: Vec<i64> = Vec::new();
-        for func in &program.finished_functions {
-            // Any `Sys`-class Ident denotes a reference to an
-            // imported function, whether it is the callee of a
-            // `Call` (`strcmp(a, b)`) or has its address taken
-            // (`fp = strcmp`, `&strcmp`, a dispatch-table entry).
-            // The address-of forms lower to `Inst::ImmExtCode` /
-            // a `.data` trampoline and still need a resolved import.
-            // `val` carries the binding's flat index for every form.
-            for expr in &func.ast.exprs {
-                let super::ast::Expr::Ident { class, val, .. } = expr else {
-                    continue;
-                };
-                if *class != super::token::Token::Sys as i64 {
-                    continue;
-                }
-                if seen.insert(*val) {
-                    used.push(*val);
-                }
+        let mut push = |idx: i64| {
+            if seen.insert(idx) {
+                used.push(idx);
             }
-        }
-        for func in program
-            .synthetic_ssa_funcs
-            .iter()
-            .chain(program.user_ssa_funcs.iter())
-            .chain(bodies.iter())
-        {
-            for inst in &func.insts {
-                if let crate::c5::ir::Inst::CallExt { binding_idx, .. } = inst
-                    && seen.insert(*binding_idx)
-                {
-                    used.push(*binding_idx);
-                }
-                // An import whose address is taken (`&strcmp`,
-                // `Inst::ImmExtCode`) but never directly called still
-                // needs a resolved import + PLT stub.
-                if let crate::c5::ir::Inst::ImmExtCode(binding_idx) = inst
-                    && seen.insert(*binding_idx)
-                {
-                    used.push(*binding_idx);
-                }
-            }
-            for blk in &func.blocks {
-                if let crate::c5::ir::Terminator::TailExt(idx) = blk.terminator
-                    && seen.insert(idx)
-                {
-                    used.push(idx);
-                }
-            }
-        }
+        };
+        program.bodies.imports(&mut push);
+        ssa::bodies::ssa_imports(bodies, &mut push);
 
         // Resolve each used binding-idx through `program.dylibs`.
         // Build the dylib list lazily: each new dylib gets

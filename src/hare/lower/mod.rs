@@ -44,7 +44,9 @@ pub fn lower_unit(unit: &HirUnit, target: Target) -> HareResult<Program> {
     }
     db.program.structs = core::mem::take(&mut db.dwarf.structs);
     db.program.enums = core::mem::take(&mut db.dwarf.enums);
-    db.program.user_ssa_funcs = ssa_funcs;
+    db.program.bodies = crate::c5::codegen::ssa::bodies::Bodies::new(
+        crate::c5::codegen::ssa::bodies::SsaBodies(ssa_funcs),
+    );
     Ok(db.program)
 }
 

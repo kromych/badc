@@ -1904,7 +1904,7 @@ fn unreferenced_static_function_is_dropped_from_object() {
     // diagnostic when no in-TU call site references it; the
     // codegen also drops the body so the resulting object
     // doesn't carry dead code. Verifies the
-    // `function_is_unreachable_static` gate in `walk_program`.
+    // reachability prune ahead of the walk.
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\

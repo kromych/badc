@@ -1,39 +1,228 @@
-//! AST-level function reachability ahead of the walk: the [`ReachGraph`]
-//! the SSA liveness solves, with each function's edges read off its AST.
+//! The function bodies a unit hands the backend, each frontend in its own
+//! form behind [`FunctionBodies`]: what the prune ahead of lowering reads,
+//! and the lowering to SSA.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::shadow::{Node, ReachGraph};
-use crate::c5::ast::FinishedFunction;
-use crate::c5::ir::{FunctionSsa, Inst};
-use crate::c5::irgen::bodies::body_edges;
+use crate::c5::Target;
+use crate::c5::error::C5Error;
+use crate::c5::ir::{FunctionSsa, Inst, Terminator};
+use crate::c5::layout::{DataOffsets, DataRemap};
+use crate::c5::program::Program;
+use crate::c5::symbol::Symbol;
 
-/// The functions a root reaches, every object live under `all_data`: the walk's set.
-pub(crate) fn reachable_functions(graph: &ReachGraph, all_data: bool) -> BTreeSet<usize> {
-    let program = graph.program;
-    let by_ent: BTreeMap<usize, &FinishedFunction> = program
-        .finished_functions
-        .iter()
-        .map(|f| (f.ent_pc, f))
-        .collect();
-    let synthetic: BTreeMap<usize, &FunctionSsa> = (program.synthetic_ssa_funcs.iter())
-        .map(|f| (f.ent_pc, f))
-        .collect();
-    let defined = by_ent.keys().chain(synthetic.keys()).copied().collect();
-    let (funcs, _) = graph.solve(&defined, None, all_data, |pc, work| {
-        if let Some(f) = by_ent.get(&pc) {
-            body_edges(graph, &program.symbols, f, work);
-        } else if let Some(f) = synthetic.get(&pc) {
-            synthetic_body_edges(f, work);
+/// A body's entry pc and the names it goes by.
+pub(crate) struct Head<'a> {
+    pub ent_pc: usize,
+    /// The assembler name, which asm templates and the link see.
+    pub link_name: &'a str,
+    /// The declared name of a body lowered from source; such a body is
+    /// lowered only when reachable.
+    pub source_name: Option<&'a str>,
+}
+
+/// The inputs of a lowering to SSA that the lowering's options fix.
+#[derive(Clone, Copy)]
+pub(crate) struct BodyOptions {
+    pub target: Target,
+    pub optimize: bool,
+    pub jump_tables: bool,
+}
+
+/// A frontend's function bodies as the backend reads them.
+pub(crate) trait FunctionBodies:
+    DataOffsets + core::fmt::Debug + Send + core::any::Any
+{
+    /// Every body.
+    fn heads<'a>(&'a self, symbols: &'a [Symbol]) -> Vec<Head<'a>>;
+    /// The bodies a root of `graph` reaches, every object live under `all_data`.
+    fn reachable(&self, graph: &ReachGraph, all_data: bool) -> BTreeSet<usize>;
+    /// The bodies `reachable` holds in SSA, in entry-pc order, and the error
+    /// of each that failed to lower, by entry pc.
+    fn lower(
+        &self,
+        program: &Program,
+        opts: BodyOptions,
+        reachable: &BTreeSet<usize>,
+    ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>);
+    /// Each import binding the bodies name, first use first.
+    fn imports(&self, used: &mut dyn FnMut(i64));
+    /// Data slots holding a `&&label` address, each with the entry pc of
+    /// the function the label lives in.
+    fn label_data_slots(&self) -> Vec<(u64, usize)>;
+    /// Drops the bodies `live` lacks; under `leak` their storage stays
+    /// allocated, for a process that exits before it would be reused.
+    fn retain(&mut self, live: &BTreeSet<usize>, leak: bool);
+    fn clone_box(&self) -> Box<dyn FunctionBodies>;
+    /// Transitional: whether a lowering prunes these bodies and their data.
+    fn prunes(&self) -> bool;
+    /// Transitional: the bodies an unpruned lowering takes, in entry-pc order.
+    fn whole(&self) -> Vec<FunctionSsa>;
+}
+
+/// A unit's [`FunctionBodies`].
+pub(crate) struct Bodies(Box<dyn FunctionBodies>);
+
+impl Bodies {
+    pub(crate) fn new(bodies: impl FunctionBodies) -> Self {
+        Bodies(Box::new(bodies))
+    }
+
+    /// The bodies as `T`, when they are one.
+    #[cfg(test)]
+    pub(crate) fn of<T: FunctionBodies>(&self) -> Option<&T> {
+        (&*self.0 as &dyn core::any::Any).downcast_ref()
+    }
+}
+
+impl Default for Bodies {
+    fn default() -> Self {
+        Self::new(SsaBodies::default())
+    }
+}
+
+impl Clone for Bodies {
+    fn clone(&self) -> Self {
+        Bodies(self.0.clone_box())
+    }
+}
+
+impl core::fmt::Debug for Bodies {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl core::ops::Deref for Bodies {
+    type Target = dyn FunctionBodies;
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl core::ops::DerefMut for Bodies {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut *self.0
+    }
+}
+
+/// Bodies a frontend lowered to SSA itself.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SsaBodies(pub(crate) Vec<FunctionSsa>);
+
+impl DataOffsets for SsaBodies {
+    fn remap_data_offsets(&mut self, r: &dyn DataRemap) {
+        for f in &mut self.0 {
+            f.remap_data_offsets(r);
         }
-    });
-    funcs
+    }
+}
+
+impl FunctionBodies for SsaBodies {
+    fn heads<'a>(&'a self, _: &'a [Symbol]) -> Vec<Head<'a>> {
+        let head = |f: &'a FunctionSsa| Head {
+            ent_pc: f.ent_pc,
+            link_name: &f.name,
+            source_name: None,
+        };
+        self.0.iter().map(head).collect()
+    }
+
+    fn reachable(&self, graph: &ReachGraph, all_data: bool) -> BTreeSet<usize> {
+        let by_ent: BTreeMap<usize, &FunctionSsa> = self.0.iter().map(|f| (f.ent_pc, f)).collect();
+        let defined = by_ent.keys().copied().collect();
+        let (funcs, _) = graph.solve(&defined, None, all_data, |pc, work| {
+            if let Some(f) = by_ent.get(&pc) {
+                let counts = super::operands::compute_use_counts(f);
+                super::shadow::ssa_body_edges(f, &counts, graph, work);
+            }
+        });
+        funcs
+    }
+
+    fn lower(
+        &self,
+        _: &Program,
+        _: BodyOptions,
+        reachable: &BTreeSet<usize>,
+    ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>) {
+        let mut out: Vec<FunctionSsa> = (self.0.iter())
+            .filter(|f| reachable.contains(&f.ent_pc))
+            .cloned()
+            .collect();
+        out.sort_by_key(|f| f.ent_pc);
+        (out, Vec::new())
+    }
+
+    fn imports(&self, used: &mut dyn FnMut(i64)) {
+        ssa_imports(&self.0, used);
+    }
+
+    fn label_data_slots(&self) -> Vec<(u64, usize)> {
+        Vec::new()
+    }
+
+    fn retain(&mut self, live: &BTreeSet<usize>, leak: bool) {
+        let (kept, dead) =
+            (core::mem::take(&mut self.0).into_iter()).partition(|f| live.contains(&f.ent_pc));
+        self.0 = kept;
+        if leak {
+            core::mem::forget::<Vec<FunctionSsa>>(dead);
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn FunctionBodies> {
+        Box::new(self.clone())
+    }
+
+    fn prunes(&self) -> bool {
+        false
+    }
+
+    fn whole(&self) -> Vec<FunctionSsa> {
+        unique_by_entry(&self.0)
+    }
+}
+
+/// The bodies of a program a frontend lowered to SSA itself.
+#[cfg(test)]
+pub(crate) fn prebuilt(program: &Program) -> &[FunctionSsa] {
+    program.bodies.of::<SsaBodies>().map_or(&[], |b| &b.0)
+}
+
+/// `funcs` in entry-pc order, the first of each entry pc.
+pub(crate) fn unique_by_entry(funcs: &[FunctionSsa]) -> Vec<FunctionSsa> {
+    let mut covered = BTreeSet::new();
+    let mut out: Vec<FunctionSsa> = (funcs.iter())
+        .filter(|f| covered.insert(f.ent_pc))
+        .cloned()
+        .collect();
+    out.sort_by_key(|f| f.ent_pc);
+    out
+}
+
+/// Each import binding `funcs` call or take the address of, first use first.
+pub(crate) fn ssa_imports(funcs: &[FunctionSsa], used: &mut dyn FnMut(i64)) {
+    for func in funcs {
+        for inst in &func.insts {
+            if let Inst::CallExt { binding_idx, .. } | Inst::ImmExtCode(binding_idx) = inst {
+                used(*binding_idx);
+            }
+        }
+        for blk in &func.blocks {
+            if let Terminator::TailExt(idx) = blk.terminator {
+                used(idx);
+            }
+        }
+    }
 }
 
 /// The functions a body the compiler built in SSA calls or takes the
 /// address of.
-fn synthetic_body_edges(f: &FunctionSsa, work: &mut Vec<Node>) {
+pub(crate) fn synthetic_body_edges(f: &FunctionSsa, work: &mut Vec<Node>) {
     for inst in &f.insts {
         if let Inst::Call { target_pc: pc, .. } | Inst::ImmCode(pc) = inst {
             work.push(Node::Func(*pc));
@@ -46,10 +235,9 @@ mod tests {
     use super::super::shadow::{
         ReachGraph, compute_live_sets, dropped_live_functions, produce_ssa_funcs,
     };
-    use super::reachable_functions;
+    use super::BodyOptions;
     use crate::c5::Target;
     use crate::c5::compiler::Compiler;
-    use crate::c5::irgen::bodies::walk_program;
 
     fn lowered(src: &str, target: Target) -> Result<alloc::vec::Vec<alloc::string::String>, ()> {
         let opts = crate::c5::compiler::CompileOptions::default().with_no_entry_point(true);
@@ -119,14 +307,13 @@ mod tests {
             .compile()
             .expect("compile");
         let graph = ReachGraph::new(&program, Target::LinuxX64);
-        let f = program
-            .finished_functions
+        let f = crate::c5::irgen::bodies::finished(&program)
             .iter()
             .find(|f| f.name == "f")
             .expect("f")
             .ent_pc;
-        assert!(!reachable_functions(&graph, false).contains(&f));
-        assert!(reachable_functions(&graph, true).contains(&f));
+        assert!(!program.bodies.reachable(&graph, false).contains(&f));
+        assert!(program.bodies.reachable(&graph, true).contains(&f));
     }
 
     /// A walk error fails the compile only for a live function: a root or a callee.
@@ -167,14 +354,18 @@ mod tests {
             // A fixture this host rejects has no walk to compare.
             let program = Compiler::with_target(src, target).compile().ok()?;
             let graph = ReachGraph::new(&program, target);
-            let reachable = reachable_functions(&graph, false);
-            let every = program
-                .finished_functions
+            let reachable = program.bodies.reachable(&graph, false);
+            let every = crate::c5::irgen::bodies::finished(&program)
                 .iter()
                 .map(|f| f.ent_pc)
                 .collect();
             for optimize in [false, true] {
-                let (funcs, failed) = walk_program(&program, target, optimize, true, &every);
+                let opts = BodyOptions {
+                    target,
+                    optimize,
+                    jump_tables: true,
+                };
+                let (funcs, failed) = program.bodies.lower(&program, opts, &every);
                 let unwalked = failed.iter().map(|&(pc, _)| pc).collect();
                 let live = compute_live_sets(&funcs, &unwalked, &graph, false, None).func_pcs;
                 if failed.iter().any(|(pc, _)| live.contains(pc)) {

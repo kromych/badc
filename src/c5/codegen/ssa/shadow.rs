@@ -1,12 +1,9 @@
-//! SSA-source selector for the codegen backends. The walker
-//! drives every parsed function via its captured AST snapshot;
-//! pre-built `synthetic_ssa_funcs` (sys-trampolines, CRT entry)
-//! and `user_ssa_funcs` (archive reload) come through directly.
+//! The SSA the codegen backends and the VM lower: the program's bodies
+//! that a root reaches, and the data those leave live.
 
 use crate::c5::Target;
 use crate::c5::error::C5Error;
 use crate::c5::ir::FunctionSsa;
-use crate::c5::irgen::bodies::{emitted_name, function_rename, walk_program};
 use crate::c5::program::Program;
 use alloc::vec::Vec;
 
@@ -86,22 +83,8 @@ pub(crate) fn drop_unreachable_statics(
     (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
 }
 
-/// SSA-source pick for the codegen backends and the Vm. Two
-/// sources, in priority order:
-///
-///   1. `program.finished_functions` non-empty -> walk_program
-///      walks each AST snapshot. The in-memory compile+link
-///      path takes this branch.
-///
-///   2. `program.user_ssa_funcs` or `program.synthetic_ssa_funcs`
-///      non-empty -> the linker merged per-unit walker output.
-///      Combine the user and synthetic vectors (sys-trampolines +
-///      synthetic CRT entry). The archive-reload path of every
-///      `.o` produced after the walker became canonical takes
-///      this branch.
-///
-/// Programs with neither populated (the empty-text writer
-/// fixtures) return an empty `Vec`.
+/// The program's bodies in SSA, in section order; those of a unit that
+/// prunes are the ones a root reaches.
 pub(crate) fn produce_ssa_funcs(
     program: &Program,
     target: Target,
@@ -126,17 +109,23 @@ pub(crate) fn produce_ssa_funcs_on(
     #[cfg(test)]
     super::thread_state::count(|w| w.ssa_builds += 1);
     let program = graph.program;
-    if !program.finished_functions.is_empty() {
-        // The AST-level pass mirrors compute_live_sets and drops the
-        // unit's dead functions before the walk, so the walk -- and the
-        // -O passes over its bodies -- never see them. The SSA pass
-        // below re-derives the set from the walked bodies; the assertion
-        // catches an AST pass that dropped a function the SSA pass
-        // keeps (a walked body still naming it).
+    let bodies = &*program.bodies;
+    if bodies.prunes() {
+        // The pass over the bodies' own form mirrors compute_live_sets and
+        // drops the unit's dead functions before lowering, so the lowering
+        // -- and the -O passes over its output -- never see them. The SSA
+        // pass below re-derives the set from the lowered bodies; the
+        // assertion catches a first pass that dropped a function the SSA
+        // pass keeps (a lowered body still naming it).
         // Every object stays under the knob, and so must what one names.
         let all_data = data_dce_disabled();
-        let reachable = super::bodies::reachable_functions(graph, all_data);
-        let (mut funcs, failed) = walk_program(program, target, optimize, jump_tables, &reachable);
+        let reachable = bodies.reachable(graph, all_data);
+        let opts = super::bodies::BodyOptions {
+            target,
+            optimize,
+            jump_tables,
+        };
+        let (mut funcs, failed) = bodies.lower(program, opts, &reachable);
         // C99 6.2.2: a function with internal linkage that no reachable
         // code or data references is unobservable; drop it before codegen
         // so the unused `static inline` helpers headers pull into every
@@ -161,38 +150,20 @@ pub(crate) fn produce_ssa_funcs_on(
         measure_dead_data(&funcs, graph);
         return Ok(order_by_section(funcs, program));
     }
-    if !program.user_ssa_funcs.is_empty() || !program.synthetic_ssa_funcs.is_empty() {
-        let mut covered: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
-        let mut out: Vec<FunctionSsa> =
-            Vec::with_capacity(program.user_ssa_funcs.len() + program.synthetic_ssa_funcs.len());
-        for f in &program.user_ssa_funcs {
-            if covered.insert(f.ent_pc) {
-                out.push(f.clone());
-            }
-        }
-        for f in &program.synthetic_ssa_funcs {
-            if covered.insert(f.ent_pc) {
-                out.push(f.clone());
-            }
-        }
-        out.sort_by_key(|f| f.ent_pc);
-        return Ok(order_by_section(out, program));
-    }
-    Ok(Vec::new())
+    Ok(order_by_section(bodies.whole(), program))
 }
 
-/// The finished functions the SSA liveness `live` keeps and `reachable` lacks.
+/// The bodies lowered from source that the SSA liveness `live` keeps and
+/// `reachable` lacks.
 #[cfg(any(debug_assertions, test))]
 pub(crate) fn dropped_live_functions<'p>(
     program: &'p Program,
     reachable: &alloc::collections::BTreeSet<usize>,
     live: &alloc::collections::BTreeSet<usize>,
 ) -> Vec<&'p str> {
-    program
-        .finished_functions
-        .iter()
-        .filter(|f| live.contains(&f.ent_pc) && !reachable.contains(&f.ent_pc))
-        .map(|f| f.name.as_str())
+    (program.bodies.heads(&program.symbols).into_iter())
+        .filter(|h| live.contains(&h.ent_pc) && !reachable.contains(&h.ent_pc))
+        .filter_map(|h| h.source_name)
         .collect()
 }
 
@@ -305,10 +276,8 @@ impl LiveSets {
     pub(crate) fn everything(program: &Program) -> Self {
         let starts = data_object_starts(program);
         LiveSets {
-            func_pcs: program
-                .finished_functions
-                .iter()
-                .map(|f| f.ent_pc)
+            func_pcs: (program.bodies.heads(&program.symbols).iter())
+                .map(|h| h.ent_pc)
                 .collect(),
             data_live: alloc::vec![true; starts.len()],
             starts,
@@ -387,7 +356,6 @@ impl<'p> ReachGraph<'p> {
             symbol_funcs: Vec::new(),
             symbol_objects: Vec::new(),
         };
-        let mut renamed = alloc::collections::BTreeMap::new();
         for s in &program.symbols {
             let keeps = (matches!(s.linkage, Linkage::External) && !s.discardable) || s.is_used;
             if s.class == Token::Glo as i64
@@ -406,22 +374,10 @@ impl<'p> ReachGraph<'p> {
             if s.class == Token::Fun as i64 && (keeps || s.is_alias) {
                 graph.symbol_funcs.push(s.val as usize);
             }
-            renamed.extend(function_rename(s));
         }
-        for f in &program.finished_functions {
-            if !f.name.is_empty() {
-                graph
-                    .named
-                    .insert(emitted_name(&renamed, f), Node::Func(f.ent_pc));
-            }
-        }
-        for f in program
-            .synthetic_ssa_funcs
-            .iter()
-            .chain(&program.user_ssa_funcs)
-        {
-            if !f.name.is_empty() {
-                graph.named.insert(f.name.as_str(), Node::Func(f.ent_pc));
+        for h in program.bodies.heads(&program.symbols) {
+            if !h.link_name.is_empty() {
+                graph.named.insert(h.link_name, Node::Func(h.ent_pc));
             }
         }
         // A slot the loader binds to a binding holds no trampoline.
@@ -604,57 +560,67 @@ fn compute_live_sets_counted(
     (assume_data_live, reachable_owners): (bool, Option<&alloc::collections::BTreeSet<usize>>),
     counts: &mut alloc::collections::BTreeMap<usize, alloc::sync::Arc<Vec<u32>>>,
 ) -> LiveSets {
-    use crate::c5::ir::Inst;
     let by_ent: alloc::collections::BTreeMap<usize, &FunctionSsa> =
         funcs.iter().map(|f| (f.ent_pc, f)).collect();
     let defined = by_ent.keys().chain(unwalked).copied().collect();
     let (func_pcs, data_live) =
         graph.solve(&defined, reachable_owners, assume_data_live, |pc, work| {
             let Some(f) = by_ent.get(&pc) else { return };
-            // A region's scope table names its funclet.
-            for t in f.seh_scopes.iter().filter_map(|s| s.handler.funclet()) {
-                work.push(Node::Func(t));
-            }
-            // An address keeps its referent only if emitted: the use counts
-            // behind the emitters' dead-code skip.
             let counts =
                 (counts.entry(pc)).or_insert_with(|| super::operands::compute_use_counts(f));
-            for blk in &f.blocks {
-                for i in blk.inst_range.clone() {
-                    match &f.insts[i as usize] {
-                        Inst::Call { target_pc, .. } => work.push(Node::Func(*target_pc)),
-                        Inst::ImmCode(t) if counts[i as usize] > 0 => work.push(Node::Func(*t)),
-                        Inst::ImmData(off) if counts[i as usize] > 0 => {
-                            work.extend(graph.data(*off));
-                        }
-                        Inst::InlineAsm { asm, args } => {
-                            graph.asm_names(&asm.template, work);
-                            // A static operand's referent has no counted use.
-                            for (op, &a) in asm.operands.iter().zip(args) {
-                                if !op.static_arg {
-                                    continue;
-                                }
-                                let Some(crate::c5::asm::StaticOperand::Addr { base, .. }) =
-                                    crate::c5::asm::asm_operand_static(f, a)
-                                else {
-                                    continue;
-                                };
-                                match f.insts.get(base as usize) {
-                                    Some(Inst::ImmCode(t)) => work.push(Node::Func(*t)),
-                                    Some(Inst::ImmData(off)) => work.extend(graph.data(*off)),
-                                    _ => {}
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            ssa_body_edges(f, counts, graph, work);
         });
     LiveSets {
         func_pcs,
         starts: graph.starts.clone(),
         data_live,
+    }
+}
+
+/// The functions and data objects SSA body `f` names, `counts` its use counts.
+pub(crate) fn ssa_body_edges(
+    f: &FunctionSsa,
+    counts: &[u32],
+    graph: &ReachGraph,
+    work: &mut Vec<Node>,
+) {
+    use crate::c5::ir::Inst;
+    // A region's scope table names its funclet.
+    for t in f.seh_scopes.iter().filter_map(|s| s.handler.funclet()) {
+        work.push(Node::Func(t));
+    }
+    // An address keeps its referent only if emitted: the use counts
+    // behind the emitters' dead-code skip.
+    for blk in &f.blocks {
+        for i in blk.inst_range.clone() {
+            match &f.insts[i as usize] {
+                Inst::Call { target_pc, .. } => work.push(Node::Func(*target_pc)),
+                Inst::ImmCode(t) if counts[i as usize] > 0 => work.push(Node::Func(*t)),
+                Inst::ImmData(off) if counts[i as usize] > 0 => {
+                    work.extend(graph.data(*off));
+                }
+                Inst::InlineAsm { asm, args } => {
+                    graph.asm_names(&asm.template, work);
+                    // A static operand's referent has no counted use.
+                    for (op, &a) in asm.operands.iter().zip(args) {
+                        if !op.static_arg {
+                            continue;
+                        }
+                        let Some(crate::c5::asm::StaticOperand::Addr { base, .. }) =
+                            crate::c5::asm::asm_operand_static(f, a)
+                        else {
+                            continue;
+                        };
+                        match f.insts.get(base as usize) {
+                            Some(Inst::ImmCode(t)) => work.push(Node::Func(*t)),
+                            Some(Inst::ImmData(off)) => work.extend(graph.data(*off)),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -904,7 +870,7 @@ pub(crate) fn compact_program_data(
         Compaction { program, bss_size }
     };
     let data_len = program.image_len() as i64;
-    if data_len == 0 || program.finished_functions.is_empty() {
+    if data_len == 0 || !program.bodies.prunes() {
         return Ok(unchanged());
     }
     if data_dce_disabled() {
@@ -1361,8 +1327,7 @@ pub(crate) fn apply_data_liveness(
     out.data_relocs.retain(|r| slot_live(r.data_offset));
     out.code_relocs.retain(|r| slot_live(r.data_offset));
     out.extern_data_relocs.retain(|r| slot_live(r.data_offset));
-    out.finished_functions
-        .retain(|f| live_func_pcs.contains(&f.ent_pc));
+    out.bodies.retain(live_func_pcs, false);
     crate::c5::layout::DataOffsets::remap_data_offsets(&mut out, &map_to);
     out.data = new_data;
     // The section's alignment is the maximum over the objects it keeps;

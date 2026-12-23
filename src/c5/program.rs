@@ -588,31 +588,14 @@ pub struct Program {
     /// writers; non-PE targets (Mach-O / ELF) ignore this
     /// field.
     pub subsystem: Option<crate::c5::target::Subsystem>,
-    /// Per-function AST snapshots paired with their function-
-    /// shaped metadata (ent_pc, n_params, is_variadic, n_locals,
-    /// name). Populated by the parser's dual-emit; the SSA walker
-    /// reads from here to lower each function. Empty for builds
-    /// that didn't go through the parser path (linker reload from
-    /// a `.o` / `.a`).
-    pub(crate) finished_functions: alloc::vec::Vec<crate::c5::ast::FinishedFunction>,
+    /// The function bodies, in the form the frontend hands them over.
+    pub(crate) bodies: crate::c5::codegen::ssa::bodies::Bodies,
     /// Symbol-table snapshot taken at `compile()` close. The AST
     /// walker reads `array_size` (for the C99 6.3.2.1p3
     /// array-to-pointer decay detection) and `type_` (for
     /// `Decl::Local` width selection) off this slice. Empty for
     /// `Program` shapes built outside the parser pipeline.
     pub(crate) symbols: alloc::vec::Vec<crate::c5::symbol::Symbol>,
-    /// Synthesized `FunctionSsa` entries the parser produces
-    /// outside the AST walker (sys-trampolines + the synthetic
-    /// CRT entry). The codegen reads these directly through
-    /// `produce_ssa_funcs`.
-    pub(crate) synthetic_ssa_funcs: alloc::vec::Vec<crate::c5::ir::FunctionSsa>,
-    /// User-function `FunctionSsa` entries produced by the AST
-    /// walker; the native linker concatenates and rebases them to
-    /// merged PCs. Carries the body for every parser-declared
-    /// function. The codegen reads these directly through
-    /// `produce_ssa_funcs`. Empty only for `Program` shapes built
-    /// outside the parser pipeline.
-    pub(crate) user_ssa_funcs: alloc::vec::Vec<crate::c5::ir::FunctionSsa>,
     /// Cross-TU user-function imports surfaced by the parser
     /// for the `-c` (`OutputKind::Relocatable`) path. Each
     /// entry is `(placeholder_pc, symbol_name)`:
@@ -833,9 +816,7 @@ impl Program {
     /// `ent_pc` of the function the label lives in. The slot needs a
     /// relocation and keeps that function reachable.
     pub(crate) fn label_data_slots(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
-        self.finished_functions
-            .iter()
-            .flat_map(|f| f.label_data_slots.iter().map(|s| (s.data_offset, f.ent_pc)))
+        self.bodies.label_data_slots().into_iter()
     }
 
     /// The binding a data slot naming the function at `ent_pc` is bound to.
@@ -1118,10 +1099,8 @@ impl DataOffsets for Program {
             wasm_simd128: _,
             strlen_folds: _,
             subsystem: _,
-            finished_functions,
+            bodies,
             symbols,
-            synthetic_ssa_funcs,
-            user_ssa_funcs,
             extern_function_imports: _, // code address space
             init_funcs: _,              // code address space
             function_aliases: _,
@@ -1180,15 +1159,7 @@ impl DataOffsets for Program {
         for x in symbols.iter_mut() {
             x.remap_data_offsets(r);
         }
-        for x in finished_functions.iter_mut() {
-            x.remap_data_offsets(r);
-        }
-        for x in synthetic_ssa_funcs.iter_mut() {
-            x.remap_data_offsets(r);
-        }
-        for x in user_ssa_funcs.iter_mut() {
-            x.remap_data_offsets(r);
-        }
+        bodies.remap_data_offsets(r);
     }
 }
 
@@ -1355,10 +1326,8 @@ mod data_offset_tests {
             data_align: 8,
             image_align_error: None,
             subsystem: None,
-            finished_functions: Vec::new(),
             symbols: Vec::new(),
-            synthetic_ssa_funcs: Vec::new(),
-            user_ssa_funcs: Vec::new(),
+            bodies: Default::default(),
             extern_function_imports: Vec::new(),
             init_funcs: Vec::new(),
             function_aliases: Vec::new(),
@@ -1399,8 +1368,9 @@ mod data_offset_tests {
             insts: alloc::vec![crate::c5::ir::Inst::ImmData(off)].into(),
             ..Default::default()
         };
-        p.synthetic_ssa_funcs = alloc::vec![with_imm(88)];
-        p.user_ssa_funcs = alloc::vec![with_imm(96)];
+        p.bodies = crate::c5::codegen::ssa::bodies::Bodies::new(
+            crate::c5::codegen::ssa::bodies::SsaBodies(alloc::vec![with_imm(88), with_imm(96)]),
+        );
         p
     }
 
@@ -1453,16 +1423,9 @@ mod data_offset_tests {
             crate::c5::ir::Inst::ImmData(off) => off,
             _ => panic!("expected ImmData"),
         };
-        assert_eq!(
-            imm_data(&p.synthetic_ssa_funcs[0]),
-            1088,
-            "synthetic_ssa_funcs Inst::ImmData"
-        );
-        assert_eq!(
-            imm_data(&p.user_ssa_funcs[0]),
-            1096,
-            "user_ssa_funcs Inst::ImmData"
-        );
+        let funcs = crate::c5::codegen::ssa::bodies::prebuilt(&p);
+        assert_eq!(imm_data(&funcs[0]), 1088, "bodies Inst::ImmData");
+        assert_eq!(imm_data(&funcs[1]), 1096, "bodies Inst::ImmData");
     }
 
     struct DropAll;

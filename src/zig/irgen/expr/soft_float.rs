@@ -154,7 +154,7 @@ impl FnIrGen<'_, '_> {
         let n = call_args.len();
         let (fp, mask) = (abi.ret_is_fp, abi.fp_mask.clone());
         let v = self.b.call(pc, call_args, n, fp, mask, abi.conv);
-        self.finish_call_result(v, abi, aggs, out_slot, ret)
+        self.finish_call_result(v, abi, aggs, out_slot, ret, false)
     }
 
     /// The comptime value `v` of type `ty` in a temporary.

@@ -168,6 +168,7 @@ fn accum_add_long() -> FunctionSsa {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into(),
             },
@@ -434,6 +435,7 @@ fn const_void_tail() -> FunctionSsa {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into(),
             },
@@ -638,6 +640,7 @@ fn pure_value_tail_is_left_to_emit_conversion() {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into(),
             },

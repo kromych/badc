@@ -19,7 +19,7 @@ use super::enum_union::EnumToUnion;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, BuiltinOption};
-use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
+use super::{CALL_ARGS, CallModifier, CallPos, DeclBinding, EvalSite, Peer, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
 use core::cmp::Ordering;
@@ -6545,6 +6545,7 @@ impl<'a> FnAnalyzer<'a> {
 
         HirExpr {
             kind: HirExprKind::Call {
+                must_tail: false,
                 callee: fid,
                 args: coerced_args,
                 at: pos.lparen,
@@ -6878,6 +6879,7 @@ impl<'a> FnAnalyzer<'a> {
         args.extend(self.check_call_args(rest, is_varargs, arg_exprs));
         HirExpr {
             kind: HirExprKind::CallExtern {
+                must_tail: false,
                 callee: id,
                 args,
                 at: pos.lparen,
@@ -6915,6 +6917,7 @@ impl<'a> FnAnalyzer<'a> {
         let args = self.check_call_args(&param_tys, is_varargs, arg_exprs);
         HirExpr {
             kind: HirExprKind::CallIndirect {
+                must_tail: false,
                 callee: Box::new(callee),
                 args,
                 fn_ty,
@@ -7305,6 +7308,76 @@ impl<'a> FnAnalyzer<'a> {
         (self.sema.builtin_option(at, &mut frame, e, opt, true)).known()
     }
 
+    /// Zig's `handleTailCall` checks the runtime function type after
+    /// resolving generic arguments. A tail call returns from this function
+    /// even when its value is discarded.
+    fn check_modified_call(
+        &mut self,
+        node: ExprId,
+        modifier: CallModifier,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> HirExpr {
+        if modifier != CallModifier::AlwaysTail {
+            return self.check_expr(node, target_ty);
+        }
+        let cp = self.sema.checkpoint();
+        let ret = self.sema.hir_fns[self.fn_id.0 as usize].ret;
+        let mut call = self.check_expr(node, Some(ret));
+        self.check_coercion(None, &call, ret);
+        if self.sema.reported_since(cp) {
+            return self.void_expr(span);
+        }
+        let owner = &self.sema.hir_fns[self.fn_id.0 as usize];
+        let params = || owner.params.iter().map(|&(_, t)| t);
+        let matches = match &mut call.kind {
+            HirExprKind::Call {
+                callee, must_tail, ..
+            } => {
+                let f = &self.sema.hir_fns[callee.0 as usize];
+                *must_tail = true;
+                owner.callconv == f.callconv
+                    && owner.stack_align == f.stack_align
+                    && params().eq(f.params.iter().map(|&(_, t)| t))
+            }
+            HirExprKind::CallExtern {
+                callee, must_tail, ..
+            } => {
+                let f = &self.sema.hir_extern_fns[callee.0 as usize];
+                *must_tail = true;
+                !f.is_varargs
+                    && owner.callconv == f.callconv
+                    && params().eq(f.params.iter().copied())
+            }
+            HirExprKind::CallIndirect {
+                fn_ty, must_tail, ..
+            } => {
+                *must_tail = true;
+                matches!(self.sema.types.get(*fn_ty), TypeKind::Fn(f)
+                    if !f.is_varargs && owner.callconv == f.callconv
+                    && owner.stack_align == f.stack_align
+                    && params().eq(f.params.iter().copied()))
+            }
+            _ => false,
+        };
+        if !matches || owner.ret != call.ty {
+            self.sema.err(
+                self.file,
+                span,
+                "unable to perform tail call: type of function being called does not match type of calling function",
+            );
+            return self.void_expr(span);
+        }
+        // As in Zig's handleTailCall, control leaves the enclosing runtime
+        // function directly, without a break from an inline block or any
+        // deferred statements after the call.
+        HirExpr {
+            kind: HirExprKind::Return(Some(Box::new(call))),
+            ty: TypeId::NORETURN,
+            span,
+        }
+    }
+
     /// `@call(modifier, f, args)`: the call it stands for. An argument tuple
     /// that contains a call is evaluated once, into a local.
     fn check_call_builtin(
@@ -7326,7 +7399,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         if self.sema.tuple_literal_elems(self.file, tuple).is_some() {
             let node = (self.sema).call_builtin_node(self.file, (args, span.start), 0, false, m);
-            return self.check_expr(node, target_ty);
+            return self.check_modified_call(node, m, target_ty, span);
         }
         let bound = self.sema.files[self.file.0 as usize]
             .ast
@@ -7345,7 +7418,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         if !bound {
             let node = (self.sema).call_builtin_node(self.file, (args, span.start), len, false, m);
-            return self.check_expr(node, target_ty);
+            return self.check_modified_call(node, m, target_ty, span);
         }
         self.scopes.push(Scope::new());
         let lid = self.alloc_local(String::from(CALL_ARGS), h.ty, false, None, span);
@@ -7356,7 +7429,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         self.bind_local(String::from(CALL_ARGS), entry);
         let node = (self.sema).call_builtin_node(self.file, (args, span.start), len, true, m);
-        let call = self.check_expr(node, target_ty);
+        let call = self.check_modified_call(node, m, target_ty, span);
         self.scopes.pop();
         let ty = call.ty;
         let init = HirStmt::InitLocal {
@@ -12336,6 +12409,7 @@ impl<'a> FnAnalyzer<'a> {
                     let args = vec![msg, null];
                     return HirExpr {
                         kind: HirExprKind::Call {
+                            must_tail: false,
                             callee,
                             args,
                             at: span.start,

@@ -4,6 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::FuncEmitter;
+use crate::c5::codegen::ssa::{emit_common, tail_call};
 use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering, WasmFuncType};
 use crate::c5::codegen::wasm::cfg::{
     BranchAction, StructNode, StructTerm, StructuredCfg, phi_edge_moves,
@@ -16,6 +17,9 @@ use crate::c5::ir::{BinOp, BlockId, Inst, LoadKind, Terminator, ValueId, is_int_
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     /// Emit the complete Wasm bytecode body for `self.func`.
     pub(crate) fn emit_function(&mut self, cfg: &StructuredCfg) -> Result<(), C5Error> {
+        if let Some(v) = tail_call::misplaced_required_call(self.func) {
+            return Err(self.required_error(v, tail_call::Decline::NotReturned.text()));
+        }
         self.emit_prologue();
         self.prologue_end = self.enc.len() as u32;
         match cfg {
@@ -175,7 +179,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                         _ => None,
                     };
                     if let Some(rv) = tail_rv
-                        && let Some(call_v) = self.detect_tail_call(*block, rv)
+                        && let Some(call_v) = self.detect_tail_call(*block, rv)?
                     {
                         self.emit_block_insts_until(*block, Some(call_v))?;
                         self.emit_tail_call_inst(call_v)?;
@@ -332,16 +336,57 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         Some(rv)
     }
 
-    fn detect_tail_call(&self, block: BlockId, rv: Option<ValueId>) -> Option<ValueId> {
-        if !self.ctx.wasm_tail_call
-            || !self.setjmp_sites.is_empty()
-            || self.layout.saved_sp_local.is_some()
-            || matches!(self.abi.ret, ReturnLowering::UnboxedAgg { .. })
-            || self
-                .func
-                .insts
-                .iter()
-                .any(|i| matches!(i, Inst::LocalAddr(_)))
+    /// The call `block` returns that is made as `return_call`: one the
+    /// language requires, which fails the function at the call when it
+    /// cannot be made, or one the frame allows.
+    fn detect_tail_call(
+        &self,
+        block: BlockId,
+        rv: Option<ValueId>,
+    ) -> Result<Option<ValueId>, C5Error> {
+        let required = tail_call::required_call(self.func, &self.func.blocks[block as usize]);
+        let found = self.find_tail_call(block, rv, required.is_some());
+        let Some(v) = required.filter(|&v| found != Some(v)) else {
+            return Ok(found);
+        };
+        let why = match self.ctx.wasm_tail_call {
+            true => "the callee's signature or result differs",
+            false => "the tail-call feature is off (-mtail-call)",
+        };
+        Err(self.required_error(v, why))
+    }
+
+    /// The report on the required tail call `v`, which is not made for `why`.
+    fn required_error(&self, v: ValueId, why: &str) -> C5Error {
+        let e = emit_common::Unsupported::at(tail_call::required_text(why), v);
+        let arch = if self.ctx.target.is_wasm64() {
+            "wasm64"
+        } else {
+            "wasm32"
+        };
+        let loc = (self.ctx.unit_idx == 0)
+            .then(|| emit_common::inst_loc(self.ctx.program, self.func, v as usize))
+            .flatten();
+        emit_common::unsupported_error(&e, arch, &self.func.name, loc)
+    }
+
+    /// [`Self::detect_tail_call`]'s call: under `required`, whatever the
+    /// frame holds, its addresses and a `setjmp` buffer being the program's
+    /// to keep from use once the function has ended.
+    fn find_tail_call(
+        &self,
+        block: BlockId,
+        rv: Option<ValueId>,
+        required: bool,
+    ) -> Option<ValueId> {
+        if !self.ctx.wasm_tail_call {
+            return None;
+        }
+        if !required
+            && (matches!(self.abi.ret, ReturnLowering::UnboxedAgg { .. })
+                || !self.setjmp_sites.is_empty()
+                || self.layout.saved_sp_local.is_some()
+                || (self.func.insts.iter()).any(|i| matches!(i, Inst::LocalAddr(_))))
         {
             return None;
         }
@@ -660,7 +705,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 _ => None,
             };
             if let Some(rv) = tail_rv
-                && let Some(call_v) = self.detect_tail_call(b, rv)
+                && let Some(call_v) = self.detect_tail_call(b, rv)?
             {
                 self.emit_block_insts_until(b, Some(call_v))?;
                 self.emit_tail_call_inst(call_v)?;

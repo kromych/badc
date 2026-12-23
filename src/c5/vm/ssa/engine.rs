@@ -13,10 +13,10 @@ use alloc::vec::Vec;
 
 use super::sort::{self, Sort};
 use super::{
-    CODE_POSITION_FIELD, CODE_POSITION_FIELD_32, CallLink, Flow, Frame, Memory, Program, branch,
-    collect_call_args, ctfe_track_addr, decode_import_addr, dispatch_callext, dispatch_host_or_lib,
-    enter_frame, eval_phis, finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr,
-    stage_main_args,
+    ArgCopies, CODE_POSITION_FIELD, CODE_POSITION_FIELD_32, CallLink, Flow, Frame, Memory, Program,
+    branch, collect_call_args, ctfe_track_addr, decode_import_addr, dispatch_callext,
+    dispatch_host_or_lib, enter_frame, eval_phis, finish_agg_return, function_at, pass_sve_args,
+    run_inst, slot_addr, stage_main_args,
 };
 use crate::c5::error::C5Error;
 use crate::c5::host::{Host, HostCall};
@@ -276,6 +276,10 @@ pub(in crate::c5::vm) trait Monitor {
 
     /// The frame with `data` returned `ret` to `callers`.
     fn left(&mut self, _data: &mut Self::Data, _ret: i64, _callers: &[Live<'_, Self::Data>]) {}
+
+    /// The frame with `data` made a tail call, its callee taking its place
+    /// above `callers`.
+    fn replaced(&mut self, _data: &mut Self::Data, _callers: &[Live<'_, Self::Data>]) {}
 
     /// The top frame of `stack` runs.
     fn resume(&mut self, _stack: &Stack<'_, Self::Data>) {}
@@ -540,7 +544,7 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
             self.mem,
             link,
             args,
-            &[],
+            ArgCopies::InFrame(&[]),
             arg_is_addr,
             Vec::new(),
         )?;
@@ -889,6 +893,9 @@ fn enter<'a, H: Host, M: Monitor>(
     callee: usize,
     call: &CallOperands,
 ) -> Result<(), C5Error> {
+    if call.must_tail {
+        return tail_enter(cx, active, v, callee, call);
+    }
     let CallOperands {
         arg_aggs,
         args,
@@ -944,7 +951,7 @@ fn enter<'a, H: Host, M: Monitor>(
         cx.mem,
         link,
         &arg_vals,
-        arg_aggs,
+        ArgCopies::InFrame(arg_aggs),
         arg_is_addr,
         regs,
     ) {
@@ -967,6 +974,77 @@ fn enter<'a, H: Host, M: Monitor>(
         wait: Wait::Nothing,
         data,
     });
+    Ok(())
+}
+
+/// A required tail call of the program's function `callee` at instruction
+/// `v`: the callee's frame takes the caller's place and memory and returns
+/// to the caller's caller, so a chain of them runs in constant depth.
+fn tail_enter<'a, H: Host, M: Monitor>(
+    cx: &mut Cx<'_, 'a, H, M>,
+    active: &mut Stack<'a, M::Data>,
+    v: ValueId,
+    callee: usize,
+    call: &CallOperands,
+) -> Result<(), C5Error> {
+    let (top, callers) = active.frames.split_last_mut().expect("the calling frame");
+    let frame = &top.frame;
+    if call.pack || call.args.iter().any(|a| frame.sregs.contains_key(a)) {
+        return Err(C5Error::Runtime(format!(
+            "vm_ssa: required tail call v{v} passes a variadic pack or SVE value"
+        )));
+    }
+    let args = collect_call_args(frame, cx.mem, &call.args, &call.arg_aggs, call.fixed_args)?;
+    let arg_is_addr: Vec<bool> = match cx.mem.ctfe_readonly_data {
+        true => (call.args.iter())
+            .map(|&a| a != NO_VALUE && frame.is_addr[a as usize])
+            .collect(),
+        false => Vec::new(),
+    };
+    let entering = Entering {
+        callee,
+        caller: callers.last().map(|c| (&c.data, c.frame.func_idx)),
+        callback: false,
+        args: &args,
+        arg_aggs: &call.arg_aggs,
+        arg_is_addr: &arg_is_addr,
+        depth: callers.len(),
+    };
+    let data = match cx.monitor.enter(cx.prog, cx.mem, entering)? {
+        Entered::Frame(data) => data,
+        // The result completes the call, which the caller returns next.
+        Entered::Answered(r) => {
+            top.frame.regs[v as usize] = r;
+            top.cursor.pos += 1;
+            return completed(cx, active, v);
+        }
+    };
+    // The callee may overwrite any byte of the current frame, including
+    // a by-value aggregate the caller passed by its address.
+    let mut saved = Vec::with_capacity(call.arg_aggs.len());
+    for (tag, &addr) in call.arg_aggs.iter().zip(&args) {
+        saved.push(match tag {
+            Some(idx) => {
+                let size = frame.func.agg_descs[*idx as usize].size as usize;
+                Some(cx.mem.read_bytes(host_index(addr), size)?.to_vec())
+            }
+            None => None,
+        });
+    }
+    let link = CallLink::replacing(&top.frame, cx.mem, callee);
+    cx.mem.release_frame(top.frame.stack_base);
+    cx.monitor.replaced(&mut top.data, callers);
+    let regs = core::mem::take(&mut top.frame.regs);
+    let frame = enter_frame(
+        cx.prog,
+        cx.mem,
+        link,
+        &args,
+        ArgCopies::Saved(&saved),
+        arg_is_addr,
+        regs,
+    )?;
+    *top = Live::new(frame, data);
     Ok(())
 }
 
@@ -1076,7 +1154,15 @@ fn compare<'a, H: Host, M: Monitor>(
             Entered::Frame(data) => {
                 let link = frame.link_to(cx.prog.target, callee, lib.v);
                 let regs = cx.pool.pop().unwrap_or_default();
-                let callee = enter_frame(cx.prog, cx.mem, link, operands, &[], Vec::new(), regs)?;
+                let callee = enter_frame(
+                    cx.prog,
+                    cx.mem,
+                    link,
+                    operands,
+                    ArgCopies::InFrame(&[]),
+                    Vec::new(),
+                    regs,
+                )?;
                 top.cursor.pos = past(frame, lib.v);
                 top.wait = Wait::Library(lib);
                 active.frames.push(Live::new(callee, data));
@@ -1137,7 +1223,15 @@ fn coro_init<'a, H: Host, M: Monitor>(
     let saved = (mem.stack_base, mem.stack_top, mem.stack_limit);
     (mem.stack_base, mem.stack_top, mem.stack_limit) = (base, base, limit);
     let link = CallLink::entry(callee);
-    let entry = enter_frame(cx.prog, mem, link, &[], &[], Vec::new(), Vec::new());
+    let entry = enter_frame(
+        cx.prog,
+        mem,
+        link,
+        &[],
+        ArgCopies::InFrame(&[]),
+        Vec::new(),
+        Vec::new(),
+    );
     let top = mem.stack_top;
     (mem.stack_base, mem.stack_top, mem.stack_limit) = saved;
     let stack = Stack {

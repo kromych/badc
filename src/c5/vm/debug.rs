@@ -450,6 +450,11 @@ impl Monitor for Watch<'_> {
         }))
     }
 
+    /// A step in a frame that tail-calls ends where its callee returns.
+    fn replaced(&mut self, data: &mut FrameDebug, callers: &[Live<'_, FrameDebug>]) {
+        self.left(data, 0, callers);
+    }
+
     fn left(&mut self, data: &mut FrameDebug, _: i64, callers: &[Live<'_, FrameDebug>]) {
         let st = &mut *self.stepper;
         if let Some(

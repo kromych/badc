@@ -1732,17 +1732,35 @@ pub(crate) fn time_pass_arch<R>(_label: &str, _arch: &str, f: impl FnOnce() -> R
 }
 
 /// A form outside the implemented subset and the reason the emit named
-/// for it; the reason reaches the diagnostic verbatim.
+/// for it; the reason reaches the diagnostic verbatim, at the instruction
+/// it is about when there is one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Unsupported(alloc::borrow::Cow<'static, str>);
+pub(crate) struct Unsupported {
+    reason: alloc::borrow::Cow<'static, str>,
+    site: Option<super::super::ir::ValueId>,
+}
 
 impl Unsupported {
     pub(crate) fn new(reason: impl Into<alloc::borrow::Cow<'static, str>>) -> Self {
-        Self(reason.into())
+        Self {
+            reason: reason.into(),
+            site: None,
+        }
+    }
+
+    /// [`Self::new`] about the instruction `site`.
+    pub(crate) fn at(
+        reason: impl Into<alloc::borrow::Cow<'static, str>>,
+        site: super::super::ir::ValueId,
+    ) -> Self {
+        Self {
+            reason: reason.into(),
+            site: Some(site),
+        }
     }
 
     pub(crate) fn reason(&self) -> &str {
-        &self.0
+        &self.reason
     }
 }
 
@@ -1755,17 +1773,23 @@ fn fail<B: EmitBackend, T>(reason: &'static str) -> Emit<T> {
     Err(Unsupported::new(reason))
 }
 
-/// Diagnostic for a function the emit could not lower. No `std` gate: a
-/// `no_std` build reports the same text.
+/// Diagnostic for a function the emit could not lower, at `loc`, where
+/// the instruction it names was written. No `std` gate: a `no_std` build
+/// reports the same text.
 pub(crate) fn unsupported_error(
     e: &Unsupported,
     arch: &str,
     name: &str,
+    loc: Option<crate::c5::diag::Loc>,
 ) -> crate::c5::error::C5Error {
-    crate::c5::error::C5Error::hard(
+    let text = alloc::format!("{} ({arch}, function `{name}`)", e.reason());
+    let error = crate::c5::diag::Level::Error;
+    crate::c5::error::C5Error::of(crate::c5::diag::Diagnostic::new(
         Code::UNSUPPORTED,
-        alloc::format!("{} ({arch}, function `{name}`)", e.reason()),
-    )
+        error,
+        loc,
+        text,
+    ))
 }
 
 /// Stderr trace for an emit bail, under the `codegen_test` feature with
@@ -3054,7 +3078,7 @@ fn report_arg_packs(
 }
 
 /// The source position of `func`'s instruction `at`, when it has one.
-fn inst_loc(
+pub(crate) fn inst_loc(
     program: &super::super::program::Program,
     func: &crate::c5::ir::FunctionSsa,
     at: usize,
@@ -3824,7 +3848,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             #[cfg(feature = "codegen_test")]
             super::operands::report("emitted", core::slice::from_ref(&func_ssa));
             if let Err(e) = lowered {
-                return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
+                let at = e
+                    .site
+                    .and_then(|v| inst_loc(program, &func_ssa, v as usize));
+                return Err(unsupported_error(&e, B::ARCH, &func_ssa.name, at));
             }
             report_function_diagnostics(
                 &mut sink, &mut st, program, imports, &native, &marked, &func_ssa,
@@ -4370,7 +4397,7 @@ mod tests {
     fn a_named_reason_reaches_the_diagnostic_verbatim() {
         let e = Unsupported::new("inline asm: unsupported instruction `Add`");
         assert_eq!(
-            alloc::format!("{}", unsupported_error(&e, "x86_64", "main")),
+            alloc::format!("{}", unsupported_error(&e, "x86_64", "main", None)),
             "error: inline asm: unsupported instruction `Add` (x86_64, function `main`) [B4001] [unsupported]"
         );
     }

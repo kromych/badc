@@ -971,6 +971,7 @@ mod tests {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                must_tail: false,
             }
             .into(),
         }

@@ -1251,6 +1251,12 @@ pub(super) fn param_home_off(i: usize, func: &FunctionSsa, frame: Frame, abi: su
     }
 }
 
+/// rbp-relative offset of the incoming argument the caller placed at
+/// `[rsp + off]` before its `call`, which pushed the return address.
+pub(super) fn incoming_arg_off(off: u32) -> i32 {
+    16 + off as i32
+}
+
 /// [`param_home_off`], `None` for a register parameter that keeps no cell.
 pub(super) fn param_home(
     i: usize,
@@ -1265,7 +1271,7 @@ pub(super) fn param_home(
     };
     let before = |pred: fn(&P) -> bool| placements[..i].iter().filter(|q| pred(q)).count() as i64;
     Some(match p {
-        P::Stack(off) | P::StructStack { off, .. } => 16 + off as i64,
+        P::Stack(off) | P::StructStack { off, .. } => incoming_arg_off(off).into(),
         P::IntReg(r) if sysv_variadic_callee(func, abi) => {
             frame.va_reg_save_off as i64 + int_arg_position(r, abi) * 8
         }

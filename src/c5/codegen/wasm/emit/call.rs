@@ -274,16 +274,20 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     pub(crate) fn can_emit_tail_call(&self, v: ValueId) -> bool {
-        match &self.func.insts[v as usize] {
+        let inst = &self.func.insts[v as usize];
+        let Some(call) = inst.call_operands() else {
+            return false;
+        };
+        if call.callee_variadic
+            || call.fixed_args < call.args.len()
+            || (!call.must_tail
+                && (call.ret_agg.is_some() || call.arg_aggs.iter().any(Option::is_some)))
+        {
+            return false;
+        }
+        match inst {
             Inst::Call { target_pc, call } => {
                 if self.classify_call_sjlj(v, Some(*target_pc), None).is_some() {
-                    return false;
-                }
-                if call.ret_agg.is_some()
-                    || call.callee_variadic
-                    || call.fixed_args < call.args.len()
-                    || call.arg_aggs.iter().any(|a| a.is_some())
-                {
                     return false;
                 }
                 let Ok((_, target_sig, callee_variadic, callee_ret, _)) =
@@ -296,13 +300,6 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     && callee_ret == self.abi.ret
             }
             Inst::CallIndirect { call, .. } => {
-                if call.callee_variadic
-                    || call.ret_agg.is_some()
-                    || call.fixed_args < call.args.len()
-                    || call.arg_aggs.iter().any(|a| a.is_some())
-                {
-                    return false;
-                }
                 let site = call_abi(call, &self.func.agg_descs, self.ctx.target, false);
                 site.sig.results == self.abi.sig.results && site.ret == self.abi.ret
             }
@@ -310,13 +307,6 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 if self
                     .classify_call_sjlj(v, None, Some(*binding_idx))
                     .is_some()
-                {
-                    return false;
-                }
-                if call.ret_agg.is_some()
-                    || call.callee_variadic
-                    || call.fixed_args < call.args.len()
-                    || call.arg_aggs.iter().any(|a| a.is_some())
                 {
                     return false;
                 }

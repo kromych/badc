@@ -61,8 +61,10 @@ found as `demos/_win_kits.py` finds it -- with `libgm2/config.h` in place
 of configure's results, and links each run program with them and with a
 generated bridge (`python3 demos/modula2/libgm2.py --bridge`). badc binds a
 procedure of a plain definition module to `<module>__<procedure>`, where
-libgm2 defines `m2pim_<module>_<procedure>`; the bridge forwards the
-procedures the programs reach, typed from their definition modules.
+libgm2 defines `m2pim_<module>_<procedure>`; the bridge forwards every
+procedure of the modules the programs reach, typed from its definition
+module, and a program that calls one the bridge cannot type fails to link
+with the procedure named.
 
 A run program is not run, and its key is not judged, when:
 

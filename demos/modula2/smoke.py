@@ -200,6 +200,18 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
     return r.returncode == 0, took, f"exit {r.returncode}"
 
 
+def forwarded_modules() -> list[str]:
+    """The modules of `libgm2.c_modules()` that the programs of the run checks
+    over gm2's library reach."""
+    found: set[str] = set()
+    for name, kind, _, rel, incs in CHECKS:
+        if kind == "run" and name.endswith(GM2_LIBS):
+            dirs = [root_of(i) for i in incs]
+            for f in root_of(rel).rglob("*.mod"):
+                found |= libgm2.reached(f, [f.parent, *dirs])
+    return sorted(found & set(libgm2.c_modules()))
+
+
 def held_back(path: Path, dirs: list[Path], built: str, helpers: list[Path]) -> str:
     """Why a program of a run check over gm2's library is not run, or ''."""
     if not helpers:
@@ -232,7 +244,7 @@ def main() -> int:
         if not has_modula2(badc, tmp):
             print(f"modula2 smoke FAILED: {badc} has no `modula2` feature")
             return 1
-        helpers, built = libgm2.build(tmp, args.jobs)
+        helpers, built = libgm2.build(tmp, args.jobs, forwarded_modules())
         print(f"modula2 smoke: libgm2 helpers {built}")
         with cf.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, kind, dialect, rel, incs in CHECKS:

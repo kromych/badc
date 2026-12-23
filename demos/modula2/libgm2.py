@@ -3,22 +3,23 @@
 
 gm2's PIM library imports definition modules that libgm2 implements in C++
 (`errno`, `termios`, `wrapc`, and others). They are C++ -- `extern "C"`,
-unnamed parameters -- so a host C++ compiler builds the ones FORWARDED
-reaches, with `libgm2/config.h` for configure's results. badc binds a
+unnamed parameters -- so a host C++ compiler builds the ones the programs
+reach, with `libgm2/config.h` for configure's results. badc binds a
 procedure of a plain definition module to `<module>__<procedure>`, where
 libgm2 defines `m2pim_<module>_<procedure>`; a generated bridge forwards
-the procedures FORWARDED names, typed from their definition modules, and
+every procedure of those modules, typed from its definition module, and
 defines the `M2RTS_RegisterModule` the helpers' constructors call, whose
-initializers are empty. libgm2 implements a module of LACKING
-only with a header the host lacks; there it is not forwarded, and
-`lacking_reached` names the programs that import it.
+initializers are empty. libgm2 implements a module of LACKING only with a
+header the host lacks; there it is not forwarded, and `lacking_reached`
+names the programs that import it.
 
-    python3 demos/modula2/libgm2.py [--bridge]
+    python3 demos/modula2/libgm2.py [--bridge]   # --bridge: over c_modules()
 """
 
 from __future__ import annotations
 
 import concurrent.futures as cf
+import functools
 import os
 import platform
 import re
@@ -32,34 +33,6 @@ HERE = Path(__file__).resolve().parent
 LIBGM2 = HERE / "src" / "libgm2" / "libgm2"
 GM2_LIBS = HERE / "src" / "gm2" / "gcc" / "m2" / "gm2-libs"
 PREFIX = "m2pim"
-
-# The procedures of libgm2's modules that the gm2-pim programs reach.
-FORWARDED = (
-    ("errno", "geterrno"),
-    ("termios", "InitTermios"),
-    ("termios", "KillTermios"),
-    ("termios", "SetFlag"),
-    ("termios", "tcgetattr"),
-    ("termios", "tcsetattr"),
-    ("termios", "tcsdrain"),
-    ("termios", "tcsflush"),
-    ("wrapc", "ReadOnly"),
-    ("wrapc", "SeekEnd"),
-    ("wrapc", "SeekSet"),
-    ("wrapc", "WriteOnly"),
-    ("wrapc", "isfinite"),
-    ("wrapc", "isfinitef"),
-    ("wrapc", "isfinitel"),
-    ("wrapc", "isnan"),
-    ("wrapc", "isnanf"),
-    ("wrapc", "isnanl"),
-    ("wrapc", "signbit"),
-    ("wrapc", "signbitf"),
-    ("wrapc", "signbitl"),
-    ("SysExceptions", "InitExceptionHandlers"),
-    ("ldtoa", "ldtoa"),
-    ("ldtoa", "strtold"),
-)
 
 # Modules libgm2 implements only with a header some hosts lack, by
 # sys.platform; `libgm2/config.h` leaves the header out there too.
@@ -105,11 +78,16 @@ def lacking() -> dict[str, str]:
     return LACKING.get(sys.platform, {})
 
 
-def forwarded() -> tuple[tuple[str, str], ...]:
-    """FORWARDED without this host's LACKING modules."""
-    return tuple(f for f in FORWARDED if f[0] not in lacking())
+def c_modules() -> list[str]:
+    """The gm2-libs definition modules libgm2 implements in C++, without this
+    host's LACKING ones."""
+    return sorted(d.stem for d in GM2_LIBS.glob("*.def")
+                  if not (GM2_LIBS / f"{d.stem}.mod").is_file()
+                  and (LIBGM2 / f"lib{PREFIX}" / f"{d.stem}.cc").is_file()
+                  and d.stem not in lacking())
 
 
+@functools.cache
 def _imports(path: Path) -> set[str]:
     text = _text(path)
     found = set(re.findall(r"\bFROM\s+(\w+)\s+IMPORT\b", text))
@@ -118,9 +96,9 @@ def _imports(path: Path) -> set[str]:
     return found
 
 
-def lacking_reached(program: Path, dirs: list[Path]) -> list[str]:
-    """The LACKING modules of this host that `program` imports, directly or
-    through the definition and implementation modules found in `dirs`."""
+def reached(program: Path, dirs: list[Path]) -> set[str]:
+    """The modules `program` imports, directly or through the definition and
+    implementation modules found in `dirs`."""
     seen: set[str] = set()
     todo = sorted(_imports(program))
     while todo:
@@ -132,7 +110,12 @@ def lacking_reached(program: Path, dirs: list[Path]) -> list[str]:
             for ext in (".def", ".mod"):
                 if (d / f"{m}{ext}").is_file():
                     todo += sorted(_imports(d / f"{m}{ext}"))
-    return sorted(seen & lacking().keys())
+    return seen
+
+
+def lacking_reached(program: Path, dirs: list[Path]) -> list[str]:
+    """The LACKING modules of this host that `program` reaches."""
+    return sorted(reached(program, dirs) & lacking().keys())
 
 
 def _ctype(name: str, decls: dict[str, str], where: str) -> tuple[str, str]:
@@ -180,18 +163,30 @@ def _forwarder(module: str, proc: str) -> str:
             f"{ret[0]} {module}__{proc}({ours}) {{ return {target}({args}); }}\n")
 
 
-def bridge() -> str:
-    """The bridge's C++ source."""
-    body = "".join(_forwarder(m, p) for m, p in forwarded())
+def _forwarders(module: str) -> str:
+    """The forwarders of `module`'s procedures that have a C mapping; a
+    program that calls another reports it through `unresolved`."""
+    out = []
+    for proc in re.findall(r"\bPROCEDURE\s+(\w+)", _definition(module)):
+        try:
+            out.append(_forwarder(module, proc))
+        except Unforwardable:
+            pass
+    return "".join(out)
+
+
+def bridge(modules: list[str]) -> str:
+    """The bridge's C++ source, forwarding the procedures of `modules`."""
+    body = "".join(map(_forwarders, modules))
     hook = "void (*)(int, char **, char **)"
     return ("// Generated by demos/modula2/libgm2.py.\nextern \"C\" {\n" + body +
             f"void {PREFIX}_M2RTS_RegisterModule(const char *, const char *, {hook}, {hook},"
             " void (*)(void)) {}\n}\n")
 
 
-def sources() -> list[Path]:
-    """The libgm2 files `forwarded()` reaches, with the modules they import."""
-    todo = sorted({m for m, _ in forwarded()})
+def sources(modules: list[str]) -> list[Path]:
+    """The libgm2 files of `modules`, with the modules they import."""
+    todo = sorted(modules)
     seen: list[str] = []
     while todo:
         m = todo.pop()
@@ -236,14 +231,15 @@ def _command(cxx: list[str], src: Path, obj: Path) -> list[str]:
                   *[f"-I{d}" for d in inc], "-c", str(src), "-o", str(obj)]
 
 
-def build(tmp: Path, jobs: int) -> tuple[list[Path], str]:
-    """The helpers' and the bridge's objects, or none and the reason."""
+def build(tmp: Path, jobs: int, modules: list[str]) -> tuple[list[Path], str]:
+    """The helpers' and the bridge's objects for `modules`, or none and the
+    reason."""
     found = compiler()
     if found is None:
         return [], "not built: no C++ compiler"
     cxx, env = found
-    (tmp / "libgm2-bridge.cc").write_text(bridge())
-    srcs = [*sources(), tmp / "libgm2-bridge.cc"]
+    (tmp / "libgm2-bridge.cc").write_text(bridge(modules))
+    srcs = [*sources(modules), tmp / "libgm2-bridge.cc"]
     objs = [tmp / f"libgm2-{s.stem}.o" for s in srcs]
     if shutil.which(cxx[0]) is None:
         return [], f"not built: no C++ compiler at {cxx[0]}"
@@ -268,6 +264,6 @@ def unresolved(stderr: str) -> list[str]:
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--bridge"]:
-        print(bridge(), end="")
+        print(bridge(c_modules()), end="")
     else:
         print((compiler() or (["no C++ compiler"], None))[0][0])

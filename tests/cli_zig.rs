@@ -183,6 +183,28 @@ pub fn main() u8 {
 }
 
 #[test]
+fn zig_test_reports_failures_across_the_whole_suite() {
+    let dir = TempDir::new("badc-cli-zig-test-errors");
+    let src = dir.join("suite.zig");
+    let cases: String = (0..40)
+        .map(|i| format!("test \"case {i}\" {{ @compileError(\"case_{i}_failed\"); }}\n"))
+        .collect();
+    std::fs::write(&src, cases).unwrap();
+    let out = badc()
+        .arg("--zig-test")
+        .arg(&src)
+        .arg("-o")
+        .arg(exe_path(&dir, "suite"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for i in 0..40 {
+        assert!(stderr.contains(&format!("case_{i}_failed")), "{stderr}");
+    }
+}
+
+#[test]
 fn zig_test_runner_and_filter() {
     let dir = TempDir::new("badc-cli-zig-test");
     let src = dir.join("suite.zig");

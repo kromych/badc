@@ -85,8 +85,10 @@ badc -fsyntax-only module.zig
 A second `.zig` input is an error, except under `-c` without `-o`, which
 builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 
-- `--zig-test`: build a runner for the reachable `test` declarations;
-  `--zig-test-filter=<text>` keeps those whose name contains it.
+- `--zig-test` builds a runner for the reachable `test` declarations.
+  Semantic analysis reports errors across the suite without the usual
+  32-error limit. `--zig-test-filter=<text>` selects named tests containing
+  the text and keeps unnamed tests. See the [upstream behavior suite](../../demos/zig/README.md#zigs-behavior-suite).
 - `--zig-test-runner=<path>`: the root module of a `--zig-test` build, which
   runs the tests through `builtin.test_functions`; with `--zig-std`, Zig's
   `compiler/test_runner.zig` is the default.

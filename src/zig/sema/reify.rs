@@ -175,7 +175,6 @@ impl Sema {
                     .named_field(attrs.ty, &attrs.val, "align")
                     .and_then(|v| opt_int(&v))
                     .map(|a| a as u32);
-                self.ensure_type_laid_out(child);
                 self.types.intern_ptr(PtrTypeInfo {
                     size,
                     is_const: flag(self, "const"),

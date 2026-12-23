@@ -9,7 +9,8 @@ use super::options::{self, AtomicOrder};
 use super::{EvalSite, Sema};
 use crate::zig::ast::{BinaryOp, ExprId, UnaryOp};
 use crate::zig::hir::HirAtomicRmwOp;
-use crate::zig::types::{TypeId, TypeKind};
+use crate::zig::span::Span;
+use crate::zig::types::{FileId, TypeId, TypeKind};
 
 #[derive(Clone, Copy)]
 pub(super) enum Atomic {
@@ -20,6 +21,51 @@ pub(super) enum Atomic {
 }
 
 impl Sema {
+    pub(super) fn atomic_pointer(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        ty: TypeId,
+        ptr: TypeId,
+    ) -> Option<TypeId> {
+        let data = match self.types.get(ty) {
+            TypeKind::Int { .. } | TypeKind::Enum(_) | TypeKind::Bool => "integer",
+            TypeKind::Struct(_) if self.types.is_packed(ty) => "integer",
+            TypeKind::Float { .. } if !name.starts_with("cmpxchg") => "float",
+            TypeKind::Pointer(p) if p.size != crate::zig::ast::PtrSize::Slice => "pointer",
+            TypeKind::Optional(child) if self.types.optional_null_is_zero(*child) => "pointer",
+            _ => {
+                let found = self.types.type_name(ty);
+                self.err(
+                    file,
+                    span,
+                    format!("invalid atomic operand type `{found}` for @{name}"),
+                );
+                return None;
+            }
+        };
+        let bits = self.types.bit_size_of(ty);
+        if bits > 128 {
+            self.err(
+                file,
+                span,
+                format!("expected 128-bit {data} type or smaller, found {bits}-bit {data} type"),
+            );
+            return None;
+        }
+        let one = self.types.intern_one_ptr(ty, name == "atomicLoad");
+        let (TypeKind::Pointer(src), TypeKind::Pointer(dst)) =
+            (self.types.get(ptr), self.types.get(one))
+        else {
+            return Some(one);
+        };
+        let mut dst = dst.clone();
+        dst.is_allowzero = src.is_allowzero;
+        dst.is_volatile = src.is_volatile;
+        Some(self.types.intern_ptr(dst))
+    }
+
     pub(super) fn atomic_op(
         &mut self,
         site: EvalSite,
@@ -145,7 +191,7 @@ impl Sema {
         let ptr = self.arg_val(file, cid, frame, args[1], None)?;
         let loc = self.files[file.0 as usize].ast.expr(args[1]).span;
         let load = name == "atomicLoad";
-        let pty = self.types.intern_one_ptr(ty, load);
+        let pty = self.atomic_pointer(file, loc, name, ty, ptr.ty)?;
         if !self.coercion_ok(ptr.ty, pty, true)
             || matches!(self.types.get(ptr.ty),TypeKind::Pointer(p) if !load && p.is_const)
         {
@@ -204,7 +250,10 @@ impl Sema {
                     if matches!(expected, ComptimeVal::Undef) || matches!(new, ComptimeVal::Undef) {
                         return Some(TypedComptime::new(result_ty, ComptimeVal::Undef));
                     }
-                    if expected.to_key() != old.to_key() {
+                    if !self.comptime_eq(
+                        &TypedComptime::new(ty, expected),
+                        &TypedComptime::new(ty, old.clone()),
+                    ) {
                         return Some(TypedComptime::new(
                             result_ty,
                             ComptimeVal::Optional(Some(Box::new(old))),

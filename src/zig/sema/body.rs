@@ -2767,6 +2767,7 @@ impl<'a> FnAnalyzer<'a> {
             } => self.check_field(base, (&name, name_at), target_ty, span),
             ExprKind::Deref(base) => {
                 let b = self.check_expr(base, None);
+                let b = self.slice_array_pointer(base, b);
                 let child = match self.sema.types.get(b.ty).clone() {
                     TypeKind::Pointer(p) if matches!(p.size, PtrSize::One | PtrSize::C) => p.child,
                     TypeKind::Void | TypeKind::NoReturn | TypeKind::Generic => b.ty,
@@ -4315,6 +4316,23 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
+        if matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        ) {
+            for (h, expr) in [(&mut l, lhs_expr), (&mut r, rhs_expr)] {
+                if self.sema.types.is_float(h.ty)
+                    && !matches!(h.kind, HirExprKind::Float(_))
+                    && !self.has_effects(expr)
+                    && let Some(TypedComptime {
+                        val: ComptimeVal::Float(f),
+                        ..
+                    }) = self.try_eval_comptime(expr, None)
+                {
+                    *h = self.float_lit(f, h.ty, h.span);
+                }
+            }
+        }
         let l = self.known_int_operand(l, lhs_expr, r.ty);
         let r = self.known_int_operand(r, rhs_expr, l.ty);
         // Optional == null or null == Optional
@@ -4358,6 +4376,12 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     is_some
                 };
+            }
+            // Numeric comparisons use the integer range or the known float
+            // operand before resolving a common type.
+            let number = |ty| self.sema.types.is_int(ty) || self.sema.types.is_float(ty);
+            if number(l.ty) && number(r.ty) {
+                return self.binary_hir(op, l, r, span);
             }
             let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
             let pty = self.peer(span, (l.ty, Some(l_at)), (r.ty, Some(r_at)));
@@ -4519,6 +4543,15 @@ impl<'a> FnAnalyzer<'a> {
             hop,
             HirBinOp::Eq | HirBinOp::Ne | HirBinOp::Lt | HirBinOp::Le | HirBinOp::Gt | HirBinOp::Ge
         );
+        let (l, r) = if cmp {
+            let lt = l.ty;
+            (
+                self.float_cmp_integer(l, r.ty),
+                self.float_cmp_integer(r, lt),
+            )
+        } else {
+            (l, r)
+        };
         let pty = match cmp.then(|| self.sema.int_cmp_type(l.ty, r.ty)).flatten() {
             Some(t) => t,
             None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
@@ -4746,9 +4779,19 @@ impl<'a> FnAnalyzer<'a> {
         })
     }
 
-    /// The result of comparing an integer with a constant that every value
-    /// of the integer's type gives: Zig compares by value, so a constant
-    /// outside the type's range, or at its bound, decides the result.
+    /// A known float compared with an integer is converted exactly. The
+    /// integer never has to fit in the significand of the float.
+    fn float_cmp_integer(&mut self, e: HirExpr, other: TypeId) -> HirExpr {
+        if let HirExprKind::Float(f) = e.kind
+            && self.sema.types.int_info(other).is_some()
+            && let Some(v) = self.sema.int_from_float(self.file, e.span, f, other, true)
+        {
+            return self.comptime_to_hir(TypedComptime::new(other, v), None, e.span);
+        }
+        e
+    }
+
+    /// A comparison whose result is fixed for all values of one operand.
     fn cmp_out_of_range(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
         let (c, c_ty, other_ty, c_left) = match (literal_val(&l.kind), literal_val(&r.kind)) {
             (Some(c), None) => (c, l.ty, r.ty, true),
@@ -4756,8 +4799,6 @@ impl<'a> FnAnalyzer<'a> {
             _ => return None,
         };
         let types = &self.sema.types;
-        let (signed, bits) = types.int_info(other_ty)?;
-        let c = int_value(types, &c, c_ty)?;
         let holds: fn(Ordering) -> bool = match op {
             HirBinOp::Eq => |o| o.is_eq(),
             HirBinOp::Ne => |o| o.is_ne(),
@@ -4767,7 +4808,14 @@ impl<'a> FnAnalyzer<'a> {
             HirBinOp::Ge => |o| o.is_ge(),
             _ => return None,
         };
-        cmp_known_over_type(&c, c_left, signed, bits, holds)
+        known_number_comparison(
+            types,
+            &TypedComptime::new(c_ty, c),
+            c_left,
+            other_ty,
+            op == HirBinOp::Ne,
+            holds,
+        )
     }
 
     /// Reports the operand `e` of `try` or `catch`, which is not an error
@@ -11548,6 +11596,9 @@ impl<'a> FnAnalyzer<'a> {
                 if !self.sema.check_float_operand(self.file, v.span, v.ty) {
                     return self.void_expr(span);
                 }
+                if v.ty == TypeId::COMPTIME_INT && self.sema.types.is_int(dst) {
+                    return self.coerce_hir(v, dst);
+                }
                 if let HirExprKind::Float(fv) = v.kind
                     && self.sema.types.is_int(dst)
                 {
@@ -11689,12 +11740,13 @@ impl<'a> FnAnalyzer<'a> {
             }
             "intFromPtr" => {
                 let v = self.check_expr(args[0], None);
+                let ty = self.sema.int_from_ptr_type(v.ty);
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind: HirCastKind::PtrToInt,
                         operand: Box::new(v),
                     },
-                    ty: TypeId::USIZE,
+                    ty,
                     span,
                 }
             }
@@ -11896,7 +11948,14 @@ impl<'a> FnAnalyzer<'a> {
             .sema
             .eval_type_expr(self.file, self.cid, env, args[0])
             .unwrap_or(TypeId::U64);
-        let ptr = Box::new(self.check_expr(args[1], None));
+        let ptr = self.check_expr(args[1], None);
+        let Some(dst) = self
+            .sema
+            .atomic_pointer(self.file, ptr.span, name, ty, ptr.ty)
+        else {
+            return self.void_expr(span);
+        };
+        let ptr = Box::new(self.coerce_hir(ptr, dst));
         let Some(op) = self.sema.atomic_op(site, &mut frame, name, args, ty, true) else {
             return self.void_expr(span);
         };
@@ -12812,11 +12871,33 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(v, dst)
     }
 
+    fn slice_array_pointer(&mut self, src: ExprId, value: HirExpr) -> HirExpr {
+        if self.sema.types.is_slice(value.ty)
+            && let Some(v) = self
+                .known_value(&value)
+                .or_else(|| self.try_eval_comptime(src, None))
+            && let ComptimeVal::Slice { len, .. } = v.val
+            && let Some(ty) = self.sema.types.slice_array_ptr(value.ty, len)
+        {
+            return HirExpr {
+                span: value.span,
+                kind: HirExprKind::SlicePtr(Box::new(value)),
+                ty,
+            };
+        }
+        value
+    }
+
     /// `value` with the coercion to `dst` checked as `check_coercion`, and
     /// the comptime value that decided it in place of a run-time form that
     /// has no such coercion: a float's to an integer, an enum's to a union.
     /// A `value` with effects is still evaluated, for them.
     fn checked_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
+        let value = if self.sema.types.is_array_ptr(dst) {
+            self.slice_array_pointer(src, value)
+        } else {
+            value
+        };
         let known = self.check_coercion(Some(src), &value, dst);
         let t = &self.sema.types;
         let enum_union = |c: &TypedComptime| {
@@ -13465,6 +13546,10 @@ fn sole_trailing_break(stmts: &mut Vec<HirStmt>, label: u32) -> Option<HirExpr> 
 fn known_bool(e: &HirExpr) -> Option<bool> {
     match &e.kind {
         HirExprKind::Bool(b) => Some(*b),
+        HirExprKind::Unary {
+            op: HirUnaryOp::Not,
+            operand,
+        } => Some(!known_bool(operand)?),
         HirExprKind::Block(b) if b.label.is_none() => known_bool(b.result.as_deref()?),
         _ => None,
     }

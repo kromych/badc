@@ -127,42 +127,29 @@ impl FnIrGen<'_, '_> {
         self.b.binop(BinOp::Or, lo, hi)
     }
 
-    /// `v` of the array or vector type `src_ty` as the vector or array type
-    /// `dst_ty`, element by element, when the vector's lanes are packed and
-    /// so are not the array's bytes.
+    /// Repack arrays whose element padding differs across a bit cast.
     pub(super) fn convert_packed_array(
         &mut self,
         v: IrVal,
         src_ty: TypeId,
         dst_ty: TypeId,
     ) -> Option<IrVal> {
-        let (vec_ty, arr_ty) = match (self.types().get(src_ty), self.types().get(dst_ty)) {
-            (TypeKind::Array(_), TypeKind::Vector(_)) => (dst_ty, src_ty),
-            (TypeKind::Vector(_), TypeKind::Array(_)) => (src_ty, dst_ty),
-            _ => return None,
-        };
-        self.types().packed_lanes(vec_ty)?;
-        let len = match self.types().get(vec_ty) {
-            TypeKind::Vector(v) => v.len,
-            _ => 0,
-        };
-        let arr_elem = match self.types().get(arr_ty) {
-            TypeKind::Array(a) => a.child,
-            _ => arr_ty,
-        };
+        let chunks = self.types().bitcast_chunks(src_ty, dst_ty)?;
         let src = self.as_addr(v, src_ty);
-        let dst = self.alloc_vector_temp(dst_ty);
-        for i in 0..len {
-            if vec_ty == dst_ty {
-                let at = self.lane_addr(src, arr_elem, i);
-                let ev = self.load_val_from_addr(at, arr_elem);
-                self.store_lane(dst, vec_ty, i, ev);
-            } else {
-                let ev = self.load_lane(src, vec_ty, i);
-                let at = self.lane_addr(dst, arr_elem, i);
-                self.copy_val_to_addr(ev, at, arr_elem);
-            }
+        let dst = self.alloc_temp_addr(dst_ty);
+        let size = self.types().size_of(dst_ty);
+        self.b.mzero(
+            dst,
+            size as i64,
+            self.types().align_of(dst_ty).max(1) as u32,
+        );
+        for (from, to, n) in chunks {
+            let from_addr = self.b.binop_imm(BinOp::Add, src, (from / 8) as i64);
+            let to_addr = self.b.binop_imm(BinOp::Add, dst, (to / 8) as i64);
+            let byte = self.b.load(from_addr, LoadKind::U8);
+            let part = self.b.binop_imm(BinOp::Shru, byte, (from % 8) as i64);
+            self.insert_bits(to_addr, 1, (to % 8) as u32, n, part);
         }
-        Some(IrVal::Addr(dst))
+        Some(self.load_val_from_addr(dst, dst_ty))
     }
 }

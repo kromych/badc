@@ -50,6 +50,22 @@ for the 64-bit and freestanding targets.
 | `zig-clap` | Comptime `@Struct`/`@Tuple` CLI parser, streaming & UTF-8 help | 27/27 | 100% pass |
 | `zalgebra` | Vectors, matrices, quaternions, generic containers | 68/70 (70/70 `--interp`) | the bundled `std.math` calls the C library, and macOS's libm does not give the exact values the two `extractEulerAngles` tests expect |
 
+## Zig's behavior suite
+
+To run the tests with badc's Zig frontend, point the smoke at an unpacked
+Zig 0.17.1 source tree containing both `test/behavior.zig` and `lib/std`.
+
+```sh
+python3 demos/zig/smoke.py --behavior /path/to/zig-0.17.1 --compile-timeout 300
+```
+
+This compiles `test/behavior.zig` with `badc --zig-test`, the tree's
+standard library, and its test runner. A compile error, a failing test, or
+an incomplete test report fails the run. After a successful run, `--record`
+updates the host's `behavior` entries for source files with passing tests.
+The library entries are independent. TODO(#3170): the complete suite still
+has compilation errors.
+
 ## Values of control flow against Zig 0.17.1
 
 `result_location.py` compiles 6270 cases: each construct with branches

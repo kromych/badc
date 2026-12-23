@@ -170,10 +170,70 @@ def run_lib(
     return msg
 
 
+def run_behavior(badc: Path, args: argparse.Namespace) -> int:
+    """Run Zig's own test runner with the matching upstream standard library."""
+    tree = args.behavior.resolve()
+    root = tree / "test" / "behavior.zig"
+    std = tree / "lib" / "std"
+    if not root.is_file() or not (std / "std.zig").is_file():
+        print(f"expected test/behavior.zig and lib/std/std.zig in {tree}", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory(prefix="badc-zig-behavior-") as td:
+        exe = Path(td) / ("behavior.exe" if os.name == "nt" else "behavior")
+        cmd = [str(badc), "--zig-test", f"--zig-std={std}", str(root), "-o", str(exe)]
+        try:
+            if subprocess.run(cmd, timeout=args.compile_timeout).returncode:
+                return 1
+            run = subprocess.run([str(exe)], cwd=tree, capture_output=True, encoding="utf-8",
+                                 errors="replace", timeout=args.run_timeout)
+        except subprocess.TimeoutExpired as e:
+            print(f"{e.cmd[0]} timed out after {e.timeout}s", file=sys.stderr)
+            return 1
+
+    log = run.stderr
+    if args.verbose or run.returncode:
+        sys.stderr.write(log)
+    summary = re.search(r"^(?:All (\d+) tests passed|(\d+) passed; (\d+) skipped; 0 failed)\.$",
+                        log, re.MULTILINE)
+    if run.returncode or not summary:
+        print(f"behavior: test runner failed or no summary (exit {run.returncode})", file=sys.stderr)
+        return 1
+    passed = int(summary[1] or summary[2])
+    skipped = int(summary[3] or 0)
+    tests = re.findall(r"^(\d+)/(\d+) (.+?)\.\.\.(OK|SKIP)$", log, re.MULTILINE)
+    if (not passed or len(tests) != passed + skipped
+            or sum(t[3] == "OK" for t in tests) != passed
+            or any(int(i) != n or int(total) != len(tests)
+                   for n, (i, total, _, _) in enumerate(tests, 1))):
+        print("behavior: missing or inconsistent test results", file=sys.stderr)
+        return 1
+
+    files: set[str] = set()
+    for _, _, name, status in tests:
+        if status == "OK":
+            parts = name.split(".")
+            if parts[0] == "behavior" and len(parts) >= 2:
+                path = root.parent / "behavior" / (parts[1] + ".zig")
+                files.add(path.relative_to(root.parent).as_posix() if path.is_file() else root.name)
+    if not files:
+        print("behavior: no passing tests identified by file", file=sys.stderr)
+        return 1
+    print(f"behavior: {passed} passed, {skipped} skipped across {len(files)} passing files")
+    verdicts = _expected.Verdicts()
+    for path in sorted(files):
+        verdicts.add(f"behavior {path}", True)
+    ok = _expected.judge("zig behavior", ZIG_DIR, verdicts, args.record,
+                         scope=lambda key: key.startswith("behavior "))
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--badc", help="Path to badc binary built with --features \"full zig\"")
-    ap.add_argument("--filter", help="Run only libraries whose name contains this substring")
+    suites = ap.add_mutually_exclusive_group()
+    suites.add_argument("--filter", help="Run only libraries whose name contains this substring")
+    suites.add_argument("--behavior", type=Path, metavar="ZIG_TREE",
+                        help="Run test/behavior.zig from the Zig 0.17.1 source tree")
     ap.add_argument("--compile-timeout", type=int, default=45)
     ap.add_argument("--run-timeout", type=int, default=15)
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -181,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     badc = find_badc(args.badc)
+    if args.behavior:
+        return run_behavior(badc, args)
     selected = [s for s in LIBRARIES if not args.filter or args.filter in s.name]
     if not selected:
         print(f"no libraries matched filter {args.filter!r}", file=sys.stderr)

@@ -8280,28 +8280,32 @@ pub fn main() u8 {
     );
 }
 
-/// A pointer type whose alignment is its child's is the pointer type
-/// without one, and `@typeInfo` gives it no alignment.
+/// An explicit ABI alignment is part of a pointer type. A coercion uses
+/// the effective alignment of each pointer, including nested pointers.
 #[test]
-fn a_pointer_aligned_as_its_child_is_the_unaligned_pointer() {
+fn an_explicit_pointer_alignment_survives_type_interning() {
     run_zig_both(
         r#"
 fn Aligned(comptime T: type, comptime a: ?usize) type {
     return *align(if (a) |x| x else @alignOf(T)) T;
 }
 const S = struct { a: u64, b: u8 };
+const Node = struct { next: ?*align(64) const @This() };
 pub fn main() u8 {
-    if (*align(1) [3]u8 != *[3]u8) return 1;
-    if (*align(4) u32 != *u32) return 2;
+    if (*align(1) [3]u8 == *[3]u8) return 1;
+    if (*align(4) u32 == *u32) return 2;
     if (*align(2) u32 == *u32) return 3;
-    if (Aligned(S, null) != *S or Aligned([3]u8, null) != *[3]u8) return 4;
+    if (Aligned(S, null) == *S or Aligned([3]u8, null) == *[3]u8) return 4;
     if (Aligned(S, 16) == *S) return 5;
-    if (@typeInfo(*align(1) u8).pointer.attrs.@"align" != null) return 6;
-    if (@typeInfo(*align(2) u8).pointer.attrs.@"align".? != 2) return 7;
-    if ([]align(1) u8 != []u8 or [*]align(8) u64 != [*]u64) return 8;
+    if (@typeInfo(*align(1) u8).pointer.attrs.@"align".? != 1) return 6;
+    if (@typeInfo(*u8).pointer.attrs.@"align" != null) return 7;
+    if ([]align(1) u8 == []u8 or [*]align(8) u64 == [*]u64) return 8;
     var x: [3]u8 = .{ 1, 2, 3 };
     const p: Aligned([3]u8, null) = &x;
-    if (@TypeOf(p) != *[3]u8) return 9;
+    const q: *[3]u8 = p;
+    const pp: *const Aligned([3]u8, null) = &q;
+    if (pp != &q or pp.* != p or q != &x) return 9;
+    if (@sizeOf(Node) != @sizeOf(usize)) return 10;
     return p[2] - 3;
 }
 "#,
@@ -10920,11 +10924,11 @@ pub fn main() u8 {
 }
 
 #[test]
-fn bit_size_of_an_array_counts_whole_elements_before_the_last() {
+fn bit_size_of_an_array_counts_the_value_bits_of_each_element() {
     run_zig_both(
         r#"
 pub fn main() u8 {
-    if (@bitSizeOf([3]u7) != 23) return 1;
+    if (@bitSizeOf([3]u7) != 21) return 1;
     if (@bitSizeOf([2:0]u8) != 24) return 2;
     if (@bitSizeOf([0]u32) != 0) return 3;
     if (@bitSizeOf([2]u0) != 0) return 4;
@@ -10932,6 +10936,90 @@ pub fn main() u8 {
 }
 "#,
         42,
+    );
+}
+
+#[test]
+fn bitcast_skips_element_padding_in_nested_arrays_and_vectors() {
+    run_zig_both(
+        r#"
+fn check(n: u20, input: [2][4]bool) u8 {
+    const v: @Vector(4, u5) = @bitCast(n);
+    const a: [5]u4 = @bitCast(v);
+    if (a[0] != 2 or a[1] != 14 or a[2] != 5 or a[3] != 6 or a[4] != 0) return 1;
+    const b: u20 = @bitCast(a);
+    if (b != n) return 2;
+    const bits: u8 = @bitCast(input);
+    if (bits != 0xa3) return 3;
+    const flags: [2][4]bool = @bitCast(bits);
+    if (!flags[0][0] or flags[0][2] or !flags[1][3]) return 4;
+    const c: [2]@Vector(2, u5) = @bitCast(a);
+    if (@as(u20, @bitCast(c)) != n or c[0][1] != v[1] or c[1][0] != v[2]) return 5;
+    return 0;
+}
+pub fn main() u8 {
+    const flags = [2][4]bool{ .{true, true, false, false}, .{false, true, false, true} };
+    if (@bitSizeOf([3]u7) != 21) return 6;
+    if (comptime check(0x065e2, flags) != 0) return 7;
+    var x: u20 = 0x065e2;
+    _ = &x;
+    return check(x, flags);
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn ordered_nan_comparisons_and_fused_vector_operations_at_comptime() {
+    run_zig_both(
+        r#"
+fn check(comptime T: type) !void {
+    const nan: T = @floatCast(@as(f32, @bitCast(@as(u32, 0x7fc01234))));
+    const V = @Vector(2, T);
+    const x = V{ nan, 1.5 };
+    const y = V{ 5.0, nan };
+    if (nan < nan or nan <= 5 or 5 >= nan or nan > 5) return error.Ordered;
+    if (@reduce(.Or, x <= y) or @reduce(.Or, x > y)) return error.Ordered;
+    const a = V{ 5.5, 2.0 };
+    const b = V{ 2.5, -1.5 };
+    const c = V{ 6.25, 2.0 };
+    const r = @mulAdd(V, a, b, c);
+    if (r[0] != 20 or r[1] != -1) return error.Value;
+}
+pub fn main() u8 {
+    comptime {
+        for (.{f16, f32, f64, f80, f128}) |T| check(T) catch unreachable;
+    }
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn a_wide_packed_value_uses_its_entire_backing_integer() {
+    run_zig_both(
+        r#"
+const S = packed struct(u200) { a: u129, b: i71 };
+const U = packed union(u200) { x: u200, y: i200 };
+const E = enum(i200) { min = -(1 << 199) };
+
+fn check() u8 {
+    const raw: u200 = (1 << 200) - 1;
+    const s: S = .{ .a = (1 << 129) - 1, .b = -1 };
+    const t: S = @fromBackingInt(raw);
+    if (@backingInt(s) != raw or t.a != s.a or t.b != -1 or t != s) return 1;
+    const x: U = .{ .x = raw };
+    const y: U = .{ .y = -1 };
+    if (x != y or @backingInt(y) != raw or @as(U, @fromBackingInt(raw)) != y) return 2;
+    if (@as(E, @fromBackingInt(@as(i200, -(1 << 199)))) != .min) return 3;
+    return 0;
+}
+pub fn main() u8 { return comptime check(); }
+"#,
+        0,
     );
 }
 
@@ -11031,6 +11119,37 @@ pub fn main() u8 {
 }
 "#,
         42,
+    );
+}
+
+#[test]
+fn typeof_reads_the_signature_of_an_extern_or_indirect_call() {
+    run_zig_both(
+        r#"
+const File = extern struct {
+    field: u8,
+    extern fn status([*c]const @This(), code: c_int) c_short;
+};
+extern fn open([*c]const u8, ...) [*c]File;
+extern fn read([*c]File) c_int;
+fn testReturnType(comptime F: type, f: F) @TypeOf(f(1)) {
+    return 42;
+}
+fn id(x: u8) u8 { return x; }
+pub fn main() u8 {
+    comptime {
+        if (@TypeOf(open("x", @as(c_int, 1)).*) != File) @compileError("file");
+        if (@TypeOf(open("y").*.field) != u8) @compileError("field");
+        if (@TypeOf((&File{ .field = 3 }).status(1)) != c_short) @compileError("status");
+        if (@TypeOf(read(null)) != c_int) @compileError("read");
+        if (@TypeOf(@as([*c]u8, null).*) != u8) @compileError("null");
+    }
+    var f: *const fn(u8) u8 = &id;
+    _ = &f;
+    return testReturnType(@TypeOf(f), f) - 42;
+}
+"#,
+        0,
     );
 }
 
@@ -11528,6 +11647,40 @@ pub fn main() u8 {
 "#,
         42,
     );
+}
+
+#[test]
+fn a_known_length_slice_dereferences_and_coerces_as_an_array_pointer() {
+    run_zig_both(
+        r#"
+fn sum(p: *const [3]u16) u16 { return p[0] + p[1] + p[2]; }
+pub fn main() u8 {
+    const a: []const u16 = &.{ 1, 2, 3 };
+    const b: [:0]const u16 = &.{ 4, 5, 6 };
+    const x = a.*;
+    const y = &b.*;
+    const z: *const [3]u16 = b;
+    if (@TypeOf(x) != [3]u16 or @TypeOf(y) != *const [3:0]u16) return 1;
+    if (x[1] != 2 or y[2] != 6 or y[3] != 0 or z[1] != 5) return 2;
+    if (sum(a) != 6 or sum(b) != 15) return 3;
+    comptime {
+        var data: [3]u16 = .{ 1, 2, 3 };
+        const view: []u16 = &data;
+        const ptr: *[3]u16 = view;
+        ptr[2] = 11;
+        if (view[2] != 11) @compileError("write through alias");
+    }
+    return 0;
+}
+"#,
+        0,
+    );
+    for ty in ["*const [2]u16", "*[3]u16", "*const [3:0]u16"] {
+        let src = format!(
+            "pub fn main() void {{ const s: []const u16 = &.{{1,2,3}}; const a: {ty} = s; _ = a; }}"
+        );
+        assert!(!compile_errors(&src).is_empty(), "{src}");
+    }
 }
 
 #[test]
@@ -16428,6 +16581,59 @@ pub fn main() u8 {
     );
 }
 
+#[test]
+fn two_pointers_to_the_same_array_keep_the_length_as_peers() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: [3]u8 = .{1,2,3};
+    const a: *[3]u8 = &x;
+    const b: *align(1) [3]u8 = &x;
+    const c: *const [3]u8 = &x;
+    if (@TypeOf(a, b) != *align(1) [3]u8) return 1;
+    if (@TypeOf(a, c) != *const [3]u8) return 2;
+    if (@TypeOf(c, b) != *align(1) const [3]u8) return 3;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
+fn array_vector_function_and_c_pointer_peers() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const Fn = fn () u32;
+    const f: Fn = undefined;
+    const g: *const Fn = undefined;
+    if (@TypeOf(g, f) != *const Fn or @TypeOf(f, g) != *const Fn) return 1;
+    var arr: [3]i32 = .{ 7, 8, 9 };
+    var vec: @Vector(3, i32) = .{ 10, 11, 12 };
+    var condition = true;
+    _ = .{ &arr, &vec, &condition };
+    const tuple = .{ 1, 2, 3 };
+    if (@TypeOf(tuple, arr) != [3]i32 or @TypeOf(arr, tuple, vec) != @Vector(3, i32)) return 2;
+    const a = if (condition) tuple else arr;
+    const b = if (condition) tuple else vec;
+    if (a[1] != 2 or b[2] != 3) return 3;
+    var x: u8 = 7;
+    const c = [1]*u8{&x};
+    const d = [1]*const u8{&x};
+    if (@TypeOf(c, d) != [1]*const u8 or @TypeOf(d, c) != [1]*const u8) return 4;
+    var ptr: [*c]u8 = 1;
+    var zero: i32 = 0;
+    _ = .{ &ptr, &zero };
+    if (@TypeOf(ptr, 0) != [*c]u8 or @TypeOf(zero, ptr) != [*c]u8) return 5;
+    if (ptr == 0 or 0 >= ptr or ptr <= zero) return 6;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 /// Peers no rule of Zig's peer type resolution joins are incompatible:
 /// the merge of an `if`, a labeled block's `break` operands, and
 /// `@TypeOf` report both types, with a note at each peer.
@@ -18539,6 +18745,161 @@ pub fn main() u8 {
         assert!(
             errs.iter().any(|e| e.message.contains(want)),
             "{src}: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn pointer_vectors_convert_and_single_vector_pointers_index_their_lanes() {
+    run_zig_both(
+        r#"
+fn check() u8 {
+    const i: i16 = @intFromFloat(-12);
+    if (i != -12 or @as(comptime_int, @intFromFloat(2)) != 2) return 1;
+    var a: @Vector(3, *anyopaque) = .{ @ptrFromInt(16), @ptrFromInt(32), @ptrFromInt(48) };
+    _ = &a;
+    const b = @intFromPtr(a);
+    if (@TypeOf(b) != @Vector(3, usize) or b[0] != 16 or b[2] != 48) return 2;
+    var v: @Vector(2, u32) = .{ 12, 34 };
+    const p = &v;
+    p[1] = p[0] + 5;
+    if (@TypeOf(p[0]) != u32 or v[1] != 17) return 3;
+    return 42;
+}
+pub fn main() u8 { return if ((comptime check()) == 42 and check() == 42) 0 else 1; }
+"#,
+        0,
+    );
+}
+
+#[test]
+fn known_float_comparisons_preserve_the_other_operands_effects() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+var count: usize = 0;
+fn tick() u32 {
+    count += 1;
+    return 10;
+}
+fn check(x: i32, y: f32) u8 {
+    const inf = std.math.inf(f64);
+    const nan = std.math.nan(f32);
+    if (!(nan != y) or nan >= y or y < nan) comptime unreachable;
+    if (!(inf > x) or -inf >= x or x < -inf) comptime unreachable;
+    if (x == 10.5 or !(x != -0.5)) comptime unreachable;
+    if (x < 10.0 or x > 10.0 or x != 10.0) return 2;
+    if (tick() > inf or tick() == nan) return 3;
+    return if (count == 2) 42 else 4;
+}
+pub fn main() u8 { return if (check(10, 1) == 42) 0 else 1; }
+"#,
+        0,
+    );
+}
+
+#[test]
+fn the_single_shift_amount_of_a_zero_bit_integer_is_zero() {
+    run_zig_both(
+        r#"
+fn check(x: u0, y: u0) u0 { return (x << y) | (x >> 0) | @shlExact(x, y) | @shrExact(x, 0); }
+pub fn main() u8 { return check(0, 0) | (comptime check(0, 0)); }
+"#,
+        0,
+    );
+}
+
+#[test]
+fn abs_preserves_the_corresponding_unsigned_integer_type() {
+    run_zig_both(
+        r#"
+fn testOne(comptime S: type, comptime U: type, x: S) bool {
+    const y = @abs(x);
+    return @TypeOf(y) == U and y == 1;
+}
+fn check() bool {
+    return testOne(isize, usize, -1) and testOne(c_short, c_ushort, -1) and
+        testOne(c_int, c_uint, -1) and testOne(c_long, c_ulong, -1) and
+        testOne(c_longlong, c_ulonglong, -1);
+}
+pub fn main() u8 { return if ((comptime check()) and check()) 42 else 1; }
+"#,
+        42,
+    );
+}
+
+#[test]
+fn comptime_atomics_read_and_update_the_same_slot() {
+    run_zig_both(
+        r#"
+const Pair = packed struct(u16) { lo: u8, hi: u8 };
+fn check() u8 {
+    var x: u8 = undefined;
+    @atomicStore(u8, &x, 255, .release);
+    if (@atomicLoad(u8, &x, .acquire) != 255) return 1;
+    if (@atomicRmw(u8, &x, .Add, 3, .monotonic) != 255 or x != 2) return 2;
+    if (@atomicRmw(u8, &x, .Nand, 2, .seq_cst) != 2 or x != 253) return 3;
+    if (@cmpxchgWeak(u8, &x, 1, 8, .acq_rel, .acquire).? != 253 or x != 253) return 4;
+    if (@cmpxchgStrong(u8, &x, 253, 5, .seq_cst, .seq_cst) != null or x != 5) return 5;
+    var y: f32 = 1.5;
+    if (@atomicRmw(f32, &y, .Sub, 2, .seq_cst) != 1.5 or y != -0.5) return 6;
+    if (@atomicRmw(f32, &y, .Max, 2, .seq_cst) != -0.5 or y != 2) return 7;
+    var p: Pair = .{.lo = 3, .hi = 7};
+    const prev = @atomicRmw(Pair, &p, .Xchg, .{.lo = 9, .hi = 2}, .seq_cst);
+    if (prev.hi != 7 or p.lo != 9) return 8;
+    var z: u128 = (1 << 127) + 77;
+    if (@atomicRmw(u128, &z, .Xor, 77, .seq_cst) != (1 << 127) + 77 or z != 1 << 127) return 9;
+    return 42;
+}
+pub fn main() u8 { return comptime check(); }
+"#,
+        42,
+    );
+}
+
+#[test]
+fn atomic_128_bit_operations_keep_both_halves() {
+    run_zig_both(
+        r#"
+const X: u128 = (@as(u128, 1) << 120) | 17;
+fn check() u8 {
+    var x: u128 = 4;
+    @atomicStore(u128, &x, X, .release);
+    if (@atomicLoad(u128, &x, .acquire) != X) return 1;
+    if (@cmpxchgWeak(u128, &x, 17, 1, .seq_cst, .acquire).? != X or x != X) return 2;
+    if (@cmpxchgStrong(u128, &x, X, 0, .monotonic, .monotonic) != null or x != 0) return 3;
+    if (@atomicRmw(u128, &x, .Sub, 1, .seq_cst) != 0 or x != ~@as(u128, 0)) return 4;
+    if (@atomicRmw(u128, &x, .Add, X, .seq_cst) != ~@as(u128, 0) or x != X - 1) return 5;
+    if (@atomicRmw(u128, &x, .Nand, X, .seq_cst) != X - 1 or x != ~(X - 1)) return 6;
+    if (@atomicRmw(u128, &x, .Min, X, .seq_cst) != ~(X - 1) or x != X) return 7;
+    var s: i128 = -1;
+    if (@atomicRmw(i128, &s, .Max, X, .seq_cst) != -1 or s != X) return 8;
+    return 42;
+}
+pub fn main() u8 { if (comptime check() != 42) return 9; return check(); }
+"#,
+        42,
+    );
+}
+
+#[test]
+fn atomic_orders_are_checked_at_comptime() {
+    for (operation, message) in [
+        ("_ = @atomicLoad(u32, &x, .release);", "must not be release"),
+        ("@atomicStore(u32, &x, 1, .acquire);", "must not be acquire"),
+        (
+            "_ = @atomicRmw(u32, &x, .Add, 1, .unordered);",
+            "must not be unordered",
+        ),
+        (
+            "_ = @cmpxchgWeak(u32, &x, 0, 1, .monotonic, .seq_cst);",
+            "must be no stricter than success",
+        ),
+    ] {
+        let errors = compile_errors(&format!("comptime {{ var x: u32 = 0; {operation} }}"));
+        assert!(
+            errors.iter().any(|e| e.message.contains(message)),
+            "{operation}: {errors:?}"
         );
     }
 }
@@ -22194,7 +22555,7 @@ pub fn main() u8 {
     return @intCast(n + (rb >> 1) - 200);
 }
 "#;
-    run_zig_both(src, 59);
+    run_zig_both(src, 45);
 }
 
 /// A packed union's bits pack and unpack with the value holding it at
@@ -23075,7 +23436,7 @@ fn ptr_from_int_resolves_the_pointee_for_its_alignment() {
 
 /// The address of a container-level constant that states an alignment
 /// points to an object of that alignment and has it in its type, as Zig
-/// types `&` of a declaration; an alignment equal to the type's is left out.
+/// types `&` of a declaration, even for its natural alignment.
 #[test]
 fn the_address_of_an_aligned_constant_has_its_alignment() {
     let src = r#"
@@ -23090,7 +23451,7 @@ fn look(p: *align(64) const [4]u8) u8 {
 pub fn main() u8 {
     comptime {
         if (@TypeOf(&t) != *align(64) const [4]u8) @compileError("aligned");
-        if (@TypeOf(&n) != *const u32) @compileError("natural");
+        if (@TypeOf(&n) != *align(4) const u32) @compileError("natural");
     }
     if (@intFromPtr(&t) % 64 != 0) return 100;
     return look(&t);

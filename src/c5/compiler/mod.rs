@@ -11,6 +11,7 @@ use super::program::Program;
 use super::symbol::Symbol;
 use super::token::Token;
 use crate::c5::diag::Site;
+use crate::c5::simd::SveElem;
 use crate::c5::target::Target;
 
 mod aggregate;
@@ -234,15 +235,6 @@ pub enum SveType {
     Vector { size: u8, kind: SveElem },
     /// One predicate bit per byte of a vector.
     Predicate,
-}
-
-/// The element kind of an SVE vector type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SveElem {
-    Signed,
-    Unsigned,
-    Float,
-    BFloat,
 }
 
 impl SveType {

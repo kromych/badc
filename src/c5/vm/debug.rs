@@ -11,11 +11,12 @@ use super::ssa::engine::{
 };
 use super::ssa::{self, Frame, Memory, Program as SsaProgram};
 use super::{Launch, Linked, RunOptions, host_index_u64};
-use crate::c5::compiler::{EnumDef, StructDef, StructField, SveElem, SveType, types};
+use crate::c5::compiler::{EnumDef, StructDef, StructField, SveType, types};
 use crate::c5::error::C5Error;
 use crate::c5::host::Host;
 use crate::c5::ir::{FunctionSsa, Inst, InstSrc, ValueId};
 use crate::c5::program::Program;
+use crate::c5::simd::SveElem;
 use crate::c5::softfp;
 use crate::c5::target::{LongDoubleKind, Target};
 use crate::c5::token::Ty;

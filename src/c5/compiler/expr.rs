@@ -536,7 +536,8 @@ impl Compiler {
     ) -> Result<(), C5Error> {
         use super::super::ast::Expr;
         use super::super::simd::{self, Form, SveShape};
-        use super::{SveElem, SveType};
+        use super::SveType;
+        use crate::c5::simd::SveElem;
         let pred = self.sve_type_tag(SveType::Predicate);
         let mut shape = form.shape;
         let typed = !matches!(
@@ -860,7 +861,7 @@ impl Compiler {
         match self.sve_lane(ty) {
             Some((size, _)) if count && i == 2 => self.sve_type_tag(super::SveType::Vector {
                 size,
-                kind: super::SveElem::Unsigned,
+                kind: crate::c5::simd::SveElem::Unsigned,
             }),
             Some(_) if inactive && i == 1 => self.sve_result_ty(first, ty),
             _ => ty,
@@ -903,7 +904,7 @@ impl Compiler {
     }
 
     /// The lane size (log2) and element kind of SVE vector type `t`.
-    fn sve_lane(&self, t: i64) -> Option<(u8, super::SveElem)> {
+    fn sve_lane(&self, t: i64) -> Option<(u8, crate::c5::simd::SveElem)> {
         match self.sve_type_of(t)? {
             super::SveType::Vector { size, kind } => Some((size, kind)),
             super::SveType::Predicate => None,
@@ -912,8 +913,8 @@ impl Compiler {
 
     /// The element of the pointer operand just parsed, as an SVE vector
     /// type's lane: its size (log2) and kind.
-    fn sve_pointer_element(&self, name: &str) -> Result<(u8, super::SveElem), C5Error> {
-        use super::SveElem;
+    fn sve_pointer_element(&self, name: &str) -> Result<(u8, crate::c5::simd::SveElem), C5Error> {
+        use crate::c5::simd::SveElem;
         let elem = pointee_ty(self.ty);
         let size = self.size_of_type(elem);
         let kind = if super::types::is_float_ty(elem) || super::types::is_double_ty(elem) {
@@ -973,7 +974,7 @@ impl Compiler {
     /// `ty`: a floating one to the lane's type, an integer one to 64 bits,
     /// whose low bits the lane takes.
     fn sve_scalar(&mut self, ty: i64, what: &str) -> Result<super::super::ast::ExprId, C5Error> {
-        use super::SveElem;
+        use crate::c5::simd::SveElem;
         let Some((size, kind)) = self.sve_lane(ty) else {
             return Err(
                 self.compile_err(Code::INVALID_ARGUMENTS, format!("{what}: vector expected"))

@@ -713,10 +713,10 @@ pub(crate) fn lookup(name: &str) -> Option<u32> {
 pub(crate) fn select(
     name: &str,
     lane: u8,
-    kind: crate::c5::compiler::SveElem,
+    kind: crate::c5::simd::SveElem,
     fits: impl Fn(SveShape) -> bool,
 ) -> Option<u32> {
-    use crate::c5::compiler::SveElem as E;
+    use crate::c5::simd::SveElem as E;
     OPS.iter()
         .position(|o| {
             let Form::Sve(f) = o.form else { return false };

@@ -43,7 +43,7 @@ pub(crate) fn lookup(name: &str) -> Option<u32> {
 pub(crate) fn select_sve(
     name: &str,
     lane: u8,
-    kind: crate::c5::compiler::SveElem,
+    kind: SveElem,
     fits: impl Fn(SveShape) -> bool,
 ) -> Option<u32> {
     super::aarch64_sve::select(name, lane, kind, fits).map(|i| i + SVE_BASE)
@@ -370,8 +370,8 @@ pub(crate) fn sve_narrow_result(op: u32) -> Option<crate::c5::ir::LoadKind> {
 /// The element kind of the vectors SVE row `op` gives where it is not its
 /// operands' (ACLE): an unsigned count of bits (svcnt, svclz, svcls), or
 /// a conversion's type.
-pub(crate) fn sve_result_elems(op: u32) -> Option<crate::c5::compiler::SveElem> {
-    use crate::c5::compiler::SveElem as E;
+pub(crate) fn sve_result_elems(op: u32) -> Option<SveElem> {
+    use crate::c5::simd::SveElem as E;
     if !sve_row(op) {
         return None;
     }
@@ -3571,4 +3571,13 @@ pub(crate) fn eval_insert(a: &[u8; 16], width: u8, imm: u8, value: u64) -> [u8; 
     let mut o = *a;
     set_lane(&mut o, width, imm as usize % lanes, value & mask(width));
     o
+}
+
+/// The element kind of an SVE vector type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SveElem {
+    Signed,
+    Unsigned,
+    Float,
+    BFloat,
 }

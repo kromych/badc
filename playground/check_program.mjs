@@ -250,4 +250,47 @@ async function openWorker(url) {
   console.log("7. a browser without suspension: ok");
 }
 
+// 8. A name that several files define: the engines take the definition the
+//    native link takes, and refuse the files it refuses.
+{
+  const weak = "__attribute__((weak))";
+  const calls = (name) => `int ${name}(void);\nint main(void) { return ${name}(); }\n`;
+  const twice = null;
+  const cases = {
+    "function in a.c and b.c": [twice, calls("f"), "int f(void) { return 1; }", "int f(void) { return 2; }"],
+    "function in main.c and a.c": [twice, "int f(void) { return 1; }\nint main(void) { return f(); }", "int f(void) { return 2; }"],
+    "variable in a.c and b.c": [twice, "extern int v;\nint main(void) { return v; }", "int v = 1;", "int v = 2;"],
+    "variable in main.c and a.c": [twice, "int v = 1;\nint main(void) { return v; }", "int v = 2;"],
+    "tentative definitions": [twice, "int v;\nint main(void) { return v; }", "int v;"],
+    "function and variable": [twice, calls("f"), "int f(void) { return 1; }", "int f = 2;"],
+    "libc function in main.c": [42, '#include <string.h>\nint atoi(const char *s) { return 42; }\nint main(void) { return atoi("7"); }'],
+    "libc function in a.c": [42, 'int atoi(const char *);\nint main(void) { return atoi("7"); }', "int atoi(const char *s) { return 42; }"],
+    "libc function in a.c that the library calls": [97,
+      '#include <stdio.h>\nint main(void) { char b[8]; sprintf(b, "%s", "abc"); return b[0]; }',
+      "#include <stddef.h>\nsize_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }"],
+    "weak and strong": [2, calls("f"), `${weak} int f(void) { return 1; }`, "int f(void) { return 2; }"],
+    "weak function in main.c": [2, `${weak} int f(void) { return 1; }\nint main(void) { return f(); }`, "int f(void) { return 2; }"],
+    "weak variable in main.c": [2, `${weak} int v = 1;\nint main(void) { return v; }`, "int v = 2;"],
+    "weak function beside its caller": [2, calls("g"), `${weak} int f(void) { return 1; }\nint g(void) { return f(); }`, "int f(void) { return 2; }"],
+    "strong function before the weak one": [2, calls("g"), "int f(void) { return 2; }", `${weak} int f(void) { return 1; }\nint g(void) { return f(); }`],
+    "weak variable beside its reader": [2, calls("g"), `${weak} int v = 1;\nint g(void) { return v; }`, "int v = 2;"],
+    "weak in main.c, called from a.c": [2, `${weak} int f(void) { return 1; }\n${calls("g")}`, "int f(void);\nint g(void) { return f(); }", "int f(void) { return 2; }"],
+    "two weak functions": [1, calls("f"), `${weak} int f(void) { return 1; }`, `${weak} int f(void) { return 2; }`],
+    "static functions of one name": [12, "int g(void), h(void);\nint main(void) { return 10 * g() + h(); }",
+      "static int f(void) { return 1; }\nint g(void) { return f(); }", "static int f(void) { return 2; }\nint h(void) { return f(); }"],
+  };
+  for (const [name, [want, ...texts]] of Object.entries(cases)) {
+    const files = texts.map((content, i) => ({ name: ["main.c", "a.c", "b.c"][i], content: `${content}\n` }));
+    const runs = { interp: pg.runInterp({ files }).meta, wasm: (await pg.runWasm({ files })).meta };
+    const native = pg.request("build", { files }).meta;
+    if (want === twice) {
+      for (const [by, meta] of Object.entries({ ...runs, native })) assert.match(`${meta.error}`, /`[fv]`.*B6011/, `${name}: ${by}`);
+      continue;
+    }
+    assert.ok(native.ok, `${name}: ${native.error}`);
+    for (const [by, meta] of Object.entries(runs)) assert.equal(meta.exit_code, want, `${name}: ${by}: ${meta.error}`);
+  }
+  console.log("8. a name that several files define: ok");
+}
+
 console.log("all Wasm engine checks passed");

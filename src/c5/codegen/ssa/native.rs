@@ -22,7 +22,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::super::ir::FunctionSsa;
-use super::{ResolvedImports, Target};
+use super::ResolvedImports;
+use crate::c5::target::Target;
 
 /// Compile a single [`FunctionSsa`] to a flat code blob. Returns
 /// the raw bytes of the prologue + body + epilogue. Restrictions

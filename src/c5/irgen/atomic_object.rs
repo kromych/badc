@@ -163,7 +163,7 @@ impl<'a> Walker<'a> {
         let sym = sym as u32;
         let target_pc = live_fun_val(self.symbols, sym, 0);
         let n = args.len();
-        let conv = crate::c5::codegen::CallConv::Target;
+        let conv = crate::c5::target::CallConv::Target;
         let mask = crate::c5::ir::FpMask::EMPTY;
         let call = if target_pc == 0 {
             b.call_extern(sym, args, n, false, mask, conv)

@@ -23,7 +23,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::c5::target::Target;
 
 use super::ast::*;
 use super::diag::{Phase, ZigError, ZigNote};

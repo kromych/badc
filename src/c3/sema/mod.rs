@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::c5::target::Target;
 
 use super::ast::{
     AliasDecl, Attribute, BitstructDecl, ConstDecl, ContractClause, EnumDecl, FnDecl,

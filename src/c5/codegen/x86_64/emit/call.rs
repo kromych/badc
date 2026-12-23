@@ -948,7 +948,11 @@ pub(super) fn emit_call_ext(
 /// The ABI a call site marshals to: the callee's own convention, the
 /// target's unless it declares `ms_abi` / `sysv_abi`; never the caller's.
 /// The rest of `Abi` describes this compilation and carries over.
-pub(super) fn callee_abi(abi: super::Abi, target: Target, conv: super::CallConv) -> super::Abi {
+pub(super) fn callee_abi(
+    abi: super::Abi,
+    target: Target,
+    conv: crate::c5::target::CallConv,
+) -> super::Abi {
     let row = target.abi_for(conv);
     super::Abi {
         int_arg_regs: row.int_arg_regs,
@@ -1657,7 +1661,7 @@ pub(super) fn detect_tail_call<'a>(
             if !scalar
                 || !imp.prototyped
                 || *callee_variadic
-                || func.conv != crate::c5::codegen::CallConv::Target
+                || func.conv != crate::c5::target::CallConv::Target
                 || (!void && callee_ext(imp.return_type_tag?) != ReturnExt::None)
                 || own_ext != ReturnExt::None
             {

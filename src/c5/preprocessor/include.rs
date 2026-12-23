@@ -1,9 +1,9 @@
 use super::Preprocessor;
 use super::directive::IncludeKind;
-use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::headers::embedded_header;
+use crate::c5::target::Target;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

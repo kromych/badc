@@ -58,7 +58,7 @@ const TAG_MASK_32: i64 = 0xE000_0000;
 const CODE_POSITION_MASK_32: i64 = 0xC000_0000;
 const PAYLOAD_MASK_32: i64 = 0x1FFF_FFFF;
 
-pub(super) fn tag_code_addr(target: crate::c5::codegen::Target, pc: usize) -> i64 {
+pub(super) fn tag_code_addr(target: crate::c5::target::Target, pc: usize) -> i64 {
     if target.ptr_width_bytes() == 4 {
         CODE_ADDR_TAG_32 | ((pc as i64) & PAYLOAD_MASK_32)
     } else {
@@ -66,7 +66,7 @@ pub(super) fn tag_code_addr(target: crate::c5::codegen::Target, pc: usize) -> i6
     }
 }
 
-pub(super) fn tag_import_addr(target: crate::c5::codegen::Target, idx: i64) -> i64 {
+pub(super) fn tag_import_addr(target: crate::c5::target::Target, idx: i64) -> i64 {
     if target.ptr_width_bytes() == 4 {
         IMPORT_ADDR_TAG_32 | (idx & PAYLOAD_MASK_32)
     } else {
@@ -74,7 +74,7 @@ pub(super) fn tag_import_addr(target: crate::c5::codegen::Target, idx: i64) -> i
     }
 }
 
-pub(super) fn decode_import_addr(target: crate::c5::codegen::Target, raw: i64) -> Option<i64> {
+pub(super) fn decode_import_addr(target: crate::c5::target::Target, raw: i64) -> Option<i64> {
     if target.ptr_width_bytes() == 4 {
         let low = raw & 0xFFFF_FFFF;
         (low & TAG_MASK_32 == IMPORT_ADDR_TAG_32).then_some(low & PAYLOAD_MASK_32)
@@ -83,7 +83,7 @@ pub(super) fn decode_import_addr(target: crate::c5::codegen::Target, raw: i64) -
     }
 }
 
-pub(super) fn is_tagged_addr(target: crate::c5::codegen::Target, raw: i64) -> bool {
+pub(super) fn is_tagged_addr(target: crate::c5::target::Target, raw: i64) -> bool {
     if target.ptr_width_bytes() == 4 {
         (raw & 0xFFFF_FFFF) & 0x8000_0000 != 0
     } else {
@@ -103,7 +103,7 @@ pub(super) const CODE_POSITION_FIELD_32: usize = 1 << 10;
 /// `offset > 0`) share `CODE_POSITION_TAG_32` with 10-bit fields so
 /// `before_label < return_addr <= after_label` holds across 32-bit round-trips.
 pub(super) fn code_position_for(
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     func_idx: usize,
     block: usize,
     offset: usize,
@@ -128,7 +128,7 @@ pub(super) fn code_position_for(
 /// `&&label` initializer gives, which `computed_goto_targets` lists. `None`
 /// for any other value, which no label address of this function equals.
 fn label_block(
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     func: &FunctionSsa,
     func_idx: usize,
     position: i64,
@@ -247,7 +247,7 @@ pub(super) struct Memory {
     stdio: usize,
     /// The interpreted target, whose `long` and `long double` formats and
     /// libc conventions the library shims follow.
-    pub(super) target: crate::c5::codegen::Target,
+    pub(super) target: crate::c5::target::Target,
     /// The program's floating-point environment.
     fp: FpEnv,
     /// Where `strtok` resumes, 0 before its first call.
@@ -341,7 +341,7 @@ impl Memory {
         data: &[u8],
         image_len: usize,
         stdio: usize,
-        target: crate::c5::codegen::Target,
+        target: crate::c5::target::Target,
         limit: u64,
     ) -> Result<Self, C5Error> {
         const STACK_BYTES: usize = 256 * 1024;
@@ -443,7 +443,7 @@ impl Memory {
 
     /// Memory over `data` with a stdio block appended.
     #[cfg(test)]
-    fn with_stdio(data: &[u8], target: crate::c5::codegen::Target) -> Self {
+    fn with_stdio(data: &[u8], target: crate::c5::target::Target) -> Self {
         let mut data = data.to_vec();
         let stdio = reserve_stdio(&mut data);
         Self::try_new(&data, data.len(), stdio, target, MEMORY_LIMIT).expect("test memory")
@@ -977,7 +977,7 @@ pub(super) struct Program<'a> {
     /// The inline asm templates are AArch64's, not x86-64's.
     aarch64: bool,
     /// Target architecture and ABI the program was compiled for.
-    pub(super) target: crate::c5::codegen::Target,
+    pub(super) target: crate::c5::target::Target,
     /// CTFE mode: reject impure / non-deterministic operations.
     ctfe: bool,
     /// CTFE mode: per-function transitive scalar-purity flag for intra-VM
@@ -1001,7 +1001,7 @@ impl<'a> Program<'a> {
     pub(super) fn new(
         funcs: &'a [FunctionSsa],
         ent_pc_to_idx: &'a alloc::collections::BTreeMap<usize, usize>,
-        target: crate::c5::codegen::Target,
+        target: crate::c5::target::Target,
     ) -> Self {
         Self {
             funcs,
@@ -1215,7 +1215,7 @@ impl Frame<'_> {
     /// The link a call at instruction `call` of this frame hands `callee`.
     pub(super) fn link_to(
         &self,
-        target: crate::c5::codegen::Target,
+        target: crate::c5::target::Target,
         callee: usize,
         call: ValueId,
     ) -> CallLink {
@@ -1293,7 +1293,7 @@ pub(super) fn slot_addr(
 pub(super) fn run_ssa(func: &FunctionSsa) -> Result<i64, C5Error> {
     let funcs = core::slice::from_ref(func);
     let mut host = NullHost;
-    let target = crate::c5::codegen::Target::host();
+    let target = crate::c5::target::Target::host();
     run_program(funcs, &[], &[], func.ent_pc, &mut host, target)
 }
 
@@ -1310,7 +1310,7 @@ pub(super) fn run_program<H: Host>(
     binding_names: &[alloc::string::String],
     entry_pc: usize,
     host: &mut H,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> Result<i64, C5Error> {
     let mut data = data.to_vec();
     let stdio = reserve_stdio(&mut data);
@@ -1635,7 +1635,7 @@ pub(crate) fn run_ctfe_call(
     data: &[u8],
     entry_pc: usize,
     args: &[i64],
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<i64, C5Error> {
     let index = entry_index(funcs);
@@ -1667,7 +1667,7 @@ pub(crate) fn run_ctfe_agg_call(
     args: &[i64],
     ret_size: usize,
     indirect_outptr: bool,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<Vec<u8>, C5Error> {
     let index = entry_index(funcs);
@@ -1715,7 +1715,7 @@ fn ctfe_program<'a>(
     funcs: &'a [FunctionSsa],
     index: &'a alloc::collections::BTreeMap<usize, usize>,
     entry_pc: usize,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<Program<'a>, C5Error> {
     let mut prog = Program::new(funcs, index, target);
@@ -1734,7 +1734,7 @@ fn ctfe_program<'a>(
 /// compilation.
 fn ctfe_memory(
     data: &[u8],
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     cfg: &CtfeConfig<'_>,
 ) -> Result<Memory, C5Error> {
     let stdio = data.len().max(cfg.static_end).checked_next_multiple_of(16);
@@ -1820,7 +1820,7 @@ pub(super) fn stage_main_args(
     data: &[u8],
     args: &[alloc::string::String],
     env: &[alloc::string::String],
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> (Vec<u8>, [i64; 3]) {
     let mut out = data.to_vec();
     let pw = target.ptr_width_bytes();
@@ -2194,7 +2194,7 @@ fn call_library<H: Host>(
 /// `Inst::ImmCode` tags it with `CODE_ADDR_TAG`, a static initializer's
 /// slot with the `CODE_BASE` bias. A label or a return address is no
 /// function.
-pub(super) fn decode_code_addr(target: crate::c5::codegen::Target, raw: i64) -> Option<usize> {
+pub(super) fn decode_code_addr(target: crate::c5::target::Target, raw: i64) -> Option<usize> {
     if target.ptr_width_bytes() == 4 {
         let low = raw & 0xFFFF_FFFF;
         if low & TAG_MASK_32 == CODE_ADDR_TAG_32 {
@@ -3181,7 +3181,7 @@ fn fenv_call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<i64, C
         (args.get(i).copied())
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name}: missing argument")))
     };
-    let narrow_long_double = mem.target.long_double() == crate::c5::codegen::LongDoubleKind::F64;
+    let narrow_long_double = mem.target.long_double() == crate::c5::target::LongDoubleKind::F64;
     let call = || -> Result<i64, C5Error> {
         let fp = &mut mem.fp;
         Ok(match name {
@@ -3863,7 +3863,7 @@ impl<'a> Varargs<'a> {
     /// the interpreter keeps the cursor in; elsewhere it is the cursor.
     fn list(mem: &Memory, ap: i64) -> Result<Self, C5Error> {
         let cursor = if mem.target.is_windows()
-            || mem.target == crate::c5::codegen::Target::MacOSAarch64
+            || mem.target == crate::c5::target::Target::MacOSAarch64
             || mem.target.is_wasm()
         {
             ap
@@ -3898,7 +3898,7 @@ impl<'a> Varargs<'a> {
     /// is wider, the address of its image.
     fn next_float(&mut self, mem: &Memory, long_double: bool) -> Result<i64, C5Error> {
         let wide =
-            long_double && mem.target.long_double() != crate::c5::codegen::LongDoubleKind::F64;
+            long_double && mem.target.long_double() != crate::c5::target::LongDoubleKind::F64;
         match self {
             Varargs::List(at) if wide => {
                 *at += 16;
@@ -4426,7 +4426,7 @@ struct HexForm {
 /// rounded to binary64. The `%a` form keeps the argument's own digits and
 /// is `None` for an infinity or NaN.
 fn float_arg(mem: &Memory, raw: i64, long_double: bool) -> Result<(f64, Option<HexForm>), C5Error> {
-    use crate::c5::codegen::LongDoubleKind;
+    use crate::c5::target::LongDoubleKind;
     let wide = if long_double {
         mem.target.long_double()
     } else {
@@ -4507,8 +4507,8 @@ enum Libc {
 }
 
 impl Libc {
-    fn of(target: crate::c5::codegen::Target) -> Self {
-        use crate::c5::codegen::Target;
+    fn of(target: crate::c5::target::Target) -> Self {
+        use crate::c5::target::Target;
         match target {
             Target::LinuxX64
             | Target::LinuxAarch64
@@ -4761,7 +4761,7 @@ fn run_inline_asm(
         },
         // The register model holds every memory operand's address.
         &|_| false,
-        crate::c5::codegen::Target::host(),
+        crate::c5::target::Target::host(),
     )
     .map_err(C5Error::Runtime)?;
     // The interpreter models only the 16 GPRs; an `x` (xmm) operand carries a
@@ -6760,7 +6760,7 @@ mod tests {
         // 0xC3 0xA9 (the UTF-8 encoding of U+00E9) must reach stdout as
         // those two raw bytes, not the 4-byte Latin-1 -> UTF-8 re-encoding
         // the old path produced.
-        let mut mem = Memory::with_stdio(b"\xC3\xA9\x00", crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(b"\xC3\xA9\x00", crate::c5::target::Target::LinuxX64);
         let out = format_printf(b"%s", Varargs::values(&[0]), &mut mem)
             .expect("format")
             .expect("fits");
@@ -6769,7 +6769,7 @@ mod tests {
 
     #[test]
     fn printf_char_preserves_high_byte() {
-        let mut mem = Memory::with_stdio(b"\x00", crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(b"\x00", crate::c5::target::Target::LinuxX64);
         let out = format_printf(b"%c", Varargs::values(&[0x80]), &mut mem)
             .expect("format")
             .expect("fits");
@@ -6781,7 +6781,7 @@ mod tests {
     /// `usize` reads as one, not as an arithmetic overflow.
     #[test]
     fn a_printf_field_past_int_max_has_no_output() {
-        let mut mem = Memory::with_stdio(b"\x00", crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(b"\x00", crate::c5::target::Target::LinuxX64);
         let mut run = |fmt: &[u8], args: &[i64]| {
             format_printf(fmt, Varargs::values(args), &mut mem).expect("format")
         };
@@ -6794,7 +6794,7 @@ mod tests {
     }
 
     fn fmt1(fmt: &[u8], args: &[i64]) -> alloc::string::String {
-        let mut mem = Memory::with_stdio(b"abcdef\x00", crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(b"abcdef\x00", crate::c5::target::Target::LinuxX64);
         let out = format_printf(fmt, Varargs::values(args), &mut mem)
             .expect("format")
             .expect("fits");
@@ -6857,7 +6857,7 @@ mod tests {
         );
     }
 
-    fn fmt_on(target: crate::c5::codegen::Target, data: &[u8], fmt: &[u8], args: &[i64]) -> String {
+    fn fmt_on(target: crate::c5::target::Target, data: &[u8], fmt: &[u8], args: &[i64]) -> String {
         let mut mem = Memory::with_stdio(data, target);
         let out = format_printf(fmt, Varargs::values(args), &mut mem)
             .expect("format")
@@ -6871,7 +6871,7 @@ mod tests {
     /// default and a signaling NaN.
     #[test]
     fn printf_nan_follows_the_target_library() {
-        use crate::c5::codegen::Target::{LinuxX64, MacOSAarch64, WindowsX64};
+        use crate::c5::target::Target::{LinuxX64, MacOSAarch64, WindowsX64};
         let (pos, neg, ind) = (
             0x7FF8_0000_0000_0001_u64,
             0xFFF8_0000_0000_0001_u64,
@@ -6894,7 +6894,7 @@ mod tests {
     fn printf_hex_float_follows_the_target_library() {
         // C99 7.19.6.1p8 `%a`: glibc and the UCRT write a subnormal as `0x0.`
         // and round a halfway tail to even; Apple's libc normalizes it.
-        use crate::c5::codegen::Target::{LinuxX64, MacOSAarch64, WindowsX64};
+        use crate::c5::target::Target::{LinuxX64, MacOSAarch64, WindowsX64};
         let on = |t, f: &[u8], v: f64| fmt_on(t, &[], f, &[v.to_bits() as i64]);
         assert_eq!(on(LinuxX64, b"%a", 4.5), "0x1.2p+2");
         assert_eq!(on(WindowsX64, b"%a", 4.5), "0x1.2000000000000p+2");
@@ -6914,7 +6914,7 @@ mod tests {
         // An `L` argument on the Linux targets is the address of the 16-byte
         // image, here past the null pointer's guard; `%La` writes every digit
         // the format holds.
-        use crate::c5::codegen::Target::{LinuxAarch64, LinuxX64};
+        use crate::c5::target::Target::{LinuxAarch64, LinuxX64};
         let x87 = |frac: u64, se: u16| {
             let mut img = alloc::vec![0u8; 16];
             img.extend(frac.to_le_bytes());
@@ -6946,7 +6946,7 @@ mod tests {
     #[test]
     fn printf_percent_n_stores_count() {
         // C99 7.19.6.1p8: %n stores the bytes written so far.
-        let mut mem = Memory::with_stdio(&[0u8; 16], crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(&[0u8; 16], crate::c5::target::Target::LinuxX64);
         let out = format_printf(b"abc%nd", Varargs::values(&[8]), &mut mem)
             .expect("format")
             .expect("fits");
@@ -7049,7 +7049,7 @@ mod tests {
     #[test]
     fn a_freed_block_is_reused_unless_pointers_are_tracked() {
         for tracked in [false, true] {
-            let mut mem = Memory::with_stdio(&[], crate::c5::codegen::Target::LinuxX64)
+            let mut mem = Memory::with_stdio(&[], crate::c5::target::Target::LinuxX64)
                 .with_track_pointers(tracked);
             let a = mem.heap_alloc(1000);
             mem.bytes[a] = 7;
@@ -7098,7 +7098,7 @@ mod tests {
     fn frame_allocation_is_bounded_by_the_stack_region() {
         // A frame past `heap_base` would zero live heap
         // allocations; exhaustion must be a hard error instead.
-        let mut mem = Memory::with_stdio(&[], crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(&[], crate::c5::target::Target::LinuxX64);
         let heap = mem.heap_alloc(16);
         mem.bytes[heap] = 7;
         let stack_bytes = mem.heap_base - mem.stack_base;
@@ -7198,7 +7198,7 @@ mod tests {
 
     #[test]
     fn every_function_the_interpreter_supplies_has_a_definition() {
-        let mut mem = Memory::with_stdio(&[0u8; 64], crate::c5::codegen::Target::LinuxX64);
+        let mut mem = Memory::with_stdio(&[0u8; 64], crate::c5::target::Target::LinuxX64);
         let names = [
             "exit",
             "abort",

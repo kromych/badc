@@ -670,7 +670,7 @@ int main(void) { puts(\"main\"); return 0; }
 #[test]
 fn destructors_run_where_the_targets_runtime_registers_them() {
     for target in Target::NATIVE {
-        let order = if target.binary_format() == crate::c5::codegen::BinaryFormat::MachO {
+        let order = if target.binary_format() == crate::c5::target::BinaryFormat::MachO {
             "c1 c2 c3 main d4 d3 h3 d2 h2 d1 h1"
         } else {
             "c1 c2 c3 main h3 h2 h1 d4 d3 d2 d1"

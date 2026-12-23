@@ -2925,7 +2925,7 @@ fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<Strin
         defined.extend(program.asm_global_names.iter().cloned());
     }
     let format = target.binary_format();
-    use crate::c5::codegen::BinaryFormat;
+    use crate::c5::target::BinaryFormat;
     let (pe, mach_o) = (format == BinaryFormat::Pe, format == BinaryFormat::MachO);
     let header = crate::c5::linker::link::image_header_symbols(pe, mach_o, false);
     defined.extend(header.iter().map(|name| name.to_string()));
@@ -3196,9 +3196,9 @@ fn posix_bindings_name_exports_of_their_libraries() {
     let mut host = crate::StdHost::default();
     let glibc = host_glibc_release(&mut host);
     let machine = if cfg!(target_arch = "aarch64") {
-        crate::c5::codegen::Machine::Aarch64
+        crate::c5::target::Machine::Aarch64
     } else {
-        crate::c5::codegen::Machine::X86_64
+        crate::c5::target::Machine::X86_64
     };
     let mut missing = alloc::vec::Vec::new();
     for (library, symbol) in crate::c5::linker::library_bindings(target) {
@@ -20800,8 +20800,8 @@ fn loop_conditions_and_steps_take_their_own_lines() {
 /// its calling convention included.
 #[test]
 fn a_block_typedef_leaves_the_outer_convention_after_its_block() {
-    use crate::c5::codegen::CallConv;
     use crate::c5::ir::Inst;
+    use crate::c5::target::CallConv;
     let src = "typedef long long ll;\n\
                typedef ll (*T)(ll, ll);\n\
                void shadow(void) {\n\

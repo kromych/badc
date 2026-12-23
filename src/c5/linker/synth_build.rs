@@ -40,7 +40,7 @@ use crate::c5::codegen::PcMap;
 use crate::c5::codegen::{
     AddrPart, Build, CopyRelocReq, DataFixup, DynamicExport, DynamicExportSection, ElfImageOptions,
     EmitStream, EmitTarget, EmittedFinalReloc, ExecForm, FuncFixup, GotFixup, ImportKind,
-    OutputKind, ResolvedDylib, ResolvedImport, ResolvedImports, Target,
+    OutputKind, ResolvedDylib, ResolvedImport, ResolvedImports,
 };
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
@@ -54,6 +54,7 @@ use crate::c5::object::elf_reloc_types::{
 };
 use crate::c5::object::write_native_image;
 use crate::c5::program::{CodeReloc, DataReloc, ExportedFunction, Program};
+use crate::c5::target::Target;
 
 use super::link::{
     DataAbsReloc, DebugTextReloc, MergedNative, MergedTarget, PltTrampoline, exports_definition,
@@ -299,7 +300,7 @@ fn synth_program_and_build(
         ));
     }
     // A stub code takes as a value is the import's address in an ELF executable.
-    let elf = target.binary_format() == crate::c5::codegen::BinaryFormat::Elf;
+    let elf = target.binary_format() == crate::c5::target::BinaryFormat::Elf;
     let canonical_imports = if elf && output_kind != OutputKind::SharedLibrary {
         merged.stub_address_imports.iter().copied().collect()
     } else {
@@ -910,10 +911,10 @@ fn synth_dynamic_exports(
         Target::LinuxX64 | Target::LinuxAarch64 | Target::WindowsX64 | Target::WindowsAarch64
     ) && is_exec;
     let library = output_kind == OutputKind::SharedLibrary
-        && target.binary_format() != crate::c5::codegen::BinaryFormat::Pe;
+        && target.binary_format() != crate::c5::target::BinaryFormat::Pe;
     let export_funcs = macos_exec || (flagged_exec && export_all);
     let export_data_globals = macos_exec || ((flagged_exec || library) && export_data);
-    let elf_exec = is_exec && target.binary_format() == crate::c5::codegen::BinaryFormat::Elf;
+    let elf_exec = is_exec && target.binary_format() == crate::c5::target::BinaryFormat::Elf;
     let linked = |name: &str| {
         elf_exec
             && merged.shared_names.contains(name)
@@ -951,7 +952,7 @@ fn synth_dynamic_exports(
         .filter_map(|(name, sym)| {
             // An ELF symbol of a thread-local is its offset in the TLS
             // template; the other formats publish none.
-            let tls_format = target.binary_format() == crate::c5::codegen::BinaryFormat::Elf;
+            let tls_format = target.binary_format() == crate::c5::target::BinaryFormat::Elf;
             if name.is_empty() || (sym.section == NativeSymSection::Tls && !tls_format) {
                 return None;
             }
@@ -1174,7 +1175,7 @@ fn check_target_machine(target: Target, machine: NativeMachine) -> Result<(), C5
 /// writer has it; without one it takes the writer's stub.
 fn dll_entry(merged: &MergedNative, output_kind: OutputKind, target: Target) -> Option<usize> {
     let dll = output_kind == OutputKind::SharedLibrary
-        && target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        && target.binary_format() == crate::c5::target::BinaryFormat::Pe;
     let sym = merged.defined.get("DllMain").filter(|_| dll)?;
     matches!(sym.section, NativeSymSection::Text).then_some(sym.value as usize)
 }

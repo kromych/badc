@@ -52,7 +52,7 @@ struct CallArgs<'e> {
     /// so `plan_call_args` places it in the right register bank.
     fp_mask: crate::c5::ir::FpMask,
     /// The convention the callee declares.
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
     /// The call expression's type.
     ty: i64,
 }
@@ -177,7 +177,7 @@ impl<'a> Walker<'a> {
     /// and passes its address as the hidden first argument.
     pub(super) fn returns_through_out_ptr(
         &self,
-        conv: crate::c5::codegen::CallConv,
+        conv: crate::c5::target::CallConv,
         ty: i64,
     ) -> bool {
         matches!(
@@ -186,7 +186,7 @@ impl<'a> Walker<'a> {
         )
     }
 
-    fn hidden_result_ptr_is_host(&self, conv: crate::c5::codegen::CallConv) -> bool {
+    fn hidden_result_ptr_is_host(&self, conv: crate::c5::target::CallConv) -> bool {
         matches!(
             self.target.abi_row(conv),
             crate::Target::LinuxX64
@@ -206,7 +206,7 @@ impl<'a> Walker<'a> {
         sym: u32,
         val: i64,
         exprs: &'a [ExprId],
-        conv: crate::c5::codegen::CallConv,
+        conv: crate::c5::target::CallConv,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
         if self.symbols[sym as usize].is_returns_twice_callee() {
@@ -500,7 +500,7 @@ impl<'a> Walker<'a> {
     pub(super) fn call_ret_temp(
         &self,
         b: &mut SsaBuilder,
-        conv: crate::c5::codegen::CallConv,
+        conv: crate::c5::target::CallConv,
         ty: i64,
     ) -> Option<(u32, i64)> {
         if let crate::c5::compiler::StructReturnAbi::Regs(desc)
@@ -571,7 +571,7 @@ impl<'a> Walker<'a> {
     /// Whether a direct call on `conv` reaches `sym` without a prototype on
     /// the Microsoft x64 convention, which places such a call's arguments as
     /// a variadic call's.
-    fn win64_unprototyped(&self, sym: u32, conv: crate::c5::codegen::CallConv) -> bool {
+    fn win64_unprototyped(&self, sym: u32, conv: crate::c5::target::CallConv) -> bool {
         self.target.abi_for(conv).position_indexed_args
             && live_fun_sym(self.symbols, sym).is_some_and(|s| !s.prototyped())
     }
@@ -872,7 +872,7 @@ impl<'a> Walker<'a> {
                 if crate::c5::compiler::passes_by_reference(
                     self.structs,
                     self.target,
-                    crate::c5::codegen::CallConv::Target,
+                    crate::c5::target::CallConv::Target,
                     ty,
                     i >= named,
                 ) {
@@ -1147,7 +1147,7 @@ pub(super) fn emit_direct_call(
     fixed_args: usize,
     fp_return: bool,
     fp_mask: crate::c5::ir::FpMask,
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
 ) -> ValueId {
     if target_pc == 0 {
         b.call_extern(sym, vals, fixed_args, fp_return, fp_mask, conv)

@@ -3,7 +3,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::CODE_BASE;
-use super::codegen::Target;
 use super::diag::{Code, Diagnostic, Level};
 use super::error::C5Error;
 use super::lexer::{self, Lexer};
@@ -11,6 +10,7 @@ use super::preprocessor::{DylibSpec, IncludeRecord, PpReuse, Preprocessor};
 use super::program::Program;
 use super::symbol::Symbol;
 use super::token::Token;
+use crate::c5::target::Target;
 
 mod aggregate;
 mod availability;
@@ -1742,7 +1742,7 @@ pub(in crate::c5::compiler) struct Pending {
     pub fn_ptr_type: Option<crate::c5::symbol::FnType>,
     /// The convention the attributes of the declarator group being parsed
     /// name for the signature after it (GNU attribute syntax).
-    pub group_conv: Option<crate::c5::codegen::CallConv>,
+    pub group_conv: Option<crate::c5::target::CallConv>,
     /// The declarator group being parsed opens with a block pointer.
     pub group_block: bool,
     /// Fn-pointer lineage of the return value of the function pointer an
@@ -2013,7 +2013,7 @@ pub(super) struct DeclAttrs {
     pub selectany: bool,
     /// `ms_abi` / `sysv_abi`, normalized against the target: `Target` is the
     /// target's own, including where the attribute is inert.
-    pub call_conv: Option<crate::c5::codegen::CallConv>,
+    pub call_conv: Option<crate::c5::target::CallConv>,
     /// `used`: the definition stays in the object unreferenced.
     pub used: bool,
     /// `visibility(...)`: `Some` of the visibility it names (`Some(None)`
@@ -3051,7 +3051,7 @@ pub struct Compiler {
     /// its symbol at the opening brace. Propagated onto
     /// `FinishedFunction::conv`.
     @[keep Completion]
-    current_func_conv: crate::c5::codegen::CallConv,
+    current_func_conv: crate::c5::target::CallConv,
     /// The attributes and function specifiers of the definition whose
     /// body is being parsed, taken from the declaration before the body
     /// so its own declarations start from none.
@@ -4179,7 +4179,7 @@ impl Compiler {
             pending_arg_pack: None,
             current_func_last_param: None,
             register_decays: Vec::new(),
-            current_func_conv: crate::c5::codegen::CallConv::Target,
+            current_func_conv: crate::c5::target::CallConv::Target,
             current_func_attrs: DeclAttrs::default(),
             current_func_ret_fn: None,
             current_func_is_noreturn: false,

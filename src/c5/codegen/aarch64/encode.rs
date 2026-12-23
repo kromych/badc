@@ -43,8 +43,9 @@ use super::super::ir::IndexExt;
 use super::super::program::Program;
 use super::table::{self as tb, A64Op::*, Form, Opnd};
 use super::text::{self as t, Op};
-use super::{AddrPart, Build, GotFixup, NativeOptions, Target};
+use super::{AddrPart, Build, GotFixup, NativeOptions};
 use crate::c5::codegen::ssa::code_buf::CodeBuf;
+use crate::c5::target::Target;
 
 /// AArch64 register name. Wraps the 5-bit register field that nearly
 /// every instruction needs in some position; using a newtype prevents

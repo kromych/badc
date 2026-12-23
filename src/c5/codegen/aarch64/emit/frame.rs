@@ -814,10 +814,8 @@ pub(crate) fn asm_binds_directly(
         .iter()
         .filter(|&&r| asm.clobber_regs & (1 << r) == 0)
         .count();
-    let banks = super::super::ssa::reg_alloc::RegBanks::new(
-        crate::c5::codegen::Target::LinuxAarch64,
-        fixed,
-    );
+    let banks =
+        super::super::ssa::reg_alloc::RegBanks::new(crate::c5::target::Target::LinuxAarch64, fixed);
     let fp_free = banks
         .fp_scratch
         .iter()
@@ -951,7 +949,11 @@ pub(super) const WIN_ARM64_GR_SAVE_BYTES: u32 = 64;
 /// aarch64 targets only Windows sets `variadic_int_only`.
 pub(super) fn win_arm64_variadic_callee(func: &FunctionSsa, abi: super::Abi) -> bool {
     debug_assert!(
-        !abi.variadic_int_only || matches!(abi.arch, super::Arch::Aarch64 | super::Arch::X86_64),
+        !abi.variadic_int_only
+            || matches!(
+                abi.arch,
+                crate::c5::target::Arch::Aarch64 | crate::c5::target::Arch::X86_64
+            ),
         "variadic_int_only is a Windows (aarch64 or x86_64) property"
     );
     func.is_variadic && abi.win_arm64_variadic()
@@ -970,7 +972,7 @@ pub(super) const AARCH64_VA_SAVE_BYTES: u32 = AARCH64_GR_SAVE_BYTES + AARCH64_VR
 /// `variadic_int_only`; this is the remaining target.
 pub(super) fn aarch64_host_variadic_callee(func: &FunctionSsa, abi: super::Abi) -> bool {
     func.is_variadic
-        && matches!(abi.arch, super::Arch::Aarch64)
+        && matches!(abi.arch, crate::c5::target::Arch::Aarch64)
         && !abi.variadic_on_stack
         && !abi.variadic_int_only
 }

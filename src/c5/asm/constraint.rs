@@ -7,9 +7,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::ir::{AsmConstraint, AsmOperand};
+use crate::c5::target::Target;
 
 /// The x86 range-restricted immediate constraint letters (GCC "Machine
 /// Constraints", i386 family). Each admits only an integer constant in the

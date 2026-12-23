@@ -4,8 +4,9 @@
 use super::access::{load_kind_for, seg_copy_bytes, store_kind_for};
 use super::types::{arg_width, is_floating_scalar, sve_kind_of};
 use super::*;
-use crate::c5::codegen::{ArgAgg, CallConv, CallPlan};
+use crate::c5::codegen::{ArgAgg, CallPlan};
 use crate::c5::compiler::{StructDef, StructReturnAbi};
+use crate::c5::target::CallConv;
 
 /// Run a per-function AST through `SsaBuilder`. `n_params` and
 /// `is_variadic` come from the declarator and `n_locals` is the

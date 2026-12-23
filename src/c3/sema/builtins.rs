@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::c5::target::Target;
 
 use super::Analyzer;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind};

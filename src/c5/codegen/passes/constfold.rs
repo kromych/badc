@@ -1341,7 +1341,7 @@ pub(crate) fn has_deferred_queries(func: &FunctionSsa) -> bool {
 /// objects, so an operand not resolved by now never is.
 pub(crate) fn resolve_constant_p(
     func: &mut FunctionSsa,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> bool {
     use crate::c5::op::Intrinsic;
     let n = func.insts.len();
@@ -1951,7 +1951,7 @@ mod tests {
             is_noinline: false,
             is_naked: false,
             is_noreturn: false,
-            conv: crate::c5::codegen::CallConv::Target,
+            conv: crate::c5::target::CallConv::Target,
             general_regs_only: false,
             tls_dynamic: false,
             section: None,

@@ -2907,7 +2907,7 @@ mod tests {
                 fp_arg_mask: Default::default(),
                 low_word_args: 0,
                 arg_widths: Default::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,

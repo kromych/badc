@@ -821,7 +821,7 @@ impl FnParams {
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FnType {
     pub params: FnParams,
-    pub conv: crate::c5::codegen::CallConv,
+    pub conv: crate::c5::target::CallConv,
     /// An attribute named `conv`; a declaration of a type naming none takes
     /// the function's convention.
     pub conv_named: bool,
@@ -835,7 +835,7 @@ pub(crate) struct FnType {
 
 impl FnType {
     /// The convention an attribute named for this type, if one did.
-    pub(crate) fn named_conv(&self) -> Option<crate::c5::codegen::CallConv> {
+    pub(crate) fn named_conv(&self) -> Option<crate::c5::target::CallConv> {
         self.conv_named.then_some(self.conv)
     }
 }

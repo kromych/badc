@@ -48,7 +48,8 @@ use alloc::string::String;
 use super::super::diag::Diagnostic;
 use super::super::error::C5Error;
 use super::super::program::Program;
-use super::{NativeOptions, Target};
+use super::NativeOptions;
+use crate::c5::target::Target;
 
 #[cfg(test)]
 thread_local! {
@@ -509,11 +510,11 @@ mod jit_impl {
     use super::super::super::diag::{Code, Diagnostic};
     use super::super::super::error::C5Error;
     use super::super::super::program::Program;
-    use super::super::Target;
     use super::super::ssa::shadow;
     use super::super::{AddrPart, Build, NativeOptions, ResolvedImports, UnitDef, UnitDefs};
     use super::host_target;
     use crate::c5::object::weak_undef;
+    use crate::c5::target::Target;
     use alloc::collections::{BTreeMap, BTreeSet};
     use alloc::format;
     use alloc::string::String;
@@ -1480,7 +1481,7 @@ mod jit_impl {
         unit: JitUnit,
         table: &LinkTable,
         (spellings, supplied): (&Spellings, &Supplied),
-        machine: super::super::Machine,
+        machine: crate::c5::target::Machine,
         owned: bool,
     ) -> Result<BoundUnit, C5Error> {
         let JitUnit {
@@ -1801,9 +1802,9 @@ mod jit_impl {
     ) -> Result<Loaded, C5Error> {
         let target = host_target()?;
         let machine = if target.is_aarch64() {
-            super::super::Machine::Aarch64
+            crate::c5::target::Machine::Aarch64
         } else {
-            super::super::Machine::X86_64
+            crate::c5::target::Machine::X86_64
         };
         let user = prepare_unit(program, target, &options, report)?;
         #[cfg(feature = "linker")]
@@ -2357,12 +2358,12 @@ mod jit_impl {
     /// address on x86-64, `ldr x16, #8; br x16` and the address on AArch64.
     /// The address field's offset; `None` when no such branch reaches it.
     fn branch_to_veneer(
-        machine: super::super::Machine,
+        machine: crate::c5::target::Machine,
         text: &mut Vec<u8>,
         offset: usize,
         addr: u64,
     ) -> Option<usize> {
-        use super::super::Machine;
+        use crate::c5::target::Machine;
         match machine {
             Machine::X86_64 => {
                 let at = text.len();
@@ -2431,7 +2432,7 @@ mod jit_impl {
     fn route_jit_data_imports(
         build: &mut Build,
         weak: &BTreeSet<String>,
-        machine: super::super::Machine,
+        machine: crate::c5::target::Machine,
         spellings: &Spellings,
         remote: &mut dyn FnMut(&super::super::UserExternDataRef) -> bool,
     ) -> Result<(), C5Error> {

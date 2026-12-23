@@ -5,7 +5,7 @@
 
 use super::super::diag::Code;
 use super::Compiler;
-use crate::c5::codegen::BinaryFormat;
+use crate::c5::target::BinaryFormat;
 use alloc::format;
 
 /// The declaration of a function or object that may carry `dllimport`.

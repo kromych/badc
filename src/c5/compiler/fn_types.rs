@@ -5,7 +5,6 @@
 use alloc::boxed::Box;
 
 use super::super::ast::{Expr, ExprId, UnOp};
-use super::super::codegen::CallConv;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::ir::BinOp;
@@ -17,6 +16,7 @@ use super::types::{
     pointee_ty, ptr_depth_of, strip_unsigned, struct_id_of, struct_ptr_depth, unqualified_at_level,
     unqualified_object_ty, unqualified_version_ty, with_quals,
 };
+use crate::c5::target::CallConv;
 
 /// `tag` of a value leading to `f` at `depth`, each return type along the
 /// chain unqualified: a function returns the unqualified version of its

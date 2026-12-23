@@ -33,7 +33,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Machine;
+use crate::c5::target::Machine;
 
 mod manifest {
     include!(concat!(env!("OUT_DIR"), "/elf_symbol_versions.rs"));
@@ -267,11 +267,11 @@ fn parse_versioned_exports(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
 mod tests {
     use super::*;
     #[cfg(feature = "linker")]
-    use crate::c5::codegen::Target;
-    #[cfg(feature = "linker")]
     use crate::c5::linker::target_libc::library_bindings;
     #[cfg(feature = "linker")]
     use crate::c5::preprocessor::Preprocessor;
+    #[cfg(feature = "linker")]
+    use crate::c5::target::Target;
     #[cfg(feature = "linker")]
     use alloc::vec::Vec;
 

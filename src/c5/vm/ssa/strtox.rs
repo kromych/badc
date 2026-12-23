@@ -4,8 +4,8 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::LongDoubleKind;
 use crate::c5::error::C5Error;
+use crate::c5::target::LongDoubleKind;
 
 use super::super::fenv::{
     BINARY32, BINARY64, BINARY128, Format, FpEnv, OVERFLOW, Rounded, UNDERFLOW, X87,
@@ -592,7 +592,7 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
 
     fn conv(s: &str, f: Format) -> (u128, bool) {
         let mut fp = FpEnv::new(Target::LinuxX64);

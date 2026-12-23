@@ -162,7 +162,7 @@ impl<'a> Walker<'a> {
     fn call_finally(&self, b: &mut SsaBuilder, pc: usize, abnormal: i64) {
         let abnormal = b.imm(abnormal);
         let frame = b.intrinsic(Intrinsic::FuncletFrame as i64, alloc::vec::Vec::new());
-        let conv = crate::c5::codegen::CallConv::Target;
+        let conv = crate::c5::target::CallConv::Target;
         let none = crate::c5::ir::FpMask::EMPTY;
         b.call(pc, alloc::vec![abnormal, frame], 2, false, none, conv);
     }

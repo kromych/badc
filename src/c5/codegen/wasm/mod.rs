@@ -29,12 +29,13 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::{LowerMode, NativeOptions, OutputKind, ResolvedImports, Target};
+use crate::c5::codegen::{LowerMode, NativeOptions, OutputKind, ResolvedImports};
 use crate::c5::diag::{Code, Diagnostic, Sink};
 use crate::c5::error::C5Error;
 use crate::c5::ir::{FunctionSsa, Inst};
 use crate::c5::program::{AliasBind, Program};
 use crate::c5::symbol::Linkage;
+use crate::c5::target::Target;
 use crate::c5::token::Token;
 use abi::{FuncAbi, WasmFuncType, call_abi, func_abi, scalar_tag_valtype};
 use cfg::StructuredCfg;
@@ -1504,7 +1505,7 @@ fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFunc
         ValType::I32
     };
     let is_f128_ret = crate::c5::compiler::types::is_long_double_ty(sym.type_)
-        && target.long_double() == crate::c5::codegen::LongDoubleKind::Binary128;
+        && target.long_double() == crate::c5::target::LongDoubleKind::Binary128;
     let is_void_ret = crate::c5::compiler::types::is_void_ty(sym.type_);
     let results = if is_f128_ret {
         params.push(ptr_ty);
@@ -1519,7 +1520,7 @@ fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFunc
     };
     for &ty_tag in sym.params() {
         if crate::c5::compiler::types::is_long_double_ty(ty_tag)
-            && target.long_double() == crate::c5::codegen::LongDoubleKind::Binary128
+            && target.long_double() == crate::c5::target::LongDoubleKind::Binary128
         {
             params.push(ValType::I64);
             params.push(ValType::I64);

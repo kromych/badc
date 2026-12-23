@@ -1,7 +1,6 @@
 //! Lowering choices that depend on both SSA operands and register placement.
 pub(crate) mod aarch64;
 pub(crate) mod x86_64;
-use super::Target;
 use super::reg_alloc::{
     LoopSaveCode, Place, X86_SCRATCH_PAIR, is_call_site, produces_value, tls_addr_is_call,
     x86_implicit_writes,
@@ -9,6 +8,7 @@ use super::reg_alloc::{
 use crate::c5::ir::{
     BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
+use crate::c5::target::Target;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;

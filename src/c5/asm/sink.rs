@@ -239,7 +239,7 @@ impl AsmSectionSink {
     /// and are dropped with the sink.
     pub(crate) fn into_parts(
         self,
-        format: crate::c5::codegen::BinaryFormat,
+        format: crate::c5::target::BinaryFormat,
     ) -> (alloc::vec::Vec<AsmSection>, alloc::vec::Vec<AsmSymDecl>) {
         let (mut sections, mut decls) = (self.sections.into_vec(), self.sym_decls);
         let rename = |n: &mut alloc::string::String| {

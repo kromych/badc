@@ -18,11 +18,11 @@ use super::encode::{BlockType, MemArg, ValType, WasmEncoder, op, simd_op};
 use super::locals::LocalLayout;
 use super::reloc::{WasmReloc, WasmSym, reloc_type, sym_flag, sym_kind};
 use super::{GLOBAL_STACK_POINTER, GLOBAL_TLS_BASE, WasmImport};
-use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, ValueId};
 use crate::c5::program::Program;
+use crate::c5::target::Target;
 
 /// One `setjmp` call site inside a function lowered under `-fwasm-exceptions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

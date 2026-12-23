@@ -3,7 +3,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
+use crate::c5::target::Target;
 use crate::zig::hir::HirProgram;
 use crate::zig::types::TypeId;
 use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, analyze, parse};

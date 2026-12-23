@@ -695,7 +695,7 @@ pub(super) fn detect_tail_call<'a>(
             // jump skips.
             if !imp.prototyped
                 || cop.callee_variadic
-                || func.conv != crate::c5::codegen::CallConv::Target
+                || func.conv != crate::c5::target::CallConv::Target
                 || own != ReturnExt::None
                 || (!void && ext(imp.return_type_tag?) != ReturnExt::None)
             {

@@ -3,13 +3,13 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::CallConv;
 use crate::c5::codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, RegClass, ScalarKind, arg_align, classify_aggregate,
     register_slots,
 };
 use crate::c5::ir::{AggDesc, LoadKind, StoreKind};
 use crate::c5::op::VaArgDesc;
+use crate::c5::target::CallConv;
 
 use super::super::ast::PrimType;
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId, TypeStore};

@@ -13,11 +13,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgPlacement, CallConv, plan_param_regs_aggs};
+use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
 use crate::c5::debug_info::{VOID_PTR, VOID_TAG};
 use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::symbol::Linkage;
+use crate::c5::target::CallConv;
 use crate::c5::token::{Token, Ty};
 
 use super::{ModuleIrGen, NEWUNIT_BASE, NEWUNIT_SLOTS, USER_UNIT_SLOTS, make_symbol};

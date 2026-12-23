@@ -8,9 +8,9 @@ use alloc::vec::Vec;
 
 use super::Compiler;
 use super::types::void_ty;
-use crate::c5::codegen::BinaryFormat;
 use crate::c5::program::InitFunc;
 use crate::c5::symbol::{FnParams, Linkage};
+use crate::c5::target::BinaryFormat;
 use crate::c5::token::Token;
 
 /// The runtime function that registers a destructor.
@@ -94,9 +94,9 @@ impl Compiler {
 
     /// Emit each registration: the registrar called with each destructor.
     pub(super) fn emit_destructor_registrations(&mut self, registrations: Vec<Registration>) {
-        use crate::c5::codegen::CallConv;
         use crate::c5::codegen::ssa::build::SsaBuilder;
         use crate::c5::ir::FpMask;
+        use crate::c5::target::CallConv;
         if registrations.is_empty() {
             return;
         }

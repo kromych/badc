@@ -3,7 +3,8 @@
 
 use alloc::vec::Vec;
 
-use super::{Target, aarch64, clobber_registers, x86_64};
+use super::{aarch64, clobber_registers, x86_64};
+use crate::c5::target::Target;
 
 /// The `(gpr, fpr)` masks of the registers an extended-asm template may write:
 /// each register it names and each one its instructions write implicitly, less

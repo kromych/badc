@@ -599,7 +599,7 @@ pub(crate) struct AtomicLayout {
 pub(crate) fn atomic_layout(
     size: usize,
     align: usize,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     freestanding: bool,
 ) -> AtomicLayout {
     let inline = |n: usize| AtomicLayout {
@@ -619,7 +619,7 @@ pub(crate) fn atomic_layout(
             }
         }
         16 => inline(16),
-        1..16 if target == crate::c5::codegen::Target::MacOSAarch64 => {
+        1..16 if target == crate::c5::target::Target::MacOSAarch64 => {
             inline(size.next_power_of_two())
         }
         _ => AtomicLayout {
@@ -1454,10 +1454,10 @@ fn format_fn_type(
             stars.replace_range(..1, "^");
         }
         let conv = match f.conv {
-            crate::c5::codegen::CallConv::Target => "",
-            crate::c5::codegen::CallConv::Ms => "__attribute__((ms_abi))",
-            crate::c5::codegen::CallConv::SysV => "__attribute__((sysv_abi))",
-            crate::c5::codegen::CallConv::Sve => "__attribute__((aarch64_sve_pcs))",
+            crate::c5::target::CallConv::Target => "",
+            crate::c5::target::CallConv::Ms => "__attribute__((ms_abi))",
+            crate::c5::target::CallConv::SysV => "__attribute__((sysv_abi))",
+            crate::c5::target::CallConv::Sve => "__attribute__((aarch64_sve_pcs))",
         };
         decl = match (depth == 0 && decl.is_empty(), conv.is_empty()) {
             (true, true) => alloc::format!("({params})"),

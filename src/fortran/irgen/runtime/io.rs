@@ -3,9 +3,9 @@
 use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::CallConv;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{BinOp, BlockId, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::target::CallConv;
 use crate::c5::token::Ty;
 
 use super::super::ModuleIrGen;

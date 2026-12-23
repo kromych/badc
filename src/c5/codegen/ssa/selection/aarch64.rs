@@ -281,11 +281,12 @@ impl Forms {
 mod tests {
     use super::*;
     use crate::c5::codegen::ssa::{
-        FixedRegs, Target,
+        FixedRegs,
         operands::compute_use_counts,
         reg_alloc::{allocate, with_default_registers},
     };
     use crate::c5::ir::{Block, Terminator};
+    use crate::c5::target::Target;
     use alloc::vec;
 
     fn spaced(producer: Inst, user: Inst) -> FunctionSsa {

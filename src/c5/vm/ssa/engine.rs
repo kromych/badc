@@ -1235,7 +1235,7 @@ pub(in crate::c5::vm) fn load(
     launch: &Launch,
     options: &RunOptions,
     env: &[String],
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> Result<(Memory, [i64; 3]), C5Error> {
     let too_large = if target.ptr_width_bytes() == 4 {
         prog.funcs.len() >= CODE_POSITION_FIELD_32

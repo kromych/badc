@@ -2936,7 +2936,7 @@ impl Compiler {
     /// passed as the binary64 badc computes with.
     fn va_arg_slot_ty(&self, ty: i64) -> i64 {
         if super::types::is_long_double_scalar(ty)
-            && self.target.long_double() != crate::c5::codegen::LongDoubleKind::F64
+            && self.target.long_double() != crate::c5::target::LongDoubleKind::F64
             && super::long_double_agg_desc(self.target, self.current_func_conv).is_none()
         {
             Ty::Double as i64
@@ -3136,7 +3136,7 @@ impl Compiler {
             && super::type_layout::passes_by_reference(
                 &self.structs,
                 self.target,
-                crate::c5::codegen::CallConv::Target,
+                crate::c5::target::CallConv::Target,
                 arg_ty,
                 true,
             );
@@ -7641,7 +7641,7 @@ impl Compiler {
         &mut self,
         t: &mut DerivedType,
         params: Option<super::function::ParsedParams>,
-        conv: Option<crate::c5::codegen::CallConv>,
+        conv: Option<crate::c5::target::CallConv>,
     ) -> Result<(), C5Error> {
         if t.is_function || !t.dims.is_empty() || t.vla_value {
             return Err(self.compile_err(

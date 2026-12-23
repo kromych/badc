@@ -2,8 +2,8 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::codegen::CallConv;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::target::CallConv;
 
 use crate::fortran::hir::*;
 use crate::fortran::sema::default_const_for_type;

@@ -4,11 +4,11 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::CallConv;
 use crate::c5::ir::{
     ArgWidths, BinOp as SsaBinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
+use crate::c5::target::CallConv;
 
 use super::super::ast::{AllocKind, BinOp, CastKind, PrimType, UnOp, Variadism};
 use super::super::error::Loc;

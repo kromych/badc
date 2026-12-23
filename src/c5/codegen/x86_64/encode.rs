@@ -28,8 +28,9 @@ use super::super::program::Program;
 use super::simd::SMnem;
 use super::table::Mnem;
 use super::text as t;
-use super::{AddrPart, Build, GotFixup, NativeOptions, Target};
+use super::{AddrPart, Build, GotFixup, NativeOptions};
 use crate::c5::codegen::ssa::code_buf::CodeBuf;
+use crate::c5::target::Target;
 
 // ------------------------------------------------------------------
 // Register encoding.
@@ -3839,7 +3840,7 @@ mod tests {
         let imports = super::super::ResolvedImports::resolve(&program).expect("resolve");
         let build = super::lower(
             &program,
-            super::super::Target::WindowsX64,
+            crate::c5::target::Target::WindowsX64,
             super::super::NativeOptions::default(),
             &imports,
             None,
@@ -3894,7 +3895,7 @@ mod tests {
         let imports = super::super::ResolvedImports::resolve(&program).expect("resolve");
         let build = super::lower(
             &program,
-            super::super::Target::WindowsX64,
+            crate::c5::target::Target::WindowsX64,
             super::super::NativeOptions::default(),
             &imports,
             None,

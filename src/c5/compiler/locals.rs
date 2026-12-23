@@ -53,7 +53,7 @@ pub(super) struct BlockFunction {
     pub(super) ret: super::redeclaration::Spelled,
     pub(super) params: super::function::ParsedParams,
     pub(super) ret_fn: Option<(alloc::boxed::Box<crate::c5::symbol::FnType>, i64)>,
-    pub(super) conv: Option<crate::c5::codegen::CallConv>,
+    pub(super) conv: Option<crate::c5::target::CallConv>,
     pub(super) lineage: (i64, i64),
 }
 
@@ -481,7 +481,7 @@ impl Compiler {
         // A dllimport object is declared, never defined, here.
         if self.pending.attrs.dllimport
             && !is_static
-            && self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe
+            && self.target.binary_format() == crate::c5::target::BinaryFormat::Pe
         {
             is_extern = true;
         }
@@ -2763,7 +2763,7 @@ impl Compiler {
         let repeat =
             |width: i64| -> u64 { (0..width).fold(0u64, |acc, _| (acc << 8) | u64::from(byte)) };
         let wide_long_double = is_long_double_ty(ty)
-            && self.target.long_double() != crate::c5::codegen::LongDoubleKind::F64;
+            && self.target.long_double() != crate::c5::target::LongDoubleKind::F64;
         let scalar = !is_array
             && size <= 8
             && !is_struct_value_ty(ty)

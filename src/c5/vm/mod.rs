@@ -2,11 +2,11 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::codegen::Target;
 use super::error::C5Error;
 use super::host::Host;
 use super::ir::FunctionSsa;
 use super::program::Program;
+use crate::c5::target::Target;
 
 mod debug;
 pub(crate) mod eval;
@@ -132,7 +132,7 @@ pub struct Vm<H: Host> {
     ssa_funcs: Result<Vec<FunctionSsa>, C5Error>,
     /// The target the program was compiled for, whose assembler syntax
     /// the inline asm templates are written in.
-    target: super::codegen::Target,
+    target: crate::c5::target::Target,
 }
 
 /// Where a run starts: the program's data image and the functions its
@@ -216,7 +216,7 @@ struct Linked {
     binding_names: Vec<String>,
     launch: Launch,
     debug: Option<debug::VmDebugInfo>,
-    target: super::codegen::Target,
+    target: crate::c5::target::Target,
 }
 
 impl Linked {
@@ -279,9 +279,9 @@ impl Linked {
 
 /// The name the interpreter runs a call through the binding `b` by: the export it binds, in
 /// its C spelling, as a call naming that export runs.
-fn bound_name(b: &super::preprocessor::Binding, format: super::codegen::BinaryFormat) -> String {
+fn bound_name(b: &super::preprocessor::Binding, format: crate::c5::target::BinaryFormat) -> String {
     match format {
-        super::codegen::BinaryFormat::MachO => {
+        crate::c5::target::BinaryFormat::MachO => {
             super::mach_o_name::name(&b.real_symbol).into_owned()
         }
         _ => b.real_symbol.clone(),

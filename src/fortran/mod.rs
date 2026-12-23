@@ -25,8 +25,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
 use crate::c5::program::Program;
+use crate::c5::target::Target;
 
 pub use diag::{FortranError, Phase};
 pub use hir::HirProgram;

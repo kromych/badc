@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::c5::codegen::{CInt, Target};
 use crate::c5::softfloat::Format;
+use crate::c5::target::{CInt, Target};
 
 /// An intrinsic type, the domain of a kind type parameter value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

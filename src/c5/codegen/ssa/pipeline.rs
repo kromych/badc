@@ -14,10 +14,11 @@ use core::cell::OnceCell;
 use super::emit_common::{ExternFnTarget, time_pass_arch};
 use super::shadow::{LiveSets, ParamRanges, ReachGraph};
 use crate::c5::codegen::passes::{self, inline};
-use crate::c5::codegen::{LowerMode, NativeOptions, Target};
+use crate::c5::codegen::{LowerMode, NativeOptions};
 use crate::c5::diag::Sink;
 use crate::c5::ir::{CallOperands, FunctionSsa};
 use crate::c5::program::Program;
+use crate::c5::target::Target;
 
 type Funcs = Vec<FunctionSsa>;
 

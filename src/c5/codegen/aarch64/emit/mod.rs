@@ -28,7 +28,6 @@
 use super::super::ir::{
     BinOp, BitCountOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, Terminator,
 };
-use super::Target;
 use super::encode::{
     BranchKind, Cond, Fixup, Insn, JB_D8_OFF, JB_PC_OFF, JB_SP_OFF, JB_X19_OFF, JB_X29_OFF,
     PltCallFixup, Reg, emit, emit_add_sp_imm, emit_mov_reg, emit_setjmp_aarch64, emit_sub_sp_imm,
@@ -53,6 +52,7 @@ use super::ssa::emit_common::{
 };
 use super::ssa::reg_alloc::{Allocation, ArgSet, Place};
 use super::{AddrPart, DataFixup};
+use crate::c5::target::Target;
 use alloc::vec::Vec;
 
 use super::*;

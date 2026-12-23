@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use super::node::{NodeWorker, Unsupported, WasiRunResult};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
-use crate::c5::codegen::{NativeOptions, OutputKind, Target};
+use crate::c5::codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::c5::diag::Code;
 use crate::c5::linker::{
@@ -16,6 +16,7 @@ use crate::c5::linker::{
 };
 use crate::c5::object::{Machine, dwarf_read, emit_native_reporting};
 use crate::c5::runtime::embedded_runtime;
+use crate::c5::target::Target;
 
 fn cached_wasi_runtime_obj() -> &'static WasmObject {
     static RT: OnceLock<WasmObject> = OnceLock::new();

@@ -7,13 +7,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::CallConv;
 use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{
     StructDef, StructField, StructReturnAbi, host_abi_agg_desc_conv, passes_by_reference,
     struct_return_abi_conv, variadic_aggregate_as_integer,
 };
 use crate::c5::ir::AggDesc;
+use crate::c5::target::CallConv;
 
 use super::dwarf::M2DwarfBuilder;
 use super::types::{M2TypeId, M2TypeKind, RecordField, TypeTable, VariantPart};

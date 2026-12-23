@@ -5,11 +5,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    AddrPart, Build, DataFixup, DataPcRelReloc, OutputKind, Target, TextPcRelReloc, UnitDef,
-    UnitDefs,
+    AddrPart, Build, DataFixup, DataPcRelReloc, OutputKind, TextPcRelReloc, UnitDef, UnitDefs,
 };
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
+use crate::c5::target::Target;
 
 /// Where a label an inline-asm template defines ended up in the unit's own
 /// image: a byte offset within `Build::text` or within the data image

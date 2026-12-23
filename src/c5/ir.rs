@@ -82,7 +82,7 @@ pub(crate) struct CallOperands {
     /// signature (WebAssembly) states it.
     pub ret_type_tag: Option<i64>,
     /// The calling convention the callee's declaration names.
-    pub callee_conv: crate::c5::codegen::CallConv,
+    pub callee_conv: crate::c5::target::CallConv,
     /// Host-ABI aggregate metadata. Parallel to `args`:
     /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of
     /// an aggregate laid out by the function's `agg_descs[i]`,
@@ -910,13 +910,13 @@ impl Inst {
 
     /// The convention a call's callee follows, the target's own for a
     /// library import.
-    pub(crate) fn call_conv(&self) -> Option<crate::c5::codegen::CallConv> {
+    pub(crate) fn call_conv(&self) -> Option<crate::c5::target::CallConv> {
         match self {
             Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
                 let CallOperands { callee_conv, .. } = &**call;
                 Some(*callee_conv)
             }
-            Inst::CallExt { .. } => Some(crate::c5::codegen::CallConv::Target),
+            Inst::CallExt { .. } => Some(crate::c5::target::CallConv::Target),
             _ => None,
         }
     }
@@ -2454,7 +2454,7 @@ impl AsmBlock {
     /// switch does: it lists sp as clobbered, names a bound output operand,
     /// or, with `target`'s assembler comments stripped, names sp other than
     /// as a read ([`reads_sp_token`]) or a kept base ([`keeps_sp_base`]).
-    pub fn may_move_sp(&self, target: crate::c5::codegen::Target) -> bool {
+    pub fn may_move_sp(&self, target: crate::c5::target::Target) -> bool {
         use crate::c5::asm::AsmComments;
         let syntax = if target.is_aarch64() {
             AsmComments::A64
@@ -2472,7 +2472,7 @@ impl AsmBlock {
     }
 
     /// True when the clobber list names `target`'s stack pointer.
-    pub fn clobbers_sp(&self, target: crate::c5::codegen::Target) -> bool {
+    pub fn clobbers_sp(&self, target: crate::c5::target::Target) -> bool {
         self.clobber_regs & (1 << if target.is_aarch64() { 31 } else { 4 }) != 0
     }
 
@@ -3132,8 +3132,8 @@ pub(crate) struct FunctionSsa {
     /// target's own: `__attribute__((ms_abi))` /
     /// `__attribute__((sysv_abi))`. The prologue binds the incoming
     /// arguments from that convention's registers and the allocator
-    /// takes its callee-saved banks; see [`crate::c5::codegen::CallConv`].
-    pub conv: crate::c5::codegen::CallConv,
+    /// takes its callee-saved banks; see [`crate::c5::target::CallConv`].
+    pub conv: crate::c5::target::CallConv,
     /// `-mno-sse` / `-mgeneral-regs-only`: no vector register is used.
     pub general_regs_only: bool,
     /// A thread-local's address comes from a TLS descriptor call (Linux
@@ -3702,7 +3702,7 @@ impl FunctionSsa {
 
     /// True when an inline-asm statement in the body may leave the stack
     /// pointer moved (`AsmBlock::may_move_sp`).
-    pub fn has_sp_moving_asm(&self, target: crate::c5::codegen::Target) -> bool {
+    pub fn has_sp_moving_asm(&self, target: crate::c5::target::Target) -> bool {
         self.insts.iter().any(|i| match i {
             Inst::InlineAsm { asm, .. } => asm.may_move_sp(target),
             _ => false,

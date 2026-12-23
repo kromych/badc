@@ -517,7 +517,7 @@ enum DispMode {
 }
 
 impl DispMode {
-    fn for_target(target: crate::c5::codegen::Target) -> Self {
+    fn for_target(target: crate::c5::target::Target) -> Self {
         if target.is_x86_64() {
             Self::X86_64
         } else if target.is_wasm() {
@@ -776,7 +776,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     run_with_mode(funcs, DispMode::Aarch64);
 }
 
-pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::codegen::Target) {
+pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::target::Target) {
     run_with_mode(funcs, DispMode::for_target(target));
 }
 
@@ -801,7 +801,7 @@ fn run_with_mode(funcs: &mut [FunctionSsa], mode: DispMode) {
 /// rebased, nor onto a step nothing else reads.
 pub(crate) fn rebase_on_steps_for_target(
     func: &mut FunctionSsa,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) {
     rebase_on_steps_with_mode(func, DispMode::for_target(target));
 }

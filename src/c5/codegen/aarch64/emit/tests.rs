@@ -73,7 +73,7 @@ mod asm_scratch_tests {
             let func = asm_func(t, mem);
             let alloc = crate::c5::codegen::ssa::reg_alloc::allocate(
                 &func,
-                crate::c5::codegen::Target::LinuxAarch64,
+                crate::c5::target::Target::LinuxAarch64,
                 crate::c5::codegen::FixedRegs::NONE,
             );
             asm_scratch_bytes(&func, &alloc, crate::c5::codegen::FixedRegs::NONE)
@@ -90,7 +90,7 @@ use crate::Compiler;
 use crate::c5::asm::AsmSectionSink;
 use crate::c5::asm::GNU_A64;
 
-const ELF: crate::c5::codegen::BinaryFormat = crate::c5::codegen::BinaryFormat::Elf;
+const ELF: crate::c5::target::BinaryFormat = crate::c5::target::BinaryFormat::Elf;
 
 /// File-scope section instructions referencing symbols: same-section
 /// branches, `adr`, and the literal `ldr` fold with no relocation; `adrp` /
@@ -412,7 +412,7 @@ fn materialize_one_section(text: &str) -> Result<AsmSectionSink, alloc::string::
 /// The same for an object of `format`.
 fn materialize_one_section_for(
     text: &str,
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
 ) -> Result<AsmSectionSink, alloc::string::String> {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
@@ -828,7 +828,7 @@ fn file_scope_a64_tls_operators_reject_other_sites() {
             "{bad}: {e}"
         );
     }
-    use crate::c5::codegen::BinaryFormat;
+    use crate::c5::target::BinaryFormat;
     for format in [BinaryFormat::MachO, BinaryFormat::Pe] {
         for insn in ["add x0, x0, :tprel_lo12_nc:tv", ".tlsdesccall tv\nblr x1"] {
             let e = one(insn, format);

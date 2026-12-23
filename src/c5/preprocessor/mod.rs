@@ -52,9 +52,10 @@ use crate::hash::HashMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::codegen::{BinaryFormat, CInt, CodeModel, ElfClass, Target};
+use super::codegen::ElfClass;
 use super::diag::{Code, Diagnostic, Loc, Sink};
 use super::error::C5Error;
+use crate::c5::target::{BinaryFormat, CInt, CodeModel, Target};
 
 /// One declared dylib plus the bindings that target it. Created
 /// by `#pragma dylib(name, "path")`; populated by subsequent
@@ -175,7 +176,7 @@ pub(crate) struct Preprocessor {
     /// The `wchar_t` in force for this unit, tracking `-fshort-wchar`
     /// through [`Self::set_unit_model`]. `#if` types an `L'...'`
     /// constant by it, and the `__WCHAR_*__` predefines report it.
-    pub(super) wchar: crate::c5::codegen::WcharType,
+    pub(super) wchar: crate::c5::target::WcharType,
     /// Whether plain `char` is signed in this unit, tracking
     /// `-fsigned-char` / `-funsigned-char` through
     /// [`Self::set_plain_char_signed`]. `#if` types a single-character
@@ -717,9 +718,9 @@ fn install_float_characteristics(macros: &mut HashMap<String, String>, target: T
     );
     let (mant, dig, min_exp, min_10, max_exp, max_10, dec_dig, eps, min, max, denorm) =
         match target.long_double() {
-            crate::c5::codegen::LongDoubleKind::F64 => LDBL_F64,
-            crate::c5::codegen::LongDoubleKind::X87 => LDBL_X87,
-            crate::c5::codegen::LongDoubleKind::Binary128 => LDBL_BIN128,
+            crate::c5::target::LongDoubleKind::F64 => LDBL_F64,
+            crate::c5::target::LongDoubleKind::X87 => LDBL_X87,
+            crate::c5::target::LongDoubleKind::Binary128 => LDBL_BIN128,
         };
     let ldbl: &[(&str, &str)] = &[
         ("__LDBL_MANT_DIG__", mant),
@@ -877,7 +878,7 @@ fn install_data_model(
     }
 }
 
-/// The target's [`StdintModel`](super::codegen::StdintModel) under gcc's and
+/// The target's [`StdintModel`](crate::c5::target::StdintModel) under gcc's and
 /// clang's predefined names, with the constant suffixes, the limits and the
 /// `<inttypes.h>` length modifiers that follow from it.
 fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i386: bool) {
@@ -1216,7 +1217,7 @@ static DERIVED_PREDEFINES: &[DerivedPredef] = &[
     // leading underscore, none on ELF and on the 64-bit PE targets.
     ("__USER_LABEL_PREFIX__", |e| {
         match e.target.binary_format() {
-            crate::c5::codegen::BinaryFormat::MachO => String::from("_"),
+            crate::c5::target::BinaryFormat::MachO => String::from("_"),
             _ => String::new(),
         }
     }),

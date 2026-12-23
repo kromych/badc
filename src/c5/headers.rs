@@ -21,8 +21,8 @@
 //! [`EMBEDDED_HEADERS`], document the symbols it binds at the top of the
 //! file, and measure its targets with `scripts/measure_header_targets.py`.
 
-use crate::c5::codegen::Target;
 use crate::c5::preprocessor::Preprocessor;
+use crate::c5::target::Target;
 use alloc::string::String;
 
 /// A set of targets, one bit per [`Target`].

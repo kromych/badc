@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use super::cond::Operand;
-use crate::c5::codegen::{CodeModel, Target};
+use crate::c5::target::{CodeModel, Target};
 
 /// What one unit's Aro configuration depends on.
 #[derive(Debug, Clone)]

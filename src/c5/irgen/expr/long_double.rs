@@ -199,7 +199,7 @@ impl<'a> Walker<'a> {
         let slot = alloc::format!("{name}.libcall");
         let sym = (self.symbols.iter().position(|s| s.name == slot))
             .unwrap_or_else(|| panic!("the compiler declares `{slot}`")) as u32;
-        let conv = crate::c5::codegen::CallConv::Target;
+        let conv = crate::c5::target::CallConv::Target;
         let (mut vals, mut aggs) = (alloc::vec::Vec::new(), alloc::vec::Vec::new());
         let mut mask = crate::c5::ir::FpMask::EMPTY;
         for (i, &(v, ty)) in args.iter().enumerate() {

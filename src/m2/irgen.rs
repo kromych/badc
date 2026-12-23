@@ -3,9 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
-use crate::c5::codegen::{
-    ArgAgg, ArgPlacement, CExport, CallConv, StdStream, Target, plan_param_regs_aggs,
-};
+use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 use crate::c5::compiler::StructReturnAbi;
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{
@@ -16,6 +14,7 @@ use crate::c5::op::Intrinsic;
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
+use crate::c5::target::{CallConv, StdStream, Target};
 use crate::c5::token::{Token, Ty};
 
 use super::abi::{AbiTypes, AggArg};

@@ -127,9 +127,9 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
 }
 
 /// `EOVERFLOW` as the target's `<errno.h>` defines it.
-fn eoverflow(target: crate::c5::codegen::Target) -> i32 {
+fn eoverflow(target: crate::c5::target::Target) -> i32 {
     match target {
-        crate::c5::codegen::Target::MacOSAarch64 => 84,
+        crate::c5::target::Target::MacOSAarch64 => 84,
         t if t.is_windows() => 132,
         _ => 75,
     }
@@ -137,7 +137,7 @@ fn eoverflow(target: crate::c5::codegen::Target) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
 
     /// `printf` fails with the target's `EOVERFLOW` (POSIX) where its count
     /// is past `INT_MAX`.

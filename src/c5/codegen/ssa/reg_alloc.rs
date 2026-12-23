@@ -53,7 +53,8 @@ use super::super::ir::{
     AtomicRmwOp, BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
     ValueId,
 };
-use super::{FixedRegs, Target};
+use super::FixedRegs;
+use crate::c5::target::Target;
 
 /// Where the allocator placed an SSA value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9541,7 +9542,7 @@ long f(long a, long b, long c, long d, int n) {
             0,
             false,
             crate::c5::ir::FpMask::EMPTY,
-            crate::c5::codegen::CallConv::Target,
+            crate::c5::target::CallConv::Target,
         );
         b.jmp(exit);
         // mid: v = 7; jmp body. Laid out after body, so def(v) pc is
@@ -9798,7 +9799,7 @@ long f(long a, long b, long c, long d, int n) {
             is_noinline: false,
             is_naked: false,
             is_noreturn: false,
-            conv: crate::c5::codegen::CallConv::Target,
+            conv: crate::c5::target::CallConv::Target,
             general_regs_only: false,
             tls_dynamic: false,
             section: None,
@@ -10061,7 +10062,7 @@ long f(long a, long b, long c, long d, int n) {
             is_noinline: false,
             is_naked: false,
             is_noreturn: false,
-            conv: crate::c5::codegen::CallConv::Target,
+            conv: crate::c5::target::CallConv::Target,
             general_regs_only: false,
             tls_dynamic: false,
             section: None,
@@ -10173,7 +10174,7 @@ long f(long a, long b, long c, long d, int n) {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
@@ -10715,7 +10716,7 @@ long f(long a, long b, long c, long d, int n) {
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
                         arg_widths: crate::c5::ir::ArgWidths::default(),
-                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        callee_conv: crate::c5::target::CallConv::Target,
                         arg_aggs: Vec::new(),
                         ret_agg: None,
                         ret_slot_local: 0,
@@ -10932,7 +10933,7 @@ long f(long a, long b, long c, long d, int n) {
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
                     arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    callee_conv: crate::c5::target::CallConv::Target,
                     arg_aggs: Vec::new(),
                     ret_agg: None,
                     ret_slot_local: 0,
@@ -11011,7 +11012,7 @@ long f(long a, long b, long c, long d, int n) {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,

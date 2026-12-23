@@ -49,6 +49,7 @@ mod simd;
 pub mod softfloat;
 pub(crate) mod softfp;
 pub(crate) mod symbol;
+pub(crate) mod target;
 pub(crate) mod threads;
 pub(crate) mod token;
 mod vm;
@@ -89,12 +90,11 @@ pub use threads::{LentThreads, set_backend_threads, set_thread_budget, set_worke
 pub use {
     aarch64_isa::{Aarch64ExtError, Aarch64Features},
     codegen::{
-        BinaryFormat, BuildId, CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions,
-        ExecForm, FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, JitModule,
-        JitProcess, MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions,
-        Profiling, SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, Target,
-        fixed_register, host_environment, jit_load, jit_run, jit_run_with_options,
-        stack_guard_sysreg,
+        BuildId, CExport, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions, ExecForm, FixedReg, FixedRegs,
+        GuardSeg, GuardSymbol, Hardening, IndirectBranch, JitModule, JitProcess, MachOImageOptions,
+        NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling,
+        SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, fixed_register,
+        host_environment, jit_load, jit_run, jit_run_with_options, stack_guard_sysreg,
     },
     compiler::{
         AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
@@ -109,6 +109,7 @@ pub use {
     mach_o_name::name as mach_o_symbol_name,
     preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus},
     program::{AutoInclude, Program, SymVisibility, VariableInfo},
+    target::{BinaryFormat, CodeModel, Target},
     vm::{
         DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc,
         StackFrameInfo, StepMode, StopReason, Trace, Vm, VmDebugger, VmMemory, VmSession, VmStep,

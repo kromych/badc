@@ -408,10 +408,11 @@ fn vector_slots(c: Colored<'_>, facts: &Facts<'_>) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::c5::codegen::FixedRegs;
     use crate::c5::codegen::ssa::build::SsaBuilder;
-    use crate::c5::codegen::{CallConv, FixedRegs, Target};
     use crate::c5::ir::{FpMask, Inst};
     use crate::c5::op::Intrinsic as I;
+    use crate::c5::target::{CallConv, Target};
 
     /// `n` vectors, or predicates, loaded, a call, and each stored back.
     fn loads_then_stores(n: usize, call: bool, preds: bool) -> FunctionSsa {

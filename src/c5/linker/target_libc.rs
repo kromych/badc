@@ -37,11 +37,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 
 use super::object::{NativeMachine, SharedLibrary};
-use crate::c5::codegen::{BinaryFormat, Machine, Target};
 use crate::c5::headers;
 use crate::c5::mach_o_name;
 use crate::c5::object::so_versions;
 use crate::c5::preprocessor::Preprocessor;
+use crate::c5::target::{BinaryFormat, Machine, Target};
 
 /// The `#pragma dylib` name the bundled headers give the target's C
 /// library. On PE that is `msvcrt`: every bundled header that declares

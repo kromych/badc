@@ -27,7 +27,7 @@ pub(crate) struct Sections<'a> {
 #[cfg(all(test, feature = "debuginfo"))]
 pub(crate) fn elf_debug_info(
     program: &crate::c5::program::Program,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> DebugInfo {
     let options = crate::NativeOptions::new().with_debug_info(true);
     let image = super::emit_native_with_options(program, target, options).expect("emits");
@@ -60,7 +60,7 @@ pub(crate) fn elf_debug_info(
         line_str: section(".debug_line_str"),
     };
     let machine = match target {
-        crate::c5::codegen::Target::LinuxX64 => Machine::X86_64,
+        crate::c5::target::Target::LinuxX64 => Machine::X86_64,
         _ => Machine::Aarch64,
     };
     read(&sections, machine)

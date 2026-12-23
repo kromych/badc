@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 
 use super::super::types::{self as ct, level_qualifiers};
 use super::{Tr, names};
-use crate::c5::codegen::CallConv;
 use crate::c5::symbol::{FnParams, FnType};
+use crate::c5::target::CallConv;
 
 /// The parameter lists a declaration spelled, by which its function types
 /// find their parameters' names and typedefs.

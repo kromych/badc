@@ -718,7 +718,7 @@ pub(crate) fn param_cell_written_first(
 /// statement listing sp as clobbered needs the record.
 pub(crate) fn body_keeps_frame_record(
     func: &super::super::ir::FunctionSsa,
-    target: super::Target,
+    target: crate::c5::target::Target,
     tail_calls: &[usize],
     intrinsic_keeps_frame: impl Fn(crate::c5::op::Intrinsic) -> bool,
 ) -> bool {
@@ -1879,7 +1879,7 @@ pub(crate) fn uses_dynamic_alloca(func: &super::super::ir::FunctionSsa) -> bool 
 pub(crate) fn naked_refusal(
     func: &super::super::ir::FunctionSsa,
     alloc: &super::reg_alloc::Allocation,
-    target: super::Target,
+    target: crate::c5::target::Target,
 ) -> Option<&'static str> {
     use super::super::ir::{Inst, Terminator};
     use crate::c5::asm::StaticOperand;
@@ -1960,7 +1960,7 @@ pub(crate) fn naked_refusal(
 /// realigned region needs a base register.
 pub(crate) fn needs_region_base(
     func: &super::super::ir::FunctionSsa,
-    target: super::Target,
+    target: crate::c5::target::Target,
 ) -> bool {
     func.frame_align > 16
         && !func.is_naked
@@ -1973,7 +1973,7 @@ pub(crate) fn needs_region_base(
 /// (`Allocation::asm_preserve`).
 pub(crate) fn region_base(
     func: &super::super::ir::FunctionSsa,
-    target: super::Target,
+    target: crate::c5::target::Target,
     fixed: super::super::FixedRegs,
 ) -> Option<u8> {
     use super::super::ir::{AsmConstraint, Inst};
@@ -2019,7 +2019,7 @@ pub(crate) const NO_REGION_BASE: &str = "no callee-saved register is left to add
 /// [`super::reg_alloc::naked_kept_regs`] added.
 pub(crate) fn fixed_for_function(
     func: &super::super::ir::FunctionSsa,
-    target: super::Target,
+    target: crate::c5::target::Target,
     mut fixed: super::super::FixedRegs,
 ) -> super::super::FixedRegs {
     if let Some(r) = region_base(func, target, fixed) {
@@ -2128,14 +2128,14 @@ pub(crate) fn record_block_src(
 pub(super) fn unwind_free_jumps(
     funcs: &mut [super::super::ir::FunctionSsa],
     imports: &super::ResolvedImports,
-    target: super::Target,
+    target: crate::c5::target::Target,
 ) {
     use super::super::ir::Inst;
     use crate::c5::op::Intrinsic as I;
     let named = |binding: i64, name: &str| {
         (imports.imports.iter()).any(|i| i.binding_idx == binding && i.local_name == name)
     };
-    let arm64 = target == super::Target::WindowsAarch64;
+    let arm64 = target == crate::c5::target::Target::WindowsAarch64;
     for f in funcs {
         for inst in &mut f.insts {
             let swap = match inst {
@@ -2291,7 +2291,7 @@ pub(crate) fn callee_return_tags(
 pub(crate) struct ExternFnTarget {
     pub sym: Option<u32>,
     pub is_variadic: bool,
-    pub conv: crate::c5::codegen::CallConv,
+    pub conv: crate::c5::target::CallConv,
 }
 
 /// Placeholder ent_pc -> [`ExternFnTarget`] for every function this
@@ -2309,7 +2309,7 @@ pub(crate) fn extern_fn_targets(
                 ExternFnTarget {
                     sym: None,
                     is_variadic: false,
-                    conv: crate::c5::codegen::CallConv::Target,
+                    conv: crate::c5::target::CallConv::Target,
                 },
             )
         })
@@ -2893,7 +2893,7 @@ pub(crate) trait LowerTarget {
         inputs: &FunctionInputs<'_>,
         func: &super::super::ir::FunctionSsa,
         alloc_for: &super::reg_alloc::Allocation,
-        target: super::Target,
+        target: crate::c5::target::Target,
         native: &super::NativeOptions,
         imports: &super::ResolvedImports,
         entry: super::FunctionEntry,
@@ -3439,7 +3439,7 @@ fn report_function_diagnostics(
 /// settings.
 fn prepare_for_allocation(
     f: &mut FunctionSsa,
-    target: super::Target,
+    target: crate::c5::target::Target,
     native: &super::NativeOptions,
     (abs32, extern_abs): (bool, bool),
 ) -> Result<(), crate::c5::error::C5Error> {
@@ -3473,7 +3473,7 @@ fn prepare_for_allocation(
         && !native.pie
         && matches!(
             target,
-            super::Target::LinuxX64 | super::Target::LinuxAarch64
+            crate::c5::target::Target::LinuxX64 | crate::c5::target::Target::LinuxAarch64
         );
     Ok(())
 }
@@ -3490,7 +3490,7 @@ pub(crate) const ALLOCATION_RUN: usize = 128;
 /// function's loop-weighted cost.
 struct UnitAllocation<'a> {
     pipeline: super::pipeline::Pipeline,
-    target: super::Target,
+    target: crate::c5::target::Target,
     native: &'a super::NativeOptions,
     objects: &'a [(i64, i64)],
     data_len: usize,
@@ -3504,7 +3504,7 @@ impl<'a> UnitAllocation<'a> {
         pipeline: super::pipeline::Pipeline,
         funcs: &[FunctionSsa],
         program: &super::super::program::Program,
-        target: super::Target,
+        target: crate::c5::target::Target,
         native: &'a super::NativeOptions,
         objects: &'a [(i64, i64)],
     ) -> Self {
@@ -3560,7 +3560,7 @@ impl<'a> UnitAllocation<'a> {
         if target.is_x86_64() {
             super::vector_slots::fp_lane_loads(f);
             f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
-        } else if target == super::super::Target::LinuxAarch64 {
+        } else if target == crate::c5::target::Target::LinuxAarch64 {
             f.frees_rbp = super::super::aarch64::emit::frame_pointer_free(f, target, native);
         }
         super::mem2reg::zero_read_undefs(f);
@@ -3597,7 +3597,7 @@ impl<'a> UnitAllocation<'a> {
 pub(crate) fn lower_unit<B: LowerTarget>(
     b: &mut B,
     program: &super::super::program::Program,
-    target: super::Target,
+    target: crate::c5::target::Target,
     native: super::NativeOptions,
     imports: &super::ResolvedImports,
     prebuilt: Option<super::shadow::PrebuiltSsa>,
@@ -3711,7 +3711,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // allocation so every mid-end fold keyed on the compare shape has
     // run.
     let abs32 = native.abs32_addrs(target);
-    let extern_abs = abs32 && native.code_model == super::super::CodeModel::Kernel;
+    let extern_abs = abs32 && native.code_model == crate::c5::target::CodeModel::Kernel;
     for f in ssa_funcs.iter_mut() {
         for inst in f.insts.iter_mut() {
             match inst {
@@ -3934,7 +3934,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     }
 
     if native.output_kind == super::OutputKind::Relocatable
-        && target.binary_format() == super::BinaryFormat::Pe
+        && target.binary_format() == crate::c5::target::BinaryFormat::Pe
     {
         super::read_import_slots(
             program,

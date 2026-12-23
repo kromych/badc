@@ -62,10 +62,11 @@ use core::cell::OnceCell;
 
 use crate::c5::codegen::abi_classify::{RegClass, RegPart, ScalarKind, register_parts};
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
-use crate::c5::codegen::{ArgPlacement, Target, offset_align};
+use crate::c5::codegen::{ArgPlacement, offset_align};
 use crate::c5::ir::{
     AggDesc, BinOp, BlockId, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
 };
+use crate::c5::target::Target;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], target: Target) {
     crate::c5::codegen::ssa::pool::for_each_mut(funcs, |f| {
@@ -802,8 +803,8 @@ fn call_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::CallConv;
     use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::c5::target::CallConv;
     use crate::{Compiler, Target};
 
     fn walked(src: &str, name: &str, target: Target) -> FunctionSsa {

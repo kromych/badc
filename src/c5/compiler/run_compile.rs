@@ -66,7 +66,7 @@ struct DeclaratorBinding {
     bare_function_type: bool,
     declarator_transparent: bool,
     /// The calling convention a bare function type's typedef names.
-    base_conv: Option<crate::c5::codegen::CallConv>,
+    base_conv: Option<crate::c5::target::CallConv>,
 }
 
 /// What the symbol table held for this name before the declarator bound it.
@@ -359,7 +359,7 @@ impl Compiler {
                         }
                     }
                     AsmSectionItem::VariantPcs(name) => {
-                        if format != crate::c5::codegen::BinaryFormat::Elf {
+                        if format != crate::c5::target::BinaryFormat::Elf {
                             later.push(AsmError::at(
                                 li.line,
                                 String::from("`.variant_pcs` marks an ELF symbol"),
@@ -2041,7 +2041,7 @@ impl Compiler {
         // format the body reads. The callee fills it from the image the
         // convention passes; under `ms_abi`, which has no image descriptor,
         // it converts the binary64 the caller passes in one 8-byte cell.
-        if self.target.long_double() != crate::c5::codegen::LongDoubleKind::F64 {
+        if self.target.long_double() != crate::c5::target::LongDoubleKind::F64 {
             for &idx in params.indices.iter() {
                 let pty = self.symbols[idx].type_;
                 if !super::types::is_long_double_scalar(pty) {
@@ -2507,7 +2507,7 @@ impl Compiler {
         // A dllimport object is declared, never defined, here.
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
-                && self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+                && self.target.binary_format() == crate::c5::target::BinaryFormat::Pe;
         let definition = !extern_seen || self.lex.tk == Token::Assign;
         self.zig_note_object(b.id_idx, definition, b.name_at);
         let &DeclaratorBinding {
@@ -2846,7 +2846,7 @@ impl Compiler {
     /// 16-byte boundary and nothing wider. Reported at the declarator's
     /// `line`.
     fn check_thread_local_align(&self, want_align: usize, line: usize) -> Result<(), C5Error> {
-        use super::super::codegen::Target;
+        use crate::c5::target::Target;
         let heap_block = matches!(self.target, Target::MacOSAarch64) || self.target.is_windows();
         if heap_block && want_align > 16 {
             return Err(self.compile_err_at(

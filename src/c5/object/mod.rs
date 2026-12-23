@@ -90,11 +90,13 @@ pub(crate) use crate::c5::codegen::lower_for;
 #[cfg(feature = "native-emit")]
 pub(crate) use crate::c5::codegen::{
     A64Unwind, Abi, AddrPart, Build, CopyRelocReq, DataFixup, DwarfTextReloc, DynamicExportSection,
-    EarlyReturn, ElfTpoffFixup, ElfTpoffTarget, ExecForm, FnUnwind, FuncFixup, GotFixup, Machine,
+    EarlyReturn, ElfTpoffFixup, ElfTpoffTarget, ExecForm, FnUnwind, FuncFixup, GotFixup,
     MachoTlvDescriptor, MachoTlvFixup, NativeOptions, OutputKind, PeUnwindRange, PeUnwindRef,
-    PrologueStep, ResolvedImport, ResolvedImports, SehRow, Target, TlsIndexFixup, UnitDef,
-    UnitDefs, aarch64, x86_64,
+    PrologueStep, ResolvedImport, ResolvedImports, SehRow, TlsIndexFixup, UnitDef, UnitDefs,
+    aarch64, x86_64,
 };
+#[cfg(feature = "native-emit")]
+pub(crate) use crate::c5::target::{Machine, Target};
 
 /// Write the runtime address of a text-targeting DWARF placeholder over its
 /// preserved location in a merged DWARF section.
@@ -575,7 +577,7 @@ pub fn emit_native_reporting(
     });
     let asm_labels = fold_asm_sections(program, &mut build, target, &defs, "a single-file image")?;
     // ld64 resolves a weak reference only through a dylib that exports it.
-    let weak_is_zero = target.binary_format() != crate::c5::codegen::BinaryFormat::MachO;
+    let weak_is_zero = target.binary_format() != crate::c5::target::BinaryFormat::MachO;
     let weak_names = (program.weak_link_names().into_iter()).filter(|_| weak_is_zero);
     let weak_names: alloc::collections::BTreeSet<&str> = weak_names.collect();
     resolve_single_image_asm_sym_fixups(&mut build, &asm_labels, &defs, &weak_names, &mut imports)?;
@@ -781,10 +783,10 @@ fn compact_and_lower(
     program.interposable_refs = options.output_kind == OutputKind::Relocatable
         && options.pic
         && !options.pie
-        && target.binary_format() == crate::c5::codegen::BinaryFormat::Elf;
+        && target.binary_format() == crate::c5::target::BinaryFormat::Elf;
     program.no_plt_calls = options.no_plt
         && options.output_kind == OutputKind::Relocatable
-        && target.binary_format() == crate::c5::codegen::BinaryFormat::Elf
+        && target.binary_format() == crate::c5::target::BinaryFormat::Elf
         && (target.is_x86_64() || options.pic);
     let segregate = match options.bss_segregate && !bss_segregation_disabled() {
         false => shadow::ZeroFill::Off,

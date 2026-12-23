@@ -760,7 +760,7 @@ impl Compiler {
 
     /// The encoding of the real floating type `ty`.
     fn fp_layout(&self, ty: i64) -> FpLayout {
-        use crate::c5::codegen::LongDoubleKind;
+        use crate::c5::target::LongDoubleKind;
         if strip_unsigned(ty) == Ty::Float as i64 {
             return FpLayout::Single;
         }

@@ -1,10 +1,10 @@
 //! On-demand SSA runtime helpers for direct-access records (Fortran 2018 12.3.3.3):
 //! record `n` of a unit connected with `RECL=r` occupies bytes `(n-1)*r .. n*r` of the file.
 
-use crate::c5::codegen::CallConv;
 use crate::c5::codegen::ssa::build::CCallee;
 use crate::c5::debug_info::VOID_PTR;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
+use crate::c5::target::CallConv;
 use crate::c5::token::Ty;
 
 use super::super::ModuleIrGen;

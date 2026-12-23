@@ -598,7 +598,7 @@ fn devirtualize_indirect_calls(
         .map(|(i, f)| (f.ent_pc, i))
         .collect();
     let variadic: BTreeMap<usize, bool> = funcs.iter().map(|f| (f.ent_pc, f.is_variadic)).collect();
-    let conv: BTreeMap<usize, crate::c5::codegen::CallConv> =
+    let conv: BTreeMap<usize, crate::c5::target::CallConv> =
         funcs.iter().map(|f| (f.ent_pc, f.conv)).collect();
     // Direct-call adjacency by function index, extended as rewrites land
     // so every reachability check runs against the current graph.
@@ -4893,7 +4893,7 @@ pub(crate) fn run(
                         stack,
                         cycle_of: &cycle_of,
                         cycle_budget: cycle_budgets.entry(caller.ent_pc).or_default(),
-                        whole_vector: if abi.arch == crate::c5::codegen::Arch::X86_64 {
+                        whole_vector: if abi.arch == crate::c5::target::Arch::X86_64 {
                             32
                         } else {
                             16
@@ -5010,7 +5010,7 @@ pub(crate) fn inline_self(
         .filter(|(_, f)| sccs.cyclic.contains(&f.ent_pc))
         .map(|(i, f)| (f.ent_pc, sccs.comp[i]))
         .collect();
-    let whole_vector = if abi.arch == crate::c5::codegen::Arch::X86_64 {
+    let whole_vector = if abi.arch == crate::c5::target::Arch::X86_64 {
         32
     } else {
         16
@@ -5280,7 +5280,7 @@ fn unhonoured_inline(
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
 
     fn call_to(target_pc: usize) -> Inst {
         Inst::Call {
@@ -5293,7 +5293,7 @@ mod tests {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
@@ -5619,7 +5619,7 @@ mod tests {
                 target: 2,
                 call: CallOperands {
                     args: alloc::vec![],
-                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    callee_conv: crate::c5::target::CallConv::Target,
                     fixed_args: 0,
                     callee_variadic: false,
                     fp_return: false,
@@ -6200,7 +6200,7 @@ mod tests {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
@@ -7259,7 +7259,7 @@ mod tests {
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
                     arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    callee_conv: crate::c5::target::CallConv::Target,
                     arg_aggs: Vec::new(),
                     ret_agg: None,
                     ret_slot_local: 0,
@@ -7358,7 +7358,7 @@ mod tests {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
@@ -7659,7 +7659,7 @@ mod tests {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
@@ -7901,7 +7901,7 @@ mod tests {
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
                     arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    callee_conv: crate::c5::target::CallConv::Target,
                     arg_aggs: alloc::vec![],
                     ret_agg: None,
                     ret_slot_local: 0,
@@ -8162,7 +8162,7 @@ mod tests {
         ExternFnTarget {
             sym,
             is_variadic,
-            conv: crate::c5::codegen::CallConv::Target,
+            conv: crate::c5::target::CallConv::Target,
         }
     }
 

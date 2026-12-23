@@ -979,7 +979,7 @@ impl Preprocessor {
         let Some(options) = self.pragma_comment_string(operand, "linker", "options", site) else {
             return;
         };
-        if self.target.binary_format() != crate::c5::codegen::BinaryFormat::Pe {
+        if self.target.binary_format() != crate::c5::target::BinaryFormat::Pe {
             self.warn(
                 UNKNOWN_PRAGMA,
                 site,
@@ -1005,7 +1005,7 @@ impl Preprocessor {
             self.warn(PRAGMA_SYNTAX, site, text);
             return;
         }
-        if self.target.binary_format() != crate::c5::codegen::BinaryFormat::Pe {
+        if self.target.binary_format() != crate::c5::target::BinaryFormat::Pe {
             let text = "`#pragma detect_mismatch` takes effect in a PE link only -- ignored";
             self.warn(UNKNOWN_PRAGMA, site, text.into());
             return;

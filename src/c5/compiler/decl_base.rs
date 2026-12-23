@@ -19,7 +19,6 @@
 use alloc::format;
 use alloc::string::ToString;
 
-use super::super::codegen::CallConv;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
@@ -29,6 +28,7 @@ use super::types::{
     is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 use crate::c5::symbol::Disuse;
+use crate::c5::target::CallConv;
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
 /// run names. `note_attribute_name` fills one of these per attribute; the
@@ -152,7 +152,7 @@ impl IntModifiers {
     /// Pick the `char` tag: `signed char`, `unsigned char`, or plain
     /// `char`, the third character type of C99 6.2.5p15, whose loads
     /// extend by the target's implementation-defined signedness
-    /// ([`Target::plain_char_signed`](crate::c5::codegen::Target::plain_char_signed)).
+    /// ([`Target::plain_char_signed`](crate::c5::target::Target::plain_char_signed)).
     pub fn char_tag(&self, plain_char_signed: bool) -> i64 {
         if self.saw_signed {
             Ty::Char as i64
@@ -1160,7 +1160,7 @@ impl Compiler {
             Attr::Weak => f.weak = true,
             // A weak reference on Darwin; ignored on other object formats.
             Attr::WeakImport => {
-                f.weak |= self.target.binary_format() == super::super::codegen::BinaryFormat::MachO
+                f.weak |= self.target.binary_format() == crate::c5::target::BinaryFormat::MachO
             }
             Attr::Selectany => f.selectany = true,
             Attr::Used => f.used = true,
@@ -1813,7 +1813,7 @@ impl Compiler {
         &self,
         name: alloc::string::String,
     ) -> Result<alloc::string::String, C5Error> {
-        use crate::c5::codegen::BinaryFormat;
+        use crate::c5::target::BinaryFormat;
         if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
             return Ok(name);
         }

@@ -11,7 +11,7 @@ use super::ast::{
     mem_transfer_chunks,
 };
 use super::codegen::ssa::build::SsaBuilder;
-use super::codegen::{ArgPlacement, LongDoubleKind, Target, offset_align, plan_param_regs_aggs};
+use super::codegen::{ArgPlacement, offset_align, plan_param_regs_aggs};
 use super::compiler::types::{
     Segment, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_object_ty,
@@ -25,6 +25,7 @@ use super::ir::{
 use super::op::Intrinsic;
 use super::symbol::Symbol;
 use super::token::{Token, Ty};
+use crate::c5::target::{LongDoubleKind, Target};
 
 mod access;
 mod atomic;
@@ -450,11 +451,11 @@ impl<'a> Walker<'a> {
     /// or through a pointer: that of the callee expression's function type
     /// the parse recorded (C99 6.5.2.2). Every ABI question the call site
     /// asks is asked of this, not of the target's own convention.
-    fn callee_conv(&self, callee: ExprId) -> crate::c5::codegen::CallConv {
+    fn callee_conv(&self, callee: ExprId) -> crate::c5::target::CallConv {
         self.ast
             .callee_types
             .get(&callee)
-            .map_or(crate::c5::codegen::CallConv::Target, |f| f.conv)
+            .map_or(crate::c5::target::CallConv::Target, |f| f.conv)
     }
 
     /// [`glo_ident_addr`], a definition [`NamedRefs`] names by name.

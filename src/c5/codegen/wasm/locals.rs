@@ -9,7 +9,6 @@ use core::cmp::Reverse;
 
 use super::abi::{FuncAbi, ParamLowering, ReturnLowering, call_abi, caller_va_slot_layout};
 use super::encode::ValType;
-use crate::c5::codegen::Target;
 use crate::c5::codegen::passes::layout::rpo_numbers;
 use crate::c5::codegen::passes::narrow::{is_cmp32, is_div32};
 use crate::c5::codegen::passes::value_range::Ranges;
@@ -20,6 +19,7 @@ use crate::c5::ir::{
     Terminator, ValueId, is_fp_arith_op, is_fp_comparison_op, is_int_comparison_op,
 };
 use crate::c5::op::Intrinsic;
+use crate::c5::target::Target;
 use crate::c5::token::Ty;
 
 /// How an SSA argument cell (`off >= 2`, i.e. parameter index `pos = off - 2`)

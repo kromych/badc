@@ -244,7 +244,7 @@ pub struct Program {
     /// for a consumer that lowers the program after the compile --
     /// the SSA interpreter, which otherwise has to guess the host and
     /// would lower a cross-target unit under the wrong data model.
-    pub target: crate::c5::codegen::Target,
+    pub target: crate::c5::target::Target,
     pub data: Vec<u8>,
     /// File-scope `asm("...")` templates in source order, parse-time
     /// validated to hold section data directives only. The native
@@ -1218,7 +1218,7 @@ mod data_offset_tests {
     /// A `Program` with no content, for seeding one offset per field.
     fn empty_program() -> Program {
         Program {
-            target: crate::c5::codegen::Target::host(),
+            target: crate::c5::target::Target::host(),
             data: Vec::new(),
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),

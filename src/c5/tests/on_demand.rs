@@ -605,7 +605,7 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
             let refers = if export.data { name } else { export.symbol };
             bound.push((refers.to_string(), "the C library table"));
         }
-        let pe = target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        let pe = target.binary_format() == crate::c5::target::BinaryFormat::Pe;
         for name in crate::c5::runtime::CRT_INTERPOSERS.iter().filter(|_| pe) {
             if !defined.contains_key(*name) {
                 wrong.push(alloc::format!(

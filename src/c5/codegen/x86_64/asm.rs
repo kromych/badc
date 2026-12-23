@@ -841,7 +841,7 @@ pub(crate) fn assign_operand_regs(
     clobber_fp_regs: u32,
     const_of: &dyn Fn(usize) -> Option<i64>,
     mem_direct: &dyn Fn(usize) -> bool,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> Result<Vec<Option<u8>>, String> {
     use crate::c5::ir::AsmConstraint as C;
     let mut assigned: Vec<Option<u8>> = alloc::vec![None; operands.len()];
@@ -5092,7 +5092,7 @@ mod tests {
         // `x` operands take xmm0, xmm1, ... from a file independent of the GPRs,
         // so a mixed GP + xmm operand list assigns each from its own pool.
         let ops = [op(C::Reg), op(C::Fp), op(C::Reg), op(C::Fp)];
-        let t = crate::c5::codegen::Target::LinuxX64;
+        let t = crate::c5::target::Target::LinuxX64;
         let a = assign_operand_regs(&ops, 0, 0, &|_| None, &|_| false, t).unwrap();
         assert_eq!(a, [Some(0), Some(0), Some(1), Some(1)]); // rax, xmm0, rcx, xmm1
         // An xmm named in the clobber list is skipped: xmm0 clobbered pushes the
@@ -5123,7 +5123,7 @@ mod tests {
         // rsi/rdi/r8 rather than reusing a clobbered register.
         let clob = (1 << 0) | (1 << 3) | (1 << 1) | (1 << 2);
         let gp = [op(C::Reg), op(C::Reg), op(C::Reg)];
-        let t = crate::c5::codegen::Target::LinuxX64;
+        let t = crate::c5::target::Target::LinuxX64;
         let a = assign_operand_regs(&gp, clob, 0, &|_| None, &|_| false, t).unwrap();
         assert_eq!(a, [Some(6), Some(7), Some(8)]);
         // An asm that calls out clobbers the caller-saved bank
@@ -5145,7 +5145,7 @@ mod tests {
         // Win64: rsi and rdi are callee-saved, so the caller-saved set
         // rax rcx rdx r8 r9 r10 r11 comes first and rsi / rdi join the
         // callee-saved bank behind rbx.
-        let t = crate::c5::codegen::Target::WindowsX64;
+        let t = crate::c5::target::Target::WindowsX64;
         let a = assign_operand_regs(&gp, 0, 0, &|_| None, &|_| false, t).unwrap();
         assert_eq!(a, [Some(0), Some(1), Some(2)]);
         let all = [0u8, 1, 2, 8, 9, 10, 11]
@@ -5186,7 +5186,7 @@ mod tests {
         // Every value a constant: operands 0..2 are immediates, 3 is outside
         // the `I` range and is loaded, 4 is a register operand.
         let consts = [Some(5), Some(7), Some(3), Some(40), Some(0)];
-        let t = crate::c5::codegen::Target::LinuxX64;
+        let t = crate::c5::target::Target::LinuxX64;
         let a = assign_operand_regs(&ops, 0, 0, &|i| consts[i], &|_| false, t).unwrap();
         assert_eq!(a, [None, None, None, Some(0), Some(1)]);
         // No constants: the named register and the pool.
@@ -5211,7 +5211,7 @@ mod tests {
             fp_regs: 0,
         };
         let ops = [op(C::Mem), op(C::Mem), op(C::Reg)];
-        let t = crate::c5::codegen::Target::LinuxX64;
+        let t = crate::c5::target::Target::LinuxX64;
         let a = assign_operand_regs(&ops, 0, 0, &|_| None, &|i| i == 0, t).unwrap();
         assert_eq!(a, [None, Some(0), Some(1)]);
     }

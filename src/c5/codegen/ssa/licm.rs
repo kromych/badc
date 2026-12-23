@@ -69,15 +69,16 @@ use super::super::ir::{
     BinOp, Block, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
     Terminator, ValueId,
 };
+use super::FixedRegs;
 use super::alias::{Access, Alias, CallSummaries, Effect};
 use super::mem2reg::{Preds, SuccGraph, dominators};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
-use super::{FixedRegs, Target};
 use crate::c5::codegen::passes::drop_redundant_extend::{
     compute_high_clear, compute_high_observed,
 };
 use crate::c5::codegen::passes::layout::{natural_loops, on_cycles, rpo_numbers};
+use crate::c5::target::Target;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
 /// Writes a loop may make for a load to still be checked against each.

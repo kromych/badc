@@ -307,13 +307,13 @@ impl<'a> Regions<'a> {
 
 /// Functions with a reserved frame base or a naked ABI have smaller banks.
 pub(crate) struct Limits {
-    target: super::Target,
+    target: crate::c5::target::Target,
     fixed: super::FixedRegs,
     usual: super::reg_alloc::BankCapacity,
 }
 
 impl Limits {
-    pub(crate) fn new(target: super::Target, fixed: super::FixedRegs) -> Self {
+    pub(crate) fn new(target: crate::c5::target::Target, fixed: super::FixedRegs) -> Self {
         Self {
             target,
             fixed,
@@ -438,7 +438,8 @@ mod tests {
 
     #[test]
     fn naked_functions_reserve_preserved_registers_before_scoring() {
-        use crate::c5::codegen::{FixedRegs, Target};
+        use crate::c5::codegen::FixedRegs;
+        use crate::c5::target::Target;
         super::super::reg_alloc::with_default_registers(|| {
             let f = FunctionSsa {
                 is_naked: true,

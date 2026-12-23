@@ -13,11 +13,12 @@ use alloc::vec::Vec;
 
 use crate::Target;
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
+use crate::c5::codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
 use crate::c5::ir::{
     ArgWidths, BinOp as SsaBinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
 };
 use crate::c5::program::Program;
+use crate::c5::target::CallConv;
 
 use super::ast::{BinOp, Variadism};
 use super::error::{HareResult, Loc};

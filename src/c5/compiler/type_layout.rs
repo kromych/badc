@@ -11,7 +11,6 @@ use super::super::diag::Code;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use super::super::codegen::Target;
 use super::super::codegen::abi_classify::{
     FlatField, HomogeneousAggregate, ScalarKind, sysv_array_eightbytes,
 };
@@ -26,6 +25,7 @@ use super::types::{
     with_signedness_of,
 };
 use super::{StructDef, StructField};
+use crate::c5::target::Target;
 
 impl Compiler {
     /// Element size in bytes for a pointer type. Pointer-to-struct
@@ -254,7 +254,7 @@ impl Compiler {
         for s in &self.symbols {
             let function = s.class == Token::Fun as i64 || s.class == Token::Sys as i64;
             let used = s.defined_here || s.binding.was_referenced;
-            let pcs = s.fn_type.conv == crate::c5::codegen::CallConv::Sve
+            let pcs = s.fn_type.conv == crate::c5::target::CallConv::Sve
                 || sve(s.type_)
                 || s.params().iter().any(|&t| sve(t));
             if function && used && pcs {
@@ -1381,9 +1381,9 @@ fn scalar_kind(ty: i64, target: Target) -> ScalarKind {
         ScalarKind::Int
     } else if is_long_double_scalar(ty) {
         match target.long_double() {
-            crate::c5::codegen::LongDoubleKind::F64 => ScalarKind::F64,
-            crate::c5::codegen::LongDoubleKind::X87 => ScalarKind::F80,
-            crate::c5::codegen::LongDoubleKind::Binary128 => ScalarKind::F128,
+            crate::c5::target::LongDoubleKind::F64 => ScalarKind::F64,
+            crate::c5::target::LongDoubleKind::X87 => ScalarKind::F80,
+            crate::c5::target::LongDoubleKind::Binary128 => ScalarKind::F128,
         }
     } else if bare == Ty::Float as i64 {
         ScalarKind::F32
@@ -1492,17 +1492,17 @@ fn homogeneous_elements(
 /// one-member HFA of binary128 (6.8.2). `None` where the type is `double`.
 pub(crate) fn long_double_agg_desc(
     target: Target,
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
 ) -> Option<AggDesc> {
     let kind = match (target.abi_row(conv), target.long_double()) {
-        (Target::LinuxX64, crate::c5::codegen::LongDoubleKind::X87) => ScalarKind::F80,
+        (Target::LinuxX64, crate::c5::target::LongDoubleKind::X87) => ScalarKind::F80,
         (
             Target::LinuxAarch64
             | Target::Wasm32
             | Target::Wasm32Wasi
             | Target::Wasm64
             | Target::Wasm64Wasi,
-            crate::c5::codegen::LongDoubleKind::Binary128,
+            crate::c5::target::LongDoubleKind::Binary128,
         ) => ScalarKind::F128,
         _ => return None,
     };
@@ -1527,7 +1527,7 @@ pub(crate) fn long_double_agg_desc(
 /// host ABIs, and an aggregate the convention passes by reference, which
 /// reaches the call as its copy's address.
 pub(crate) fn host_abi_agg_desc(structs: &[StructDef], target: Target, ty: i64) -> Option<AggDesc> {
-    host_abi_agg_desc_conv(structs, target, crate::c5::codegen::CallConv::Target, ty)
+    host_abi_agg_desc_conv(structs, target, crate::c5::target::CallConv::Target, ty)
 }
 
 /// Whether aggregate `id` holds no member with storage: each member is an
@@ -1683,7 +1683,7 @@ fn wasm_agg_desc(structs: &[StructDef], target: Target, id: usize) -> Option<Agg
 pub(crate) fn host_abi_agg_desc_conv(
     structs: &[StructDef],
     target: Target,
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
     ty: i64,
 ) -> Option<AggDesc> {
     let row = target.abi_row(conv);
@@ -1776,7 +1776,7 @@ pub(crate) fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u3
 pub(crate) fn variadic_aggregate_as_integer(
     structs: &[StructDef],
     target: Target,
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
     ty: i64,
 ) -> bool {
     use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
@@ -1803,7 +1803,7 @@ pub(crate) fn variadic_aggregate_as_integer(
 pub(crate) fn passes_by_reference(
     structs: &[StructDef],
     target: Target,
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
     ty: i64,
     variadic: bool,
 ) -> bool {
@@ -1850,7 +1850,7 @@ pub(crate) enum StructReturnAbi {
 /// (registers or x8); every other aggregate keeps the c5 out-pointer
 /// convention. See [`host_abi_agg_desc`] for the argument-side gate.
 pub(crate) fn struct_return_abi(structs: &[StructDef], target: Target, ty: i64) -> StructReturnAbi {
-    struct_return_abi_conv(structs, target, crate::c5::codegen::CallConv::Target, ty)
+    struct_return_abi_conv(structs, target, crate::c5::target::CallConv::Target, ty)
 }
 
 /// [`struct_return_abi`] for a function or call site on `conv`; see
@@ -1859,7 +1859,7 @@ pub(crate) fn struct_return_abi(structs: &[StructDef], target: Target, ty: i64) 
 pub(crate) fn struct_return_abi_conv(
     structs: &[StructDef],
     target: Target,
-    conv: crate::c5::codegen::CallConv,
+    conv: crate::c5::target::CallConv,
     ty: i64,
 ) -> StructReturnAbi {
     let row = target.abi_row(conv);

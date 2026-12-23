@@ -5,8 +5,8 @@
 //! through the branch-free integer sequences here.
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{LongDoubleKind, Target};
 use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::c5::target::{LongDoubleKind, Target};
 
 const SIGN: i64 = i64::MIN;
 const MANT52: i64 = (1 << 52) - 1;

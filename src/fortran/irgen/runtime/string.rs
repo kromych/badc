@@ -1,8 +1,8 @@
 //! On-demand SSA runtime helpers for Fortran character operations.
 
-use crate::c5::codegen::CallConv;
 use crate::c5::debug_info::VOID_PTR;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
+use crate::c5::target::CallConv;
 use crate::c5::token::Ty;
 
 use super::super::ModuleIrGen;

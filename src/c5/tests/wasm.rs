@@ -5,13 +5,14 @@
 use super::{Compiler, Vm, fixture_tables, load_fixture};
 use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
 use crate::c5::codegen::ssa::pipeline::{OptimizedUnit, optimize_unit};
-use crate::c5::codegen::{LowerMode, NativeOptions, ResolvedImports, Target};
+use crate::c5::codegen::{LowerMode, NativeOptions, ResolvedImports};
 use crate::c5::compiler::{
     AutoVarInit, CompileOptions, StructReturnAbi, host_abi_agg_desc, passes_by_reference,
     struct_return_abi,
 };
 use crate::c5::diag::{Code, Sink};
 use crate::c5::ir::{BinOp, Inst};
+use crate::c5::target::Target;
 
 fn compile_wasm(src: &str, target: Target, freestanding: bool) -> crate::Program {
     let opts = CompileOptions {

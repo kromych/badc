@@ -45,7 +45,7 @@ pub(super) enum Derivation {
     /// convention the attributes of the group before it name.
     Function(
         Option<alloc::boxed::Box<super::function::ParsedParams>>,
-        Option<crate::c5::codegen::CallConv>,
+        Option<crate::c5::target::CallConv>,
     ),
 }
 
@@ -200,9 +200,7 @@ impl Compiler {
 
     /// The calling convention the attributes at the cursor name, which the
     /// declaration's own attributes do not take.
-    fn skip_attributes_for_conv(
-        &mut self,
-    ) -> Result<Option<crate::c5::codegen::CallConv>, C5Error> {
+    fn skip_attributes_for_conv(&mut self) -> Result<Option<crate::c5::target::CallConv>, C5Error> {
         let outer = self.pending.attrs.call_conv.take();
         self.skip_attribute_specifiers()?;
         Ok(core::mem::replace(&mut self.pending.attrs.call_conv, outer))
@@ -308,7 +306,7 @@ impl Compiler {
         &mut self,
         capture_proto: bool,
         d: &mut AbstractDecl,
-        mut conv: Option<crate::c5::codegen::CallConv>,
+        mut conv: Option<crate::c5::target::CallConv>,
     ) -> Result<(), C5Error> {
         loop {
             let step = if self.lex.tk == '(' {
@@ -534,7 +532,7 @@ impl Compiler {
     /// Aro's do: a Zig translation for a Darwin target, which predefines
     /// `__BLOCKS__`.
     pub(super) fn blocks(&self) -> bool {
-        self.zig.is_some() && self.target == crate::c5::codegen::Target::MacOSAarch64
+        self.zig.is_some() && self.target == crate::c5::target::Target::MacOSAarch64
     }
 
     /// The token at the cursor is the `^` of a block pointer, which opens

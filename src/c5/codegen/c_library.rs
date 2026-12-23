@@ -3,7 +3,7 @@
 
 use core::cmp::Ordering;
 
-use super::Target;
+use crate::c5::target::Target;
 
 /// An entry point of a target's C library: its library's `#pragma dylib` name and
 /// path, the symbol the library exports (`_puts` on Mach-O, `_strdup` for msvcrt's

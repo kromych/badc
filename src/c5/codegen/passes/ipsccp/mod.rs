@@ -11,7 +11,6 @@ use super::const_global_fold::{AddrConst, ConstData, ConstValue};
 use super::ipa_const_param::escaping_functions;
 use super::narrow::is_cmp32;
 use super::value_range::{Range, UNIVERSE, extend_range, range_neg, shift};
-use crate::c5::codegen::Target;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{
@@ -20,6 +19,7 @@ use crate::c5::ir::{
 };
 use crate::c5::op::Intrinsic;
 use crate::c5::program::Program;
+use crate::c5::target::Target;
 use crate::c5::vm::{self, CtfeConfig, eval};
 
 mod lattice;

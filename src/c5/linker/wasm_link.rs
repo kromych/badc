@@ -37,10 +37,11 @@ use crate::c5::codegen::wasm::{
     DEFAULT_STACK_SIZE, GLOBAL_STACK_POINTER, GLOBAL_TLS_ALIGN, GLOBAL_TLS_BASE, GLOBAL_TLS_SIZE,
     WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport, WasmFunc, WasmImport, encode_init_tls_body,
 };
-use crate::c5::codegen::{NativeOptions, OutputKind, Target};
+use crate::c5::codegen::{NativeOptions, OutputKind};
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
 use crate::c5::object::wasm::{code_section_func_spans, write_wasm_module};
+use crate::c5::target::Target;
 
 const MODULE: &str = "linker::wasm_link";
 

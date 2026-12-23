@@ -11,8 +11,8 @@ use alloc::format;
 
 use super::super::fenv::{self, BINARY32, BINARY64, DIVBYZERO, INEXACT, INVALID, OVERFLOW};
 use super::Memory;
-use crate::c5::codegen::LongDoubleKind;
 use crate::c5::error::C5Error;
+use crate::c5::target::LongDoubleKind;
 
 /// The functions [`call`] computes; an `l` variant only where `long double`
 /// is `double`.

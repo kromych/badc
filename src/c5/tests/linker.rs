@@ -13150,7 +13150,7 @@ fn every_reference_reaches_the_comdat_copy_the_link_keeps() {
     let opts = LinkOptions {
         allow_undefined: true,
         shared: true,
-        format: crate::c5::codegen::BinaryFormat::Pe,
+        format: crate::c5::target::BinaryFormat::Pe,
         ..Default::default()
     };
     let merged = link_native_objects_with(&[unit(1), unit(2)], &[], &opts).expect("link");
@@ -13213,7 +13213,7 @@ fn a_coff_inputs_unwind_entries_join_the_exception_directory() {
     let opts = LinkOptions {
         allow_undefined: true,
         shared: true,
-        format: crate::c5::codegen::BinaryFormat::Pe,
+        format: crate::c5::target::BinaryFormat::Pe,
         ..Default::default()
     };
     let mut merged = link_native_objects_with(&[obj], &[], &opts).expect("link");
@@ -13320,7 +13320,7 @@ fn coff_image_relative_addresses_take_their_rvas() {
     let opts = LinkOptions {
         allow_undefined: true,
         shared: true,
-        format: crate::c5::codegen::BinaryFormat::Pe,
+        format: crate::c5::target::BinaryFormat::Pe,
         ..Default::default()
     };
     let mut merged = link_native_objects_with(&[obj], &[], &opts).expect("link");

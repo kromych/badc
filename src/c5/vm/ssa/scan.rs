@@ -521,7 +521,7 @@ pub(super) fn call<H: Host>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
 
     /// `sscanf(input, fmt, ...)` into one 16-byte cell per conversion, past
     /// the null pointer's guard: the count and the cells.

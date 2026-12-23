@@ -23,9 +23,9 @@ impl AsmDialect {
         }
     }
 
-    pub(crate) fn of(aarch64: bool, format: crate::c5::codegen::BinaryFormat) -> Self {
+    pub(crate) fn of(aarch64: bool, format: crate::c5::target::BinaryFormat) -> Self {
         Self {
-            mach_o: format == crate::c5::codegen::BinaryFormat::MachO,
+            mach_o: format == crate::c5::target::BinaryFormat::MachO,
             ..Self::gnu(aarch64)
         }
     }

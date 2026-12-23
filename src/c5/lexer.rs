@@ -643,7 +643,7 @@ lexer! {
 
         /// The target's `long double` format. Set from the target after
         /// construction, like `wchar_bytes`.
-        pub long_double: crate::c5::codegen::LongDoubleKind,
+        pub long_double: crate::c5::target::LongDoubleKind,
 
         /// `true` when the most recent `'"'` string-literal token came from
         /// a wide (`L"..."`, `u"..."`, `U"..."`) literal. The element width is
@@ -948,7 +948,7 @@ impl Lexer {
             float_suffix_f32: false,
             float_suffix_long: false,
             ld_image: 0,
-            long_double: crate::c5::codegen::LongDoubleKind::F64,
+            long_double: crate::c5::target::LongDoubleKind::F64,
             str_is_wide: false,
             str_elem_bytes: 4,
             str_prefix: StrPrefix::None,

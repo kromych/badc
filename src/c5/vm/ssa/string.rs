@@ -561,7 +561,7 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
 
     #[test]
     fn classification_returns_each_library_s_value() {

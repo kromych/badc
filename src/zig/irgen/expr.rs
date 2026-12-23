@@ -9,14 +9,13 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::ssa::float_bits::BinFormat;
-use crate::c5::codegen::{
-    ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs, return_rides_low_word,
-};
+use crate::c5::codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs, return_rides_low_word};
 use crate::c5::ir::{
     ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BitCountOp, BlockId, FpCastKind,
     FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
+use crate::c5::target::CallConv;
 
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::Format;

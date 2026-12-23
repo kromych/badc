@@ -1067,7 +1067,7 @@ pub(crate) fn asm_staged_hints(
 /// registers and the variadic tail on the incoming stack at 8-byte stride.
 pub(super) fn win64_variadic_callee(func: &FunctionSsa, abi: super::Abi) -> bool {
     debug_assert!(
-        !abi.position_indexed_args || matches!(abi.arch, super::Arch::X86_64),
+        !abi.position_indexed_args || matches!(abi.arch, crate::c5::target::Arch::X86_64),
         "position_indexed_args is a Win64 x86_64 property"
     );
     func.is_variadic && abi.position_indexed_args
@@ -1085,7 +1085,7 @@ pub(super) const SYSV_REG_SAVE_BYTES: u32 = SYSV_GP_SAVE_BYTES + SYSV_FP_SAVE_BY
 /// argument count.
 pub(super) fn sysv_variadic_callee(func: &FunctionSsa, abi: super::Abi) -> bool {
     func.is_variadic
-        && matches!(abi.arch, super::Arch::X86_64)
+        && matches!(abi.arch, crate::c5::target::Arch::X86_64)
         && abi.shadow_space == 0
         && !abi.position_indexed_args
         && abi.variadic_zero_xmm_count

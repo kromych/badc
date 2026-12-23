@@ -1556,7 +1556,7 @@ impl<'a> RelocWriter<'a> {
     /// The ELF section a placement in `name` takes: on Mach-O, a section
     /// specifier's; else `name` with `flags`, zero-fill for a `.bss` name.
     fn named_shape(&self, name: &str, code: bool, flags: u64) -> Result<NamedShape, C5Error> {
-        use crate::c5::codegen::BinaryFormat;
+        use crate::c5::target::BinaryFormat;
         if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
             return Ok(NamedShape::plain(name, flags));
         }
@@ -1719,7 +1719,7 @@ impl<'a> RelocWriter<'a> {
 
     /// Inline-asm `.pushsection` payloads join the same table.
     fn place_asm_sections(&mut self) -> Result<(), C5Error> {
-        let pe = self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        let pe = self.target.binary_format() == crate::c5::target::BinaryFormat::Pe;
         for s in self.asm_sections {
             let letters = match pe_special_section_letters(&s.name) {
                 Some(l) if pe && s.flags.is_empty() => l,
@@ -2158,7 +2158,7 @@ impl<'a> RelocWriter<'a> {
             // in a shared object; badc's link relaxes it where it defines it.
             Machine::Aarch64
                 if self.build.pic_link
-                    && self.target.binary_format() == crate::c5::codegen::BinaryFormat::Elf =>
+                    && self.target.binary_format() == crate::c5::target::BinaryFormat::Elf =>
             {
                 ExternAddrForm::Got
             }
@@ -2881,7 +2881,7 @@ impl<'a> RelocWriter<'a> {
         // The link reads the steps for a PE image's unwind table and for
         // `.debug_frame`.
         use crate::c5::codegen::UnwindSteps;
-        let pe = self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        let pe = self.target.binary_format() == crate::c5::target::BinaryFormat::Pe;
         let x64 = (build.fn_unwind.iter().filter(|_| pe || build.debug_info)).map(|u| {
             let steps = UnwindSteps::X64 {
                 leaf: u.leaf,
@@ -4680,7 +4680,7 @@ impl<'a> RelocWriter<'a> {
             &build.asm_unwind,
             &noted_names,
             &self.program.linker_directives,
-            self.target.binary_format() == crate::c5::codegen::BinaryFormat::MachO,
+            self.target.binary_format() == crate::c5::target::BinaryFormat::MachO,
         );
         let (layout, relocs) = (&self.layout, &self.relocs);
         let mut shndx = ShndxMap {

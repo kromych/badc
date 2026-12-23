@@ -35,9 +35,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::link_err;
-use crate::c5::codegen::BinaryFormat;
 use crate::c5::error::C5Error;
 use crate::c5::object::elf_reloc::STO_AARCH64_VARIANT_PCS;
+use crate::c5::target::BinaryFormat;
 
 /// The tag this module's diagnostics carry.
 const MODULE: &str = "linker::object";

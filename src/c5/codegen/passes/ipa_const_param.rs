@@ -129,7 +129,7 @@ fn identifier_runs<'a>(texts: &[&'a [u8]]) -> crate::hash::HashSet<&'a [u8]> {
 pub(crate) fn escaping_functions(
     funcs: &[FunctionSsa],
     program: &crate::c5::program::Program,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> BTreeSet<usize> {
     let mut out: BTreeSet<usize> = (program.code_relocs.iter())
         .chain(&program.tls_code_relocs)
@@ -473,7 +473,7 @@ mod tests {
                             fp_arg_mask: FpMask::EMPTY,
                             low_word_args,
                             arg_widths: crate::c5::ir::ArgWidths::default(),
-                            callee_conv: crate::c5::codegen::CallConv::Target,
+                            callee_conv: crate::c5::target::CallConv::Target,
                             arg_aggs: Vec::new(),
                             ret_agg: None,
                             ret_slot_local: 0,

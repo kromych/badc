@@ -7,8 +7,8 @@
 //! the parser's library-alias binding are all derived from them, so they
 //! cannot drift apart.
 
-use crate::c5::codegen::Target;
 use crate::c5::op::Intrinsic;
+use crate::c5::target::Target;
 
 /// How badc supplies a builtin.
 #[derive(Clone, Copy)]

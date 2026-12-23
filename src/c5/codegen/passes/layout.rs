@@ -42,7 +42,7 @@ const NO_BLOCK: BlockId = BlockId::MAX;
 /// On WebAssembly, thread empty jumps and prune unreachable blocks without
 /// permuting loop headers into bottom-test order, which simplifies CFG
 /// structurization. Native targets run the full layout pass.
-pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::codegen::Target) {
+pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::target::Target) {
     let reorder = !target.is_wasm();
     crate::c5::codegen::ssa::pool::for_each_mut_with(funcs, JumpChains::default, |chains, func| {
         run_one_with(func, chains, reorder);

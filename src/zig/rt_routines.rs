@@ -8,7 +8,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::c5::codegen::Target;
+use crate::c5::target::Target;
 
 /// An operation compiler-rt has a routine for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

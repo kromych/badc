@@ -5,10 +5,11 @@
 
 use super::node::{CallResult, NodeWorker};
 use super::{Compiler, fixture_tables, load_fixture};
-use crate::c5::codegen::{NativeOptions, OutputKind, Target};
+use crate::c5::codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::c5::diag::Code;
 use crate::c5::object::{NativeEmit, emit_native_reporting};
+use crate::c5::target::Target;
 
 fn emit_wasm(src: &str, optimize: bool, listing: bool) -> NativeEmit {
     emit_wasm_opts(src, optimize, false, listing)

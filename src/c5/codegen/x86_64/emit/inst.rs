@@ -1197,7 +1197,7 @@ fn emit_call_inst(
                 frame,
                 // A libc import follows the target's convention, never the
                 // caller's.
-                callee_abi(abi, target, super::CallConv::Target),
+                callee_abi(abi, target, crate::c5::target::CallConv::Target),
                 target,
                 plt_call_fixups,
                 imports,

@@ -1127,10 +1127,10 @@ mod asm_noop_tests {
 /// label, which the assembler resolves and keeps out of the object. ELF
 /// and PE assembly writes the symbols as they are.
 pub(crate) fn asm_symbol_name(
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
     name: &str,
 ) -> alloc::borrow::Cow<'_, str> {
-    if format != crate::c5::codegen::BinaryFormat::MachO || is_assembler_local(name) {
+    if format != crate::c5::target::BinaryFormat::MachO || is_assembler_local(name) {
         return alloc::borrow::Cow::Borrowed(name);
     }
     crate::c5::mach_o_name::name(name)
@@ -1139,10 +1139,10 @@ pub(crate) fn asm_symbol_name(
 /// How assembly for `format` spells badc's symbol `name`, the inverse of
 /// [`asm_symbol_name`].
 pub(crate) fn asm_symbol_spelling(
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
     name: &str,
 ) -> alloc::borrow::Cow<'_, str> {
-    if format != crate::c5::codegen::BinaryFormat::MachO || is_assembler_local(name) {
+    if format != crate::c5::target::BinaryFormat::MachO || is_assembler_local(name) {
         return alloc::borrow::Cow::Borrowed(name);
     }
     crate::c5::mach_o_name::spelling(name)

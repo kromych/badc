@@ -362,7 +362,7 @@ fn assignment_to_use_associated_character_constant_reported_once() {
 /// its format, in the data model the C frontend compiles the same target with.
 #[test]
 fn iso_c_binding_kinds_follow_the_c_data_model() {
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
     use crate::fortran::kinds::{TypeCategory, c_binding, real_format};
     use crate::fortran::types::ConstVal;
     const C_TYPES: &[(&str, &str)] = &[

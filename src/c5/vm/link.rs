@@ -504,7 +504,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         // A PE image gives an imported function its import thunk's address in
         // data, and in code but where a dllimport declaration reads the slot.
         let thunk = match u.program.target.binary_format() {
-            crate::c5::codegen::BinaryFormat::Pe => ssa::IMPORT_THUNK_TAG,
+            crate::c5::target::BinaryFormat::Pe => ssa::IMPORT_THUNK_TAG,
             _ => 0,
         };
         let outranked = outranked_bindings(&u, k, &table, &internal, &users, &|unit, def| {

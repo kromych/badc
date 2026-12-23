@@ -652,7 +652,7 @@ impl<'a> Walker<'a> {
         let mut args = alloc::vec![site];
         args.extend_from_slice(values);
         let n = args.len();
-        let conv = crate::c5::codegen::CallConv::Target;
+        let conv = crate::c5::target::CallConv::Target;
         let mask = crate::c5::ir::FpMask::EMPTY;
         // The handler's import placeholder, as a library call's.
         match crate::c5::irgen::live_fun_val(self.symbols, sym, 0) {

@@ -585,7 +585,7 @@ struct AsmSymbols<'a> {
     /// The unit's named data objects.
     data_syms: &'a super::encode::DataSyms,
     /// The object format, whose spelling the template's symbols take.
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
 }
 
 /// A statement's operands with their assigned registers: what the
@@ -2095,7 +2095,7 @@ impl<'a> TemplateStream<'a> {
     fn record_named_labels(
         &self,
         out: &mut AsmSink,
-        format: crate::c5::codegen::BinaryFormat,
+        format: crate::c5::target::BinaryFormat,
     ) -> Result<(), alloc::string::String> {
         for &(num, off) in &self.label_defs {
             let Some(idx) = num.checked_sub(crate::c5::asm::NAMED_LABEL_BASE) else {
@@ -2257,7 +2257,7 @@ fn encode_sym_operand(
     // COFF has no GOT and no relocation that addresses one; clang refuses
     // the operand for a COFF target too.
     use crate::c5::asm::AsmRelocKind as K;
-    if syms.format == crate::c5::codegen::BinaryFormat::Pe
+    if syms.format == crate::c5::target::BinaryFormat::Pe
         && matches!(kind, K::A64GotPage21 | K::A64GotLo12)
     {
         return Err(alloc::format!(
@@ -2305,7 +2305,7 @@ fn encode_stream_reloc(
             ));
         }
     };
-    if *rtype == R_AARCH64_TLSDESC_CALL && syms.format != crate::c5::codegen::BinaryFormat::Elf {
+    if *rtype == R_AARCH64_TLSDESC_CALL && syms.format != crate::c5::target::BinaryFormat::Elf {
         return Err(alloc::format!("aarch64 {}", tls_format_error()));
     }
     let name = crate::c5::asm::asm_symbol_name(syms.format, target).into_owned();
@@ -2535,7 +2535,7 @@ pub(super) fn emit_inline_asm_aarch64(
     name2entpc: &alloc::collections::BTreeMap<alloc::string::String, usize>,
     extern_data_names: &alloc::collections::BTreeMap<u32, alloc::string::String>,
     data_syms: &super::encode::DataSyms,
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
     asm_sections: &mut crate::c5::asm::AsmSectionSink,
     asm_extern_call_sites: &mut Vec<super::UserExternCallSite>,
     asm_sym_fixups: &mut Vec<super::AsmSymFixup>,
@@ -2893,7 +2893,7 @@ fn resolve_fp_ref(
 /// operands, so every instruction must be register-concrete.
 pub(crate) fn encode_a64_file_asm_section_code(
     blocks: &mut [crate::c5::asm::AsmSectionBlock],
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
 ) -> Result<(), crate::c5::asm::AsmErrors> {
     use super::asm::AsmOpndA64;
     use super::table::Opnd;
@@ -2948,7 +2948,7 @@ pub(super) fn encode_a64_asm_section_code(
     blocks: &mut [crate::c5::asm::AsmSectionBlock],
     conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
     goto_block: &dyn Fn(u8) -> Option<u32>,
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
 ) -> Result<(), crate::c5::asm::AsmErrors> {
     let mut errors = Vec::new();
     assign_a64_literal_pools(blocks, &mut errors);
@@ -2966,7 +2966,7 @@ pub(super) fn encode_a64_asm_section_code(
         use crate::c5::object::elf_reloc_types::R_AARCH64_TLSDESC_CALL;
         if let crate::c5::asm::AsmSectionItem::Reloc { rtype, .. } = item
             && *rtype == R_AARCH64_TLSDESC_CALL
-            && format != crate::c5::codegen::BinaryFormat::Elf
+            && format != crate::c5::target::BinaryFormat::Elf
         {
             errors.push(crate::c5::asm::AsmError::at(line, tls_format_error()));
         }
@@ -2986,7 +2986,7 @@ fn encode_a64_section_insn(
     measured: Option<&crate::c5::asm::SectionLabelOffsets>,
     conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
     goto_block: &dyn Fn(u8) -> Option<u32>,
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
 ) -> Result<crate::c5::asm::AsmSectionItem, alloc::string::String> {
     use super::table::{self, Opnd};
     use crate::c5::asm::AsmSectionItem;
@@ -3294,13 +3294,13 @@ fn concrete_reg_shape(
 fn encode_a64_sym_insn(
     insn: &super::asm::AsmInsnA64,
     conv: &dyn Fn(&super::asm::AsmOpndA64) -> Result<super::table::Opnd, alloc::string::String>,
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
 ) -> A64SymInsn {
     use super::asm::{AsmOpndA64, SymSpec};
     if let Some(AsmOpndA64::Sym { spec, .. } | AsmOpndA64::MemSymLo12 { spec, .. }) =
         insn.operands.last()
         && matches!(spec, SymSpec::Tls(_))
-        && format != crate::c5::codegen::BinaryFormat::Elf
+        && format != crate::c5::target::BinaryFormat::Elf
     {
         return Err(tls_format_error());
     }

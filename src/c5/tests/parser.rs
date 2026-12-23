@@ -1415,11 +1415,11 @@ fn thread_local_compiles_to_op_tlslea() {
     // compile per target rather than re-emitting a host-compiled
     // program whose dylib bindings are the host's.
     for target in [
-        super::super::codegen::Target::LinuxAarch64,
-        super::super::codegen::Target::LinuxX64,
-        super::super::codegen::Target::WindowsX64,
-        super::super::codegen::Target::WindowsAarch64,
-        super::super::codegen::Target::MacOSAarch64,
+        crate::c5::target::Target::LinuxAarch64,
+        crate::c5::target::Target::LinuxX64,
+        crate::c5::target::Target::WindowsX64,
+        crate::c5::target::Target::WindowsAarch64,
+        crate::c5::target::Target::MacOSAarch64,
     ] {
         let p = super::Compiler::with_target(super::with_prelude(src), target)
             .compile()
@@ -1579,7 +1579,7 @@ fn export_all_functions_exports_non_static() {
     let opts = crate::c5::compiler::CompileOptions::default()
         .with_export_all_functions(true)
         .with_no_entry_point(true);
-    let target = super::super::codegen::Target::default_target();
+    let target = crate::c5::target::Target::default_target();
     let p = super::Compiler::with_options(super::with_prelude(src), target, opts)
         .compile()
         .expect("compile");
@@ -2926,7 +2926,7 @@ fn register_asm_binding_constraints() {
 
 #[test]
 fn register_asm_binding_target_specific_registers() {
-    use super::super::codegen::Target;
+    use crate::c5::target::Target;
     // x86-64: every GPR is bindable, including r10 / r11 (the asm
     // emitter picks its staging scratch around bound operands; a
     // hypercall-style ABI names r10 for an argument).
@@ -2965,7 +2965,7 @@ fn register_asm_binding_concatenates_adjacent_literals() {
     // declarator joins adjacent string literals before resolving the
     // register. Macro-pasted headers spell the name in pieces, e.g.
     // `asm("%" "rdx")`.
-    use super::super::codegen::Target;
+    use crate::c5::target::Target;
     let x64 = Target::LinuxX64;
     let a64 = Target::LinuxAarch64;
     // Block-scope binding: `%`-prefixed and unprefixed splits, two and
@@ -3599,7 +3599,7 @@ fn member_of_incomplete_aggregate_type_rejected() {
 /// Compile `src` for `target`, returning the error text on failure.
 fn compile_for_target(
     src: &str,
-    target: super::super::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> Result<(), alloc::string::String> {
     super::Compiler::with_target(alloc::string::String::from(src), target)
         .compile()
@@ -3634,9 +3634,9 @@ fn typedef_aligned_type_attribute_layout_linux_x64() {
             return 0;\n\
         }\n";
     assert!(
-        compile_for_target(src, super::super::codegen::Target::LinuxX64).is_ok(),
+        compile_for_target(src, crate::c5::target::Target::LinuxX64).is_ok(),
         "aligned-typedef layout must match the LP64 ABI: {:?}",
-        compile_for_target(src, super::super::codegen::Target::LinuxX64).err()
+        compile_for_target(src, crate::c5::target::Target::LinuxX64).err()
     );
 }
 
@@ -3647,7 +3647,7 @@ fn stack_pointer_register_variable_as_asm_operand() {
     // them, so such an operand transfers no value: `"+r"` marks the
     // block as reading and disturbing the register rather than
     // requesting a new one be installed.
-    let x64 = super::super::codegen::Target::LinuxX64;
+    let x64 = crate::c5::target::Target::LinuxX64;
     let decl = "register unsigned long csp asm(\"rsp\");\n\
                 register unsigned long cfp asm(\"rbp\");\n\
                 void ext(void);\n";

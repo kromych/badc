@@ -11,7 +11,7 @@
 //! multi-unit linker locates the site from a relocation; the single-TU
 //! final-image emitter and the JIT have the site recorded by codegen.
 
-use crate::c5::codegen::Machine;
+use crate::c5::target::Machine;
 
 /// AArch64 `nop`.
 const AARCH64_NOP: u32 = 0xd503_201f;

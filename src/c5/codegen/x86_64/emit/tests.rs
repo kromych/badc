@@ -93,14 +93,14 @@ mod asm_scratch_tests {
             let func = asm_func(t, clobbers);
             let alloc = crate::c5::codegen::ssa::reg_alloc::allocate(
                 &func,
-                crate::c5::codegen::Target::LinuxX64,
+                crate::c5::target::Target::LinuxX64,
                 crate::c5::codegen::FixedRegs::NONE,
             );
             asm_scratch_bytes(
                 &func,
                 &alloc,
                 crate::c5::codegen::FixedRegs::NONE,
-                crate::c5::codegen::Target::LinuxX64,
+                crate::c5::target::Target::LinuxX64,
             )
         };
         assert_eq!(bytes("", 0), 0);
@@ -120,7 +120,7 @@ mod asm_scratch_tests {
     /// lowering, whose operand registers the site writes.
     #[test]
     fn register_operands_bind_to_their_values() {
-        let target = crate::c5::codegen::Target::LinuxX64;
+        let target = crate::c5::target::Target::LinuxX64;
         let fixed = crate::c5::codegen::FixedRegs::NONE;
         let operand = |constraint: AsmConstraint, is_output: bool| AsmOperand {
             constraint,
@@ -285,7 +285,7 @@ mod asm_scratch_tests {
     /// statement's whole need. An input in a register binds there.
     #[test]
     fn bound_inputs_load_into_the_scratch_live_values_leave_free() {
-        let target = crate::c5::codegen::Target::LinuxX64;
+        let target = crate::c5::target::Target::LinuxX64;
         let operand = |is_output: bool| AsmOperand {
             constraint: AsmConstraint::Reg,
             is_output,

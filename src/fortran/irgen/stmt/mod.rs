@@ -10,12 +10,12 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::CallConv;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, InstSrc, LoadKind, StoreKind, ValueId,
 };
 use crate::c5::op::Intrinsic;
+use crate::c5::target::CallConv;
 use crate::c5::token::Ty;
 
 use crate::fortran::hir::*;

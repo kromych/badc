@@ -167,7 +167,7 @@ fn value_is_an_x86_two_byte_element() {
 fn a_mach_o_asm_name_loses_one_underscore_or_is_raw() {
     // Apple's `_g` is the C name `g`; `g` names a symbol without the
     // underscore. A numeric or `.L` label stays the assembler's own.
-    use crate::c5::codegen::BinaryFormat::{Elf, MachO};
+    use crate::c5::target::BinaryFormat::{Elf, MachO};
     for (written, name) in [
         ("_g", "g"),
         ("__g", "_g"),
@@ -2035,7 +2035,7 @@ fn section_type_object_and_bad_forms_rejected() {
     assert!(err.contains("unsupported `.type`"), "{err}");
     // `.type` on a name no section defines is the unit's.
     let sink = materialize(".pushsection .t,\"a\"\n.type ext, @function\n.popsection\n").unwrap();
-    let (sections, decls) = sink.into_parts(crate::c5::codegen::BinaryFormat::Elf);
+    let (sections, decls) = sink.into_parts(crate::c5::target::BinaryFormat::Elf);
     assert!(sections[0].labels.is_empty());
     assert!(
         decls

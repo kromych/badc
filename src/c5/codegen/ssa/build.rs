@@ -72,7 +72,7 @@ impl CCallee {
         pc: usize,
         fixed: Option<usize>,
         ret_tag: Option<i64>,
-        target: crate::c5::codegen::Target,
+        target: crate::c5::target::Target,
     ) -> Self {
         let ret = ret_tag.map_or(crate::c5::codegen::ReturnExt::None, |tag| {
             crate::c5::codegen::return_extension(tag, target)
@@ -97,7 +97,7 @@ impl CCallee {
         params: &[i64],
         ret_tag: i64,
         variadic: bool,
-        target: crate::c5::codegen::Target,
+        target: crate::c5::target::Target,
     ) -> Self {
         let fixed = variadic.then_some(params.len());
         let mut callee = Self::external(pc, fixed, Some(ret_tag), target);
@@ -112,7 +112,7 @@ impl CCallee {
 #[cfg(any(feature = "zig", feature = "fortran"))]
 pub(crate) fn prototype_arg_widths(
     params: &[i64],
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
 ) -> crate::c5::ir::ArgWidths {
     let mut widths = crate::c5::ir::ArgWidths::default();
     for (i, &tag) in params.iter().enumerate() {
@@ -316,7 +316,7 @@ impl SsaBuilder {
             is_noinline: false,
             is_naked: false,
             is_noreturn: false,
-            conv: crate::c5::codegen::CallConv::Target,
+            conv: crate::c5::target::CallConv::Target,
             general_regs_only: false,
             tls_dynamic: false,
             is_weak: false,
@@ -573,7 +573,7 @@ impl SsaBuilder {
 
     /// Record the definition's calling convention
     /// (`__attribute__((ms_abi))` / `((sysv_abi))`).
-    pub(crate) fn set_conv(&mut self, conv: crate::c5::codegen::CallConv) {
+    pub(crate) fn set_conv(&mut self, conv: crate::c5::target::CallConv) {
         self.func.conv = conv;
     }
 
@@ -1989,7 +1989,7 @@ impl SsaBuilder {
         fixed_args: usize,
         fp_return: bool,
         fp_arg_mask: crate::c5::ir::FpMask,
-        callee_conv: crate::c5::codegen::CallConv,
+        callee_conv: crate::c5::target::CallConv,
     ) -> ValueId {
         self.cross_call();
         let pack = core::mem::take(&mut self.pack_next_call);
@@ -2027,7 +2027,7 @@ impl SsaBuilder {
         fixed_args: usize,
         fp_return: bool,
         fp_arg_mask: crate::c5::ir::FpMask,
-        callee_conv: crate::c5::codegen::CallConv,
+        callee_conv: crate::c5::target::CallConv,
     ) -> ValueId {
         self.cross_call();
         let pack = core::mem::take(&mut self.pack_next_call);
@@ -2066,7 +2066,7 @@ impl SsaBuilder {
         fixed_args: usize,
         fp_return: bool,
         fp_arg_mask: crate::c5::ir::FpMask,
-        callee_conv: crate::c5::codegen::CallConv,
+        callee_conv: crate::c5::target::CallConv,
     ) -> ValueId {
         self.cross_call();
         let pack = core::mem::take(&mut self.pack_next_call);
@@ -2361,7 +2361,7 @@ impl SsaBuilder {
             } => (pc, fixed, ret, ret_tag, widths),
         };
         let n = args.len();
-        let conv = crate::c5::codegen::CallConv::Target;
+        let conv = crate::c5::target::CallConv::Target;
         let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
         if widths != crate::c5::ir::ArgWidths::default() {
             self.set_call_arg_widths(v, widths);
@@ -2722,7 +2722,7 @@ mod tests {
             1,
             false,
             crate::c5::ir::FpMask::EMPTY,
-            crate::c5::codegen::CallConv::Target,
+            crate::c5::target::CallConv::Target,
         );
         let v_n2 = b.load_local(2, LoadKind::I32);
         let v_n_minus_2 = b.binop_imm(BinOp::Sub, v_n2, 2);
@@ -2732,7 +2732,7 @@ mod tests {
             1,
             false,
             crate::c5::ir::FpMask::EMPTY,
-            crate::c5::codegen::CallConv::Target,
+            crate::c5::target::CallConv::Target,
         );
         let v_sum = b.binop(BinOp::Add, v_call1, v_call2);
         b.return_(v_sum);
@@ -2776,8 +2776,8 @@ mod tests {
         // both supported targets so any per-arch divergence in the
         // bank pools surfaces here.
         for target in [
-            super::super::Target::LinuxX64,
-            super::super::Target::LinuxAarch64,
+            crate::c5::target::Target::LinuxX64,
+            crate::c5::target::Target::LinuxAarch64,
         ] {
             let alloc = super::super::reg_alloc::allocate(
                 &func,
@@ -2880,8 +2880,8 @@ mod tests {
         // and `v_limit` across the loop body. Linear scan must
         // place every value.
         for target in [
-            super::super::Target::LinuxX64,
-            super::super::Target::LinuxAarch64,
+            crate::c5::target::Target::LinuxX64,
+            crate::c5::target::Target::LinuxAarch64,
         ] {
             let alloc = super::super::reg_alloc::allocate(
                 &func,
@@ -2984,7 +2984,7 @@ mod tests {
             0,
             false,
             crate::c5::ir::FpMask::EMPTY,
-            crate::c5::codegen::CallConv::Target,
+            crate::c5::target::CallConv::Target,
         );
         let v_post = b.load_local(2, LoadKind::I32);
         assert_ne!(

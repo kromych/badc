@@ -10387,7 +10387,7 @@ fn bundled_compiler_rt_declares_every_float_routine() {
     }
     use crate::zig::rt_routines::{RtOp, conversion, routine};
     use RtOp::*;
-    let target = crate::c5::codegen::Target::LinuxAarch64;
+    let target = crate::c5::target::Target::LinuxAarch64;
     let ops = [
         Add, Sub, Mul, Div, Fmod, Sqrt, Floor, Ceil, Trunc, Round, Fma,
     ];
@@ -10408,7 +10408,7 @@ fn bundled_compiler_rt_declares_every_float_routine() {
         let name = name.expect("a routine for every operation and conversion");
         assert!(src.contains(&format!("pub fn {name}(")), "{name}");
     }
-    let x64 = crate::c5::codegen::Target::LinuxX64;
+    let x64 = crate::c5::target::Target::LinuxX64;
     let narrow = ops
         .iter()
         .flat_map(|&op| [32, 64].map(|b| routine(op, b, x64)));
@@ -19208,7 +19208,7 @@ pub fn main() u8 {
 /// library's data under the VM, as the link binds it.
 #[test]
 fn an_extern_c_variable_of_the_c_library_is_bound() {
-    let crate::c5::codegen::StdStream::Data(name) = Target::host().std_stream(1) else {
+    let crate::c5::target::StdStream::Data(name) = Target::host().std_stream(1) else {
         return;
     };
     let src = alloc::format!(

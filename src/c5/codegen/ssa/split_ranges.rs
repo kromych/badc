@@ -39,10 +39,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
+#[cfg(test)]
+use super::FixedRegs;
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
 #[cfg(test)]
-use super::{FixedRegs, Target};
+use crate::c5::target::Target;
 
 /// A run of uses of one value over a contiguous stretch of the
 /// instruction tape, with no barrier between the first and the last.

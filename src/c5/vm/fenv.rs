@@ -7,8 +7,8 @@
 //! operation forms its exact result -- integer significand, exponent and a
 //! sticky bit for any part below -- and [`FpEnv::round`] rounds it once.
 
-use crate::c5::codegen::Target;
 use crate::c5::simd::RoundTo;
+use crate::c5::target::Target;
 
 pub(super) const INVALID: u8 = 1;
 pub(super) const DIVBYZERO: u8 = 2;

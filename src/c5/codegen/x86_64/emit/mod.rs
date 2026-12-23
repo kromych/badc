@@ -47,7 +47,6 @@ use super::super::ir::{
     Terminator,
 };
 use super::GotFixup;
-use super::Target;
 use super::encode::{
     Cc, Fixup, Mem, PltCallFixup, Reg, emit_add_rsp, emit_addsd, emit_addss, emit_cvtsd2ss,
     emit_cvtsi2sd, emit_cvtsi2ss, emit_cvtss2sd, emit_cvttsd2si, emit_cvttss2si, emit_imul_r_mem,
@@ -70,6 +69,7 @@ use super::ssa::reg_alloc::{Allocation, ArgSet, Place, VecWidth};
 use super::table::Mnem;
 use super::text as t;
 use super::{AddrPart, DataFixup};
+use crate::c5::target::Target;
 
 // The submodules reach the parent-level items as `super::<item>`, the
 // paths the code used when this module was a single file.

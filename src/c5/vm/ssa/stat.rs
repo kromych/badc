@@ -8,9 +8,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
 use crate::c5::error::C5Error;
 use crate::c5::host::{FileStat, Host, S_IFCHR, S_IFDIR, S_IFIFO, S_IFMT, StatOf};
+use crate::c5::target::Target;
 
 use super::Memory;
 

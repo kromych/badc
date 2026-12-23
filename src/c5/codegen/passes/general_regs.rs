@@ -40,7 +40,7 @@ fn stored(inst: &Inst, v: ValueId) -> Option<(ValueId, StoreKind, bool)> {
 }
 
 /// Whether `func` or a call in it passes a `long double` or a register FP part.
-fn fp_register_aggregate(func: &FunctionSsa, target: crate::c5::codegen::Target) -> bool {
+fn fp_register_aggregate(func: &FunctionSsa, target: crate::c5::target::Target) -> bool {
     let in_fp = |agg: Option<u32>, abi, is_return| {
         agg.is_some_and(|i| {
             let desc = &func.agg_descs[i as usize];
@@ -71,7 +71,7 @@ fn fp_register_aggregate(func: &FunctionSsa, target: crate::c5::codegen::Target)
 
 /// Move `func`'s floating-point copies through general registers; an
 /// error when a floating-point value is left that the function computes.
-pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::codegen::Target) -> Result<(), ()> {
+pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::target::Target) -> Result<(), ()> {
     if fp_register_aggregate(func, target) {
         return Err(());
     }

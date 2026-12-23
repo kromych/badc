@@ -3,9 +3,9 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::CallConv;
 use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
+use crate::c5::target::CallConv;
 
 use super::abi::{C3ReturnAbi, c3_param_agg_desc, c3_passes_by_reference, c3_return_abi};
 use super::stmt::FuncIrGen;

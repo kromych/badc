@@ -622,7 +622,7 @@ pub(crate) fn data_object_starts(program: &Program) -> Vec<i64> {
 pub(crate) struct ReachGraph<'p> {
     pub(crate) program: &'p Program,
     /// The object format whose spelling asm templates name symbols in.
-    asm_format: crate::c5::codegen::BinaryFormat,
+    asm_format: crate::c5::target::BinaryFormat,
     data_len: i64,
     starts: Vec<i64>,
     /// Assembler names of the defined objects and of every function.
@@ -932,7 +932,7 @@ fn compute_live_sets_counted(
 fn push_asm_names(
     text: &[u8],
     named: &alloc::collections::BTreeMap<&str, Node>,
-    format: crate::c5::codegen::BinaryFormat,
+    format: crate::c5::target::BinaryFormat,
     work: &mut alloc::vec::Vec<Node>,
 ) {
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'$';

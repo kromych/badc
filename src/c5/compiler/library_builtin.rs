@@ -82,7 +82,7 @@ impl Compiler {
         if !kind.computes_wide() {
             return;
         }
-        let x87 = kind == crate::c5::codegen::LongDoubleKind::X87;
+        let x87 = kind == crate::c5::target::LongDoubleKind::X87;
         let int128 = self.structs.iter().any(|s| s.name == "__int128");
         for &(tf, xf, proto) in LONG_DOUBLE_LIBCALLS {
             let slot = self.resolve_symbol_named(&alloc::format!("{tf}.libcall"));
@@ -182,7 +182,7 @@ impl Compiler {
                 .expect("wchar_t"),
             // The platform C library's, as <wchar.h> declares it.
             "wint_t" => {
-                use crate::c5::codegen::Target;
+                use crate::c5::target::Target;
                 match self.target {
                     Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
                     Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),

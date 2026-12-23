@@ -10,12 +10,12 @@
 use alloc::vec::Vec;
 
 use super::prune_unreachable;
-use crate::c5::codegen::Target;
 use crate::c5::codegen::ssa::mem2reg::{Preds, predecessors};
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{
     BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId, is_comparison_op,
 };
+use crate::c5::target::Target;
 
 /// Instructions an arm runs unconditionally in place of the branch.
 const ARM_INSTS: usize = 2;

@@ -5,11 +5,11 @@ use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::c5::codegen::Target;
 use crate::c5::compiler::{CompileOptions, Compiler};
 use crate::c5::error::C5Error;
 use crate::c5::program::Program;
 use crate::c5::runtime::embedded_source_label;
+use crate::c5::target::Target;
 
 /// One source, compiled, with the external names it defines.
 pub(crate) struct Member {

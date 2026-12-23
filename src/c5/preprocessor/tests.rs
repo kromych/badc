@@ -6139,7 +6139,7 @@ fn target_predefines_are_locked() {
             "{spec} __SIZEOF_LONG_DOUBLE__"
         );
         // A C identifier's assembler spelling: Mach-O's underscore.
-        let mach_o = target.binary_format() == crate::c5::codegen::BinaryFormat::MachO;
+        let mach_o = target.binary_format() == crate::c5::target::BinaryFormat::MachO;
         assert_eq!(
             pp.macros.get("__USER_LABEL_PREFIX__").map(String::as_str),
             Some(if mach_o { "_" } else { "" }),
@@ -7305,7 +7305,7 @@ fn has_attribute_reports_what_the_parser_applies() {
             assert!(has(n), "{target:?}: {n}");
         }
         assert_eq!(has("dllimport"), target.is_windows(), "{target:?}");
-        let mach_o = target.binary_format() == crate::c5::codegen::BinaryFormat::MachO;
+        let mach_o = target.binary_format() == crate::c5::target::BinaryFormat::MachO;
         assert_eq!(has("availability"), mach_o, "{target:?}");
         assert!(has("unavailable"), "{target:?}");
         for n in ["maybe_unused", "thread", "align", "no_such_attribute"] {

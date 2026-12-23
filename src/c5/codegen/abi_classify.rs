@@ -12,8 +12,9 @@
 //! `plan_call_args`, which is the only place that tracks remaining
 //! registers. This module only encodes the size / field-class rules.
 
-use super::{Abi, Arch};
+use super::Abi;
 use crate::c5::ir::AggDesc;
+use crate::c5::target::Arch;
 
 /// Leaf kind, after flattening nested structs / arrays / bitfields.
 /// Width is carried separately in [`FlatField`].
@@ -625,7 +626,7 @@ pub(crate) fn register_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::Target;
+    use crate::c5::target::Target;
 
     fn ff(offset: u32, size: u32, kind: ScalarKind) -> FlatField {
         FlatField {

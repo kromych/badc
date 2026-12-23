@@ -927,7 +927,7 @@ pub(crate) struct FinishedFunction {
     /// `__attribute__((ms_abi))` / `((sysv_abi))`: propagated onto
     /// `FunctionSsa::conv`. `CallConv::Target` when the definition
     /// follows the target's own convention.
-    pub conv: crate::c5::codegen::CallConv,
+    pub conv: crate::c5::target::CallConv,
     pub n_locals: i64,
     /// Per-parameter type tags in declared order. The walker
     /// reads these to emit the C99 6.2.4 / 6.5.2.2-mandated

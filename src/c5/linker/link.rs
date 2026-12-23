@@ -36,9 +36,10 @@ use super::object::{
 };
 use super::section_groups::SectionGroups;
 use crate::c5::codegen::{
-    BinaryFormat, CompactUnwind, DataImportBind, EhFrameBlock, EhFrameField, EhFrameTarget,
-    GuardTableSymbol, PointerSlot,
+    CompactUnwind, DataImportBind, EhFrameBlock, EhFrameField, EhFrameTarget, GuardTableSymbol,
+    PointerSlot,
 };
+use crate::c5::target::BinaryFormat;
 
 mod guard_cf;
 use crate::c5::layout::{pad_to_align as align_up, round_up as align_usize};
@@ -6409,8 +6410,8 @@ pub enum DataImportSlots {
 
 impl DataImportSlots {
     /// The resolution `target`'s loader supports for an image `placed` or not.
-    pub fn of(target: crate::c5::codegen::Target, placed: bool) -> Self {
-        use crate::c5::codegen::BinaryFormat;
+    pub fn of(target: crate::c5::target::Target, placed: bool) -> Self {
+        use crate::c5::target::BinaryFormat;
         match target.binary_format() {
             BinaryFormat::Pe => DataImportSlots::Thunk,
             BinaryFormat::Elf if placed => DataImportSlots::Stub,
@@ -6477,7 +6478,7 @@ fn relax_slot_load(
 /// loader takes them for an image `placed` at its link address or not.
 pub fn emit_plt_for(
     merged: &mut MergedNative,
-    target: crate::c5::codegen::Target,
+    target: crate::c5::target::Target,
     placed: bool,
 ) -> Result<Vec<PltTrampoline>, C5Error> {
     let slots = DataImportSlots::of(target, placed);

@@ -17,13 +17,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
-use super::Target;
 use super::mem2reg::{SuccGraph, predecessors};
 use super::operands::{
     bundle_callers, compute_use_counts, for_each_operand, operands_read, read_point, redirect_reads,
 };
 use super::reg_alloc::{block_weights, drop_unread_incomes, is_call_site, tls_addr_is_call};
 use super::tape::{At, Insertion};
+use crate::c5::target::Target;
 
 const NO_BLOCK: BlockId = BlockId::MAX;
 /// A use at a block's end: a phi income on an out edge or a terminator operand.
@@ -779,7 +779,7 @@ mod tests {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
+                callee_conv: crate::c5::target::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,

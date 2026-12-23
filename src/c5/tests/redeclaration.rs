@@ -304,8 +304,8 @@ fn a_function_keeps_one_calling_convention() {
     // (C99 6.2.7p2). `F` names the convention foreign to the target and `N`
     // the target's own; every call and the definition of `f` follow the
     // convention a row accepts.
-    use crate::c5::codegen::CallConv;
     use crate::c5::ir::Inst;
+    use crate::c5::target::CallConv;
     #[derive(Clone, Copy)]
     enum Outcome {
         Foreign,

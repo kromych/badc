@@ -242,7 +242,7 @@ impl AggTy {
         let homogeneous = first
             .filter(|&sc| self.leaves.iter().all(|l| l.sc == sc) && self.size == n * sc.size())
             .and_then(|sc| HomogeneousAggregate::new(sc.abi_kind(), sc.size(), n))
-            .filter(|_| abi.arch == crate::c5::codegen::Arch::Aarch64);
+            .filter(|_| abi.arch == crate::c5::target::Arch::Aarch64);
         AggDesc {
             size: self.size,
             align: self.align,

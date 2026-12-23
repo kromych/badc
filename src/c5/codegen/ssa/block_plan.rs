@@ -672,8 +672,8 @@ fn pinned_blocks(func: &FunctionSsa) -> Vec<bool> {
 mod tests {
     use super::super::reg_alloc::{Place, RegBanks};
     use super::*;
-    use crate::c5::codegen::Target;
     use crate::c5::ir::{BinOp, Block, Inst, LabelDataReloc, LoadKind, StoreKind, ValueId};
+    use crate::c5::target::Target;
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         let n = insts.len();

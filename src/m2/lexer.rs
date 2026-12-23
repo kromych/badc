@@ -741,6 +741,20 @@ impl<'a> Lexer<'a> {
                 Span::new(start as u32, self.pos as u32),
                 "unterminated comment",
             );
+            return;
+        }
+        // ACK's `(*$Foreign*)`, which the parser evaluates before a definition module.
+        let body = &self.bytes[start + 2..self.pos - 2];
+        let rest = body.strip_prefix(b"$Foreign");
+        if self.dialect == Dialect::Pim
+            && self.is_active()
+            && rest.is_some_and(|r| r.first().is_none_or(u8::is_ascii_whitespace))
+        {
+            self.pragmas.push(Pragma {
+                text: String::from_utf8_lossy(body).trim().into(),
+                span: Span::new(start as u32, self.pos as u32),
+                evaluated: false,
+            });
         }
     }
 

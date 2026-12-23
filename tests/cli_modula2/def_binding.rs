@@ -183,3 +183,66 @@ fn a_foreign_module_written_in_modula2_takes_no_open_array() {
         );
     }
 }
+
+/// The output and diagnostics of `Main.mod` run with `Ctw.def` holding
+/// `head` before its heading and `inner` after it.
+fn run_ctw(dir: &TempDir, dialect: &str, (head, inner): (&str, &str)) -> (String, String) {
+    let def = "PROCEDURE twice(n: INTEGER): INTEGER;\nEND Ctw.\n";
+    dir.write(
+        "Ctw.def",
+        &format!("{head}\nDEFINITION MODULE Ctw;\n{inner}\n{def}"),
+    );
+    let d = format!("--m2-dialect={dialect}");
+    let out = badc(&dir.path, &[&d, "--interp", "Main.mod", "twice.c"]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    (stdout_text(&out), err)
+}
+
+/// ACK's `(*$Foreign*)`, the last comment before `DEFINITION MODULE`,
+/// binds the module to C under `pim`, in each spelling ACK's library uses;
+/// placed elsewhere it is an unknown pragma, and in the other dialects a
+/// comment.
+#[test]
+fn an_ack_foreign_directive_binds_the_module_to_c() {
+    let dir = TempDir::new("def-binding-ack-foreign");
+    dir.write("twice.c", "int twice(int n) { return 2 * n; }\n");
+    dir.write(
+        "Main.mod",
+        "MODULE Main;\nFROM InOut IMPORT WriteInt, WriteLn;\nFROM Ctw IMPORT twice;\n\
+         BEGIN\n  WriteInt(twice(21), 0); WriteLn\nEND Main.\n",
+    );
+    let unbound = "undefined reference to `Ctw__twice`";
+    for head in [
+        "(*$Foreign*)",
+        "(*$Foreign *)",
+        "(*$Foreign language module *)",
+        "(* A module C implements. *)\n\n(*$Foreign*)\n",
+    ] {
+        let (out, err) = run_ctw(&dir, "pim", (head, ""));
+        assert_eq!(out, "42\n", "{head}: {err}");
+        assert!(!err.contains("pragma"), "{head}: {err}");
+        for dialect in ["iso", "gm2-pim", "gm2-iso"] {
+            let (_, err) = run_ctw(&dir, dialect, (head, ""));
+            assert!(err.contains(unbound), "{dialect} {head}: {err}");
+            assert!(!err.contains("pragma"), "{dialect} {head}: {err}");
+        }
+    }
+    for head in ["(*$ForeignX*)", "(*$foreign*)"] {
+        let (_, err) = run_ctw(&dir, "pim", (head, ""));
+        assert!(
+            err.contains(unbound) && !err.contains("pragma"),
+            "{head}: {err}"
+        );
+    }
+    for placed in [
+        ("(*$Foreign*)\n(* A module C implements. *)", ""),
+        ("", "(*$Foreign*)"),
+    ] {
+        let (_, err) = run_ctw(&dir, "pim", placed);
+        assert!(
+            err.contains("unknown pragma '$Foreign' ignored"),
+            "{placed:?}: {err}"
+        );
+        assert!(err.contains(unbound), "{placed:?}: {err}");
+    }
+}

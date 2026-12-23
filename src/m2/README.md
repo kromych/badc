@@ -300,8 +300,11 @@ both `FROM Storage IMPORT ALLOCATE, DEALLOCATE` and custom allocators).
 ### Calling C from Modula-2
 
 A `DEFINITION MODULE FOR "C"` (`gm2` syntax), `DEFINITION MODULE [2]` /
-`["C"]` / `["StdCall"]` (XDS C-binding header syntax), or `FOREIGN MODULE`
-(MOCKA syntax) binds its declared procedures and variables to external C-ABI
+`["C"]` / `["StdCall"]` (XDS C-binding header syntax), `FOREIGN MODULE`
+(MOCKA syntax), or, under `pim`, a `DEFINITION MODULE` whose last preceding
+comment, with only white space after it, is `(*$Foreign*)` (ACK syntax; any
+text may follow the word, and the directive anywhere else is an unknown
+pragma) binds its declared procedures and variables to external C-ABI
 symbols of the same unmangled name, and a Modula-2 implementation of such a
 module defines those names; its procedures take no open array, as a C caller
 passes no `HIGH`. A plain `DEFINITION MODULE` binds to the names its

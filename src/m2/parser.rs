@@ -13,7 +13,7 @@ use super::ast::{
 use super::diag::{ErrorKind, ParseError};
 use super::lexer::lex_for_target;
 use super::span::{LineMap, Span};
-use super::token::{Dialect, QuoteKind, Token, TokenKind};
+use super::token::{Dialect, Pragma, QuoteKind, Token, TokenKind};
 use crate::c5::Target;
 
 const MAX_PARSE_ERRORS: usize = 64;
@@ -151,6 +151,7 @@ pub fn parse_recovering(
         chain_start: 0,
         seq_depth: 0,
         module_body_seq: None,
+        pragmas: lexed.pragmas,
     };
     let kind = parser.parse_compilation_unit();
     let unit = kind.map(|kind| {
@@ -162,7 +163,7 @@ pub fn parse_recovering(
             kind,
             dialect: parser.options.dialect,
             arena: parser.arena,
-            pragmas: lexed.pragmas,
+            pragmas: parser.pragmas,
             line_map: line_map.clone(),
             span,
         }
@@ -192,6 +193,7 @@ struct Parser<'a> {
     /// reads FINALLY as the start of the FINALLY section.
     seq_depth: u32,
     module_body_seq: Option<u32>,
+    pragmas: Vec<Pragma>,
 }
 
 impl<'a> Parser<'a> {
@@ -411,8 +413,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_definition_module(&mut self) -> Option<DefinitionModule> {
-        let mut foreign =
-            self.peek() == TokenKind::Ident && self.current().span.text(self.source) == "FOREIGN";
+        let mut foreign = self.peek() == TokenKind::Ident
+            && self.current().span.text(self.source) == "FOREIGN"
+            || self.ack_foreign_directive();
         let start = if foreign {
             self.advance().span
         } else {
@@ -850,6 +853,21 @@ impl<'a> Parser<'a> {
             kind: DeclKind::Var(VarDecl { vars, ty }),
             span: start.merge(end),
         }))
+    }
+
+    /// Evaluates ACK's `(*$Foreign*)` if it is the last comment before the current token.
+    fn ack_foreign_directive(&mut self) -> bool {
+        let start = self.current().span.start;
+        let Some(p) = self.pragmas.iter_mut().rev().find(|p| p.span.end <= start) else {
+            return false;
+        };
+        let (from, to) = (p.span.start as usize, p.span.end as usize);
+        let directive = self.source[from..].starts_with(b"(*$Foreign")
+            && self.source[to..start as usize]
+                .iter()
+                .all(u8::is_ascii_whitespace);
+        p.evaluated |= directive;
+        directive
     }
 
     /// A bracketed language tag or attribute list (`["C"]`, `[2]`,

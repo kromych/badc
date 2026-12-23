@@ -13,7 +13,8 @@
 //! reachable block with more than one successor feeds a phi. An SVE value
 //! is read only by a reader of its register file, and the 32-bit marks stand
 //! only on the forms that read them (`narrow::check_marks`). A call's
-//! `parts` are the operands of its `AggParts` arguments.
+//! `parts` are the operands of its `AggParts` arguments. An operand reads
+//! a value of the register file its position takes.
 
 use crate::c5::ir::CallOperands;
 use alloc::format;
@@ -187,6 +188,7 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
     }
     call_parts(f)?;
     sve_files(f)?;
+    scalar_files(f)?;
     crate::c5::codegen::passes::narrow::check_marks(f)
 }
 
@@ -318,6 +320,43 @@ fn sve_files(f: &FunctionSsa) -> Result<(), String> {
         });
         if let Some(v) = bad {
             return Err(format!("block {b} ends reading SVE value v{v}"));
+        }
+    }
+    Ok(())
+}
+
+/// Each operand reads a value of the register file its position takes
+/// ([`super::reg_alloc::operand_files`]): an integer position no FP value,
+/// an FP one no integer value but an `Imm`, a constant's bit pattern.
+/// `Undef` is either.
+fn scalar_files(f: &FunctionSsa) -> Result<(), String> {
+    use super::reg_alloc::{OperandFile, ResultKind, operand_files, result_kind};
+    for (pc, inst) in f.insts.iter().enumerate() {
+        let mut bad = None;
+        operand_files(f, inst, &mut |v, file| {
+            let Some(def) = f.insts.get(v as usize) else {
+                return;
+            };
+            let ok = match file {
+                OperandFile::Int => result_kind(def) != ResultKind::Fp,
+                OperandFile::Fp => {
+                    result_kind(def) != ResultKind::Int || matches!(def, Inst::Imm(_))
+                }
+                OperandFile::Either { .. } => true,
+            };
+            if !ok && !matches!(def, Inst::Undef) && bad.is_none() {
+                bad = Some((v, file));
+            }
+        });
+        if let Some((v, file)) = bad {
+            let file = match file {
+                OperandFile::Fp => "an FP",
+                _ => "an integer",
+            };
+            let (reader, def) = (inst.variant_name(), f.insts[v as usize].variant_name());
+            return Err(format!(
+                "v{pc} {reader} reads v{v} {def} where it takes {file} value"
+            ));
         }
     }
     Ok(())
@@ -654,6 +693,64 @@ mod tests {
             alloc::vec![block(0..2, Terminator::Return(Some(0)))],
         );
         after_pass(&[f], "some::pass");
+    }
+
+    fn load(kind: LoadKind) -> Inst {
+        Inst::Load {
+            addr: 0,
+            disp: 0,
+            kind,
+            volatile: false,
+            align: 8,
+            pc_rel: false,
+        }
+    }
+
+    #[test]
+    fn an_fp_load_read_as_an_integer_operand_fails() {
+        let f = func(
+            alloc::vec![Inst::Imm(64), load(LoadKind::F64), add(1, 0)],
+            alloc::vec![block(0..3, Terminator::Return(Some(2)))],
+        );
+        fails(&f, "v2 Binop reads v1 Load where it takes an integer value");
+        let f = func(
+            alloc::vec![Inst::Imm(64), load(LoadKind::I64), add(1, 0)],
+            alloc::vec![block(0..3, Terminator::Return(Some(2)))],
+        );
+        check(&f).expect("an integer load");
+        let fadd = Inst::Binop {
+            op: crate::c5::ir::BinOp::Fadd,
+            lhs: 0,
+            rhs: 0,
+        };
+        let f = func(
+            alloc::vec![Inst::Imm(64), fadd],
+            alloc::vec![block(0..2, Terminator::Return(Some(1)))],
+        );
+        check(&f).expect("a constant's bits in an FP position");
+    }
+
+    #[test]
+    fn a_call_argument_outside_its_fp_mask_file_fails() {
+        let call = |mask: u64| Inst::Call {
+            target_pc: 0,
+            call: alloc::boxed::Box::new(CallOperands {
+                args: alloc::vec![1],
+                fixed_args: 1,
+                fp_arg_mask: crate::c5::ir::FpMask::from_bits(mask),
+                ..Default::default()
+            }),
+        };
+        let f = func(
+            alloc::vec![Inst::Imm(64), load(LoadKind::F64), call(0)],
+            alloc::vec![block(0..3, Terminator::Return(Some(2)))],
+        );
+        fails(&f, "v2 Call reads v1 Load where it takes an integer value");
+        let f = func(
+            alloc::vec![Inst::Imm(64), load(LoadKind::F64), call(1)],
+            alloc::vec![block(0..3, Terminator::Return(Some(2)))],
+        );
+        check(&f).expect("an FP argument");
     }
 
     /// The pipeline's output passes the checks on both architectures

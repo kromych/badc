@@ -359,11 +359,17 @@ pub(crate) fn plan_mirrored_call(
 pub(crate) fn named_args(abi: Abi, callee_variadic: bool, fixed_args: usize, args: usize) -> usize {
     if !callee_variadic {
         args
-    } else if abi.win_arm64_variadic() {
+    } else if int_bank_call(abi, callee_variadic) {
         0
     } else {
         fixed_args
     }
+}
+
+/// Whether a call places every argument in the integer bank, a
+/// floating-point one as its bits: a Windows arm64 variadic callee's.
+pub(crate) fn int_bank_call(abi: Abi, callee_variadic: bool) -> bool {
+    callee_variadic && abi.win_arm64_variadic()
 }
 
 /// Decide where each of `arg_count` call arguments lands per

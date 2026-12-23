@@ -5013,23 +5013,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         self.set_src_at(at);
-        let call_v = if let Some(&bidx) = self.m.extern_fn_bindings.get(&callee) {
-            self.b
-                .call_ext(bidx, call_args, abi.fp_mask.clone(), abi.ret_is_fp)
-        } else {
-            let pc = self.m.extern_fn_pcs[&callee];
-            let ef = &self.m.hir.extern_fns[callee.0 as usize];
-            let variadic = ef.is_varargs;
-            let fixed = self.fixed_call_args(&ef.params, &abi);
-            let fp_mask = self.call_fp_mask(&abi, variadic);
-            let v = self
-                .b
-                .call(pc, call_args, fixed, abi.ret_is_fp, fp_mask, abi.conv);
-            if variadic {
-                self.b.set_call_variadic(v, fixed);
+        let ef = &self.m.hir.extern_fns[callee.0 as usize];
+        let variadic = ef.is_varargs;
+        let fixed = self.fixed_call_args(&ef.params, &abi);
+        let fp_mask = abi.fp_mask.clone();
+        let call_v = match self.m.extern_fn_bindings.get(&callee) {
+            Some(&bidx) => self.b.call_ext(bidx, call_args, fp_mask, abi.ret_is_fp),
+            None => {
+                let pc = self.m.extern_fn_pcs[&callee];
+                (self.b).call(pc, call_args, fixed, abi.ret_is_fp, fp_mask, abi.conv)
             }
-            v
         };
+        if variadic {
+            self.b.set_call_variadic(call_v, fixed);
+        }
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
     }
 
@@ -5082,17 +5079,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         abi
     }
 
-    /// The FP mask of a call through `abi`, empty for a variadic callee under
-    /// the Microsoft ARM64 convention, which takes every argument in the
-    /// integer registers.
-    fn call_fp_mask(&self, abi: &AbiSig, variadic: bool) -> FpMask {
-        if variadic && self.m.target.abi_for(abi.conv).win_arm64_variadic() {
-            FpMask::EMPTY
-        } else {
-            abi.fp_mask.clone()
-        }
-    }
-
     fn lower_indirect_call(
         &mut self,
         callee: &HirExpr,
@@ -5114,14 +5100,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         self.set_src_at(at);
         let fixed = self.fixed_call_args(&param_tys, &abi);
-        let fp_mask = self.call_fp_mask(&abi, is_varargs);
         let call_v = self.b.call_indirect(
             target,
             call_args,
             is_varargs,
             fixed,
             abi.ret_is_fp,
-            fp_mask,
+            abi.fp_mask.clone(),
             abi.conv,
         );
         if is_varargs {

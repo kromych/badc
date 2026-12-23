@@ -2858,31 +2858,20 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             } else {
                 args.len()
             };
-        let call_fp_mask = if is_variadic && self.m.target.abi().win_arm64_variadic() {
-            FpMask::EMPTY
-        } else {
-            fp_mask
-        };
 
         let res = match dispatch {
-            CallDispatch::Direct(pc) => self.b.call(
-                pc,
-                call_args,
-                fixed,
-                ret_is_fp,
-                call_fp_mask,
-                CallConv::Target,
-            ),
-            CallDispatch::ExternLibc(bidx) => {
-                self.b.call_ext(bidx, call_args, call_fp_mask, ret_is_fp)
+            CallDispatch::Direct(pc) => {
+                self.b
+                    .call(pc, call_args, fixed, ret_is_fp, fp_mask, CallConv::Target)
             }
+            CallDispatch::ExternLibc(bidx) => self.b.call_ext(bidx, call_args, fp_mask, ret_is_fp),
             CallDispatch::Indirect(target) => self.b.call_indirect(
                 target,
                 call_args,
                 is_variadic,
                 fixed,
                 ret_is_fp,
-                call_fp_mask,
+                fp_mask,
                 CallConv::Target,
             ),
         };

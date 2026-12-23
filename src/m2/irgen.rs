@@ -5313,9 +5313,6 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         });
                     }
                 }
-                if *is_variadic && self.module.target.abi().win_arm64_variadic() {
-                    abi.fp_mask = FpMask::EMPTY;
-                }
                 let sym_idx = self.module.ensure_foreign_symbol(symbol, *is_variadic);
                 (
                     abi,

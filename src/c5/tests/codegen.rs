@@ -6553,7 +6553,7 @@ fn a_zero_length_bound_does_not_carry_to_another_declarator() {
 
 /// Windows arm64 passes every argument to a variadic callee in the integer
 /// bank, a named `float` as its own 32 bits and a variadic one widened to
-/// `double`: the call carries no FP mask, the named value stays single
+/// `double`: the call's FP mask states both, the named value stays single
 /// precision and the variadic one widens, directly and through a pointer. The
 /// variadic definition reads its named `float`'s cell at 32 bits.
 #[test]
@@ -6590,7 +6590,10 @@ fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
                 _ => None,
             })
             .expect("call");
-        assert!(mask.is_empty(), "{name}: FP mask {mask:x}");
+        assert!(
+            mask.has(0) && !mask.has(1) && mask.has(2),
+            "{name}: FP mask {mask:x}"
+        );
         assert!(
             f.f32_values[args[0] as usize],
             "{name}: the named float is single precision"
@@ -6622,7 +6625,7 @@ fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
 /// A variadic import takes the Microsoft ARM64 convention a variadic callee
 /// the unit defines takes: every argument in x0..x7 then the stack, a named
 /// `float` as its 32 bits, a named homogeneous aggregate as its bytes. The
-/// call carries no FP mask there, and only there.
+/// call's FP mask states the argument types there as elsewhere.
 #[test]
 fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
     use crate::Target;
@@ -6642,10 +6645,7 @@ fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
         void call_k(void) { vf(1.5f, 2.5); }\n\
         void call_h(struct hf h, float y) { vh(h, y, 7); }\n\
         void call_s(float x) { vs(1, 2, 3, 4, 5, 6, 7, 8, x, 9); }\n";
-    for (target, masked) in [
-        (Target::WindowsAarch64, false),
-        (Target::LinuxAarch64, true),
-    ] {
+    for target in [Target::WindowsAarch64, Target::LinuxAarch64] {
         let program = crate::Compiler::with_options(
             SRC.into(),
             target,
@@ -6668,9 +6668,8 @@ fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
                 _ => None,
             })
             .expect("CallExt");
-        assert_eq!(
-            mask.has(0) && mask.has(2),
-            masked,
+        assert!(
+            mask.has(0) && !mask.has(1) && mask.has(2),
             "{target:?}: FP mask {mask:x}"
         );
     }

@@ -1853,11 +1853,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         let abi_row = self.target.abi_row(CallConv::Target);
-        // Under Windows ARM64 variadic ABI, EVERY argument (fixed and variadic)
-        // rides the integer bank (`fp_mask` empty) and composites > 16 bytes
-        // (including HFAs) pass by reference. Under Microsoft x64, `fp_mask`
-        // MUST stay set for fixed and variadic FP args so `plan_mirrored_call`
-        // mirrors them in both XMM and GPR registers.
+        // Under the Windows ARM64 variadic convention every argument is
+        // classified as a variadic one: a composite over 16 bytes passes by
+        // reference. `fp_mask` states the argument types; the call's
+        // placement puts them in the integer bank.
         let win_arm64_var = is_c_var && abi_row.abi().win_arm64_variadic();
 
         for (ev, aty, is_var_tail, copied) in eval_args {
@@ -1886,12 +1885,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     if is_var_tail && is_f32 {
                         // C default argument promotion: f32 -> f64 in variadic tail.
                         s = self.b.fp_widen_to_f64(s);
-                        if !win_arm64_var {
-                            fp_mask.set(pos);
-                        }
+                        fp_mask.set(pos);
                         record_width(pos, 8);
                     } else {
-                        if is_fp && !win_arm64_var {
+                        if is_fp {
                             fp_mask.set(pos);
                         }
                         record_width(pos, u32::from(width));

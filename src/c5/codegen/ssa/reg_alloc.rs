@@ -553,7 +553,13 @@ pub(crate) fn fp_constants(func: &FunctionSsa, target: Target, reads: &[bool]) -
     };
     for (i, inst) in func.insts.iter().enumerate() {
         if reads.get(i).copied().unwrap_or(true) {
-            operand_files(func, inst, &mut |v, file| note(v, file.fp_reg()));
+            // A call that places its arguments in the integer bank reads each there.
+            let int_bank = inst.call_operands().is_some_and(|c| {
+                crate::c5::codegen::int_bank_call(target.abi_for(c.callee_conv), c.callee_variadic)
+            });
+            operand_files(func, inst, &mut |v, file| {
+                note(v, file.fp_reg() && !int_bank)
+            });
         }
     }
     let fp_return = func.ret_is_fp && func.ret_agg.is_none();
@@ -4962,7 +4968,7 @@ pub(crate) fn is_call_site(inst: &Inst, tls_addr_is_call: bool) -> bool {
 
 /// Whether an instruction defines an int / FP value or none at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResultKind {
+pub(crate) enum ResultKind {
     Int,
     Fp,
     /// An SVE predicate, which [`super::sve_alloc`] places.
@@ -5160,7 +5166,7 @@ pub(crate) fn wide_values(func: &FunctionSsa) -> Vec<VecWidth> {
     wide
 }
 
-fn result_kind(inst: &Inst) -> ResultKind {
+pub(crate) fn result_kind(inst: &Inst) -> ResultKind {
     use Inst::*;
     match inst {
         Imm(_)

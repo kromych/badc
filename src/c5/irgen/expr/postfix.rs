@@ -27,21 +27,6 @@ fn after_out_ptr(aggs: &[Option<u32>]) -> alloc::vec::Vec<Option<u32>> {
     shifted
 }
 
-/// The FP mask of a call through `abi`: empty for a variadic callee under
-/// the Microsoft ARM64 convention, which takes every argument in the
-/// integer bank, a named `float` as its 32 bits; else `fp_mask`.
-fn call_fp_mask(
-    abi: crate::c5::codegen::Abi,
-    callee_variadic: bool,
-    fp_mask: crate::c5::ir::FpMask,
-) -> crate::c5::ir::FpMask {
-    if callee_variadic && abi.win_arm64_variadic() {
-        crate::c5::ir::FpMask::EMPTY
-    } else {
-        fp_mask
-    }
-}
-
 /// One call site's arguments and the ABI facts that place them.
 struct CallArgs<'e> {
     /// Argument expressions in source order.
@@ -347,7 +332,6 @@ impl<'a> Walker<'a> {
         if callee_variadic {
             self.widen_variadic_fp(b, &mut args, fixed_args);
         }
-        let call_fp_mask = call_fp_mask(abi, callee_variadic, fp_mask);
         // C99 6.2.5p10: a floating-point return rides the FP return
         // register; tag the call so the codegen reads it there.
         let fp_return = self.crosses_in_fp_reg(conv, ty);
@@ -357,14 +341,7 @@ impl<'a> Walker<'a> {
         // operand, so it survives value renumbering.
         let ret_temp = self.call_ret_temp(b, conv, ty);
         let call = emit_direct_call(
-            b,
-            target_pc,
-            sym,
-            args.vals,
-            fixed_args,
-            fp_return,
-            call_fp_mask,
-            conv,
+            b, target_pc, sym, args.vals, fixed_args, fp_return, fp_mask, conv,
         );
         if callee_variadic {
             b.set_call_variadic(call, fixed_args);
@@ -612,9 +589,8 @@ impl<'a> Walker<'a> {
         }
         let ty = args.ty;
         let callee = &self.symbols[sym as usize];
-        let abi = self.target.abi_for(args.conv);
         let callee_variadic = callee.is_variadic();
-        let fp_mask = call_fp_mask(abi, callee_variadic, args.fp_mask.clone());
+        let fp_mask = args.fp_mask.clone();
         let params = callee.params();
         // System V AMD64 MEMORY class / Win64 oversize: the caller
         // allocates the result buffer and passes its address as the
@@ -765,7 +741,6 @@ impl<'a> Walker<'a> {
         if callee_variadic {
             self.widen_variadic_fp(b, &mut args, callee_fixed);
         }
-        let call_fp_mask = call_fp_mask(abi, callee_variadic, fp_mask);
         // Non-macOS targets keep the c5 cdecl stack-push shape for the
         // indirect call regardless of `callee_variadic` (`fixed_args` is
         // unused there); the prototype is passed through so only the macOS
@@ -776,7 +751,7 @@ impl<'a> Walker<'a> {
             callee_variadic,
             callee_fixed,
             fp_return,
-            call_fp_mask,
+            fp_mask,
             conv,
         );
         self.set_arg_widths(b, call, params, callee_fixed, args.exprs, 0);

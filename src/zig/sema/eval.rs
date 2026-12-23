@@ -2544,7 +2544,7 @@ impl Sema {
         }
     }
 
-    fn eval_unary_val(
+    pub(super) fn eval_unary_val(
         &mut self,
         file: FileId,
         span: Span,

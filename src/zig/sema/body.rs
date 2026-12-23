@@ -13,11 +13,12 @@ use crate::zig::hir::*;
 use crate::zig::span::Span;
 use crate::zig::types::*;
 
+use super::atomic::Atomic;
 use super::comptime_val::*;
 use super::enum_union::EnumToUnion;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
-use super::options::{self, AtomicOrder, BuiltinOption};
+use super::options::{self, BuiltinOption};
 use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
@@ -7278,51 +7279,6 @@ impl<'a> FnAnalyzer<'a> {
         (self.sema.builtin_option(at, &mut frame, e, opt, true)).known()
     }
 
-    /// The atomic order operand `e`; `None` after an error.
-    fn atomic_order(&mut self, e: ExprId) -> Option<AtomicOrder> {
-        let cv = self.option_operand(e, options::ATOMIC_ORDER)?;
-        let span = self.expr_span(e);
-        self.sema.atomic_order(self.file, span, &cv)
-    }
-
-    fn order_rule(&mut self, e: ExprId, broken: bool, msg: &str) {
-        if broken {
-            let span = self.expr_span(e);
-            self.sema.err(self.file, span, msg);
-        }
-    }
-
-    /// The success and failure orders of `@cmpxchgStrong` and `@cmpxchgWeak`.
-    fn cmpxchg_orders(&mut self, success: ExprId, failure: ExprId) {
-        let (Some(s), Some(f)) = (self.atomic_order(success), self.atomic_order(failure)) else {
-            return;
-        };
-        let (e, msg) = if s < AtomicOrder::Monotonic {
-            (
-                success,
-                "success atomic ordering must be monotonic or stricter",
-            )
-        } else if f < AtomicOrder::Monotonic {
-            (
-                failure,
-                "failure atomic ordering must be monotonic or stricter",
-            )
-        } else if f > s {
-            (
-                failure,
-                "failure atomic ordering must be no stricter than success",
-            )
-        } else if matches!(f, AtomicOrder::Release | AtomicOrder::AcqRel) {
-            (
-                failure,
-                "failure atomic ordering must not be release or acq_rel",
-            )
-        } else {
-            return;
-        };
-        self.order_rule(e, true, msg);
-    }
-
     /// `@call(modifier, f, args)`: the call it stands for. An argument tuple
     /// that contains a call is evaluated once, into a local.
     fn check_call_builtin(
@@ -11338,6 +11294,10 @@ impl<'a> FnAnalyzer<'a> {
         // Purely comptime builtins:
         match name {
             _ if (name != "TypeOf" && super::reify::is_reflection_builtin(name))
+                || (matches!(
+                    name,
+                    "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak"
+                ) && self.comptime_var_dest(args[1]).is_some())
                 || matches!(
                     name,
                     "embedFile"
@@ -11902,57 +11862,57 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The vector, overflow-arithmetic and atomic builtins, and those that map
-    /// to a [`HirBuiltinOp`].
-    /// `@atomicRmw(T, ptr, op, operand, order)`.
-    fn check_atomic_rmw(&mut self, args: &[ExprId], span: Span, env: &EvalEnv) -> HirExpr {
+    fn check_atomic(&mut self, name: &str, args: &[ExprId], span: Span, env: &EvalEnv) -> HirExpr {
+        let site = EvalSite {
+            file: self.file,
+            cid: self.cid,
+            span,
+        };
+        let mut frame = super::eval::EvalFrame::new(env);
         let ty = self
             .sema
             .eval_type_expr(self.file, self.cid, env, args[0])
             .unwrap_or(TypeId::U64);
-        let ptr = self.check_expr(args[1], None);
-        let op_span = self.expr_span(args[2]);
-        let op = (self.option_operand(args[2], options::ATOMIC_RMW_OP))
-            .and_then(|cv| self.sema.atomic_rmw_op(self.file, op_span, &cv));
-        let Some(op) = op else {
+        let ptr = Box::new(self.check_expr(args[1], None));
+        let Some(op) = self.sema.atomic_op(site, &mut frame, name, args, ty, true) else {
             return self.void_expr(span);
         };
-        let only = match self.sema.types.get(ty) {
-            TypeKind::Enum(_) if op != HirAtomicRmwOp::Xchg => Some("enum only allowed with .Xchg"),
-            TypeKind::Bool if op != HirAtomicRmwOp::Xchg => Some("bool only allowed with .Xchg"),
-            TypeKind::Float { .. }
-                if matches!(
-                    op,
-                    HirAtomicRmwOp::And
-                        | HirAtomicRmwOp::Nand
-                        | HirAtomicRmwOp::Or
-                        | HirAtomicRmwOp::Xor
-                ) =>
-            {
-                Some("float only allowed with .Xchg, .Add, .Sub, .Max, and .Min")
-            }
-            _ => None,
+        let mut operand = |i: usize| {
+            let v = self.check_expr(args[i], Some(ty));
+            Box::new(self.coerce_hir(v, ty))
         };
-        if let Some(rule) = only {
-            self.sema
-                .err(self.file, op_span, format!("@atomicRmw with {rule}"));
-        }
-        let val = self.check_expr(args[3], Some(ty));
-        let val = self.coerce_hir(val, ty);
-        let order = self.atomic_order(args[4]);
-        let msg = "@atomicRmw atomic ordering must not be unordered";
-        self.order_rule(args[4], order == Some(AtomicOrder::Unordered), msg);
-        HirExpr {
-            kind: HirExprKind::AtomicRmw {
-                op,
-                ptr: Box::new(ptr),
-                val: Box::new(val),
-            },
-            ty,
-            span,
-        }
+        let (kind, ty) = match op {
+            Atomic::Load => (HirExprKind::AtomicLoad { ptr }, ty),
+            Atomic::Store => (
+                HirExprKind::AtomicStore {
+                    ptr,
+                    val: operand(2),
+                },
+                TypeId::VOID,
+            ),
+            Atomic::Rmw(op) => (
+                HirExprKind::AtomicRmw {
+                    op,
+                    ptr,
+                    val: operand(3),
+                },
+                ty,
+            ),
+            Atomic::Cmpxchg => (
+                HirExprKind::Cmpxchg {
+                    ptr,
+                    expected: operand(2),
+                    desired: operand(3),
+                },
+                self.sema.types.intern_optional(ty),
+            ),
+        };
+        self.sema.atomic_orders(site, &mut frame, op, args, true);
+        HirExpr { kind, ty, span }
     }
 
+    /// The vector, overflow-arithmetic and atomic builtins, and those that map
+    /// to a [`HirBuiltinOp`].
     fn check_operation_builtin(
         &mut self,
         name: &str,
@@ -12129,63 +12089,8 @@ impl<'a> FnAnalyzer<'a> {
                     span,
                 };
             }
-            "atomicLoad" => {
-                let ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::U64);
-                let ptr = self.check_expr(args[1], None);
-                let order = self.atomic_order(args[2]);
-                let bad = matches!(order, Some(AtomicOrder::Release | AtomicOrder::AcqRel));
-                let msg = "@atomicLoad atomic ordering must not be release or acq_rel";
-                self.order_rule(args[2], bad, msg);
-                return HirExpr {
-                    kind: HirExprKind::AtomicLoad { ptr: Box::new(ptr) },
-                    ty,
-                    span,
-                };
-            }
-            "atomicStore" => {
-                let ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::U64);
-                let ptr = self.check_expr(args[1], None);
-                let val = self.check_expr(args[2], Some(ty));
-                let val = self.coerce_hir(val, ty);
-                let order = self.atomic_order(args[3]);
-                let bad = matches!(order, Some(AtomicOrder::Acquire | AtomicOrder::AcqRel));
-                let msg = "@atomicStore atomic ordering must not be acquire or acq_rel";
-                self.order_rule(args[3], bad, msg);
-                return HirExpr {
-                    kind: HirExprKind::AtomicStore {
-                        ptr: Box::new(ptr),
-                        val: Box::new(val),
-                    },
-                    ty: TypeId::VOID,
-                    span,
-                };
-            }
-            "atomicRmw" => return self.check_atomic_rmw(args, span, env),
-            "cmpxchgStrong" | "cmpxchgWeak" => {
-                let ty = self
-                    .sema
-                    .eval_type_expr(self.file, self.cid, env, args[0])
-                    .unwrap_or(TypeId::U64);
-                let ptr = self.check_expr(args[1], None);
-                let expected = self.check_expr(args[2], Some(ty));
-                let desired = self.check_expr(args[3], Some(ty));
-                self.cmpxchg_orders(args[4], args[5]);
-                let opt_ty = self.sema.types.intern_optional(ty);
-                return HirExpr {
-                    kind: HirExprKind::Cmpxchg {
-                        ptr: Box::new(ptr),
-                        expected: Box::new(self.coerce_hir(expected, ty)),
-                        desired: Box::new(self.coerce_hir(desired, ty)),
-                    },
-                    ty: opt_ty,
-                    span,
-                };
+            "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak" => {
+                return self.check_atomic(name, args, span, env);
             }
             _ => {}
         }

@@ -32,7 +32,9 @@ use alloc::vec::Vec;
 use super::diag::Code;
 use super::error::C5Error;
 use super::program::Program;
+use crate::c5::symbol::Symbol;
 use crate::c5::target::{Arch, BinaryFormat, CallConv, CodeModel, Target};
+use crate::c5::token::Token;
 // Re-bind the c5-level modules the arch submodules reach through `super::super`;
 // moving the large emit/encode files one level deeper changed that path's base.
 use crate::c5::{error, ir, op, program};
@@ -6423,6 +6425,45 @@ impl Target {
             | Target::Wasm64
             | Target::Wasm64Wasi => 8,
         }
+    }
+}
+
+/// Which of the unit's definitions a reference names by its symbol, so the
+/// link binds it: a weak one, and an interposable one
+/// ([`Symbol::is_interposable_definition`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NamedRefs {
+    pub weak: bool,
+    pub interposable: bool,
+    /// [`crate::c5::program::Program::no_plt_calls`].
+    pub got_calls: bool,
+}
+
+impl NamedRefs {
+    pub(crate) fn of(program: &crate::c5::program::Program) -> Self {
+        Self {
+            weak: program.weak_refs_by_name,
+            interposable: program.interposable_refs,
+            got_calls: program.no_plt_calls,
+        }
+    }
+
+    pub(crate) fn names(self, s: &Symbol) -> bool {
+        (self.weak && s.is_weak_definition())
+            || (self.interposable && s.is_interposable_definition())
+    }
+
+    /// `-fno-plt`: a call to a library binding or to a function this unit
+    /// declares without defining loads the callee from its GOT entry,
+    /// unless its visibility binds it within the component.
+    pub(crate) fn calls_through_got(self, s: &Symbol) -> bool {
+        use crate::c5::program::SymVisibility;
+        self.got_calls
+            && (s.class == Token::Sys as i64 || (s.is_fun_entity() && !s.defined_here))
+            && !matches!(
+                s.visibility,
+                Some(SymVisibility::Hidden | SymVisibility::Internal)
+            )
     }
 }
 

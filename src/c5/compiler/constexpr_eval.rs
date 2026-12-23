@@ -321,7 +321,7 @@ impl Compiler {
 
         // Lower any newly finished functions into `ctfe_ssa_cache` so repeated
         // `constexpr` calls do not re-walk every function in the unit.
-        let named = super::super::irgen::NamedRefs {
+        let named = crate::c5::codegen::NamedRefs {
             weak: false,
             interposable: false,
             got_calls: false,

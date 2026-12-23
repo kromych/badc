@@ -18,6 +18,7 @@ use super::ir::{
 use super::op::Intrinsic;
 use super::symbol::Symbol;
 use super::token::{Token, Ty};
+use crate::c5::codegen::NamedRefs;
 use crate::c5::ir::MAX_MEM_FILL_ACCESSES;
 use crate::c5::target::{LongDoubleKind, Target};
 use crate::c5::types::{
@@ -379,45 +380,6 @@ struct Walker<'a> {
     /// The aggregate result temporaries of the calls walked so far whose
     /// full expression has not ended (C17 6.2.4p8).
     call_temps: alloc::vec::Vec<i64>,
-}
-
-/// Which of the unit's definitions a reference names by its symbol, so the
-/// link binds it: a weak one, and an interposable one
-/// ([`Symbol::is_interposable_definition`]).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct NamedRefs {
-    pub weak: bool,
-    pub interposable: bool,
-    /// [`crate::c5::program::Program::no_plt_calls`].
-    pub got_calls: bool,
-}
-
-impl NamedRefs {
-    pub(crate) fn of(program: &crate::c5::program::Program) -> Self {
-        Self {
-            weak: program.weak_refs_by_name,
-            interposable: program.interposable_refs,
-            got_calls: program.no_plt_calls,
-        }
-    }
-
-    fn names(self, s: &Symbol) -> bool {
-        (self.weak && s.is_weak_definition())
-            || (self.interposable && s.is_interposable_definition())
-    }
-
-    /// `-fno-plt`: a call to a library binding or to a function this unit
-    /// declares without defining loads the callee from its GOT entry,
-    /// unless its visibility binds it within the component.
-    pub(crate) fn calls_through_got(self, s: &Symbol) -> bool {
-        use crate::c5::program::SymVisibility;
-        self.got_calls
-            && (s.class == Token::Sys as i64 || (s.is_fun_entity() && !s.defined_here))
-            && !matches!(
-                s.visibility,
-                Some(SymVisibility::Hidden | SymVisibility::Internal)
-            )
-    }
 }
 
 impl<'a> Walker<'a> {

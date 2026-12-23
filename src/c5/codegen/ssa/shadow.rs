@@ -164,7 +164,7 @@ pub(crate) fn walk_program(
             target,
             optimize,
             jump_tables,
-            crate::c5::irgen::NamedRefs::of(program),
+            crate::c5::codegen::NamedRefs::of(program),
             program.freestanding,
             (
                 program.x86_features,

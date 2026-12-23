@@ -23,7 +23,7 @@ pub(crate) fn walk_function(
     target: Target,
     optimize: bool,
     jump_tables: bool,
-    named_refs: super::NamedRefs,
+    named_refs: crate::c5::codegen::NamedRefs,
     freestanding: bool,
     (x86, no_fp_regs, wasm_simd128): (crate::c5::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {

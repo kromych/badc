@@ -2314,7 +2314,7 @@ pub(crate) fn extern_fn_targets(
             )
         })
         .collect();
-    let named_refs = crate::c5::irgen::NamedRefs::of(program);
+    let named_refs = crate::c5::codegen::NamedRefs::of(program);
     for (i, sym) in program.symbols.iter().enumerate() {
         if !sym.is_fun_entity() || sym.defined_here {
             continue;

@@ -1475,7 +1475,7 @@ pub(super) fn emit_mzero(
         None => {}
     }
     let stores = total / u64::from(widest) + u64::from((total % u64::from(widest)).count_ones());
-    if stores <= crate::c5::ast::MAX_MEM_FILL_ACCESSES as u64 {
+    if stores <= crate::c5::ir::MAX_MEM_FILL_ACCESSES as u64 {
         let total = total as u32;
         let mut off = 0u32;
         while off < total {
@@ -1609,7 +1609,7 @@ pub(super) fn emit_mcpy(
         _ => unreachable!("ICE: Mcpy: a unit access without its temporary"),
     };
     let inline = super::ssa::emit_common::transfer_accesses(bytes, widest)
-        <= crate::c5::ast::MAX_MEM_FILL_ACCESSES as u32;
+        <= crate::c5::ir::MAX_MEM_FILL_ACCESSES as u32;
     // The units below 16 bytes go through a general register.
     let needs_temp = xmm.is_none() || bytes % 16 != 0;
     let temp = if needs_temp {

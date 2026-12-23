@@ -6,9 +6,8 @@
 
 use super::ast::{
     Ast, AtomicKind, BitfieldDesc, Decl, DeclId, Expr, ExprId, FinishedFunction, LabelId,
-    LocalInit, LocalInitPrelude, MAX_MEM_FILL_ACCESSES, MemTransferOp, RuntimeInitValue,
-    SLOT_ALIGN, ShortCircuitOp, Stmt, StmtId, UnOp, bitfield_slice_mask, mem_transfer_accesses,
-    mem_transfer_chunks,
+    LocalInit, LocalInitPrelude, MemTransferOp, RuntimeInitValue, SLOT_ALIGN, ShortCircuitOp, Stmt,
+    StmtId, UnOp, bitfield_slice_mask, mem_transfer_accesses, mem_transfer_chunks,
 };
 use super::codegen::ssa::build::SsaBuilder;
 use super::codegen::{ArgPlacement, offset_align, plan_param_regs_aggs};
@@ -25,6 +24,7 @@ use super::ir::{
 use super::op::Intrinsic;
 use super::symbol::Symbol;
 use super::token::{Token, Ty};
+use crate::c5::ir::MAX_MEM_FILL_ACCESSES;
 use crate::c5::target::{LongDoubleKind, Target};
 
 mod access;

@@ -760,7 +760,7 @@ pub(super) fn emit_mzero(
     };
     let total = size as u64;
     let stores = total / u64::from(widest) + u64::from((total % u64::from(widest)).count_ones());
-    if stores <= crate::c5::ast::MAX_MEM_FILL_ACCESSES as u64 {
+    if stores <= crate::c5::ir::MAX_MEM_FILL_ACCESSES as u64 {
         let total = total as u32;
         let mut pos = 0u32;
         let mut off = 0u32;
@@ -855,7 +855,7 @@ pub(super) fn emit_mcpy(
     let taken = [dst_r.0, src_r.0];
     let mut regs = SiteRegs::new(alloc, v, &COPY_TEMPS, &taken, frame.fixed_regs);
     let inline = super::ssa::emit_common::transfer_accesses(bytes, widest)
-        <= crate::c5::ast::MAX_MEM_FILL_ACCESSES as u32;
+        <= crate::c5::ir::MAX_MEM_FILL_ACCESSES as u32;
     // The copy's value is the destination; a cursor run over a spilled one
     // reloads it.
     let mut reload = false;

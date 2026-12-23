@@ -3981,6 +3981,11 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
     }
 }
 
+/// Largest number of stores a fill is expanded to inline. Past it the
+/// `__builtin_memset` expansion calls the library, and a non-zero local
+/// fill or an `Inst::Mzero` runs as a loop.
+pub(crate) const MAX_MEM_FILL_ACCESSES: i64 = 32;
+
 #[cfg(test)]
 mod tests {
     /// A cell belongs to the first listed object that holds it: found by

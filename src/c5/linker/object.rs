@@ -2542,6 +2542,15 @@ impl BadcNote {
             None => text + off,
         };
         let end = |off: u64| place(off.saturating_sub(1)) + u64::from(off > 0);
+        for off in &mut self.tls_index_fixups {
+            *off = place(*off as u64) as usize;
+        }
+        for fx in &mut self.macho_tlv_fixups {
+            fx.offset = place(fx.offset as u64) as usize;
+        }
+        for (off, _) in &mut self.elf_tpoff_fixups {
+            *off = place(*off);
+        }
         for (entry, post) in &mut self.prologue_ends {
             (*entry, *post) = (place(*entry), place(*post));
         }
@@ -3163,7 +3172,7 @@ pub fn is_init_fini(name: &str) -> bool {
 
 /// Standard family for a section name, `None` when the name carries
 /// no convention and the header has to decide.
-fn family_by_name(name: &str) -> Option<SectionFamily> {
+pub(super) fn family_by_name(name: &str) -> Option<SectionFamily> {
     if name == ".text" || name.starts_with(".text.") || is_init_fini(name) {
         Some(SectionFamily::Text)
     } else if name == ".data.rel.ro" || name.starts_with(".data.rel.ro.") {

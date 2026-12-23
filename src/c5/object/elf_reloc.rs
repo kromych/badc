@@ -93,12 +93,12 @@ const NT_BADC_DYLIBS: u32 = 1;
 const NT_BADC_BINDING_MAP: u32 = 2;
 const NT_BADC_EXPORTS: u32 = 3;
 pub(crate) const NT_BADC_TLS_INDEX: u32 = 4;
-const NT_BADC_MACHO_TLV_DESC: u32 = 5;
-const NT_BADC_MACHO_TLV_FIXUP: u32 = 6;
+pub(crate) const NT_BADC_MACHO_TLV_DESC: u32 = 5;
+pub(crate) const NT_BADC_MACHO_TLV_FIXUP: u32 = 6;
 const NT_BADC_COPY_RELOC: u32 = 7;
-const NT_BADC_TLS_SYM: u32 = 8;
-const NT_BADC_MACHO_TLV_DESC_SYM: u32 = 9;
-const NT_BADC_ELF_TPOFF: u32 = 10;
+pub(crate) const NT_BADC_TLS_SYM: u32 = 8;
+pub(crate) const NT_BADC_MACHO_TLV_DESC_SYM: u32 = 9;
+pub(crate) const NT_BADC_ELF_TPOFF: u32 = 10;
 pub(crate) const NT_BADC_PROLOGUE_END: u32 = 11;
 const NT_BADC_EXTERN_DATA: u32 = 12;
 pub(crate) const NT_BADC_EARLY_RETURN: u32 = 13;
@@ -5827,7 +5827,8 @@ fn build_badc_note(
         desc.push(kind);
         desc.extend_from_slice(&payload);
     }
-    if !desc.is_empty() {
+    let has_tpoff = !desc.is_empty();
+    if has_tpoff {
         push_note_record(&mut out, NT_BADC_ELF_TPOFF, &desc);
     }
 
@@ -5876,10 +5877,13 @@ fn build_badc_note(
         push_note_record(&mut out, NT_BADC_SYMBOL_UNWIND, &desc);
     }
 
-    let rows = !(prologue_ends.is_empty()
-        && early_returns.is_empty()
-        && seh_rows.is_empty()
-        && unwind.is_empty());
+    let rows = has_tpoff
+        || !(tls_index_fixups.is_empty()
+            && macho_tlv_fixups.is_empty()
+            && prologue_ends.is_empty()
+            && early_returns.is_empty()
+            && seh_rows.is_empty()
+            && unwind.is_empty());
     if rows && !text_carve.is_empty() {
         let mut desc: Vec<u8> = Vec::new();
         for &(lo, hi, base, name) in text_carve {

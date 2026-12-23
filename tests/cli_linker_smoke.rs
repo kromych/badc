@@ -1299,6 +1299,78 @@ fn each_thread_sees_its_zero_filled_thread_locals() {
     }
 }
 
+/// A partial link puts `pad` before the TLS accessor. `pad` has no
+/// relocations, so any fixup landing in it corrupts the code. `one`
+/// forces alignment padding before `get` in the named section.
+#[test]
+fn thread_local_accesses_move_with_their_code_in_a_relocatable_link() {
+    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", "x86_64") => "windows-x64",
+        ("macos", "aarch64") => "macos-aarch64",
+        _ => host_linux_target(),
+    };
+    let mut targets = vec!["windows-arm64", "windows-x64"];
+    if !host.is_empty() && !targets.contains(&host) {
+        targets.push(host);
+    }
+    for target in targets {
+        let flag = format!("--target={target}");
+        for section in ["", "__attribute__((section(\".cold\"))) "] {
+            let dir = tempdir("tls-relocatable");
+            let invoke = |args: &[&str]| {
+                run(
+                    Command::new(badc()).args(args).current_dir(&dir),
+                    &format!("{target} {section} {args:?}"),
+                );
+            };
+            write_source(
+                &dir,
+                "pad.c",
+                "int pad(int x) { volatile int y = x; return y + y + y + y + y + y; }\n",
+            );
+            write_source(
+                &dir,
+                "get.c",
+                &format!(
+                    "_Thread_local int t = 7; int one(void) {{ return 1; }}\n\
+                     {section}int get(void) {{ return t; }}\n"
+                ),
+            );
+            write_source(
+                &dir,
+                "main.c",
+                "int pad(int); int get(void); int one(void);\n\
+                 int main(void) { return pad(one()) + get() - 13; }\n",
+            );
+            for unit in ["pad", "get", "main"] {
+                let src = format!("{unit}.c");
+                let obj = format!("{unit}.o");
+                invoke(&[&flag, "-O0", "-c", &src, "-o", &obj]);
+            }
+            invoke(&[&flag, "pad.o", "get.o", "main.o", "-o", "direct.exe"]);
+            invoke(&["--ld", "-r", "pad.o", "get.o", "-o", "both.o"]);
+            invoke(&[&flag, "both.o", "main.o", "-o", "partial.exe"]);
+            let obj = std::fs::read(dir.join("pad.o")).unwrap();
+            let (_, _, _, at, len, _) = elf_section_spans(&obj)
+                .into_iter()
+                .find(|s| s.0 == ".text")
+                .expect("pad code");
+            for name in ["direct.exe", "partial.exe"] {
+                let path = dir.join(name);
+                let image = std::fs::read(&path).unwrap();
+                assert!(
+                    image.windows(len).any(|w| w == &obj[at..at + len]),
+                    "{target} {section} {name}: pad code changed"
+                );
+                if target == host {
+                    run(&mut Command::new(&path), name);
+                }
+            }
+        }
+    }
+}
+
 /// A unit whose thread-local's initializer sets only its first byte.
 const PARTIAL_TLS_PAD: &str = "_Thread_local char pad[5000] = {1};\n\
      char *pa(void) { return pad; }\n";

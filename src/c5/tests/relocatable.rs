@@ -54,6 +54,73 @@ fn a_relocated_thread_local_slot_holds_zero_like_a_data_slot() {
     }
 }
 
+/// Each access must still reach its own variable after the initialized
+/// slices join ahead of both zero-fill slices. The second unit also reads
+/// the first unit's zero-filled variable through an external reference.
+#[test]
+fn thread_local_notes_follow_their_code_and_storage() {
+    use crate::c5::linker::object::{ElfTpoffTarget, NativeObject, parse_native_elf};
+
+    // Each site, its variable and whether the access is by name. On ELF
+    // the external access has only an initial-exec relocation.
+    fn accesses(obj: &NativeObject) -> Vec<(u64, &str, bool)> {
+        let local = |off| {
+            let sym = obj.tls_symbols.iter().find(|s| s.1 == off).unwrap();
+            sym.0.as_str()
+        };
+        let offsets = obj.elf_tpoff_fixups.iter().map(|(site, var)| match var {
+            ElfTpoffTarget::Local(off) => (*site, local(*off), false),
+            ElfTpoffTarget::Extern(name) => (*site, name.as_str(), true),
+        });
+        let tlvs = obj.macho_tlv_fixups.iter().map(|f| {
+            let idx = f.descriptor_index;
+            let site = f.offset as u64;
+            match obj.macho_tlv_descriptor_syms.iter().find(|s| s.0 == idx) {
+                Some((_, name)) => (site, name.as_str(), true),
+                None => (site, local(obj.macho_tlv_descriptors[idx]), false),
+            }
+        });
+        offsets.chain(tlvs).collect()
+    }
+
+    for target in Target::NATIVE {
+        let a = compile_bytes(
+            "_Thread_local int a = 1; _Thread_local int az; int first(void) { return a + az; }",
+            target,
+        );
+        let b = compile_bytes(
+            "_Thread_local _Alignas(16) int b = 2; _Thread_local int bz;\n\
+             extern _Thread_local int az; int second(void) { return b + bz + az; }",
+            target,
+        );
+        let inputs = [
+            parse_et_rel(&a, "a.o").unwrap(),
+            parse_et_rel(&b, "b.o").unwrap(),
+        ];
+        let bytes = link_relocatable(&inputs, &RelinkOptions::default()).unwrap();
+        let joined = parse_native_elf(&bytes).unwrap();
+        let symbols = &joined.symbols;
+        let value = |name: &str| symbols.iter().find(|s| s.name == name).unwrap().value;
+        assert_eq!(joined.tls_align, 16, "{target:?}");
+        assert_eq!(joined.tls_symbols.len(), 4);
+        for (name, off, _) in &joined.tls_symbols {
+            assert_eq!(*off, value(name), "{target:?}: {name}");
+        }
+        let a = parse_native_elf(&a).unwrap();
+        let b = parse_native_elf(&b).unwrap();
+        let base = value("second");
+        let mut want = accesses(&a);
+        for (at, name, external) in accesses(&b) {
+            want.push((base + at, name, external));
+        }
+        assert!(want.len() >= 4, "{target:?}");
+        assert_eq!(accesses(&joined), want, "{target:?}");
+        let mut indices = a.tls_index_fixups;
+        indices.extend(b.tls_index_fixups.iter().map(|at| base as usize + at));
+        assert_eq!(joined.tls_index_fixups, indices, "{target:?}");
+    }
+}
+
 #[test]
 fn owned_and_borrowed_emit_agree() {
     // The owning entry hands the program to the data compaction, which

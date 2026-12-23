@@ -13053,7 +13053,12 @@ impl<'a> FnAnalyzer<'a> {
                 | HirExprKind::WideInt(_)
                 | HirExprKind::Undef
         );
-        let tuple = matches!(t.get(value.ty), TypeKind::Struct(s) if s.is_tuple)
+        // A tuple with only comptime fields already holds each element
+        // evaluated in its own result location. Re-evaluating its syntax
+        // without that context would lose the types of declaration and
+        // container literals.
+        let tuple = matches!(t.get(value.ty), TypeKind::Struct(s)
+            if s.is_tuple && s.fields.iter().any(|f| !f.is_comptime))
             && matches!(
                 t.get(target),
                 TypeKind::Struct(_) | TypeKind::Array(_) | TypeKind::Vector(_)

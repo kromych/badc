@@ -4743,8 +4743,8 @@ impl Analyzer {
         let mut cursor = 0u64;
         let mut max_len = 0u64;
         for el in elems {
-            match &el.designator {
-                Some(super::ast::Designator::Index(idx_e)) => {
+            match (&el.designator, &el.value.kind) {
+                (Some(super::ast::Designator::Index(idx_e)), _) => {
                     if let Some(i) = self.eval_const_int(idx_e)
                         && i >= 0
                     {
@@ -4752,7 +4752,7 @@ impl Analyzer {
                     }
                     cursor = cursor.saturating_add(1);
                 }
-                Some(super::ast::Designator::IndexRange(_, hi_e)) => {
+                (Some(super::ast::Designator::IndexRange(_, hi_e)), _) => {
                     if let Some(hi) = self.eval_const_int(hi_e)
                         && hi >= 0
                     {
@@ -4760,6 +4760,10 @@ impl Analyzer {
                     } else {
                         cursor = cursor.saturating_add(1);
                     }
+                }
+                (_, super::ast::ExprKind::CtVasplat(range)) => {
+                    let count = self.vaarg_range(range.as_ref()).map_or(0, |r| r.len());
+                    cursor = cursor.saturating_add(count as u64);
                 }
                 _ if el.is_splat => {
                     let splat_len = if let Some((sty, scv)) = self.eval_const_typed(&el.value) {

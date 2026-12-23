@@ -2125,6 +2125,21 @@ fn a_vaarg_range_includes_its_end() {
     }
 }
 
+#[test]
+#[cfg(feature = "std")]
+fn a_variadic_range_sets_the_length_of_a_macro_result() {
+    let src = r#"
+        macro int[*] @pair(...) => { 7, ...$vaarg[0..1], 8 };
+        macro int[*] @empty(...) { return { 7, ...$vaarg[^0..], 8 }; }
+        fn int main() {
+            if (@pair(1, 2) != { 7, 1, 2, 8 }) return 1;
+            if (@empty(1, 2) != { 7, 8 }) return 2;
+            return 42;
+        }
+    "#;
+    assert_eq!(run_all(src), 42);
+}
+
 /// A `$vaarg` range is checked against the arguments and is taken only after
 /// `...`, which takes a range, not one argument.
 #[test]

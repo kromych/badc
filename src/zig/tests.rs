@@ -2120,6 +2120,110 @@ pub fn main() void {
     );
 }
 
+/// Destructuring and tuple conversion use the same checks as an initializer,
+/// even when there is no syntax node for the individual element.
+#[test]
+fn a_destructured_element_must_coerce_to_its_target() {
+    for body in [
+        "const a, const b: u8 = [2]u16{ u, u }; _ = .{ a, b };",
+        "var b: u8 = undefined; _, b = [2]u16{ u, u };",
+        "const a, const b: u8 = if (u == 0) .{ u, u } else .{ u, u }; _ = .{ a, b };",
+        "const t: struct { u16, u16 } = .{ u, u }; const b: [2]u8 = t; _ = b;",
+        "const t: struct { u16, u16 } = .{ u, u }; const b: struct { u16, u8 } = t; _ = b;",
+    ] {
+        let src = format!("export fn f(u: u16) void {{ {body} }}");
+        let errs = compile_errors(&src);
+        let ok = errs.len() == 1 && errs[0].message == "expected type `u8`, found `u16`";
+        assert!(ok, "{}", format_errors(&src, &errs));
+    }
+}
+
+/// A comptime destination, type operand or known element is checked before
+/// it is converted, even if the value has no run-time representation.
+#[test]
+fn known_operands_are_checked_before_conversion() {
+    assert_rejects(
+        "export fn f() void { _ = @Int(.bogus, 8); }",
+        "has no member named `bogus`",
+    );
+    for (body, msg) in [
+        (
+            "_ = @Int(.signed, 0);",
+            "signed integer cannot have bit width 0",
+        ),
+        (
+            "const v: comptime_int = null; _ = v;",
+            "expected type `comptime_int`, found `@TypeOf(null)`",
+        ),
+        (
+            "const v: comptime_float = true; _ = v;",
+            "expected type `comptime_float`, found `bool`",
+        ),
+        (
+            "const v: comptime_int = 1.5; _ = v;",
+            "fractional component prevents float value `1.5` from coercion to type `comptime_int`",
+        ),
+        (
+            "var v: u3 = 'A'; _ = &v;",
+            "type `u3` cannot represent integer value `65`",
+        ),
+        (
+            "var b: u8 = undefined; _, b = [2]u16{ 1, 333 };",
+            "type `u8` cannot represent integer value `333`",
+        ),
+        (
+            "const t: struct { u16, u16 } = .{ 1, 2 }; const b: [1]u16 = t; _ = b;",
+            "expected type `[1]u16`, found `struct { u16, u16 }`",
+        ),
+    ] {
+        let src = format!("export fn f() void {{ {body} }}");
+        let errs = compile_errors(&src);
+        let ok = errs.len() == 1 && errs[0].message == msg;
+        assert!(ok, "{}", format_errors(&src, &errs));
+    }
+}
+
+/// A known result can be narrower than an operand's run-time type.
+#[test]
+fn a_coercion_preserves_the_known_value_that_made_it_possible() {
+    run_zig_both(
+        r#"
+const S = struct { x: bool, y: u8 };
+fn known(c: bool) u8 {
+    const n: u8 = @typeInfo(S).@"struct".field_names.len;
+    var b: u8 = undefined;
+    _, b = [2]u16{ 1, 7 };
+    const t: struct { u16, u16 } = .{ 4, 5 };
+    const v: [2]u8 = t;
+    const left, const right: u8 = if (c) [2]u16{ 4, 5 } else t;
+    if (left != 4 or right != 5) return 0;
+    const a: u8, const d: u8 = switch (c) {
+        true => @Vector(2, u16){ 6, 3 },
+        false => [2]u16{ 2, 7 },
+    };
+    if (a + d != 9) return 0;
+    var sum: u8 = 0;
+    inline for (0..2) |i| {
+        const k: u8 = 9 + i * 2;
+        sum += k;
+    }
+    const x: u16 = 4;
+    const y: u8 = if (c) x else 1;
+    return n + b + v[0] + v[1] + sum + y;
+}
+pub fn main() u8 {
+    const i: comptime_int = @as(f64, 2.0);
+    const f: comptime_float = @as(u16, 2);
+    if (@TypeOf(i) != comptime_int or @TypeOf(f) != comptime_float) return 1;
+    if (i != 2 or f != 2) return 2;
+    if (known(false) != 39) return 3;
+    return known(true);
+}
+"#,
+        42,
+    );
+}
+
 /// A value that does not coerce to the payload of an optional or error
 /// union is a mismatch with the optional or error union, as Zig's
 /// `coerceExtra` tries the payload without reporting.

@@ -1452,7 +1452,7 @@ impl<'a> FnAnalyzer<'a> {
         if !t.is_int(h.ty) || !t.is_float(other) || self.try_eval_comptime(e, None).is_none() {
             return h;
         }
-        self.coerce_hir(h, other)
+        self.coerce_value(e, h, other)
     }
 
     /// The literal `v` of the float type `ty`, rounded to its precision.
@@ -1828,48 +1828,45 @@ impl<'a> FnAnalyzer<'a> {
         };
         for (i, t) in targets.iter().enumerate() {
             let elem_expr = self.extract_destructure_elem(tmp_expr.clone(), rhs_ty, i, span);
+            // A known element may fit a target narrower than its type,
+            // whether the target is declared here or assigned to.
+            let field = match self.sema.types.get(rhs_ty) {
+                TypeKind::Struct(s) => s.fields.get(i).and_then(|f| f.comptime_val_idx),
+                _ => None,
+            };
+            let elem = field
+                .map(|ci| self.sema.comptime_defaults[ci].clone())
+                .or_else(|| {
+                    let (v, et) = ct_elems.as_ref()?.get(i)?;
+                    Some(TypedComptime::new(*et, v.clone()))
+                })
+                .or_else(|| known[i].clone());
+            let elem = elem.map(|cv| match elem_tys[i] {
+                Some(dst) => self.sema.coerce_comptime(self.file, span, cv, dst),
+                None => cv,
+            });
+            let elem_expr = match (&elem, elem_tys[i]) {
+                (Some(cv), Some(dst)) if dst != elem_expr.ty => {
+                    self.comptime_to_hir(cv.clone(), None, span)
+                }
+                _ => elem_expr,
+            };
             match t {
                 DestructureTarget::VarDecl {
                     is_const,
                     name,
-                    ty,
                     align,
-                    name_span: _,
                     span: tspan,
+                    ..
                 } => {
                     let env = self.current_comptime_env();
-                    let explicit_ty =
-                        ty.and_then(|e| self.sema.eval_type_expr(self.file, self.cid, &env, e));
+                    let explicit_ty = tys[i];
                     let align =
                         align.and_then(|e| self.sema.resolve_align(self.file, self.cid, &env, e));
-                    let field_ct = match self.sema.types.get(rhs_ty) {
-                        TypeKind::Struct(s) => s.fields.get(i).and_then(|f| f.comptime_val_idx),
-                        _ => None,
-                    }
-                    .map(|ci| self.sema.comptime_defaults[ci].clone());
-                    let is_ct_field = field_ct.is_some();
-                    let ct_elem = if *is_const && is_ct_field {
-                        field_ct.map(|raw| match explicit_ty {
-                            Some(et_dst) => {
-                                self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
-                            }
-                            None => raw,
-                        })
-                    } else if *is_const {
-                        let elem = ct_elems.as_ref().and_then(|es| es.get(i));
-                        let elem = elem.map(|(v, et)| TypedComptime::new(*et, v.clone()));
-                        elem.or_else(|| known[i].clone()).map(|raw| {
-                            if let Some(et_dst) = explicit_ty {
-                                self.sema.coerce_comptime(self.file, *tspan, raw, et_dst)
-                            } else {
-                                raw
-                            }
-                        })
-                    } else {
-                        None
-                    };
+                    let ct_elem = if *is_const { elem } else { None };
                     if let Some(ref cv) = ct_elem
-                        && (is_ct_field || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
+                        && (field.is_some()
+                            || explicit_ty.is_none() && self.sema.comptime_only(cv.ty))
                     {
                         self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
                         continue;
@@ -1881,14 +1878,12 @@ impl<'a> FnAnalyzer<'a> {
                     } else {
                         let lid = self.alloc_local(name.clone(), dst_ty, false, align, *tspan);
                         self.locals[lid.0 as usize].is_var = !*is_const;
-                        let ct_coerced = ct_elem
-                            .map(|c| self.sema.coerce_comptime(self.file, *tspan, c, dst_ty));
                         self.bind_local(
                             name.clone(),
                             LocalEntry::Runtime {
                                 id: lid,
                                 ty: dst_ty,
-                                comptime_val: ct_coerced,
+                                comptime_val: ct_elem,
                             },
                         );
                         out.push(HirStmt::InitLocal {
@@ -2410,15 +2405,40 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// A destructured branch or `break` operand `h` that is an array or
-    /// vector of `n` elements as the tuple of them: the branches join
-    /// element by element, as the elements' result locations take them.
-    fn destructure_elems(&mut self, h: HirExpr, n: usize) -> HirExpr {
+    /// A destructured branch or `break` operand as a tuple. Coerce each
+    /// typed target before joining branches, while a known element of
+    /// the selected array, vector or tuple can still be recovered.
+    fn destructure_elems(&mut self, value: ExprId, h: HirExpr, tys: &[Option<TypeId>]) -> HirExpr {
         let (span, ty) = (h.span, h.ty);
+        let n = tys.len();
         let elem = match self.sema.types.get(ty) {
             TypeKind::Array(a) if a.len == n as u64 => a.child,
             TypeKind::Vector(v) if v.len as usize == n => v.child,
+            TypeKind::Struct(s) if s.is_tuple && s.fields.len() == n => {
+                if tys.iter().all(Option::is_some)
+                    || tys
+                        .iter()
+                        .zip(&s.fields)
+                        .any(|(t, f)| t.is_some_and(|t| t != f.ty))
+                {
+                    let fields: Vec<_> = tys
+                        .iter()
+                        .zip(&s.fields)
+                        .map(|(t, f)| t.unwrap_or(f.ty))
+                        .collect();
+                    let tuple = self.sema.tuple_of(&fields);
+                    return self.coerce_value(value, h, tuple);
+                }
+                return h;
+            }
             _ => return h,
+        };
+        let fields: Vec<_> = tys.iter().map(|t| t.unwrap_or(elem)).collect();
+        let known = if fields.iter().any(|&t| t != elem) {
+            self.try_eval_comptime(value, None)
+                .and_then(|v| self.sema.seq_elems(&v))
+        } else {
+            None
         };
         let tmp = self.alloc_local(String::from("__destr_elems"), ty, false, None, span);
         let base = HirExpr {
@@ -2426,10 +2446,21 @@ impl<'a> FnAnalyzer<'a> {
             ty,
             span,
         };
-        let inits = (0..n)
-            .map(|i| (i, self.extract_destructure_elem(base.clone(), ty, i, span)))
+        let inits = fields
+            .iter()
+            .enumerate()
+            .map(|(i, &dst)| {
+                let v = match known.as_ref().and_then(|elems| elems.get(i)) {
+                    Some(v) if dst != elem => {
+                        let cv = TypedComptime::new(elem, v.clone());
+                        self.comptime_to_hir(cv, Some(dst), span)
+                    }
+                    _ => self.extract_destructure_elem(base.clone(), ty, i, span),
+                };
+                (i, self.coerce_hir(v, dst))
+            })
             .collect();
-        let tuple = self.sema.tuple_of(&vec![elem; n]);
+        let tuple = self.sema.tuple_of(&fields);
         HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
@@ -2571,15 +2602,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => self.check_expr_kind(value, &ResultLoc::None),
         };
-        let h = self.destructure_elems(h, tys.len());
-        let tuple = |k: &TypeKind| matches!(k, TypeKind::Struct(s) if s.is_tuple && s.fields.len() == tys.len());
-        match tys.iter().copied().collect::<Option<Vec<_>>>() {
-            Some(all) if tuple(self.sema.types.get(h.ty)) => {
-                let t = self.sema.tuple_of(&all);
-                self.coerce_hir(h, t)
-            }
-            _ => h,
-        }
+        self.destructure_elems(value, h, tys)
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {
@@ -2630,15 +2653,9 @@ impl<'a> FnAnalyzer<'a> {
                 self.float_lit(v, ty, span)
             }
             ExprKind::CharLit(c) => {
-                let ty = match target_ty {
-                    Some(t) if self.sema.types.is_int(t) => t,
-                    _ => TypeId::COMPTIME_INT,
-                };
-                HirExpr {
-                    kind: HirExprKind::Int(i128::from(c)),
-                    ty,
-                    span,
-                }
+                let cv = TypedComptime::new(TypeId::COMPTIME_INT, ComptimeVal::Int(i128::from(c)));
+                let target = target_ty.filter(|&t| self.sema.types.is_int(t));
+                self.comptime_to_hir(cv, target, span)
             }
             ExprKind::StringLit(bytes) => {
                 let len = bytes.len() as u64;
@@ -3168,7 +3185,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             // A value that is not a place takes the pointer's child type.
             let inner = match self.sema.ref_value_ty(target_ty, inner.ty) {
-                Some(t) if !self.is_place_syntax(operand) => self.coerce_hir(inner, t),
+                Some(t) if !self.is_place_syntax(operand) => self.coerce_value(operand, inner, t),
                 _ => inner,
             };
             let child_ty = inner.ty;
@@ -3982,7 +3999,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-            return self.coerce_hir(rv, TypeId::BOOL);
+            return self.coerce_value(rhs_expr, rv, TypeId::BOOL);
         }
         if op == BinaryOp::Or
             && let Some(lv) = self.try_eval_comptime(lhs_expr, Some(TypeId::BOOL))
@@ -3996,7 +4013,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-            return self.coerce_hir(rv, TypeId::BOOL);
+            return self.coerce_value(rhs_expr, rv, TypeId::BOOL);
         }
 
         // Operands of comptime-only types (`u8 != u16`, `180.0 / math.pi`) have
@@ -4042,7 +4059,8 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
-            self.check_payload(&unwrapped, rl);
+            let unwrapped = self.coerce_payload_result(unwrapped, rl);
+            let inner_ty = unwrapped.ty;
             let r = self.check_expr_rl(rhs_expr, rl);
             let r = self.check_branch(rhs_expr, r, rl.ty());
             let discard = *rl == ResultLoc::Discard;
@@ -4150,7 +4168,7 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 } else {
                     let rv = self.check_expr(rhs_expr, Some(TypeId::BOOL));
-                    self.coerce_hir(rv, TypeId::BOOL)
+                    self.coerce_value(rhs_expr, rv, TypeId::BOOL)
                 };
                 return after_effects(lv, rest);
             }
@@ -4379,9 +4397,9 @@ impl<'a> FnAnalyzer<'a> {
             && !self.sema.is_non_slice_ptr(r.ty)
         {
             let r = self.coerce_value(rhs_expr, r, TypeId::USIZE);
-            return self.binary_hir(op, l, r, span);
+            return self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span);
         }
-        self.binary_hir(op, l, r, span)
+        self.binary_hir(op, l, r, Some((lhs_expr, rhs_expr)), span)
     }
 
     /// `e` is the literal `null`, which no declaration may shadow.
@@ -4423,7 +4441,14 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The run-time `l op r` of two checked operands: pointer arithmetic,
     /// shifts, folded comparisons, or the operation in their peer type.
-    fn binary_hir(&mut self, op: BinaryOp, l: HirExpr, r: HirExpr, span: Span) -> HirExpr {
+    fn binary_hir(
+        &mut self,
+        op: BinaryOp,
+        l: HirExpr,
+        r: HirExpr,
+        src: Option<(ExprId, ExprId)>,
+        span: Span,
+    ) -> HirExpr {
         let hop = match op {
             BinaryOp::Add => HirBinOp::Add,
             BinaryOp::AddWrap => HirBinOp::AddWrap,
@@ -4523,8 +4548,8 @@ impl<'a> FnAnalyzer<'a> {
             Some(t) => t,
             None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
         };
-        let l = self.coerce_hir(l, pty);
-        let r = self.coerce_hir(r, pty);
+        let l = self.coerce(src.map(|(a, _)| a), l, pty);
+        let r = self.coerce(src.map(|(_, b)| b), r, pty);
 
         let res_ty = if matches!(
             hop,
@@ -5425,7 +5450,8 @@ impl<'a> FnAnalyzer<'a> {
             ty: payload_ty,
             span,
         };
-        self.check_payload(&payload, rl);
+        let payload = self.coerce_payload_result(payload, rl);
+        let payload_ty = payload.ty;
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
             err_ty,
@@ -6132,7 +6158,7 @@ impl<'a> FnAnalyzer<'a> {
                     ty: TypeId::BOOL,
                     span,
                 },
-                _ => self.binary_hir(BinaryOp::Ne, at_end.clone(), expected.clone(), span),
+                _ => self.binary_hir(BinaryOp::Ne, at_end.clone(), expected.clone(), None, span),
             };
             self.sema.generic_panic(PanicFn::SentinelMismatch, elem_ty);
             stmts.push(HirStmt::Expr(HirExpr {
@@ -7022,9 +7048,10 @@ impl<'a> FnAnalyzer<'a> {
                                 self.cid = scid;
                             }
                             let h = self.check_expr(dexpr, Some(f.ty));
+                            let h = self.coerce_value(dexpr, h, f.ty);
                             self.file = saved_file;
                             self.cid = saved_cid;
-                            self.coerce_hir(h, f.ty)
+                            h
                         } else {
                             missing.push((idx, f.name.clone()));
                             HirExpr {
@@ -7162,7 +7189,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let h = self.check_expr(ve, et);
             let fty = et.unwrap_or(h.ty);
-            let h = self.coerce_hir(h, fty);
+            let h = self.coerce_value(ve, h, fty);
             sfields.push(StructFieldInfo {
                 name: fname,
                 ty: fty,
@@ -7324,7 +7351,9 @@ impl<'a> FnAnalyzer<'a> {
         let cp = self.sema.checkpoint();
         let ret = self.sema.hir_fns[self.fn_id.0 as usize].ret;
         let mut call = self.check_expr(node, Some(ret));
-        self.check_coercion(None, &call, ret);
+        if call.ty != ret {
+            self.coerce_hir(call.clone(), ret);
+        }
         if self.sema.reported_since(cp) {
             return self.void_expr(span);
         }
@@ -10696,7 +10725,6 @@ impl<'a> FnAnalyzer<'a> {
         }
         let val = val_expr.map(|ve| {
             let raw = self.check_expr(ve, Some(self.ret_ty));
-            let raw = self.checked_value(ve, raw, self.ret_ty);
             // As Zig's `ret_is_non_err`, an operand that cannot be an error
             // runs no errdefer, which is then never analyzed.
             let may_err = !self.never_an_error(ve)
@@ -10704,7 +10732,7 @@ impl<'a> FnAnalyzer<'a> {
                     self.sema.types.get(raw.ty),
                     TypeKind::ErrorUnion { .. } | TypeKind::ErrorSet(_) | TypeKind::AnyError
                 );
-            (raw, may_err)
+            (self.coerce_value(ve, raw, self.ret_ty), may_err)
         });
         self.return_value(val, span)
     }
@@ -11118,7 +11146,7 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(ve) = value {
             let h = self.check_operand(ve, &ResultLoc::of(cont_ty), comptime);
             let h = match cont_ty {
-                Some(ct) => self.coerce_hir(h, ct),
+                Some(ct) => self.coerce_value(ve, h, ct),
                 None => h,
             };
             match operand {
@@ -11220,7 +11248,7 @@ impl<'a> FnAnalyzer<'a> {
             } else {
                 args.get(2).map(|&a| {
                     let h = self.check_expr(a, Some(f.ty));
-                    Box::new(self.coerce_hir(h, f.ty))
+                    Box::new(self.coerce_value(a, h, f.ty))
                 })
             };
             return HirExpr {
@@ -11699,7 +11727,7 @@ impl<'a> FnAnalyzer<'a> {
                     .flatten();
                 let v = self.check_expr(args[0], backing);
                 let v = match backing {
-                    Some(b) => self.coerce_hir(v, b),
+                    Some(b) => self.coerce_value(args[0], v, b),
                     None => v,
                 };
                 let kind = match self.sema.types.get(dst) {
@@ -12089,8 +12117,8 @@ impl<'a> FnAnalyzer<'a> {
                 return HirExpr {
                     kind: HirExprKind::Select {
                         pred: Box::new(pred),
-                        a: Box::new(self.coerce_hir(a, rty)),
-                        b: Box::new(self.coerce_hir(b, rty)),
+                        a: Box::new(self.coerce_value(args[2], a, rty)),
+                        b: Box::new(self.coerce_value(args[3], b, rty)),
                     },
                     ty: rty,
                     span,
@@ -12138,7 +12166,7 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.sema.types.log2_int_type(lty).unwrap_or(lty),
                     false => lty,
                 };
-                let a = self.coerce_hir(a, lty);
+                let a = self.coerce_value(args[0], a, lty);
                 let b = self.coerce_value(args[1], b, b_ty);
                 let op = match name {
                     "addWithOverflow" => HirOverflowOp::Add,
@@ -12234,7 +12262,11 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some((rty, oty)) = self.sema.min_max_types(&refs, name == "max")
                     && rty != TypeId::COMPTIME_INT
                 {
-                    let hargs = hargs.into_iter().map(|h| self.coerce_hir(h, oty)).collect();
+                    let hargs = hargs
+                        .into_iter()
+                        .zip(args)
+                        .map(|(h, &a)| self.coerce_value(a, h, oty))
+                        .collect();
                     let res = HirExpr {
                         kind: HirExprKind::Builtin { op, args: hargs },
                         ty: oty,
@@ -12256,8 +12288,11 @@ impl<'a> FnAnalyzer<'a> {
                     .map(|(h, &a)| (h.ty, Some(self.expr_span(a))))
                     .collect();
                 let pty = self.sema.peer_types_at(self.file, span, &peers);
-                let hargs: Vec<HirExpr> =
-                    hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
+                let hargs: Vec<HirExpr> = hargs
+                    .into_iter()
+                    .zip(args)
+                    .map(|(h, &a)| self.coerce_value(a, h, pty))
+                    .collect();
                 (op, pty, hargs)
             }
             "mulAdd" => {
@@ -12318,8 +12353,8 @@ impl<'a> FnAnalyzer<'a> {
                 let b = self.known_int_operand(b, args[1], a.ty);
                 let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
                 let pty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
-                let a = self.coerce_hir(a, pty);
-                let b = self.coerce_hir(b, pty);
+                let a = self.coerce_value(args[0], a, pty);
+                let b = self.coerce_value(args[1], b, pty);
                 let op = match name {
                     "divExact" => HirBuiltinOp::DivExact,
                     "divFloor" => HirBuiltinOp::DivFloor,
@@ -12764,18 +12799,59 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Reports the coercion of `value`, analyzed from `src` in the current
-    /// scope or a run-time value with no source, to `dst` where Zig rejects
-    /// it: a run-time number coerces only to a type holding all its values,
-    /// a comptime-known one if it fits, and any other value as
-    /// `coercion_ok` decides.
-    /// The comptime value coerced to `dst`'s payload, when that decided it.
-    fn check_coercion(
-        &mut self,
-        src: Option<ExprId>,
-        value: &HirExpr,
-        dst: TypeId,
-    ) -> Option<TypedComptime> {
+    /// Coerce a branch, handler or break result while its captures are still in scope.
+    fn check_branch(&mut self, src: ExprId, value: HirExpr, result: Option<TypeId>) -> HirExpr {
+        match self.result_type(result) {
+            Some(t) => self.coerce_value(src, value, t),
+            None => value,
+        }
+    }
+
+    /// Coerce the payload of `catch` or `orelse` ahead of the handler.
+    fn coerce_payload_result(&mut self, value: HirExpr, rl: &ResultLoc) -> HirExpr {
+        match self.result_type(rl.ty()) {
+            Some(t) => self.coerce_hir(value, t),
+            None => value,
+        }
+    }
+
+    fn coerce_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
+        self.coerce(Some(src), value, dst)
+    }
+
+    fn coerce_hir(&mut self, value: HirExpr, dst: TypeId) -> HirExpr {
+        self.coerce(None, value, dst)
+    }
+
+    /// As Zig's `coerceExtra`, decide and lower each coercion at its use.
+    /// The source expression, when present, can supply a comptime value
+    /// which its lowered form no longer carries.
+    fn coerce(&mut self, src: Option<ExprId>, mut value: HirExpr, dst: TypeId) -> HirExpr {
+        if value.ty == dst || value.ty == TypeId::NORETURN {
+            return value;
+        }
+        self.sema.note_error_flow(value.ty, dst);
+        if matches!(value.kind, HirExprKind::EnumLiteral(_)) {
+            value = self.coerce_enum_literal(value, dst);
+            if value.ty == dst {
+                return value;
+            }
+        }
+        if self.coerce_block_result(&mut value, dst) {
+            return value;
+        }
+        let span = value.span;
+        let notes = self.sema.ptr_coercion_notes(value.ty, dst);
+        if !notes.is_empty() {
+            let (d, s) = (
+                self.sema.types.type_name(dst),
+                self.sema.types.type_name(value.ty),
+            );
+            let msg = format!("expected type `{d}`, found `{s}`");
+            let notes = notes.into_iter().map(|n| (span, n)).collect();
+            self.sema.err_with_notes(self.file, span, &msg, notes);
+            return value;
+        }
         let (mut num_src, mut num_dst) = (value.ty, dst);
         let t = &self.sema.types;
         let wraps = |k: &TypeKind| matches!(k, TypeKind::ErrorUnion { .. } | TypeKind::Optional(_));
@@ -12799,108 +12875,75 @@ impl<'a> FnAnalyzer<'a> {
             (num_src, num_dst) = (a, b);
             elementwise |= av || bv;
         }
-        // Lowering a pointer with incompatible attributes reports the
-        // precise qualifier, host size, or bit offset as a note.
-        if !self.sema.ptr_coercion_notes(value.ty, target).is_empty() {
-            return None;
-        }
-        match value.kind {
-            HirExprKind::Float(fv) if self.sema.types.is_int(num_dst) => {
-                _ = self
-                    .sema
-                    .int_from_float(self.file, value.span, fv, num_dst, true);
-                return None;
-            }
-            // A widening is exact but for a signaling NaN, which Zig's round trip rejects.
-            _ if self.sema.types.float_bits(value.ty) < self.sema.types.float_bits(target)
-                && self.sema.types.float_bits(value.ty).is_some() =>
+        let enum_union = matches!(t.get(value.ty), TypeKind::Enum(_))
+            && matches!(t.get(target), TypeKind::Union(_));
+        // A widening is exact but for a signaling NaN, which Zig's round trip rejects.
+        let widening =
+            t.float_bits(value.ty).is_some() && t.float_bits(value.ty) < t.float_bits(target);
+        let literal = matches!(
+            value.kind,
+            HirExprKind::Int(_)
+                | HirExprKind::Float(_)
+                | HirExprKind::WideInt(_)
+                | HirExprKind::Undef
+        );
+        let tuple = matches!(t.get(value.ty), TypeKind::Struct(s) if s.is_tuple)
+            && matches!(
+                t.get(target),
+                TypeKind::Struct(_) | TypeKind::Array(_) | TypeKind::Vector(_)
+            );
+        let accepted = self.sema.coercion_ok(value.ty, dst, literal);
+        if accepted && !tuple {
+            if widening
+                && !literal
+                && let Some(v) = self.const_value(&value)
             {
-                let cv = TypedComptime::new(value.ty, self.const_value(value)?);
-                _ = (self.sema).coerce_comptime(self.file, value.span, cv, target);
-                return None;
+                let cv = TypedComptime::new(value.ty, v);
+                self.sema.coerce_comptime(self.file, span, cv, target);
             }
-            HirExprKind::Int(_) | HirExprKind::Float(_) => {
-                if !self.sema.coercion_ok(value.ty, dst, true) {
-                    (self.sema).err_coercion(self.file, value.span, value.ty, dst);
-                }
-                return None;
-            }
-            _ if matches!(self.sema.types.get(value.ty), TypeKind::Enum(_))
-                && matches!(self.sema.types.get(target), TypeKind::Union(_)) =>
-            {
-                self.const_value(value).is_none().then_some(())?;
-                let cv = self.try_eval_comptime(src?, None)?;
-                let known = !matches!(cv.val, ComptimeVal::RuntimeValue);
-                return known
-                    .then(|| (self.sema).coerce_comptime(self.file, value.span, cv, target));
-            }
-            _ if self.sema.coercion_ok(value.ty, dst, false) => return None,
-            _ => {}
+            return self.lower_coercion(value, dst);
         }
-        match src.and_then(|s| self.try_eval_comptime(s, None)) {
-            Some(_) if !self.sema.coercion_ok(value.ty, dst, true) => {
-                (self.sema).err_coercion(self.file, value.span, value.ty, dst);
-                None
-            }
-            Some(cv) if target != dst => {
-                let c =
-                    (self.sema).coerce_comptime_payload(self.file, value.span, cv, (target, dst));
-                Some(c)
-            }
-            Some(cv) => Some(self.sema.coerce_comptime(self.file, value.span, cv, target)),
-            None => {
-                let (s, d) =
-                    if elementwise && self.sema.number_coercion(num_src, num_dst) == Some(false) {
-                        (num_src, num_dst)
-                    } else {
-                        (value.ty, dst)
-                    };
-                (self.sema).err_coercion(self.file, value.span, s, d);
-                None
+        if self.sema.coercion_ok(value.ty, dst, true) {
+            let known = self
+                .const_value(&value)
+                .map(|v| TypedComptime::new(value.ty, v))
+                .or_else(|| self.known_value(&value))
+                .or_else(|| self.try_eval_comptime(src?, None));
+            if let Some(cv) = known {
+                let c = match target == dst {
+                    true => self.sema.coerce_comptime(self.file, span, cv, target),
+                    false => self
+                        .sema
+                        .coerce_comptime_payload(self.file, span, cv, (target, dst)),
+                };
+                let v = self.fold_coercion(value, c);
+                return if target == dst {
+                    v
+                } else {
+                    self.coerce_hir(v, dst)
+                };
             }
         }
-    }
-
-    /// A branch value, a prong, a handler, an `else`, or a `break` operand,
-    /// with its coercion to the result type `result` checked where it is
-    /// analyzed, in the scope of its capture, as Zig's `rvalue` coerces it.
-    fn check_branch(&mut self, src: ExprId, value: HirExpr, result: Option<TypeId>) -> HirExpr {
-        match result {
-            Some(t) => self.checked_value(src, value, t),
-            None => value,
+        if accepted || enum_union {
+            // enum_to_union reports the fields which require an operand.
+            return self.lower_coercion(value, dst);
         }
-    }
-
-    /// The payload `value` a `catch` or `orelse` yields with its operand at
-    /// run time, checked against the result type of `rl` ahead of the
-    /// handler, as Zig's `orelseCatchExpr` coerces it.
-    fn check_payload(&mut self, value: &HirExpr, rl: &ResultLoc) {
-        if let Some(t) = self.result_type(rl.ty()) {
-            self.check_coercion(None, value, t);
-        }
-    }
-
-    /// `value` coerced to `dst`, the coercion checked as `check_coercion`.
-    fn coerce_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
-        let v = self.checked_value(src, value, dst);
-        self.coerce_hir(v, dst)
-    }
-
-    /// `value` with the coercion to `dst` checked as `check_coercion`, and
-    /// the comptime value that decided it in place of a run-time form that
-    /// has no such coercion: a float's to an integer, an enum's to a union.
-    /// A `value` with effects is still evaluated, for them.
-    fn checked_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
-        let known = self.check_coercion(Some(src), &value, dst);
-        let t = &self.sema.types;
-        let enum_union = |c: &TypedComptime| {
-            matches!(t.get(value.ty), TypeKind::Enum(_))
-                && matches!(t.get(c.ty), TypeKind::Union(_))
+        let (s, d) = if elementwise && self.sema.number_coercion(num_src, num_dst) == Some(false) {
+            (num_src, num_dst)
+        } else {
+            (value.ty, dst)
         };
-        let Some(c) = known.filter(|c| (t.is_float(value.ty) && t.is_int(c.ty)) || enum_union(c))
-        else {
-            return value;
-        };
+        self.sema.err_coercion(self.file, span, s, d);
+        HirExpr {
+            kind: HirExprKind::Undef,
+            ty: dst,
+            span,
+        }
+    }
+
+    /// Keep a known result that made the coercion possible, evaluating
+    /// the original expression once for its effects.
+    fn fold_coercion(&mut self, value: HirExpr, c: TypedComptime) -> HirExpr {
         let (span, ty) = (value.span, c.ty);
         let v = self.comptime_to_hir(c, None, span);
         if matches!(value.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
@@ -13073,36 +13116,10 @@ impl<'a> FnAnalyzer<'a> {
         c
     }
 
-    fn coerce_hir(&mut self, mut expr: HirExpr, dst_ty: TypeId) -> HirExpr {
-        if expr.ty == dst_ty || expr.ty == TypeId::NORETURN || dst_ty == TypeId::VOID {
-            return expr;
-        }
-        self.sema.note_error_flow(expr.ty, dst_ty);
+    /// Lower an admitted coercion. Elements and payloads are themselves
+    /// coerced, with their own result locations.
+    fn lower_coercion(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         let span = expr.span;
-        if expr.ty == TypeId::VOID && !self.sema.coercion_ok(TypeId::VOID, dst_ty, false) {
-            self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
-            return expr;
-        }
-        let notes = self.sema.ptr_coercion_notes(expr.ty, dst_ty);
-        if !notes.is_empty() {
-            let (dst, src) = (
-                self.sema.types.type_name(dst_ty),
-                self.sema.types.type_name(expr.ty),
-            );
-            let msg = format!("expected type `{dst}`, found `{src}`");
-            let notes = notes.into_iter().map(|n| (span, n)).collect();
-            self.sema.err_with_notes(self.file, span, &msg, notes);
-        }
-        if matches!(expr.kind, HirExprKind::EnumLiteral(_)) {
-            let c = self.coerce_enum_literal(expr, dst_ty);
-            if c.ty == dst_ty {
-                return c;
-            }
-            expr = c;
-        }
-        if self.coerce_block_result(&mut expr, dst_ty) {
-            return expr;
-        }
         if expr.ty == TypeId::UNDEFINED {
             return HirExpr {
                 kind: HirExprKind::Undef,
@@ -13215,10 +13232,6 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.types.get(expr.ty).clone(),
             self.sema.types.get(dst_ty).clone(),
         ) {
-            if !self.sema.coercion_ok(expr.ty, dst_ty, true) {
-                self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
-                return expr;
-            }
             if let Some(c) = self.coerce_tuple_ptr(expr.clone(), (&sp, &dp), dst_ty) {
                 return c;
             }
@@ -13386,77 +13399,31 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // Numeric coercions (comptime_int -> int/float, int widening, float widening).
-        if let HirExprKind::WideInt(v) = &expr.kind
-            && (self.sema.types.is_int(dst_ty) || self.sema.types.is_float(dst_ty))
-        {
-            let cv = TypedComptime::new(expr.ty, ComptimeVal::from_big(v.clone()));
-            let c = self.sema.coerce_comptime(self.file, span, cv, dst_ty);
-            return self.comptime_to_hir(c, None, span);
-        }
-        if self.sema.types.is_int(expr.ty) && self.sema.types.is_int(dst_ty) {
-            if let HirExprKind::Int(v) = expr.kind
-                && self
-                    .sema
-                    .types
-                    .int_info(dst_ty)
-                    .is_some_and(|(_, bits)| bits > 128)
-            {
-                let cv = TypedComptime::new(expr.ty, ComptimeVal::Int(v));
+        // A numeric literal takes the same precision and range checks
+        // as an operand evaluated wholly at comptime.
+        let t = &self.sema.types;
+        if (t.is_int(expr.ty) || t.is_float(expr.ty)) && (t.is_int(dst_ty) || t.is_float(dst_ty)) {
+            let literal = match &expr.kind {
+                HirExprKind::Int(i) => Some(ComptimeVal::Int(*i)),
+                HirExprKind::WideInt(i) => Some(ComptimeVal::from_big(i.clone())),
+                HirExprKind::Float(f) => Some(ComptimeVal::Float(*f)),
+                _ => None,
+            };
+            if let Some(v) = literal {
+                let cv = TypedComptime::new(expr.ty, v);
                 let c = self.sema.coerce_comptime(self.file, span, cv, dst_ty);
                 return self.comptime_to_hir(c, None, span);
             }
-            if let HirExprKind::Int(v) = expr.kind {
-                self.sema
-                    .check_int_fits(self.file, span, v, expr.ty, dst_ty);
-                return HirExpr {
-                    kind: HirExprKind::Int(v),
-                    ty: dst_ty,
-                    span,
-                };
-            }
-            return HirExpr {
-                kind: HirExprKind::Cast {
-                    kind: HirCastKind::IntToInt,
-                    operand: Box::new(expr),
-                },
-                ty: dst_ty,
-                span,
+            let kind = if t.is_int(dst_ty) {
+                HirCastKind::IntToInt
+            } else if t.is_int(expr.ty) {
+                HirCastKind::IntToFloat
+            } else {
+                HirCastKind::FloatToFloat
             };
-        }
-        if self.sema.types.is_int(expr.ty) && self.sema.types.is_float(dst_ty) {
-            if let HirExprKind::Int(v) = expr.kind
-                && let Some(b) = int_value(&self.sema.types, &ComptimeVal::Int(v), expr.ty)
-            {
-                let fmt = float_format(&self.sema.types, dst_ty);
-                return self.float_lit(F128::from_big(&b, fmt), dst_ty, span);
-            }
             return HirExpr {
                 kind: HirExprKind::Cast {
-                    kind: HirCastKind::IntToFloat,
-                    operand: Box::new(expr),
-                },
-                ty: dst_ty,
-                span,
-            };
-        }
-        // A comptime-known float coerces to an integer type when integral,
-        // as Zig's `intFromFloat` with `.exact`.
-        if self.sema.types.is_float(expr.ty)
-            && self.sema.types.is_int(dst_ty)
-            && let HirExprKind::Float(fv) = expr.kind
-        {
-            let v = self.sema.int_from_float(self.file, span, fv, dst_ty, true);
-            let cv = TypedComptime::new(dst_ty, v.unwrap_or(ComptimeVal::Undef));
-            return self.comptime_to_hir(cv, None, span);
-        }
-        if self.sema.types.is_float(expr.ty) && self.sema.types.is_float(dst_ty) {
-            if let HirExprKind::Float(v) = expr.kind {
-                return self.float_lit(v, dst_ty, span);
-            }
-            return HirExpr {
-                kind: HirExprKind::Cast {
-                    kind: HirCastKind::FloatToFloat,
+                    kind,
                     operand: Box::new(expr),
                 },
                 ty: dst_ty,
@@ -13472,10 +13439,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
-        if !self.sema.coercion_ok(expr.ty, dst_ty, true) {
-            self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
-        }
-        expr
+        HirExpr { ty: dst_ty, ..expr }
     }
 }
 

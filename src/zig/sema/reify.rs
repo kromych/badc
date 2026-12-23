@@ -29,16 +29,14 @@ impl Sema {
             "EnumLiteral" => TypeId::ENUM_LITERAL,
             "Int" => {
                 let signedness = arg(0)?;
-                let bits = arg(1)?.val.as_int()?;
+                let at = self.files[file.0 as usize].ast.expr(*args.get(1)?).span;
+                let bits = self.checked_integer(file, at, arg(1)?, TypeId::U16)?;
+                let bits = u16::try_from(bits.as_int()?).ok()?;
                 let signed = self.tag_name(&signedness)? == "signed";
-                let Ok(bits) = u16::try_from(bits) else {
-                    self.err(
-                        file,
-                        span,
-                        format!("integer type of {bits} bits exceeds 65535"),
-                    );
+                if signed && bits == 0 {
+                    self.err(file, at, "signed integer cannot have bit width 0");
                     return None;
-                };
+                }
                 self.types.intern_int(signed, bits)
             }
             "Tuple" => {
@@ -239,7 +237,14 @@ impl Sema {
         let mut out: Vec<TypedComptime> = Vec::with_capacity(args.len());
         for (i, &e) in args.iter().enumerate() {
             let target = self.reify_param_ty(name, i, &out);
-            out.push(self.arg_val(file, cid, frame, e, target)?);
+            let arg = self.arg_val(file, cid, frame, e, target)?;
+            out.push(match (name, i, target) {
+                ("Int", 0, Some(ty)) => {
+                    let at = self.files[file.0 as usize].ast.expr(e).span;
+                    self.coerce_comptime(file, at, arg, ty)
+                }
+                _ => arg,
+            });
         }
         Some(out)
     }
@@ -260,6 +265,8 @@ impl Sema {
         };
         let opt_type = |s: &mut Self| s.types.intern_optional(TypeId::TYPE);
         match (name, i) {
+            ("Int", 0) => self.std_builtin_type("Signedness"),
+            ("Int", 1) => Some(TypeId::U16),
             ("Tuple" | "Fn", 0) => Some(self.types.intern_slice(TypeId::TYPE, true, None)),
             ("Struct" | "Union", 0) => self.lang_type_member(&["ContainerLayout"]),
             ("Struct" | "Union", 1) => Some(opt_type(self)),

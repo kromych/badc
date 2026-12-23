@@ -397,9 +397,10 @@ impl Sema {
                 self.coercion_ok(src, addr, known)
             }
             (TypeKind::Enum(_), TypeKind::Union(u)) => u.tag_ty == Some(dst),
-            (TypeKind::Union(u), TypeKind::Enum(_)) => {
+            (TypeKind::Union(u), TypeKind::Enum(e)) => {
                 known
-                    || u.tag_ty == Some(src)
+                    || !e.non_exhaustive
+                        && u.tag_ty == Some(src)
                         && (u.fields.iter())
                             .all(|f| one_possible_value(&self.types, f.ty).is_some())
             }
@@ -424,10 +425,16 @@ impl Sema {
             (TypeKind::Vector(d), TypeKind::Vector(s)) => {
                 d.len == s.len && self.coercion_ok(s.child, d.child, known)
             }
-            (
-                TypeKind::Struct(_) | TypeKind::Array(_) | TypeKind::Vector(_),
-                TypeKind::Struct(s),
-            ) => s.is_tuple,
+            // Tuple fields are coerced individually, including defaults.
+            (TypeKind::Struct(d), TypeKind::Struct(s)) => {
+                s.is_tuple && d.is_tuple && s.fields.len() <= d.fields.len()
+            }
+            (TypeKind::Array(d), TypeKind::Struct(s)) => {
+                s.is_tuple && d.len == s.fields.len() as u64
+            }
+            (TypeKind::Vector(d), TypeKind::Struct(s)) => {
+                s.is_tuple && d.len as usize == s.fields.len()
+            }
             _ => false,
         }
     }

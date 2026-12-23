@@ -171,6 +171,8 @@ fn indices_and_counts_coerce_to_their_operand_type() {
         ("for (i..i) |_| {}", "usize"),
         ("for (0..i) |_| {}", "usize"),
         ("_ = [i]u8;", "usize"),
+        ("_ = @Int(.unsigned, i);", "u16"),
+        ("var b: u8 align(i) = 0; _ = &b;", "u29"),
         ("_ = @Vector(i, u8);", "u32"),
         ("@setEvalBranchQuota(i);", "u32"),
     ] {

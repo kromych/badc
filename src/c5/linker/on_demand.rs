@@ -16,10 +16,6 @@ pub(crate) struct Member {
     pub(crate) program: Program,
     pub(crate) strong: BTreeSet<String>,
     pub(crate) weak: BTreeSet<String>,
-    /// A program the run was given whole: joined whether or not anything
-    /// names what it defines, as a native link takes an object file, so
-    /// its constructors run.
-    pub(crate) eager: bool,
 }
 
 /// The on-demand sources for one target, indexed once a run needs them and
@@ -31,6 +27,8 @@ pub struct OnDemandSources {
     sources: Vec<(String, &'static str)>,
     /// Programs compiled ahead of the run, joined before the sources.
     extra_programs: Vec<Program>,
+    /// How many of them a link would take ahead of the run's own program.
+    programs_ahead: usize,
     /// Names the run treats as referenced (`-u`), so the member defining
     /// one is pulled.
     required: Vec<String>,
@@ -127,6 +125,7 @@ impl OnDemandSources {
             options,
             sources,
             extra_programs: Vec::new(),
+            programs_ahead: 0,
             required: Vec::new(),
             members: core::cell::OnceCell::new(),
             interp_members: core::cell::OnceCell::new(),
@@ -135,15 +134,25 @@ impl OnDemandSources {
 
     /// Join `programs`, compiled ahead of the run, to an interpreter or JIT
     /// run before the sources, as a native link takes its objects before
-    /// the libraries.
-    pub fn with_programs(mut self, programs: Vec<Program>) -> Self {
+    /// the libraries: whole, so that their constructors run. The first `ahead`
+    /// come before the run's own program where the order decides.
+    pub fn with_programs(mut self, programs: Vec<Program>, ahead: usize) -> Self {
+        self.programs_ahead = ahead.min(programs.len());
         self.extra_programs = programs;
         self
     }
 
-    /// Whether programs compiled ahead of the run are joined.
-    pub(crate) fn has_extra_programs(&self) -> bool {
-        !self.extra_programs.is_empty()
+    /// `program`, then those joined to it, each name with one definition;
+    /// `None` when none is.
+    pub(crate) fn joined_units(&self, program: &Program) -> Option<Vec<Program>> {
+        if self.extra_programs.is_empty() {
+            return None;
+        }
+        let mut units = self.extra_programs.clone();
+        units.insert(self.programs_ahead, program.clone());
+        crate::c5::joined::settle(&mut units);
+        units[..=self.programs_ahead].rotate_right(1);
+        Some(units)
     }
 
     /// Treat `names` as referenced (`-u`).
@@ -170,6 +179,7 @@ impl OnDemandSources {
             options: CompileOptions::default(),
             sources: (sources.iter()).map(|&(l, b)| (l.to_string(), b)).collect(),
             extra_programs: Vec::new(),
+            programs_ahead: 0,
             required: Vec::new(),
             members: core::cell::OnceCell::new(),
             interp_members: core::cell::OnceCell::new(),
@@ -190,18 +200,6 @@ impl OnDemandSources {
     }
 
     fn pool(&self, interp: bool) -> Result<Pool, C5Error> {
-        let eager = (self.extra_programs.iter())
-            .map(|program| {
-                let (strong, weak) = program.link_definitions();
-                let program = program.clone();
-                Member {
-                    program,
-                    strong,
-                    weak,
-                    eager: true,
-                }
-            })
-            .collect();
         let mut options = self.options.clone();
         if interp {
             (options.defines).push(("__BADC_INTERP__".to_string(), "1".to_string()));
@@ -226,11 +224,7 @@ impl OnDemandSources {
             })
         });
         let sources = index.into_iter().collect::<Result<_, C5Error>>()?;
-        Ok(Pool {
-            target,
-            eager,
-            sources,
-        })
+        Ok(Pool { target, sources })
     }
 }
 
@@ -250,10 +244,9 @@ struct Source {
     member: core::cell::OnceCell<Member>,
 }
 
-/// The programs a run was given whole, then the on-demand sources.
+/// The on-demand sources.
 pub(crate) struct Pool {
     target: Target,
-    eager: Vec<Member>,
     sources: Vec<Source>,
 }
 
@@ -274,7 +267,6 @@ impl Pool {
                 program,
                 strong,
                 weak,
-                eager: false,
             })
         });
         for (s, member) in due.into_iter().zip(compiled) {
@@ -283,13 +275,9 @@ impl Pool {
         Ok(())
     }
 
-    /// Member `i`: a program given whole, else the source compiled when its
-    /// index lists a name `wanted` holds.
+    /// Member `i`, compiled when its index lists a name `wanted` holds.
     fn member(&self, i: usize, wanted: impl Fn(&str) -> bool) -> Result<Option<&Member>, C5Error> {
-        let Some(s) = i.checked_sub(self.eager.len()) else {
-            return Ok(Some(&self.eager[i]));
-        };
-        let source = &self.sources[s];
+        let source = &self.sources[i];
         if !source.names.iter().any(|n| wanted(n)) {
             return Ok(None);
         }
@@ -308,7 +296,7 @@ pub(crate) fn select(
     undefined: &mut BTreeSet<String>,
     mut pull: impl FnMut(&Member) -> Result<Vec<String>, C5Error>,
 ) -> Result<(), C5Error> {
-    let count = pool.eager.len() + pool.sources.len();
+    let count = pool.sources.len();
     let mut pulled = alloc::vec![false; count];
     let pull_wanted = |pulled: &mut Vec<bool>, i: usize| {
         if pulled[i] {
@@ -318,7 +306,7 @@ pub(crate) fn select(
             return Ok(false);
         };
         let names = || m.strong.iter().chain(&m.weak);
-        if !m.eager && !names().any(|n| undefined.contains(n)) {
+        if !names().any(|n| undefined.contains(n)) {
             return Ok(false);
         }
         pulled[i] = true;

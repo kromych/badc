@@ -13,6 +13,8 @@ mod const_sweep;
 mod def_binding;
 #[path = "cli_modula2/jit_c_library.rs"]
 mod jit_c_library;
+#[path = "cli_modula2/joined_units.rs"]
+mod joined_units;
 #[path = "cli_modula2/opaque.rs"]
 mod opaque;
 #[path = "cli_modula2/ordinal_operands.rs"]

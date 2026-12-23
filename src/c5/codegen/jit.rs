@@ -1134,6 +1134,8 @@ mod jit_impl {
         build: Build,
         defs: UnitDefs,
         weak: BTreeSet<String>,
+        /// Whether the unit is the program's own, not a library member.
+        is_user: bool,
     }
 
     /// A definition in one of the run's units.
@@ -1143,8 +1145,7 @@ mod jit_impl {
         def: UnitDef,
     }
 
-    /// Each external name's definition: the first strong one in unit order,
-    /// else the first weak one; the program's yields to no member's.
+    /// Each external name's definition and whether it is weak.
     type LinkTable = BTreeMap<String, (Remote, bool)>;
 
     /// The C library's symbol for a name the program references and the
@@ -1277,6 +1278,7 @@ mod jit_impl {
             build,
             defs,
             weak,
+            is_user: true,
         })
     }
 
@@ -1338,27 +1340,31 @@ mod jit_impl {
         }
     }
 
-    /// The program, then the members a native link would pull for it: the
-    /// pool is offered once a name stays undefined that the C library lacks
+    /// The program's units, then the members a native link would pull for them:
+    /// the pool is offered once a name stays undefined that the C library lacks
     /// and the JIT does not serve ([`atexit_thunk_addr`]). With them, the C
     /// library's symbol for each name it exports as another.
     #[cfg(feature = "linker")]
     fn join_on_demand(
-        user: JitUnit,
+        mut units: Vec<JitUnit>,
         sources: Sources<'_>,
         target: Target,
         options: &NativeOptions,
         owned: bool,
     ) -> Result<(Vec<JitUnit>, Spellings, Supplied), C5Error> {
-        let mut undefined = user.undefined();
+        let mut undefined: BTreeSet<String> = units.iter().flat_map(JitUnit::undefined).collect();
         undefined.retain(|n| atexit_thunk_addr(n, owned) == 0);
+        let mut defined: BTreeSet<String> = BTreeSet::new();
+        for unit in &units {
+            let (strong, weak) = unit.program.link_definitions();
+            defined.extend(strong.into_iter().chain(weak));
+        }
+        undefined.retain(|n| !defined.contains(n));
         // A name `-u` lists is one the run references; only a member can
         // define it.
-        let (strong, weak) = user.program.link_definitions();
-        undefined.retain(|n| !strong.contains(n) && !weak.contains(n));
-        let mut stalled = sources.is_some_and(|s| s.has_extra_programs());
+        let mut stalled = false;
         for n in sources.map_or(&[][..], |s| s.required()) {
-            if !strong.contains(n) && !weak.contains(n) {
+            if !defined.contains(n) {
                 stalled |= undefined.insert(n.clone());
             }
         }
@@ -1371,16 +1377,13 @@ mod jit_impl {
         let mut spellings: Spellings = (undefined.iter())
             .filter_map(|n| Some((n.clone(), String::from(libc.export_symbol(n)?))))
             .collect();
-        let mut units = alloc::vec![user];
         if let Some(sources) = sources.filter(|_| stalled) {
-            let (strong, weak) = units[0].program.link_definitions();
-            let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
             let members = sources.members()?;
             let mut embedded_opts = options.clone().for_embedded_sources();
             embedded_opts.dump_ssa = false;
             crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
-                let unit_opts = if m.eager { options } else { &embedded_opts };
-                let unit = prepare_unit(&m.program, target, unit_opts, &mut |_| {})?;
+                let mut unit = prepare_unit(&m.program, target, &embedded_opts, &mut |_| {})?;
+                unit.is_user = false;
                 let refs = (unit.undefined().into_iter())
                     .filter(|n| atexit_thunk_addr(n, owned) == 0)
                     .collect();
@@ -1452,7 +1455,9 @@ mod jit_impl {
                 };
                 let replace = match table.get(name) {
                     None => true,
-                    Some(&(held, held_weak)) => held_weak && !is_weak && held.unit != 0,
+                    Some(&(held, held_weak)) => {
+                        crate::c5::joined::replaces(units[held.unit].is_user, held_weak, is_weak)
+                    }
                 };
                 if replace {
                     table.insert(name.clone(), (Remote { unit, def }, is_weak));
@@ -1487,6 +1492,7 @@ mod jit_impl {
             mut build,
             defs,
             weak,
+            is_user: _,
         } = unit;
         let internal = internal_names(&program);
         let notes = program.undefined_notes();
@@ -1805,12 +1811,21 @@ mod jit_impl {
         } else {
             crate::c5::target::Machine::X86_64
         };
-        let user = prepare_unit(program, target, &options, report)?;
         #[cfg(feature = "linker")]
-        let (units, spellings, supplied) = join_on_demand(user, sources, target, &options, owned)?;
+        let (units, spellings, supplied) = {
+            let joined = sources.and_then(|s| s.joined_units(program));
+            let units = (joined
+                .as_deref()
+                .unwrap_or(core::slice::from_ref(program))
+                .iter())
+            .map(|p| prepare_unit(p, target, &options, report))
+            .collect::<Result<_, _>>()?;
+            join_on_demand(units, sources, target, &options, owned)?
+        };
         #[cfg(not(feature = "linker"))]
         let (units, spellings, supplied) = {
             let _ = sources;
+            let user = prepare_unit(program, target, &options, report)?;
             (alloc::vec![user], Spellings::new(), Supplied::new())
         };
         let links = link_table(&units);

@@ -23,6 +23,7 @@ mod host;
 mod ident;
 pub(crate) mod ir;
 mod irgen;
+pub(crate) mod joined;
 pub(crate) mod layout;
 mod lexer;
 mod line_marker;

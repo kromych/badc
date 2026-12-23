@@ -228,8 +228,7 @@ impl Linked {
         host_supplies: &dyn Fn(&str) -> bool,
     ) -> Self {
         let target = program.target;
-        let linked = link::VmUnit::lift(program, host_supplies).and_then(|unit| {
-            let units = link::join_on_demand(unit, sources, host_supplies)?;
+        let linked = link::units(program, sources, host_supplies).and_then(|units| {
             if debug {
                 link::link_with_debug(units, true)
             } else {

@@ -244,7 +244,7 @@ fn joined(target: Target) -> OnDemandSources {
             .expect("compile")
     };
     OnDemandSources::of(target, &[])
-        .with_programs(alloc::vec![unit(CONSTRUCTOR_ONLY), unit(HELPER)])
+        .with_programs(alloc::vec![unit(CONSTRUCTOR_ONLY), unit(HELPER)], 0)
 }
 
 /// A call to a function the bundled header binds, and a unit that defines it.
@@ -254,7 +254,7 @@ fn defines_puts(target: Target) -> OnDemandSources {
     let opts = CompileOptions::default().with_no_entry_point(true);
     let src = "int puts(const char *s) { return *s == 'x' ? 7 : 1; }\n";
     let unit = Compiler::with_options(src.to_string(), target, opts).compile();
-    OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit.expect("compile")])
+    OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit.expect("compile")], 0)
 }
 
 /// A caller of wcstod, a function libc/lib defines on Windows and the
@@ -301,7 +301,7 @@ fn defines_wcstod(target: Target, head: &str) -> OnDemandSources {
          double own(void) {{ return wcstod(L\"\", 0); }}\n"
     );
     let unit = Compiler::with_options(src, target, opts).compile();
-    OnDemandSources::of(target, WCSTOD_POOL).with_programs(alloc::vec![unit.expect("compile")])
+    OnDemandSources::of(target, WCSTOD_POOL).with_programs(alloc::vec![unit.expect("compile")], 0)
 }
 
 /// On Windows a bundled header names wcstod `__c5_wcstod`; a unit's external
@@ -349,7 +349,7 @@ fn a_user_units_definition_outranks_a_function_the_interpreter_supplies() {
             let unit = Compiler::with_options(src, target, opts)
                 .compile()
                 .expect("compile");
-            let sources = OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit]);
+            let sources = OnDemandSources::of(target, &[]).with_programs(alloc::vec![unit], 0);
             let program = calls_strtod(caller, target, test);
             let rc = (Vm::with_sources(program, StdHost::default(), &sources).run()).expect("run");
             assert_eq!(rc, want, "{target:?} {caller:?} `{spec}`");

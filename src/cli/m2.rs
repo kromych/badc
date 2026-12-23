@@ -686,7 +686,7 @@ fn run_in_process(
     }
     let mut progs = vec![program];
     progs.extend(compile_c_for_run(&cli, stdin, &part.other));
-    let (mut primary, mut extras) = split_entry(progs);
+    let (mut primary, mut extras, ahead) = split_entry(progs);
     if cli.mode == Mode::Jit {
         for (name, path) in jit_dylibs(&inputs) {
             primary.add_runtime_dylib(name.clone(), path.clone());
@@ -705,7 +705,7 @@ fn run_in_process(
     };
     let sources = OnDemandSources::new(target, base.with_defines(defines))
         .with_required(cli.link.required.clone())
-        .with_programs(extras);
+        .with_programs(extras, ahead);
     if cli.mode == Mode::Interp {
         run_vm(&cli, primary, &sources, prog_args)
     }
@@ -768,7 +768,7 @@ fn compile_c_for_run(cli: &Cli, stdin: &StdinSource, paths: &[String]) -> Vec<ba
 }
 
 /// The one program defining `main`, and the others.
-fn split_entry(progs: Vec<badc::Program>) -> (badc::Program, Vec<badc::Program>) {
+fn split_entry(progs: Vec<badc::Program>) -> (badc::Program, Vec<badc::Program>, usize) {
     let mut entry = None;
     let mut extras = Vec::new();
     for p in progs {
@@ -777,13 +777,13 @@ fn split_entry(progs: Vec<badc::Program>) -> (badc::Program, Vec<badc::Program>)
         } else if entry.is_some() {
             fail("badc: error: multiple main() definitions across C and Modula-2 inputs");
         } else {
-            entry = Some(p);
+            entry = Some((p, extras.len()));
         }
     }
-    let Some(entry) = entry else {
+    let Some((entry, ahead)) = entry else {
         fail("badc: error: no main() entry point defined across C and Modula-2 inputs");
     };
-    (entry, extras)
+    (entry, extras, ahead)
 }
 
 /// The shared libraries a `--jit` run opens, each under a name of its own;

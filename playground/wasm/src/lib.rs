@@ -875,6 +875,8 @@ pub(crate) fn read_raw_files(req: &[u8], pos: &mut usize) -> Result<Vec<(String,
 pub(crate) struct CompiledInterp {
     pub(crate) primary: Program,
     pub(crate) extra: Vec<Program>,
+    /// How many of `extra` the project lists ahead of `primary`.
+    pub(crate) ahead: usize,
     pub(crate) run_copts: badc::CompileOptions,
     pub(crate) argv: Vec<String>,
     pub(crate) diagnostics: Vec<Diagnostic>,
@@ -956,16 +958,14 @@ pub(crate) fn compile_interp_project(
             all_diags,
         ));
     }
-    if main_pos != 0 {
-        programs.swap(0, main_pos);
-    }
     let compile_ms = (now_ms() - t0).max(0.0);
     let mut argv = vec!["playground".to_string()];
     argv.extend(prog_args);
-    let primary = programs.remove(0);
+    let primary = programs.remove(main_pos);
     Ok(CompiledInterp {
         primary,
         extra: programs,
+        ahead: main_pos,
         run_copts,
         argv,
         diagnostics: all_diags,
@@ -1066,8 +1066,8 @@ fn interp_run_reply(
         }
     };
     let host = BrowserHost::new(resumable);
-    let sources =
-        badc::OnDemandSources::new(target, compiled.run_copts).with_programs(compiled.extra);
+    let sources = badc::OnDemandSources::new(target, compiled.run_copts)
+        .with_programs(compiled.extra, compiled.ahead);
     let mut vm = Vm::with_sources(compiled.primary, host, &sources)
         .with_args(compiled.argv)
         .with_memory_limit(VM_MEMORY_LIMIT);

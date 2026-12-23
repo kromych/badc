@@ -312,8 +312,8 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
         Err((msg, diags)) => return debug_error_json(&msg, Some(&diags)),
     };
 
-    let sources =
-        badc::OnDemandSources::new(target, compiled.run_copts).with_programs(compiled.extra);
+    let sources = badc::OnDemandSources::new(target, compiled.run_copts)
+        .with_programs(compiled.extra, compiled.ahead);
     let mut dbg = VmDebugger::with_sources(compiled.primary, BrowserHost::new(true), &sources)
         .with_args(compiled.argv)
         .with_memory_limit(VM_MEMORY_LIMIT)

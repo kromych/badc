@@ -411,6 +411,15 @@ impl FunctionBodies for CBodies {
         }
     }
 
+    #[cfg(feature = "linker")]
+    fn rename(&mut self, from: usize, to: usize, name: &str) {
+        for f in self.functions.iter_mut().filter(|f| f.ent_pc == from) {
+            f.end_pc = to + (f.end_pc - f.ent_pc);
+            f.ent_pc = to;
+            f.name = name.into();
+        }
+    }
+
     fn clone_box(&self) -> Box<dyn FunctionBodies> {
         Box::new(self.clone())
     }

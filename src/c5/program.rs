@@ -800,6 +800,17 @@ impl Program {
         (strong, weak)
     }
 
+    /// An entry pc past every function's, body or import, and its extent.
+    #[cfg(feature = "linker")]
+    pub(crate) fn free_pc(&self) -> usize {
+        let functions = self.symbols.iter().filter(|s| s.is_fun_entity());
+        (self.bodies.heads(&self.symbols).iter().map(|h| h.ent_pc))
+            .chain(self.extern_function_imports.iter().map(|&(pc, _)| pc))
+            .chain(functions.map(|s| s.val.max(0) as usize))
+            .max()
+            .map_or(0, |pc| pc + 2)
+    }
+
     /// [`Self::external_definitions`] with the names a link also takes each to
     /// define, with its weakness: on a Windows target, a table function's
     /// other name ([`program_alias`](crate::c5::object::crt_defined::program_alias)).

@@ -37,20 +37,12 @@ pub(super) struct VmUnit {
     /// The bindings a dllimport declaration names, whose address a PE image's
     /// code reads from the import-address slot.
     dllimport: BTreeSet<i64>,
-    /// True for the primary program and eagerly linked user units; false for
-    /// on-demand runtime / C-library members.
+    /// Whether the unit is the program's own, not a library member.
     is_user: bool,
 }
 
 impl VmUnit {
     pub(super) fn lift(
-        program: Program,
-        host_supplies: &dyn Fn(&str) -> bool,
-    ) -> Result<Self, C5Error> {
-        Self::lift_as(program, true, host_supplies)
-    }
-
-    pub(super) fn lift_as(
         mut program: Program,
         is_user: bool,
         host_supplies: &dyn Fn(&str) -> bool,
@@ -161,12 +153,21 @@ impl VmUnit {
             };
             defs.push((s.link_name().to_string(), def, s.is_weak));
         }
+        // An alias may name a function of internal linkage, or another alias.
+        let function = |name: &str| {
+            let is = |s: &&crate::c5::symbol::Symbol| {
+                s.defined_here && s.is_fun_entity() && !s.is_alias && s.link_name() == name
+            };
+            let s = self.program.symbols.iter().find(is)?;
+            Some(Def::Code(super::host_index(s.val)))
+        };
         for a in &self.program.function_aliases {
-            let target = defs
-                .iter()
-                .find(|(n, ..)| *n == a.target)
-                .map(|&(_, d, _)| d);
-            if let Some(def @ Def::Code(_)) = target {
+            let listed = || {
+                defs.iter()
+                    .find(|(n, ..)| *n == a.target)
+                    .map(|&(_, d, _)| d)
+            };
+            if let Some(def @ Def::Code(_)) = function(&a.target).or_else(listed) {
                 let weak = a.bind == crate::c5::program::AliasBind::Weak;
                 defs.push((a.name.clone(), def, weak));
             }
@@ -245,44 +246,45 @@ pub(super) type Sources<'a> = Option<&'a crate::c5::linker::OnDemandSources>;
 #[cfg(not(feature = "linker"))]
 pub(super) type Sources<'a> = Option<&'a core::convert::Infallible>;
 
-/// The run's units: the program, then the on-demand sources a native link
-/// would join to it, offered once the program leaves a name undefined.
-pub(super) fn join_on_demand(
-    user: VmUnit,
+/// The run's units: the program's own, then the on-demand sources a native
+/// link would join to them, offered once they leave a name undefined.
+pub(super) fn units(
+    program: Program,
     sources: Sources<'_>,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
-    match sources {
-        #[cfg(feature = "linker")]
-        Some(sources) => pull_members(user, sources, host_supplies),
-        _ => {
-            let _ = host_supplies;
-            Ok(alloc::vec![user])
-        }
+    #[cfg(feature = "linker")]
+    if let Some(sources) = sources {
+        let joined = sources.joined_units(&program);
+        let units = (joined.unwrap_or_else(|| alloc::vec![program]).into_iter())
+            .map(|p| VmUnit::lift(p, true, host_supplies))
+            .collect::<Result<_, _>>()?;
+        return pull_members(units, sources, host_supplies);
     }
+    let _ = sources;
+    Ok(alloc::vec![VmUnit::lift(program, true, host_supplies)?])
 }
 
 #[cfg(feature = "linker")]
 fn pull_members(
-    user: VmUnit,
+    mut units: Vec<VmUnit>,
     sources: &crate::c5::linker::OnDemandSources,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
-    let mut undefined = user.undefined(host_supplies);
-    let (strong, weak) = user.program.link_definitions();
-    let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
-    undefined.extend(
-        (sources.required().iter())
-            .filter(|n| !defined.contains(*n))
-            .cloned(),
-    );
-    let mut units = alloc::vec![user];
-    if undefined.is_empty() && !sources.has_extra_programs() {
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    let mut undefined: BTreeSet<String> = sources.required().iter().cloned().collect();
+    for unit in &units {
+        let (strong, weak) = unit.program.link_definitions();
+        defined.extend(strong.into_iter().chain(weak));
+        undefined.extend(unit.undefined(host_supplies));
+    }
+    undefined.retain(|n| !defined.contains(n));
+    if undefined.is_empty() {
         return Ok(units);
     }
     let members = sources.interp_members()?;
     crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
-        let unit = VmUnit::lift_as(m.program.clone(), m.eager, host_supplies)?;
+        let unit = VmUnit::lift(m.program.clone(), false, host_supplies)?;
         let refs = unit.undefined(host_supplies).into_iter().collect();
         units.push(unit);
         Ok(refs)
@@ -450,7 +452,9 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         for (name, def, weak) in u.definitions() {
             let replace = match table.get(&name) {
                 None => true,
-                Some(&(held, _, held_weak)) => held_weak && !weak && held != 0,
+                Some(&(held, _, held_weak)) => {
+                    crate::c5::joined::replaces(units[held].is_user, held_weak, weak)
+                }
             };
             if replace {
                 table.insert(name, (k, def, weak));

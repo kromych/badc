@@ -56,6 +56,9 @@ pub(crate) trait FunctionBodies:
     /// Drops the bodies `live` lacks; under `leak` their storage stays
     /// allocated, for a process that exits before it would be reused.
     fn retain(&mut self, live: &BTreeSet<usize>, leak: bool);
+    /// Moves the body at `from` to the free entry pc `to`, under `name`.
+    #[cfg(feature = "linker")]
+    fn rename(&mut self, from: usize, to: usize, name: &str);
     fn clone_box(&self) -> Box<dyn FunctionBodies>;
 }
 
@@ -168,6 +171,17 @@ impl FunctionBodies for SsaBodies {
         self.0 = kept;
         if leak {
             core::mem::forget::<Vec<FunctionSsa>>(dead);
+        }
+    }
+
+    #[cfg(feature = "linker")]
+    fn rename(&mut self, from: usize, to: usize, name: &str) {
+        for f in self.0.iter_mut().filter(|f| f.ent_pc == from) {
+            f.end_pc = to + (f.end_pc - f.ent_pc);
+            f.ent_pc = to;
+            f.name = name.into();
+            f.is_weak = false;
+            f.is_internal = true;
         }
     }
 

@@ -14,10 +14,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], callee_tags: &BTreeMap<usize, i64>,
         // A void-function block ending in a call followed by a jump to an empty
         // `Return(None)` block (as in `if (cond) slow();`) forwards to
         // `Return(None)` directly so tail-call detection recognizes it.
-        if func
-            .ret_type_tag
-            .is_some_and(crate::c5::compiler::types::is_void_ty)
-        {
+        if func.ret_type_tag.is_some_and(crate::c5::types::is_void_ty) {
             let mut forwarded = false;
             for b in 0..func.blocks.len() {
                 let Terminator::Jmp(t) = func.blocks[b].terminator else {

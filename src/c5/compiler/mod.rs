@@ -13,6 +13,7 @@ use super::token::Token;
 use crate::c5::diag::Site;
 use crate::c5::simd::SveElem;
 use crate::c5::target::Target;
+use crate::c5::types;
 
 mod aggregate;
 mod availability;
@@ -67,8 +68,6 @@ pub(crate) use type_layout::{
     StructReturnAbi, host_abi_agg_desc, host_abi_agg_desc_conv, long_double_agg_desc,
     passes_by_reference, struct_return_abi, struct_return_abi_conv, variadic_aggregate_as_integer,
 };
-pub(crate) mod types;
-
 /// Maximum alignment an automatic (stack) object may request. The prologue
 /// realigns sp down to the object's alignment (C11 6.7.5 `_Alignas` / GNU
 /// `aligned`); a larger request must use static storage. One page bounds the

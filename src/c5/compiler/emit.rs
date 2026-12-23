@@ -22,7 +22,7 @@ use super::super::ir::LoadKind;
 use super::super::symbol::{ScopedBinding, Symbol};
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::{
+use crate::c5::types::{
     is_bool_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, load_op_for,
     unsigned_ty,
 };
@@ -102,7 +102,7 @@ impl Compiler {
             ));
         }
         if self.ptr_levels_past.get() {
-            let most = super::types::MAX_PTR_LEVELS;
+            let most = crate::c5::types::MAX_PTR_LEVELS;
             return Err(self.compile_err(
                 Code::LIMIT,
                 alloc::format!("a type has more than {most} levels of pointer"),
@@ -1353,7 +1353,7 @@ impl Compiler {
         } else {
             crate::c5::ir::BinOp::Sub
         };
-        if super::types::is_pointer_ty(ty) {
+        if crate::c5::types::is_pointer_ty(ty) {
             self.sanitize_pointer_step(id, None, self.operator_at);
             return;
         }
@@ -1363,7 +1363,7 @@ impl Compiler {
             *nsw = false;
         }
         // A narrow lvalue's step is taken in its promoted type.
-        self.sanitize_stored_conversion(id, super::types::integer_promote(ty), ty);
+        self.sanitize_stored_conversion(id, crate::c5::types::integer_promote(ty), ty);
     }
 
     /// Push `Expr::PostInc { lvalue, by, ty }`. Same shape as
@@ -1547,11 +1547,11 @@ impl Compiler {
             // 6.5.7p3).
             BinOp::Shl | BinOp::Shr | BinOp::Shru => {
                 let amount =
-                    expr_ty(self.ast.expr(rhs)).map_or(op_ty, super::types::integer_promote);
+                    expr_ty(self.ast.expr(rhs)).map_or(op_ty, crate::c5::types::integer_promote);
                 self.sanitize_shift(id, op_ty, amount)
             }
             BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu => self.sanitize_divide(id, op_ty),
-            _ if super::types::is_pointer_ty(op_ty) => {
+            _ if crate::c5::types::is_pointer_ty(op_ty) => {
                 self.sanitize_pointer_step(id, Some(rhs), self.operator_at);
                 false
             }
@@ -1621,10 +1621,10 @@ impl Compiler {
         let init = match init {
             super::super::ast::LocalInit::None
                 if elems > 0
-                    && super::types::is_atomic_object_ty(ty)
+                    && crate::c5::types::is_atomic_object_ty(ty)
                     && matches!(
                         self.atomic_layout_of(ty).access,
-                        super::types::AtomicAccess::LockWord(_)
+                        crate::c5::types::AtomicAccess::LockWord(_)
                     ) =>
             {
                 super::super::ast::LocalInit::Fill {
@@ -2126,7 +2126,7 @@ impl Compiler {
         // The GNU C vector extension is the exception: a vector comparison
         // yields a vector, and its arm sets `self.ty` to it before this.
         let ty = if crate::c5::ir::is_comparison_op(op)
-            && !super::types::is_vector_ty(&self.structs, self.ty)
+            && !crate::c5::types::is_vector_ty(&self.structs, self.ty)
         {
             super::super::token::Ty::Int as i64
         } else {
@@ -2147,7 +2147,7 @@ impl Compiler {
     /// lanes of a floating one contract as scalars do.
     fn mark_contractible(&mut self, op: super::super::ir::BinOp, operand: ExprId) {
         use super::super::ir::BinOp;
-        use super::types::{is_floating_scalar, is_vector_ty, struct_id_of};
+        use crate::c5::types::{is_floating_scalar, is_vector_ty, struct_id_of};
         if !self.lex.fp_contract {
             return;
         }
@@ -2282,12 +2282,12 @@ pub(super) fn bitfield_value_ty(bit_width: u32, field_ty: i64) -> i64 {
     }
     // The promotion changes the type but not the member's qualifiers,
     // which drive the access's volatility and address space.
-    let quals = super::types::access_quals(field_ty);
+    let quals = crate::c5::types::access_quals(field_ty);
     let unsigned = is_unsigned_ty(field_ty) && !is_bool_ty(field_ty);
     if bit_width == 32 && unsigned {
-        return super::types::with_quals(unsigned_ty(Ty::Int as i64), quals);
+        return crate::c5::types::with_quals(unsigned_ty(Ty::Int as i64), quals);
     }
-    super::types::with_quals(Ty::Int as i64, quals)
+    crate::c5::types::with_quals(Ty::Int as i64, quals)
 }
 
 /// Recover the name as written from a label key. Keys minted for

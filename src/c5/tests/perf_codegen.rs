@@ -1714,7 +1714,7 @@ fn void_external_call_result_is_not_extended() {
 #[test]
 fn void_binding_asks_for_no_extension() {
     use crate::c5::codegen::{ReturnExt, return_extension};
-    use crate::c5::compiler::types::is_void_ty;
+    use crate::c5::types::is_void_ty;
     let program = crate::Compiler::with_target(
         "#pragma dylib(libc, \"libc.so.6\")\n\
          #pragma binding(libc::ext_void, \"ext_void\")\n\
@@ -1790,8 +1790,8 @@ fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
 #[test]
 fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     use crate::c5::codegen::return_rides_low_word;
-    use crate::c5::compiler::types::{unsigned_ty, void_ty};
     use crate::c5::token::Ty;
+    use crate::c5::types::{unsigned_ty, void_ty};
     let targets = [
         Target::LinuxX64,
         Target::LinuxAarch64,
@@ -1800,14 +1800,14 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     ];
     for target in targets {
         assert!(return_rides_low_word(
-            crate::c5::compiler::types::plain_char_ty(true),
+            crate::c5::types::plain_char_ty(true),
             target
         ));
         for ty in [Ty::Bool, Ty::Char, Ty::Short, Ty::Int] {
             assert!(return_rides_low_word(ty as i64, target), "{ty:?}");
             assert!(return_rides_low_word(unsigned_ty(ty as i64), target));
             assert!(!return_rides_low_word(
-                crate::c5::compiler::types::add_ptr_level(ty as i64),
+                crate::c5::types::add_ptr_level(ty as i64),
                 target
             ));
         }

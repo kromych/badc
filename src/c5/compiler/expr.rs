@@ -64,7 +64,7 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
         MemTransferOp::Fill => "memset",
     }
 }
-use super::types::{
+use crate::c5::types::{
     CONST_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty, integer_promote,
     is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty, long_double_ty,
@@ -87,7 +87,7 @@ impl Compiler {
         // `char`, as `__int8` is.
         let sized = match self.lex.int_suffix_width {
             8 if !is_unsigned => {
-                return super::types::plain_char_ty(self.lex.char_signed);
+                return crate::c5::types::plain_char_ty(self.lex.char_signed);
             }
             8 => Some(Ty::Char as i64),
             16 => Some(Ty::Short as i64),
@@ -175,7 +175,7 @@ impl Compiler {
     pub(super) fn string_literal_elem_ty(&self) -> i64 {
         match self.prefixed_char_ty(self.lex.str_prefix) {
             Some(ty) if self.lex.str_is_wide => ty,
-            _ => super::types::plain_char_ty(self.lex.char_signed),
+            _ => crate::c5::types::plain_char_ty(self.lex.char_signed),
         }
     }
 
@@ -504,11 +504,11 @@ impl Compiler {
         let ty = match row.ret.lane_ty() {
             // The headers' `__v16qi` is a vector of plain `char`.
             Some(Ty::Char) => {
-                let lane = super::types::plain_char_ty(self.lex.char_signed);
+                let lane = crate::c5::types::plain_char_ty(self.lex.char_signed);
                 self.make_vector_type(lane, i64::from(row.ret_bytes()))
             }
             Some(lane) => self.make_vector_type(lane as i64, i64::from(row.ret_bytes())),
-            None if row.ret == Ret::Void => super::types::void_ty(),
+            None if row.ret == Ret::Void => crate::c5::types::void_ty(),
             None if row.ret == Ret::Int64 => Ty::LongLong as i64,
             None => Ty::Int as i64,
         };
@@ -571,7 +571,7 @@ impl Compiler {
             } else if is_void_ty(t) {
                 deferred = shape != SveShape::Load;
             } else if shape.on_predicates() {
-                let t = super::types::format_type(t, &self.structs);
+                let t = crate::c5::types::format_type(t, &self.structs);
                 return Err(self.compile_err(
                     Code::INVALID_ARGUMENTS,
                     format!("`{name}` has no form over `{t}`"),
@@ -629,14 +629,14 @@ impl Compiler {
                 }
                 SveShape::While { .. } => {
                     self.expr(Token::Assign as i64)?;
-                    if !super::types::is_integer_scalar_ty(self.ty) {
+                    if !crate::c5::types::is_integer_scalar_ty(self.ty) {
                         return Err(self.compile_err(
                             Code::INVALID_ARGUMENTS,
                             format!("{what} must be an integer"),
                         ));
                     }
                     let wide = self.size_of_type(self.ty) == 8;
-                    let signed = !super::types::is_unsigned_ty(self.ty)
+                    let signed = !crate::c5::types::is_unsigned_ty(self.ty)
                         || !wide && self.size_of_type(self.ty) < 4;
                     if i == 0 {
                         while_kind = (signed, if wide { 64 } else { 32 });
@@ -752,7 +752,7 @@ impl Compiler {
         };
         let Some(op) = row else {
             let t = vty
-                .map(|t| super::types::format_type(t, &self.structs))
+                .map(|t| crate::c5::types::format_type(t, &self.structs))
                 .unwrap_or_default();
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -799,7 +799,7 @@ impl Compiler {
             | SveShape::PredNot => pred,
             SveShape::Test(_) => Ty::Bool as i64,
             SveShape::Count => self.size_t_ty(),
-            SveShape::Store => super::types::void_ty(),
+            SveShape::Store => crate::c5::types::void_ty(),
             SveShape::Reduce => match vty.map(lane) {
                 Some((2, SveElem::Float)) => Ty::Float as i64,
                 Some((3, SveElem::Float)) => Ty::Double as i64,
@@ -837,7 +837,7 @@ impl Compiler {
     /// The lane index just parsed, an integer converted to 64 bits, whose
     /// low bits as wide as the lane select it.
     fn sve_index(&mut self, what: &str) -> Result<super::super::ast::ExprId, C5Error> {
-        if !super::types::is_integer_scalar_ty(self.ty) {
+        if !crate::c5::types::is_integer_scalar_ty(self.ty) {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
                 format!("{what} must be an integer"),
@@ -917,14 +917,14 @@ impl Compiler {
         use crate::c5::simd::SveElem;
         let elem = pointee_ty(self.ty);
         let size = self.size_of_type(elem);
-        let kind = if super::types::is_float_ty(elem) || super::types::is_double_ty(elem) {
+        let kind = if crate::c5::types::is_float_ty(elem) || crate::c5::types::is_double_ty(elem) {
             SveElem::Float
-        } else if super::types::is_unsigned_ty(elem) {
+        } else if crate::c5::types::is_unsigned_ty(elem) {
             SveElem::Unsigned
         } else {
             SveElem::Signed
         };
-        let integer = super::types::is_integer_scalar_ty(elem) || kind == SveElem::Float;
+        let integer = crate::c5::types::is_integer_scalar_ty(elem) || kind == SveElem::Float;
         if !is_pointer_ty(self.ty) || !integer || !matches!(size, 1 | 2 | 4 | 8) {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -980,8 +980,8 @@ impl Compiler {
                 self.compile_err(Code::INVALID_ARGUMENTS, format!("{what}: vector expected"))
             );
         };
-        if !super::types::is_integer_scalar_ty(self.ty)
-            && !super::types::is_floating_scalar(self.ty)
+        if !crate::c5::types::is_integer_scalar_ty(self.ty)
+            && !crate::c5::types::is_floating_scalar(self.ty)
         {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -1140,7 +1140,7 @@ impl Compiler {
         // `memcmp` an `int`.
         let ty = match string_op {
             StringOp::Compare => Ty::Int as i64,
-            _ => super::types::void_ptr_ty(),
+            _ => crate::c5::types::void_ptr_ty(),
         };
         let op = match string_op {
             StringOp::Copy => Some(MemTransferOp::Copy),
@@ -1454,7 +1454,7 @@ impl Compiler {
             .and_then(|a| super::super::ast::expr_ty(self.ast.expr(*a)));
         if let (Some(i), Some(ty)) = (out_arg, out_ty)
             && is_pointer_ty(ty)
-            && super::types::is_const_object_ty(pointee_ty(ty))
+            && crate::c5::types::is_const_object_ty(pointee_ty(ty))
         {
             let text = format!(
                 "discards `const` qualifier from pointer target type in argument {} of `{name}`",
@@ -2022,7 +2022,7 @@ impl Compiler {
     ) -> Result<super::super::ast::ExprId, C5Error> {
         use super::super::ast::{Expr, UnOp};
         self.reject_void_value(self.ty)?;
-        if super::types::strip_unsigned(self.ty) != super::types::strip_unsigned(ty) {
+        if crate::c5::types::strip_unsigned(self.ty) != crate::c5::types::strip_unsigned(ty) {
             let (l, r) = (
                 format_type(ty, &self.structs),
                 format_type(self.ty, &self.structs),
@@ -2653,7 +2653,7 @@ impl Compiler {
         // each level above 0 is one load through the level below; the
         // return-address form then reads the return slot of the record
         // reached, as the level-0 intrinsic does.
-        let void_ptr_ty = super::types::void_ptr_ty();
+        let void_ptr_ty = crate::c5::types::void_ptr_ty();
         for _ in 0..frame_walk_levels {
             if let Some(child) = self.ast_acc {
                 self.ast_emit_cast(child, self.ptr_level(void_ptr_ty));
@@ -2914,8 +2914,8 @@ impl Compiler {
         if let Some(m) =
             Self::type_warning_with_flags(&self.structs, to_ty, self.ty, zero, false, lax)
         {
-            let want = super::types::format_type(to_ty, &self.structs);
-            let got = super::types::format_type(self.ty, &self.structs);
+            let want = crate::c5::types::format_type(to_ty, &self.structs);
+            let got = crate::c5::types::format_type(self.ty, &self.structs);
             let (reason, n) = (m.reason, index + 1);
             let text = format!("{reason} in argument {n} of `{fn_name}` (param={want}, arg={got})");
             if m.no_conversion {
@@ -2937,7 +2937,7 @@ impl Compiler {
     /// wider than `double` that the convention does not pass as its image is
     /// passed as the binary64 badc computes with.
     fn va_arg_slot_ty(&self, ty: i64) -> i64 {
-        if super::types::is_long_double_scalar(ty)
+        if crate::c5::types::is_long_double_scalar(ty)
             && self.target.long_double() != crate::c5::target::LongDoubleKind::F64
             && super::long_double_agg_desc(self.target, self.current_func_conv).is_none()
         {
@@ -2951,7 +2951,7 @@ impl Compiler {
     /// classification: memory on System V, a vector register on AAPCS64.
     fn long_double_va_kind(&self, ty: i64) -> Option<u8> {
         use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
-        if !super::types::is_long_double_scalar(ty) {
+        if !crate::c5::types::is_long_double_scalar(ty) {
             return None;
         }
         let conv = self.current_func_conv;
@@ -3065,8 +3065,8 @@ impl Compiler {
                 let ty = self.symbols[sym].type_;
                 if register {
                     format!("`va_start` on `{name}`, declared `register`, is undefined")
-                } else if super::types::argument_promotion(ty).is_some() {
-                    let t = super::types::format_type(ty, &self.structs);
+                } else if crate::c5::types::argument_promotion(ty).is_some() {
+                    let t = crate::c5::types::format_type(ty, &self.structs);
                     format!(
                         "`va_start` on `{name}` of type `{t}`, which the default argument \
                          promotions change, is undefined"
@@ -3113,9 +3113,10 @@ impl Compiler {
         let is_pointer = type_name.ptr_levels > 0;
         // C99 7.15.1.1p2: the next argument arrived promoted, so a type the
         // promotions change never matches it (`-Wvarargs`).
-        if let Some(promoted) = super::types::argument_promotion(arg_ty).filter(|_| !is_pointer) {
-            let t = super::types::format_type(arg_ty, &self.structs);
-            let p = super::types::format_type(promoted, &self.structs);
+        if let Some(promoted) = crate::c5::types::argument_promotion(arg_ty).filter(|_| !is_pointer)
+        {
+            let t = crate::c5::types::format_type(arg_ty, &self.structs);
+            let p = crate::c5::types::format_type(promoted, &self.structs);
             let text = format!(
                 "`va_arg` of type `{t}` is undefined: the argument arrives promoted to `{p}`"
             );
@@ -3186,7 +3187,7 @@ impl Compiler {
                 super::type_layout::va_arg_align(&self.structs, self.target, arg_ty),
             )
         } else if is_floating_scalar(arg_ty) {
-            let align = if super::types::is_long_double_scalar(arg_ty)
+            let align = if crate::c5::types::is_long_double_scalar(arg_ty)
                 && self.target.long_double().computes_wide()
             {
                 16
@@ -3263,7 +3264,7 @@ impl Compiler {
         if is(Intrinsic::Trap) {
             // `__builtin_trap` and `__builtin_unreachable` are `void`, so
             // `return __builtin_unreachable();` is the 6.8.6.4p1 void form.
-            super::types::void_ty()
+            crate::c5::types::void_ty()
         } else if is(Intrinsic::SetjmpAArch64)
             || is(Intrinsic::LongjmpAArch64)
             || is(Intrinsic::VaStart)
@@ -3304,7 +3305,7 @@ impl Compiler {
         } else {
             // `alloca`, `__builtin_frame_address` and
             // `__builtin_return_address` are `void *` in GNU C.
-            super::types::void_ptr_ty()
+            crate::c5::types::void_ptr_ty()
         }
     }
 
@@ -3536,7 +3537,7 @@ impl Compiler {
         }
         let number = nargs as u32 + 1;
         if let Some(arg) = self.ast_acc
-            && super::types::is_pointer_ty(self.ty)
+            && crate::c5::types::is_pointer_ty(self.ty)
             && let Some(&(_, attr)) = (callee.nonnull.iter()).find(|n| n.0 == number || n.0 == 0)
         {
             let at = arg_at.offset.map_or((arg_at.line as u32, 0), |o| {
@@ -3556,7 +3557,7 @@ impl Compiler {
         }
         // TODO: an SVE value past the prototype, which AAPCS64 passes as
         // the address of a copy.
-        let t = super::types::format_type(self.ty, &self.structs);
+        let t = crate::c5::types::format_type(self.ty, &self.structs);
         Err(self.compile_err(
             Code::INVALID_ARGUMENTS,
             format!(
@@ -4077,7 +4078,8 @@ impl Compiler {
                 .filter(|f| f.ptr_depth >= 1 && !type_name.dims.is_empty())
                 .map(|f| (f.f.clone(), f.ptr_depth as i64));
             self.parse_block_compound_literal((type_name.ty, elem_fn), &type_name.dims)?;
-            let row = (type_name.dims.len() > 1).then(|| super::types::remove_ptr_level(self.ty));
+            let row =
+                (type_name.dims.len() > 1).then(|| crate::c5::types::remove_ptr_level(self.ty));
             if type_name.typedef.is_some() || row.is_some() {
                 let typedef = type_name.typedef;
                 self.zig_spelling(crate::c5::ast::Spelling::Literal { typedef, row });
@@ -4150,7 +4152,7 @@ impl Compiler {
             let target_size = self.size_of_type(t);
             let source_size = self.size_of_type(self.ty);
             let target_is_unsigned =
-                is_unsigned_ty(t) || (is_pointer_ty(t) && !super::types::is_ptr32_ty(t));
+                is_unsigned_ty(t) || (is_pointer_ty(t) && !crate::c5::types::is_ptr32_ty(t));
             if target_is_unsigned {
                 let mask: i64 = match target_size {
                     1 => 0xff,
@@ -4167,7 +4169,7 @@ impl Compiler {
                 // at or above 0x80 negative, C99 6.3.1.3); a widening or same-width
                 // signed source is already extended.
                 let source_is_unsigned = is_unsigned_ty(self.ty)
-                    || (is_pointer_ty(self.ty) && !super::types::is_ptr32_ty(self.ty));
+                    || (is_pointer_ty(self.ty) && !crate::c5::types::is_ptr32_ty(self.ty));
                 let needs_extend =
                     target_size < source_size || (target_size == source_size && source_is_unsigned);
                 if needs_extend {
@@ -4329,7 +4331,7 @@ impl Compiler {
             .ast
             .push_expr(super::super::ast::Expr::LabelAddr(label), pos);
         self.ast_acc = Some(id);
-        self.ty = super::types::void_ptr_ty();
+        self.ty = crate::c5::types::void_ptr_ty();
         Ok(())
     }
 
@@ -4399,7 +4401,7 @@ impl Compiler {
             self.zig_spelling(crate::c5::ast::Spelling::FunctionAddress);
         } else if let Some(id) = vla {
             // A variable-length array: its address is the value.
-            self.ty = self.ptr_level(super::types::struct_ty_for(id));
+            self.ty = self.ptr_level(crate::c5::types::struct_ty_for(id));
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if let Some((elem_ty, dims)) = decayed_array {
@@ -4496,7 +4498,7 @@ impl Compiler {
     /// The member of union `to` a GNU cast from `from` initializes: the
     /// first of `from`'s unqualified type, an array or a bit-field aside.
     pub(super) fn union_cast_member(&self, to: i64, from: i64) -> Option<super::StructField> {
-        let unqualified = super::types::unqualified_object_ty;
+        let unqualified = crate::c5::types::unqualified_object_ty;
         let u = self.structs.get(struct_id_of(to)).filter(|u| u.is_union)?;
         let plain = |f: &&super::StructField| f.array_size == 0 && f.bit_width == 0;
         (is_struct_value_ty(to) && unqualified(to) != unqualified(from))
@@ -4513,10 +4515,12 @@ impl Compiler {
     /// and a cast between a vector and a vector or an integer (not `_Bool`)
     /// of the same size, and no other.
     pub(super) fn check_cast(&self, to: i64, from: i64) -> Result<(), C5Error> {
-        let bare = |ty: i64| super::types::sign_blind(super::types::unqualified_object_ty(ty));
+        let bare =
+            |ty: i64| crate::c5::types::sign_blind(crate::c5::types::unqualified_object_ty(ty));
         let vector = |ty: i64| is_vector_ty(&self.structs, ty);
         let lane_bits = |ty: i64| {
-            vector(ty) || (self.operand(ty) == Operand::Integer && !super::types::is_bool_ty(ty))
+            vector(ty)
+                || (self.operand(ty) == Operand::Integer && !crate::c5::types::is_bool_ty(ty))
         };
         let fits = if vector(to) || vector(from) {
             lane_bits(to) && lane_bits(from) && self.size_of_type(to) == self.size_of_type(from)
@@ -5168,7 +5172,7 @@ impl Compiler {
         // C99 6.5.16.1p1: compatible unqualified struct types; lvalue
         // conversion (6.3.2.1p2) dropped the qualifiers, and the 128-bit
         // integer's signedness bit converts by a bit copy (6.3.1.3).
-        if super::types::strip_unsigned(lhs_ty) != super::types::strip_unsigned(self.ty)
+        if crate::c5::types::strip_unsigned(lhs_ty) != crate::c5::types::strip_unsigned(self.ty)
             && !Self::lax_vector_pair(&self.structs, lhs_ty, self.ty, self.lax_vectors)
         {
             let lhs_s = format_type(lhs_ty, &self.structs);
@@ -6575,7 +6579,7 @@ impl Compiler {
         let obj_ty = if is_dot { lhs_ty } else { pointee_ty(lhs_ty) };
         // C11 6.5.2.3p5: a member of an atomic structure or union is not
         // accessed atomically, which is undefined; refused.
-        if super::types::is_atomic_object_ty(obj_ty) {
+        if crate::c5::types::is_atomic_object_ty(obj_ty) {
             return Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 "accessing a member of an atomic structure or union",
@@ -7081,11 +7085,12 @@ impl Compiler {
             return false;
         };
         // The pointer levels' qualifiers, as `generic_type_match` compares them.
-        let quals = |t: i64| super::types::without_volatile_bit(super::types::markers_of(t));
+        let quals =
+            |t: i64| crate::c5::types::without_volatile_bit(crate::c5::types::markers_of(t));
         if struct_ptr_depth(a) != struct_ptr_depth(b) || quals(a) != quals(b) {
             return false;
         }
-        let shape = |id| super::types::array_shape(&self.structs, id);
+        let shape = |id| crate::c5::types::array_shape(&self.structs, id);
         let ((ea, da), (eb, db)) = (shape(ia), shape(ib));
         let unqualified = |ty: i64| match pointee_unqualified && struct_ptr_depth(a) == 1 {
             true => unqualified_version_ty(ty),
@@ -7429,7 +7434,7 @@ impl Compiler {
         Ok(super::const_expr::ConstTypeName {
             ty: t.ty,
             dims: t.dims,
-            object_is_const: super::types::is_const_object_ty(t.ty),
+            object_is_const: crate::c5::types::is_const_object_ty(t.ty),
             fn_ty,
             is_function: t.is_function,
         })
@@ -7726,13 +7731,13 @@ impl Compiler {
 }
 
 /// C11 6.5.1.1p2 type match for a generic association: compare the flat
-/// type tags without the conservative [`VOLATILE_BIT`](crate::c5::compiler::types::VOLATILE_BIT). `unsigned`-ness,
+/// type tags without the conservative [`VOLATILE_BIT`](crate::c5::types::VOLATILE_BIT). `unsigned`-ness,
 /// each level's `const` and `volatile` and the pointer level / aggregate
 /// identity stay significant, so `unsigned int`, `const T *`,
 /// `T *volatile *` and `T **` select distinct associations; an
 /// enumerated type matches itself and its integer type.
 fn generic_type_match(ctrl: i64, assoc: i64) -> bool {
-    use super::types::{enum_compatible, without_volatile_bit};
+    use crate::c5::types::{enum_compatible, without_volatile_bit};
     enum_compatible(without_volatile_bit(ctrl), without_volatile_bit(assoc))
 }
 

@@ -226,8 +226,8 @@ pub(crate) fn data_offset_align(starts: &[(i64, i64)], off: i64) -> i64 {
 /// recorded size is a real zero rather than an absent record, so it is
 /// answered before the fallback runs.
 pub(crate) fn data_object_byte_size(sym: &crate::c5::symbol::Symbol) -> u64 {
-    use crate::c5::compiler::types::{is_pointer_ty, strip_unsigned};
     use crate::c5::token::Ty;
+    use crate::c5::types::{is_pointer_ty, strip_unsigned};
     if sym.data_byte_size > 0 {
         return sym.data_byte_size as u64;
     }
@@ -498,7 +498,7 @@ mod tests {
         // giving the size no fallback.
         sym.data_byte_size = 0;
         sym.reserved_data_bytes = 0;
-        sym.type_ = crate::c5::compiler::types::struct_ty_for(0);
+        sym.type_ = crate::c5::types::struct_ty_for(0);
         assert!(data_object_extent(&sym).is_none());
     }
 

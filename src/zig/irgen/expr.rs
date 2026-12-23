@@ -3152,7 +3152,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         self.b.set_call_arg_widths(call, w);
         self.b
-            .set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+            .set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
         self.b.unreachable();
     }
 
@@ -3195,7 +3195,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.set_call_extra_arg_widths(call, abi.extra_widths);
         }
         self.b
-            .set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+            .set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
         if aggs.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call, aggs);
         }

@@ -125,7 +125,7 @@ pub(super) fn extend_scalar_call_result(
 /// `promoted` (C99 6.5.2.2p6).
 pub(super) fn arg_width(ty: i64, target: Target, promoted: bool) -> u32 {
     if is_pointer_ty(ty) {
-        return if crate::c5::compiler::types::is_ptr32_ty(ty) {
+        return if crate::c5::types::is_ptr32_ty(ty) {
             4
         } else {
             target.ptr_width_bytes() as u32
@@ -174,7 +174,7 @@ pub(super) fn sign_extend_kind(rs: usize) -> crate::c5::ir::LoadKind {
 pub(crate) fn arg_value_ty(e: &Expr) -> Option<i64> {
     match e {
         Expr::CompoundLiteral { ty, array_size, .. } if *array_size != 0 => {
-            Some(crate::c5::compiler::types::add_ptr_level(*ty))
+            Some(crate::c5::types::add_ptr_level(*ty))
         }
         _ => expr_ty(e),
     }
@@ -251,13 +251,13 @@ pub(crate) fn fold_const_int_binop(
 }
 
 /// Byte size of a C type tag at the active target, mirroring
-/// `compiler::types::size_of_type` over the scalar, pointer and FP
+/// `crate::c5::types::size_of_type` over the scalar, pointer and FP
 /// cases. Zero for a width the walker does not compute -- a struct or
 /// function type, which it does not consume in a cast position.
 pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
-        return if crate::c5::compiler::types::is_ptr32_ty(ty) {
+        return if crate::c5::types::is_ptr32_ty(ty) {
             4
         } else {
             target.ptr_width_bytes()
@@ -284,8 +284,7 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
 /// signedness of `ty` (C99 6.3.1.3). Widths above 4 bytes and
 /// types `type_size_bytes` can't size keep the full 64-bit value.
 pub(super) fn narrow_const_to_ty(v: i64, ty: i64, target: Target) -> i64 {
-    let unsigned =
-        is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::c5::compiler::types::is_ptr32_ty(ty));
+    let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::c5::types::is_ptr32_ty(ty));
     match type_size_bytes(ty, target) {
         1 => {
             if unsigned {

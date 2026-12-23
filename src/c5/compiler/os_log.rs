@@ -12,7 +12,7 @@ use super::super::error::C5Error;
 use super::super::lexer::LexerSnapshot;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::{
+use crate::c5::types::{
     add_ptr_level, argument_promotion, is_pointer_ty, is_struct_ty, is_vector_ty,
     unqualified_version_ty, unsigned_ty, void_ptr_ty,
 };

@@ -211,7 +211,7 @@ impl<'a> DataBuilder<'a> {
                 abi::classify_return_abi(&self.unit.types, self.program.target, sig.result);
             c5s.type_ = match ret_abi {
                 abi::ReturnAbi::Void | abi::ReturnAbi::AggOutPtr { .. } => {
-                    crate::c5::compiler::types::void_ty()
+                    crate::c5::types::void_ty()
                 }
                 abi::ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(&self.unit.types, sig.result),
                 abi::ReturnAbi::AggRegs(ref desc) => {
@@ -227,10 +227,10 @@ impl<'a> DataBuilder<'a> {
                             _ => crate::c5::token::Ty::LongLong as i64,
                         }
                     } else {
-                        crate::c5::compiler::types::void_ty()
+                        crate::c5::types::void_ty()
                     }
                 }
-                abi::ReturnAbi::AggIndirect(_) => crate::c5::compiler::types::void_ty(),
+                abi::ReturnAbi::AggIndirect(_) => crate::c5::types::void_ty(),
             };
             let mut param_tys = Vec::new();
             if matches!(ret_abi, abi::ReturnAbi::AggOutPtr { .. }) {

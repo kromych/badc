@@ -1699,8 +1699,8 @@ pub(super) fn detect_tail_call<'a>(
             }
             if !void {
                 let tag = func.ret_type_tag?;
-                let bare = crate::c5::compiler::types::strip_unsigned(tag);
-                let is_f32_ret = crate::c5::compiler::types::is_float_ty(bare);
+                let bare = crate::c5::types::strip_unsigned(tag);
+                let is_f32_ret = crate::c5::types::is_float_ty(bare);
                 if *fp_return != func.ret_is_fp || (func.ret_is_fp && func.is_f32(v) != is_f32_ret)
                 {
                     return None;

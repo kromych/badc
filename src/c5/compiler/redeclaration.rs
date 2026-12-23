@@ -12,11 +12,11 @@ use super::super::symbol::FnType;
 use super::super::token::Ty;
 use super::Compiler;
 use super::function::{ParamForm, ParsedParams};
-use super::types::{
+use crate::c5::target::CallConv;
+use crate::c5::types::{
     fn_type_spelling, format_signature, format_type, is_void_ty, rebase_enum_placeholder,
     strip_object_const, strip_unsigned, unqualified_version_ty, volatile_levels, without_volatile,
 };
-use crate::c5::target::CallConv;
 
 /// A type as a declaration spelled it: the tag, and the enum tag it named
 /// while that enum was incomplete. Such a use took `int`; the tag and its

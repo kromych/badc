@@ -880,8 +880,8 @@ pub(crate) fn plan_param_regs_aggs(
 /// LP64 (Linux / macOS) -- 8 bytes, no extension; LLP64 (Windows)
 /// -- 4 bytes, extend per the unsigned bit.
 pub(crate) fn return_extension(return_type_tag: i64, target: Target) -> ReturnExt {
-    use crate::c5::compiler::types as ty_helpers;
     use crate::c5::token::Ty;
+    use crate::c5::types as ty_helpers;
     // `void` shares `unsigned char`'s band; the call leaves no value.
     if ty_helpers::is_void_ty(return_type_tag) {
         return ReturnExt::None;
@@ -961,8 +961,8 @@ pub(crate) enum BranchPadding {
 /// and the types narrower than `int` on every target. A caller reading such
 /// a result above the type's width extends it itself.
 pub(crate) fn return_rides_low_word(return_type_tag: i64, target: Target) -> bool {
-    use crate::c5::compiler::types as ty_helpers;
     use crate::c5::token::Ty;
+    use crate::c5::types as ty_helpers;
     if ty_helpers::is_void_ty(return_type_tag) {
         return false;
     }
@@ -1046,7 +1046,7 @@ impl ResolvedImport {
     /// True when the prototype on record returns `float` or `double`, which
     /// arrive in the FP return register.
     pub(crate) fn returns_fp(&self) -> bool {
-        use crate::c5::compiler::types as ty_helpers;
+        use crate::c5::types as ty_helpers;
         self.return_type_tag.is_some_and(|tag| {
             let bare = ty_helpers::strip_unsigned(tag);
             ty_helpers::is_float_ty(bare) || ty_helpers::is_double_ty(bare)
@@ -1335,7 +1335,7 @@ impl ResolvedImports {
             is_variadic: false,
             prototyped: true,
             fixed_args: 1,
-            return_type_tag: Some(crate::c5::compiler::types::void_ty()),
+            return_type_tag: Some(crate::c5::types::void_ty()),
         });
     }
 

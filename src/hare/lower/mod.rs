@@ -104,7 +104,7 @@ fn configure_return_abi(
     match ret_abi {
         ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
             b.set_ret_is_fp(false);
-            b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), target);
+            b.set_ret_type_tag(crate::c5::types::void_ty(), target);
         }
         ReturnAbi::Scalar { is_fp, .. } => {
             b.set_ret_is_fp(*is_fp);
@@ -789,7 +789,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.abort_fixed",
             vec![path_ptr, line, col, reason],
             &[pw, 8, 8, 8],
-            crate::c5::compiler::types::void_ty(),
+            crate::c5::types::void_ty(),
         );
         self.b.unreachable();
     }
@@ -811,7 +811,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.abort",
             vec![path_ptr, line, col, msg_arg],
             &[pw, 8, 8, pw],
-            crate::c5::compiler::types::void_ty(),
+            crate::c5::types::void_ty(),
         );
         if let Some(idx) = msg_agg {
             self.b
@@ -828,12 +828,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
     pub(crate) fn emit_rt_free(&mut self, ptr: ValueId) {
         let pw = self.target.ptr_width_bytes() as u32;
-        self.call_rt(
-            "rt.free",
-            vec![ptr],
-            &[pw],
-            crate::c5::compiler::types::void_ty(),
-        );
+        self.call_rt("rt.free", vec![ptr], &[pw], crate::c5::types::void_ty());
     }
 
     pub(crate) fn emit_rt_ensure(&mut self, slice_ptr: ValueId, elem_sz: u64) -> ValueId {
@@ -855,7 +850,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.unensure",
             vec![slice_ptr, sz],
             &[pw, pw],
-            crate::c5::compiler::types::void_ty(),
+            crate::c5::types::void_ty(),
         );
     }
 
@@ -865,7 +860,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.memcpy",
             vec![dst, src, amt],
             &[pw, pw, pw],
-            crate::c5::compiler::types::void_ty(),
+            crate::c5::types::void_ty(),
         );
     }
 
@@ -875,7 +870,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.memmove",
             vec![dst, src, amt],
             &[pw, pw, pw],
-            crate::c5::compiler::types::void_ty(),
+            crate::c5::types::void_ty(),
         );
     }
 

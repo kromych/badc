@@ -210,7 +210,7 @@ impl<'a> Walker<'a> {
                 fb.add_region_member(slot, align, size);
             }
         }
-        let void = crate::c5::compiler::types::void_ty();
+        let void = crate::c5::types::void_ty();
         let (ctx, ret_ty, name) = match body {
             FuncletBody::Filter(_) => {
                 (SehCtx::Filter { pointers: first }, Ty::Int as i64, "$filt$")

@@ -1762,7 +1762,7 @@ pub(crate) fn expr_ty(e: &Expr) -> Option<i64> {
         Expr::VlaSizeof { .. } => Some(crate::c5::token::Ty::Int as i64),
         Expr::CompoundLiteral { ty, .. } => Some(*ty),
         // GNU C types `&&label` as `void *`.
-        Expr::LabelAddr(_) => Some(crate::c5::compiler::types::void_ptr_ty()),
+        Expr::LabelAddr(_) => Some(crate::c5::types::void_ptr_ty()),
         // An asm statement carries no value type.
         Expr::InlineAsm(_) => None,
     }

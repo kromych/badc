@@ -18,11 +18,11 @@ use super::Compiler;
 use super::decl_base;
 use super::initializer::DataStore;
 use super::redeclaration::{DeclaredType, Definition, LinkClaim, Params, Spelled};
-use super::types::{
+use crate::c5::diag::Site;
+use crate::c5::types::{
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, remove_ptr_level, strip_unsigned,
     struct_id_of, struct_ptr_depth,
 };
-use crate::c5::diag::Site;
 
 /// The declaration specifiers a file-scope declarator list shares: the base
 /// type and its spelling, the storage classes, and the carriers a typedef
@@ -459,8 +459,8 @@ impl Compiler {
     /// or through its type's own qualifier, which a pointer typedef carries.
     pub(super) fn declared_object_is_const(&self, ty: i64) -> bool {
         self.pending.declarator_outer_const
-            || (self.pending.base_is_const && !super::types::is_pointer_ty(ty))
-            || super::types::is_const_object_ty(ty)
+            || (self.pending.base_is_const && !crate::c5::types::is_pointer_ty(ty))
+            || crate::c5::types::is_const_object_ty(ty)
     }
 
     /// Clear the state one file-scope declaration owns: the `const` and
@@ -785,7 +785,7 @@ impl Compiler {
             self.apply_typedef_array_dims(id_idx);
         }
         if decl.is_constexpr && !own_signature && !is_typedef {
-            ty = super::types::add_object_const(ty);
+            ty = crate::c5::types::add_object_const(ty);
         }
         self.ty = ty;
         let prior_array_size = self.symbols[id_idx].array_size;
@@ -803,9 +803,10 @@ impl Compiler {
         self.symbols[id_idx].is_constexpr = decl.is_constexpr;
         self.symbols[id_idx].is_const_qualified = object_const
             && array_size == 0
-            && (super::types::is_integer_scalar_ty(ty)
+            && (crate::c5::types::is_integer_scalar_ty(ty)
                 || (decl.is_constexpr
-                    && (super::types::is_floating_scalar(ty) || super::types::is_pointer_ty(ty))));
+                    && (crate::c5::types::is_floating_scalar(ty)
+                        || crate::c5::types::is_pointer_ty(ty))));
         // The declared object's own storage is const-qualified (C99
         // 6.7.3p5 then makes modifying it undefined, so its
         // initializer is its value for the whole execution). A
@@ -981,8 +982,8 @@ impl Compiler {
         self.symbols[id_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
         // `typedef union {...} T __attribute__((transparent_union))`:
         // a declarator-position attribute binds to the aliased union.
-        if declarator_transparent && super::types::is_struct_value_ty(typedef_ty) {
-            self.mark_transparent_union(super::types::struct_id_of(typedef_ty));
+        if declarator_transparent && crate::c5::types::is_struct_value_ty(typedef_ty) {
+            self.mark_transparent_union(crate::c5::types::struct_id_of(typedef_ty));
         }
         self.symbols[id_idx].is_void_typedef = declarator_is_bare_void;
         self.symbols[id_idx].incomplete_enum_tag = decl.base_enum_tag;
@@ -1564,7 +1565,7 @@ impl Compiler {
         // or an SVE type (ACLE).
         let ret = self.symbols[id_idx].type_;
         if self.incomplete_aggregate_tag(ret).is_some() && self.sve_type_of(ret).is_none() {
-            let ty = super::types::format_type(ret, &self.structs);
+            let ty = crate::c5::types::format_type(ret, &self.structs);
             let name = &self.symbols[id_idx].name;
             return Err(self.compile_err_at(
                 Code::INVALID_DECLARATION,
@@ -1856,7 +1857,7 @@ impl Compiler {
                 );
             }
             let declared = self.symbols[vm.sym].type_;
-            let quals = super::types::ptr_quals_over_array(declared, 0);
+            let quals = crate::c5::types::ptr_quals_over_array(declared, 0);
             self.symbols[vm.sym].type_ = self.ptr_levels(vla_ty, vm.levels) | quals;
         }
         self.restore_lex(resume);
@@ -2045,7 +2046,7 @@ impl Compiler {
         if self.target.long_double() != crate::c5::target::LongDoubleKind::F64 {
             for &idx in params.indices.iter() {
                 let pty = self.symbols[idx].type_;
-                if !super::types::is_long_double_scalar(pty) {
+                if !crate::c5::types::is_long_double_scalar(pty) {
                     continue;
                 }
                 let slots = self.slots_of_type(pty);
@@ -2248,7 +2249,9 @@ impl Compiler {
         let mut restrict_params = 0u64;
         for (p, &idx) in params.indices.iter().enumerate().take(64) {
             let sym = &self.symbols[idx];
-            if super::types::is_pointer_ty(sym.type_) && sym.binding.decl_spelling.outer_restrict {
+            if crate::c5::types::is_pointer_ty(sym.type_)
+                && sym.binding.decl_spelling.outer_restrict
+            {
                 restrict_params |= 1u64 << p;
             }
         }
@@ -2356,7 +2359,7 @@ impl Compiler {
                 // An array of unknown or zero length has no element cells.
                 let array_size = v.array_size.max(0);
                 if array_size == 0
-                    && super::types::is_vector_ty(&self.structs, v.type_tag)
+                    && crate::c5::types::is_vector_ty(&self.structs, v.type_tag)
                     && !vector_objects.contains(&v.fp_slot)
                 {
                     vector_objects.push(v.fp_slot);
@@ -2366,7 +2369,7 @@ impl Compiler {
                 if cells > 1 || (cells == 1 && aggregate) {
                     multi_cell.push((v.fp_slot, cells));
                 }
-                let facts = super::types::ssp_classify(
+                let facts = crate::c5::types::ssp_classify(
                     &self.structs,
                     v.type_tag,
                     array_size,
@@ -2556,7 +2559,7 @@ impl Compiler {
         if defines && !thread_local {
             use crate::c5::segment_pragma::SegKind;
             let kind = match self.lex.tk == Token::Assign {
-                true if super::types::is_const_object_ty(ty) => SegKind::Const,
+                true if crate::c5::types::is_const_object_ty(ty) => SegKind::Const,
                 true => SegKind::Data,
                 false => SegKind::Bss,
             };
@@ -2601,8 +2604,8 @@ impl Compiler {
             // used before its definition, which the Microsoft targets type
             // `int` until then -- so its storage is sized, and an aggregate
             // left incomplete rejected, once the unit is parsed.
-            let forward_enum = super::types::enum_id_of(ty)
-                .filter(|&id| !super::types::is_pointer_ty(ty) && self.is_ms_forward_enum(id));
+            let forward_enum = crate::c5::types::enum_id_of(ty)
+                .filter(|&id| !crate::c5::types::is_pointer_ty(ty) && self.is_ms_forward_enum(id));
             if let Some(tag) = self.incomplete_aggregate_tag(ty).or(forward_enum) {
                 self.pending_incomplete_objects
                     .push((id_idx, tag, signature_line));

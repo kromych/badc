@@ -6,10 +6,11 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::super::types::{self as ct, level_qualifiers};
 use super::{Tr, names};
 use crate::c5::symbol::{FnParams, FnType};
 use crate::c5::target::CallConv;
+use crate::c5::types as ct;
+use crate::c5::types::level_qualifiers;
 
 /// The parameter lists a declaration spelled, by which its function types
 /// find their parameters' names and typedefs.
@@ -136,8 +137,7 @@ impl<'c> Tr<'c> {
             && let Some((f, depth)) = v.fnp
         {
             if f.block {
-                let spelled =
-                    super::super::types::fn_type_spelling(v.ty, f, depth, &self.c.structs);
+                let spelled = crate::c5::types::fn_type_spelling(v.ty, f, depth, &self.c.structs);
                 return Err(format!("unsupported type: '{spelled}'"));
             }
             let ret = View {

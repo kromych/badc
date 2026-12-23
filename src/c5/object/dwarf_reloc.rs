@@ -1474,7 +1474,7 @@ impl Spelled {
     /// level at the object's depth answers the same base-vs-object
     /// question the two `const` carriers do (C99 6.7.5.1p1).
     fn of(tag: i64, spelling: DeclSpelling, typedef: Option<u32>) -> Self {
-        use crate::c5::compiler::types::{
+        use crate::c5::types::{
             dwarf_segment_address_space, is_volatile_object_ty, is_volatile_ty,
         };
         let volatile_object = is_volatile_object_ty(tag);
@@ -1620,7 +1620,7 @@ impl<'a> TypeCatalog<'a> {
     fn of_key_base(&mut self, key: TypeKey) -> Option<TypeId> {
         match key {
             TypeKey::Scalar { leaf, .. } => {
-                if crate::c5::compiler::types::is_void_ty(leaf) {
+                if crate::c5::types::is_void_ty(leaf) {
                     return None;
                 }
                 Some(
@@ -1732,7 +1732,7 @@ impl<'a> TypeCatalog<'a> {
         match decompose_pointer_chain(tag) {
             Some(key) => {
                 let sp = Spelled {
-                    addr_space: crate::c5::compiler::types::dwarf_segment_address_space(tag),
+                    addr_space: crate::c5::types::dwarf_segment_address_space(tag),
                     ..Spelled::default()
                 };
                 self.of_key_spelled(key, sp)
@@ -1917,7 +1917,7 @@ impl<'a> TypeCatalog<'a> {
                     addr_space: if spelling.addr_space != 0 {
                         Some((spelling.addr_space, spelling.addr_space_level))
                     } else {
-                        crate::c5::compiler::types::dwarf_segment_address_space(tag)
+                        crate::c5::types::dwarf_segment_address_space(tag)
                     },
                 };
                 let ret = match key.peel(depth) {
@@ -1927,7 +1927,7 @@ impl<'a> TypeCatalog<'a> {
                 // A type without a prototype has no parameter types (C99
                 // 6.7.5.3p14).
                 let params: Vec<TypeId> = (param_tags.iter().copied())
-                    .filter(|&p| prototyped && !crate::c5::compiler::types::is_void_ty(p))
+                    .filter(|&p| prototyped && !crate::c5::types::is_void_ty(p))
                     .map(|p| self.of_tag(p))
                     .collect();
                 let fn_ty = self.intern(TypeNode::Subroutine {
@@ -1941,7 +1941,7 @@ impl<'a> TypeCatalog<'a> {
         };
         let outer = Quals {
             constant: spelling.outer_const,
-            volatile: crate::c5::compiler::types::is_volatile_object_ty(tag),
+            volatile: crate::c5::types::is_volatile_object_ty(tag),
             restrict: spelling.outer_restrict,
         };
         self.qualify(cur, outer)
@@ -2250,13 +2250,13 @@ impl TypeKey {
     /// absence of a `DW_AT_type` rather than by a DIE.
     fn is_void_value(self) -> bool {
         matches!(self, TypeKey::Scalar { leaf, depth: 0 }
-            if crate::c5::compiler::types::is_void_ty(leaf))
+            if crate::c5::types::is_void_ty(leaf))
     }
 }
 
 /// Split a c5 type tag into its catalog key.
 fn decompose_pointer_chain(type_tag: i64) -> Option<TypeKey> {
-    use crate::c5::compiler::types::{Derivation, derivation_of, with_identity_markers_of};
+    use crate::c5::types::{Derivation, derivation_of, with_identity_markers_of};
     let (from, depth) = derivation_of(type_tag)?;
     let depth = depth as u8;
     let leaf = match from {

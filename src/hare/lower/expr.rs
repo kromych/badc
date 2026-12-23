@@ -1978,11 +1978,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         if ret_temp.is_none() {
             let ret_tag = match &ret_abi {
-                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
-                    crate::c5::compiler::types::void_ty()
-                }
+                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => crate::c5::types::void_ty(),
                 ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(self.ts(), ret_ty),
-                _ => crate::c5::compiler::types::void_ty(),
+                _ => crate::c5::types::void_ty(),
             };
             self.b.set_call_ret_type_tag(call, Some(ret_tag));
         }

@@ -32,9 +32,9 @@
 //! plenty of room for deeply-nested pointer levels without colliding
 //! with the next struct id.
 
-use super::super::ir::LoadKind;
-use super::super::token::{Tok, Token, Ty};
+use crate::c5::ir::LoadKind;
 pub(super) use crate::c5::layout::round_up;
+use crate::c5::token::{Tok, Token, Ty};
 
 /// Base of the struct-tag namespace. Every primitive (including
 /// the long band at 300) sits below this.
@@ -74,7 +74,7 @@ pub(crate) fn unsigned_ty(ty: i64) -> i64 {
 
 /// The `size_t` type tag: `unsigned long` on LP64 and ILP32,
 /// `unsigned long long` on LLP64.
-pub(crate) fn size_t_ty(target: super::super::Target) -> i64 {
+pub(crate) fn size_t_ty(target: crate::c5::Target) -> i64 {
     match target.is_windows() {
         true => unsigned_ty(Ty::LongLong as i64),
         false => unsigned_ty(Ty::Long as i64),
@@ -305,8 +305,8 @@ pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
 /// an aggregate in `structs`. `float` is IEEE 754 single precision.
 pub(crate) fn value_size(
     ty: i64,
-    structs: &[super::StructDef],
-    target: super::super::Target,
+    structs: &[crate::c5::compiler::StructDef],
+    target: crate::c5::Target,
 ) -> usize {
     if is_long_double_scalar(ty) {
         return target.long_double().size();
@@ -841,7 +841,7 @@ pub(crate) fn pointee_qual_bits(from: i64, to: i64) -> i64 {
 
 /// The `const` and `volatile` of the type `ty` points to, an array's being
 /// its elements' (C99 6.7.3p8); `None` when `ty` is no pointer.
-fn pointee_quals(ty: i64, structs: &[super::StructDef]) -> Option<(bool, bool)> {
+fn pointee_quals(ty: i64, structs: &[crate::c5::compiler::StructDef]) -> Option<(bool, bool)> {
     let depth = ptr_depth_of(ty);
     if depth == 0 {
         return None;
@@ -865,7 +865,7 @@ fn pointee_quals(ty: i64, structs: &[super::StructDef]) -> Option<(bool, bool)> 
 pub(crate) fn discarded_pointee_quals(
     to: i64,
     from: i64,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
 ) -> (bool, bool) {
     match (pointee_quals(to, structs), pointee_quals(from, structs)) {
         (Some(t), Some(f)) => (f.0 && !t.0, f.1 && !t.1),
@@ -1218,7 +1218,7 @@ pub(super) enum TypeText<'a> {
 /// The text of `ty`, a type that leads to no function.
 pub(super) fn type_text(
     ty: i64,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     match how {
@@ -1235,7 +1235,7 @@ pub(super) fn type_text(
 /// unknown where it is incomplete.
 fn type_class(
     ty: i64,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
 ) -> alloc::string::String {
     let ty = without_enum(ty);
@@ -1299,7 +1299,10 @@ fn type_class(
 /// renderer looks up the struct's source name; the fallback
 /// `struct@N` shows up only when the table isn't reachable
 /// (e.g. unit tests that build types by hand).
-pub(crate) fn format_type(ty: i64, structs: &[super::StructDef]) -> alloc::string::String {
+pub(crate) fn format_type(
+    ty: i64,
+    structs: &[crate::c5::compiler::StructDef],
+) -> alloc::string::String {
     use alloc::format;
     let unsigned = (ty & UNSIGNED_BIT) != 0;
     let bare = strip_unsigned(ty);
@@ -1414,7 +1417,7 @@ pub(super) fn format_signature(
     return_ty: i64,
     params: &[i64],
     is_variadic: bool,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
 ) -> alloc::string::String {
     alloc::format!(
         "{} ({})",
@@ -1432,7 +1435,7 @@ fn format_fn_type(
     ret: i64,
     f: &crate::c5::symbol::FnType,
     (tag, depth): (i64, i64),
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     let top = usize::try_from(ptr_depth_of(tag)).unwrap_or(0);
@@ -1481,7 +1484,7 @@ pub(super) fn fn_type_spelling(
     tag: i64,
     f: &crate::c5::symbol::FnType,
     depth: i64,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
 ) -> alloc::string::String {
     fn_type_text_as(tag, f, depth, structs, TypeText::Spelling)
 }
@@ -1491,7 +1494,7 @@ pub(super) fn fn_type_text_as(
     tag: i64,
     f: &crate::c5::symbol::FnType,
     depth: i64,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     let mut levels = depth.max(1);
@@ -1510,7 +1513,7 @@ pub(super) fn fn_type_text_as(
 /// qualifiers (C17 6.7.6.3p15).
 fn format_fn_params(
     p: &crate::c5::symbol::FnParams,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     let mut parts: alloc::vec::Vec<alloc::string::String> = p
@@ -1542,7 +1545,7 @@ fn format_fn_params(
 fn format_params(
     params: &[i64],
     is_variadic: bool,
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
 ) -> alloc::string::String {
     let mut parts: alloc::vec::Vec<alloc::string::String> =
         params.iter().map(|&p| format_type(p, structs)).collect();
@@ -1597,7 +1600,7 @@ pub(crate) fn is_char_value_ty(ty: i64) -> bool {
 /// multidimensional array's element type is the inner array, not the
 /// character type, so it counts as an array only.
 pub(crate) fn ssp_classify(
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     ty: i64,
     array_size: i64,
     multi_dim: bool,
@@ -1606,7 +1609,7 @@ pub(crate) fn ssp_classify(
     // A struct cannot contain itself by value, so the walk terminates; the
     // bound only keeps a malformed table from recursing without end.
     fn walk(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::compiler::StructDef],
         ty: i64,
         array_size: i64,
         multi_dim: bool,
@@ -1654,7 +1657,7 @@ pub(crate) fn ssp_classify(
 /// variable-length array of rows) contributes its bounds, as an array of
 /// arrays is (C99 6.7.5.2p3). A negative bound is unspecified or variable.
 pub(super) fn array_shape(
-    structs: &[super::StructDef],
+    structs: &[crate::c5::compiler::StructDef],
     mut id: usize,
 ) -> (i64, alloc::vec::Vec<i64>) {
     let mut dims = alloc::vec::Vec::new();
@@ -1678,7 +1681,7 @@ pub(crate) fn struct_ty_for(id: usize) -> i64 {
 
 /// `true` when `ty` is a GNU C vector type: an aggregate *value* (not a
 /// pointer to one) whose synthesized `StructDef` carries `is_vector`.
-pub(crate) fn is_vector_ty(structs: &[super::StructDef], ty: i64) -> bool {
+pub(crate) fn is_vector_ty(structs: &[crate::c5::compiler::StructDef], ty: i64) -> bool {
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return false;
     }
@@ -1815,7 +1818,7 @@ fn integer_rank(ty: i64) -> u8 {
 /// (always 8 bytes) holds all uint values everywhere; it also holds
 /// all unsigned long values on LLP64 but not on LP64 (where ulong
 /// is also 8 bytes).
-fn signed_holds_unsigned(signed_rank: u8, unsigned_rank: u8, target: super::super::Target) -> bool {
+fn signed_holds_unsigned(signed_rank: u8, unsigned_rank: u8, target: crate::c5::Target) -> bool {
     if target.long_width_bytes() == 4 {
         // LLP64 / ILP32: int=4, long=4, long long=8.
         // signed long long (rank 3) holds unsigned int (rank 1) and
@@ -1860,7 +1863,7 @@ fn signed_holds_unsigned(signed_rank: u8, unsigned_rank: u8, target: super::supe
 /// long can hold all unsigned int values (long is wider); on LLP64
 /// it can't (long and unsigned int are both 32-bit), so unsigned
 /// wins. `Ty::LongLong` wins everywhere it appears.
-pub(super) fn usual_arith_common_ty(a: i64, b: i64, target: super::super::Target) -> i64 {
+pub(super) fn usual_arith_common_ty(a: i64, b: i64, target: crate::c5::Target) -> i64 {
     let a = integer_promote(a);
     let b = integer_promote(b);
     let a_unsigned = is_unsigned_ty(a);
@@ -1984,7 +1987,7 @@ pub(crate) fn is_pointer_ty(ty: i64) -> bool {
 ///     IEEE 754 single-precision narrowing is future work)
 /// Pointer-to-struct goes through [`Compiler::pointee_size`](crate::c5::compiler::Compiler::pointee_size)
 /// instead so the scale picks up the struct's real size.
-pub(super) fn pointee_size_no_struct(ty: i64, target: super::super::Target) -> i64 {
+pub(super) fn pointee_size_no_struct(ty: i64, target: crate::c5::Target) -> i64 {
     if ptr_depth_of(ty) > 1 {
         return if is_ptr32_ty(pointee_ty(ty)) {
             4
@@ -2100,7 +2103,7 @@ pub(super) fn is_type_start_token(tk: Tok) -> bool {
 /// backend: the parser's trailing-load classifier carries the f64 bit
 /// pattern in a GPR (it passes `LoadKind::I64`), while the SSA backend
 /// loads a `double` into an FP register (it passes `LoadKind::F64`).
-pub(crate) fn load_kind(ty: i64, target: super::super::Target, double_kind: LoadKind) -> LoadKind {
+pub(crate) fn load_kind(ty: i64, target: crate::c5::Target, double_kind: LoadKind) -> LoadKind {
     let unsigned = is_unsigned_ty(ty);
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
@@ -2149,7 +2152,7 @@ pub(crate) fn load_kind(ty: i64, target: super::super::Target, double_kind: Load
     }
 }
 
-pub(super) fn load_op_for(ty: i64, target: super::super::Target) -> LoadKind {
+pub(super) fn load_op_for(ty: i64, target: crate::c5::Target) -> LoadKind {
     // The parser carries a `double` as its 8-byte f64 bit pattern in a
     // GPR, so the double leaf is I64.
     load_kind(ty, target, LoadKind::I64)
@@ -2249,7 +2252,7 @@ mod ty_tag {
         assert_eq!(
             pointee_size_no_struct(
                 strip_unsigned(void_ty() + ptr),
-                super::super::Target::LinuxX64
+                crate::c5::target::Target::LinuxX64
             ),
             1
         );
@@ -2480,7 +2483,7 @@ mod ty_tag {
 
     #[test]
     fn an_untagged_aggregate_is_its_members_whatever_its_ordinal() {
-        use super::super::{StructDef, StructField};
+        use crate::c5::compiler::{StructDef, StructField};
         let int = Ty::Int as i64;
         let untagged = |id: usize, member: &str, ty: i64| {
             let mut s =

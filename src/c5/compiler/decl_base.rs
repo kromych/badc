@@ -23,12 +23,13 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::{
-    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
-    is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
-};
 use crate::c5::symbol::Disuse;
 use crate::c5::target::CallConv;
+use crate::c5::types;
+use crate::c5::types::{
+    CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
+    is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
+};
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
 /// run names. `note_attribute_name` fills one of these per attribute; the
@@ -159,7 +160,7 @@ impl IntModifiers {
         } else if self.saw_unsigned {
             unsigned_ty(Ty::Char as i64)
         } else {
-            super::types::plain_char_ty(plain_char_signed)
+            crate::c5::types::plain_char_ty(plain_char_signed)
         }
     }
 }
@@ -369,9 +370,9 @@ impl Compiler {
             Some("an array type")
         } else if name.names_function() {
             Some("a function type")
-        } else if super::types::is_atomic_object_ty(name.ty) {
+        } else if crate::c5::types::is_atomic_object_ty(name.ty) {
             Some("an atomic type")
-        } else if super::types::unqualified_version_ty(name.ty) != name.ty {
+        } else if crate::c5::types::unqualified_version_ty(name.ty) != name.ty {
             Some("a qualified type")
         } else {
             None
@@ -383,7 +384,7 @@ impl Compiler {
             ));
         }
         self.seed_type_name_carriers(&name)?;
-        let atomic = apply_qual_bits(name.ty, super::types::ATOMIC_BIT);
+        let atomic = apply_qual_bits(name.ty, crate::c5::types::ATOMIC_BIT);
         self.check_atomic_type(atomic)?;
         Ok(Some(atomic))
     }
@@ -391,10 +392,10 @@ impl Compiler {
     /// Record an `_Atomic` type the unit forms, refusing a qualifier past
     /// the levels the tag records. TODO: those levels.
     pub(super) fn check_atomic_type(&mut self, ty: i64) -> Result<(), C5Error> {
-        if super::types::is_atomic_object_ty(ty) && !self.atomic_types_formed.contains(&ty) {
+        if crate::c5::types::is_atomic_object_ty(ty) && !self.atomic_types_formed.contains(&ty) {
             self.atomic_types_formed.push(ty);
         }
-        if super::types::atomic_unrecorded(ty) {
+        if crate::c5::types::atomic_unrecorded(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
                 "an `_Atomic` qualifier on a pointer derivation past the fourth is not supported",
@@ -922,8 +923,8 @@ impl Compiler {
         }
         // The platform register is read at the variable's width, which its
         // 64-bit `x18` and 32-bit `w18` views give an integer or pointer.
-        let fits = !super::types::is_struct_value_ty(ty)
-            && !super::types::is_float_ty(ty)
+        let fits = !crate::c5::types::is_struct_value_ty(ty)
+            && !crate::c5::types::is_float_ty(ty)
             && matches!(self.size_of_type(ty), 4 | 8);
         if matches!(reg, crate::c5::symbol::AsmRegister::Gp(_)) && !fits {
             return Err(self.compile_err(
@@ -1916,7 +1917,7 @@ impl Compiler {
             // `VOID_BIT` (see `types::void_ty`); `base_was_void` feeds
             // the function-decl path's `returns_void`.
             self.pending.base_was_void = true;
-            super::types::void_ty()
+            crate::c5::types::void_ty()
         } else if self.lex.tk == Token::Float {
             self.next()?;
             Ty::Float as i64
@@ -1948,10 +1949,10 @@ impl Compiler {
         match self.symbols[self.lex.curr_id_idx].name.as_str() {
             "volatile" | "__volatile" | "__volatile__" => VOLATILE_BIT,
             "const" | "__const" | "__const__" => CONST_BIT,
-            "_Atomic" => super::types::ATOMIC_BIT,
+            "_Atomic" => crate::c5::types::ATOMIC_BIT,
             "__seg_gs" => SEG_GS_BIT,
             "__seg_fs" => SEG_FS_BIT,
-            "__ptr32" => super::types::PTR32_SPACE,
+            "__ptr32" => crate::c5::types::PTR32_SPACE,
             _ => 0,
         }
     }
@@ -1968,7 +1969,7 @@ impl Compiler {
         *uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
         let ty = apply_qual_bits(ty, self.lex_qualifier_bits());
         self.check_atomic_type(ty)?;
-        if *uptr && super::types::is_ptr32_ty(ty) {
+        if *uptr && crate::c5::types::is_ptr32_ty(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
                 "a zero-extended (`__uptr`) `__ptr32` pointer is not supported",
@@ -1980,7 +1981,7 @@ impl Compiler {
 
     /// C: `__ptr32` follows the `*` of the pointer it narrows.
     pub(super) fn check_ptr32_placement(&self, ty: i64) -> Result<(), C5Error> {
-        match super::types::ptr32_misplaced(ty) {
+        match crate::c5::types::ptr32_misplaced(ty) {
             Some(text) => Err(self.compile_err(Code::INVALID_DECLARATION, text)),
             None => Ok(()),
         }

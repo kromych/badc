@@ -47,7 +47,7 @@ impl Compiler {
 
     /// The values of the integer type `ty`.
     fn type_range(&self, ty: i64) -> Option<Range> {
-        use super::types::{is_integer_scalar_ty, is_unsigned_ty, strip_unsigned};
+        use crate::c5::types::{is_integer_scalar_ty, is_unsigned_ty, strip_unsigned};
         if !is_integer_scalar_ty(ty) {
             return None;
         }

@@ -7,11 +7,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Compiler;
-use super::types::void_ty;
 use crate::c5::program::InitFunc;
 use crate::c5::symbol::{FnParams, Linkage};
 use crate::c5::target::BinaryFormat;
 use crate::c5::token::Token;
+use crate::c5::types::void_ty;
 
 /// The runtime function that registers a destructor.
 const REGISTRAR: &str = "__c5_register_destructor";

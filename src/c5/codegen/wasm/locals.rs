@@ -13,7 +13,6 @@ use crate::c5::codegen::passes::layout::rpo_numbers;
 use crate::c5::codegen::passes::narrow::{is_cmp32, is_div32};
 use crate::c5::codegen::passes::value_range::Ranges;
 use crate::c5::codegen::ssa::liveness::BlockLiveness;
-use crate::c5::compiler::types::{is_void_ty, strip_unsigned};
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
     Terminator, ValueId, is_fp_arith_op, is_fp_comparison_op, is_int_comparison_op,
@@ -21,6 +20,7 @@ use crate::c5::ir::{
 use crate::c5::op::Intrinsic;
 use crate::c5::target::Target;
 use crate::c5::token::Ty;
+use crate::c5::types::{is_void_ty, strip_unsigned};
 
 /// How an SSA argument cell (`off >= 2`, i.e. parameter index `pos = off - 2`)
 /// is accessed inside the function body.

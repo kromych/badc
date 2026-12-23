@@ -144,7 +144,7 @@ impl ModuleIrGen<'_> {
         sym.class = Token::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = true;
-        sym.type_ = crate::c5::compiler::types::void_ty();
+        sym.type_ = crate::c5::types::void_ty();
         sym.linkage = Linkage::Internal;
         sym.artificial = true;
         self.symbols.push(sym);
@@ -157,7 +157,7 @@ impl ModuleIrGen<'_> {
                 widths.set(i, 8);
             }
             b.set_param_widths(widths);
-            b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), self.target);
+            b.set_ret_type_tag(crate::c5::types::void_ty(), self.target);
             let _ = b.intrinsic(crate::c5::op::Intrinsic::Trap as i64, Vec::new());
             b.unreachable();
             b.place_region_members();
@@ -195,7 +195,7 @@ impl ModuleIrGen<'_> {
             widths.set(i, 8);
         }
         b.set_param_widths(widths);
-        b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), self.target);
+        b.set_ret_type_tag(crate::c5::types::void_ty(), self.target);
         let aggs = [const { None }; PANIC_ARGS];
         let plan =
             plan_param_regs_aggs(PANIC_ARGS, &FpMask::EMPTY, self.target.abi(), &aggs, widths);

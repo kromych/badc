@@ -31,7 +31,7 @@ use super::super::token::{Tok, Token, Ty};
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::diag::Category;
-use super::types::{
+use crate::c5::types::{
     format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
     narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,
 };
@@ -284,7 +284,7 @@ impl Compiler {
         let sym = &self.symbols[idx];
         let addressed = sym.binding.address_escaped
             || sym.array_size != 0
-            || super::types::is_struct_value_ty(sym.type_);
+            || crate::c5::types::is_struct_value_ty(sym.type_);
         (sym.class == Token::Loc as i64 && sym.val < 0 && !sym.is_vla && addressed)
             .then_some(sym.val)
     }
@@ -300,7 +300,7 @@ impl Compiler {
         let Stmt::Expr(e) = self.ast.stmt(last) else {
             return false;
         };
-        super::types::is_struct_value_ty(self.ast.expr_value_ty(*e))
+        crate::c5::types::is_struct_value_ty(self.ast.expr_value_ty(*e))
     }
 
     /// `for (init; cond; step) body`. The body is emitted between the
@@ -616,7 +616,7 @@ impl Compiler {
     /// type marks a deliberate integer.
     fn has_boolean_value(&self, e: Option<super::super::ast::ExprId>, ty: i64) -> bool {
         use super::super::ast::Expr;
-        if super::types::is_bool_ty(unqualified_version_ty(ty)) {
+        if crate::c5::types::is_bool_ty(unqualified_version_ty(ty)) {
             return true;
         }
         let mut e = e;
@@ -897,8 +897,8 @@ impl Compiler {
             self.symbols[id_idx].incomplete_enum_tag = base_enum_tag;
             // A declarator-position `transparent_union` binds to the
             // aliased union, as at file scope.
-            if declarator_transparent && super::types::is_struct_value_ty(typedef_ty) {
-                self.mark_transparent_union(super::types::struct_id_of(typedef_ty));
+            if declarator_transparent && crate::c5::types::is_struct_value_ty(typedef_ty) {
+                self.mark_transparent_union(crate::c5::types::struct_id_of(typedef_ty));
             }
             // GNU `aligned(N)` type attribute on the alias (its own
             // attribute, else propagated from an aligned typedef base).
@@ -1545,7 +1545,7 @@ impl Compiler {
     /// statement (GCC manual, "Statements and Declarations in Expressions").
     fn stmt_expr_result_ty(&self, block: super::super::ast::StmtId, value_item: u32) -> i64 {
         self.stmt_expr_value(block, value_item)
-            .map_or(super::types::void_ty(), |e| self.ast.expr_value_ty(e))
+            .map_or(crate::c5::types::void_ty(), |e| self.ast.expr_value_ty(e))
     }
 
     /// The value expression of a statement expression: the expression
@@ -1611,7 +1611,7 @@ impl Compiler {
             if self.lex.tk == Token::Goto {
                 is_goto = true;
             } else if self.lex.tk == Token::TypeQual
-                && self.lex_qualifier_bits() & super::types::VOLATILE_BIT != 0
+                && self.lex_qualifier_bits() & crate::c5::types::VOLATILE_BIT != 0
             {
                 is_volatile = true;
             }
@@ -1745,7 +1745,7 @@ impl Compiler {
     ) -> Result<(), C5Error> {
         use super::super::ast::{AsmBlockAst, Expr};
         use super::super::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
-        use super::types::{Segment, segment_of_object_ty};
+        use crate::c5::types::{Segment, segment_of_object_ty};
         if self.target.is_wasm() && !template.trim_ascii().is_empty() {
             return Err(self.compile_err_at(
                 Code::UNSUPPORTED,
@@ -1895,14 +1895,14 @@ impl Compiler {
                 (true, Some(Segment::Fs)) => AsmSeg::Fs,
                 _ => AsmSeg::None,
             };
-            let volatile_object = super::types::is_volatile_object_ty(self.ty);
+            let volatile_object = crate::c5::types::is_volatile_object_ty(self.ty);
             let op_ty = asm::AsmOperandType {
                 size: self.size_of_type(self.ty) as u64,
-                floating: super::types::is_floating_scalar(self.ty),
-                scalar: super::types::is_floating_scalar(self.ty)
-                    || super::types::is_integer_scalar_ty(self.ty)
-                    || super::types::is_pointer_ty(self.ty),
-                vector: super::types::is_vector_ty(&self.structs, self.ty),
+                floating: crate::c5::types::is_floating_scalar(self.ty),
+                scalar: crate::c5::types::is_floating_scalar(self.ty)
+                    || crate::c5::types::is_integer_scalar_ty(self.ty)
+                    || crate::c5::types::is_pointer_ty(self.ty),
+                vector: crate::c5::types::is_vector_ty(&self.structs, self.ty),
             };
             let (width, scalar_fp) = match asm::asm_operand_width(self.target, cstr, class, op_ty) {
                 Ok(w) => w,
@@ -1990,7 +1990,7 @@ impl Compiler {
                 && matches!(class, AsmConstraint::Fp)
                 && !is_output
                 && width == 8
-                && super::types::is_vector_ty(&self.structs, self.ty)
+                && crate::c5::types::is_vector_ty(&self.structs, self.ty)
             {
                 self.ast_node(Expr::Cast {
                     child: e,
@@ -2375,7 +2375,7 @@ impl Compiler {
                 if !is_void_ty(self.ty) {
                     // Lowered, the value is evaluated and discarded
                     // like a void-typed operand.
-                    let got = super::types::format_type(self.ty, &self.structs);
+                    let got = crate::c5::types::format_type(self.ty, &self.structs);
                     self.report_at(
                         Code::RETURN_MISMATCH,
                         at,
@@ -2421,8 +2421,8 @@ impl Compiler {
                 if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
                     .filter(|_| !int128_from_scalar)
                 {
-                    let want = super::types::format_type(ret_ty, &self.structs);
-                    let got = super::types::format_type(self.ty, &self.structs);
+                    let want = crate::c5::types::format_type(ret_ty, &self.structs);
+                    let got = crate::c5::types::format_type(self.ty, &self.structs);
                     let text = format!("{} in return (declared={want}, returned={got})", m.reason);
                     if m.no_conversion {
                         return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
@@ -2477,7 +2477,7 @@ impl Compiler {
                 self.convert_assign_rhs(ret_ty);
                 return_value = self.ast_acc;
                 if let (Some(attr), Some(value)) = (self.current_func_returns_nonnull, return_value)
-                    && super::types::is_pointer_ty(ret_ty)
+                    && crate::c5::types::is_pointer_ty(ret_ty)
                 {
                     let pos = at
                         .offset

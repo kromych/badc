@@ -17,13 +17,13 @@ use super::super::ir::imm_safe_binop;
 use super::super::irgen::fold_const_int_binop;
 use super::super::token::Ty;
 use super::Compiler;
-use super::types::{
+use crate::c5::diag::Site;
+use crate::c5::symbol::Disuse;
+use crate::c5::types::{
     bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level, sign_blind,
     signed_ty, strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
 };
-use crate::c5::diag::Site;
-use crate::c5::symbol::Disuse;
 
 /// A target-vs-source type mismatch reported by
 /// [`Compiler::type_warning_with_flags`]. `no_conversion` marks the
@@ -125,7 +125,7 @@ fn binary_operands_fit(op: &str, compound: bool, l: Operand, r: Operand) -> bool
 /// bounds agree where both are known (6.7.5.2p6). An array's qualifiers are
 /// its elements' (6.7.3p8), so one directly pointed to compares without them.
 fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
-    use super::types::{
+    use crate::c5::types::{
         array_shape, enum_compatible, markers_of, struct_id_of, unqualified_version_ty,
         without_volatile_bit,
     };
@@ -162,9 +162,9 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
 /// neither enumerated nor `_Bool`, that differ only in signedness, plain
 /// `char` being a type of its own (C99 6.2.5p15).
 fn sign_only_difference(structs: &[super::StructDef], a: i64, b: i64) -> bool {
-    use super::types::{ptr_depth_of, struct_id_of};
+    use crate::c5::types::{ptr_depth_of, struct_id_of};
     if sign_blind(a) != sign_blind(b)
-        || super::types::enum_id_of(a).is_some()
+        || crate::c5::types::enum_id_of(a).is_some()
         || ptr_depth_of(a) != 1
     {
         return false;
@@ -449,7 +449,10 @@ impl Compiler {
                     UnOp::BitNot => Some(!v),
                     UnOp::Renormalize { .. } => {
                         let bytes = self.size_of_type(*ty);
-                        Some(super::types::narrow_const_int(bytes, false, false, v as i128) as i64)
+                        Some(
+                            crate::c5::types::narrow_const_int(bytes, false, false, v as i128)
+                                as i64,
+                        )
                     }
                     UnOp::AddrOf | UnOp::Deref => None,
                 }
@@ -534,7 +537,7 @@ impl Compiler {
     fn same_object(&self, a: ExprId, b: ExprId) -> bool {
         match (self.ast.expr(a), self.ast.expr(b)) {
             (Expr::Ident { sym: x, ty, .. }, Expr::Ident { sym: y, .. }) => {
-                x == y && !super::types::is_volatile_object_ty(*ty)
+                x == y && !crate::c5::types::is_volatile_object_ty(*ty)
             }
             _ => false,
         }
@@ -926,11 +929,11 @@ impl Compiler {
     }
 
     /// `count` elements of `each` elements or bytes apiece, at most
-    /// [`MAX_OBJECT_BYTES`](super::types::MAX_OBJECT_BYTES): a larger
+    /// [`MAX_OBJECT_BYTES`](crate::c5::types::MAX_OBJECT_BYTES): a larger
     /// product names no object the target can hold.
     pub(super) fn element_count(&self, count: i64, each: i64) -> Result<i64, C5Error> {
         (count.checked_mul(each))
-            .filter(|&n| n <= super::types::MAX_OBJECT_BYTES)
+            .filter(|&n| n <= crate::c5::types::MAX_OBJECT_BYTES)
             .ok_or_else(|| self.compile_err(Code::LIMIT, "size of the array is too large"))
     }
 
@@ -938,20 +941,20 @@ impl Compiler {
     /// return: past the bound the product is 0 and the next token reports it.
     pub(super) fn bounded_size(&self, count: i64, each: i64) -> i64 {
         (count.checked_mul(each))
-            .filter(|&n| n <= super::types::MAX_OBJECT_BYTES)
+            .filter(|&n| n <= crate::c5::types::MAX_OBJECT_BYTES)
             .unwrap_or_else(|| {
                 self.size_past.set(true);
                 0
             })
     }
 
-    /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`](crate::c5::compiler::types::MAX_PTR_LEVELS)
+    /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`](crate::c5::types::MAX_PTR_LEVELS)
     /// is refused at the next token.
     pub(super) fn ptr_level(&self, ty: i64) -> i64 {
-        if super::types::ptr_depth_of(ty) >= super::types::MAX_PTR_LEVELS {
+        if crate::c5::types::ptr_depth_of(ty) >= crate::c5::types::MAX_PTR_LEVELS {
             self.ptr_levels_past.set(true);
         }
-        super::types::add_ptr_level(ty)
+        crate::c5::types::add_ptr_level(ty)
     }
 
     /// `ty` with `n` more pointer levels.
@@ -1050,7 +1053,7 @@ impl Compiler {
         }
         if self.sve_type_of(ty).is_some() {
             // TODO: SVE values of the other operators.
-            let t = super::types::format_type(ty, &self.structs);
+            let t = crate::c5::types::format_type(ty, &self.structs);
             return Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 alloc::format!("a value of SVE type `{t}`, which badc does not compile yet"),
@@ -1068,7 +1071,7 @@ impl Compiler {
             if self.is_int128_ty(ty) {
                 return Operand::Integer;
             }
-            let def = self.structs.get(super::types::struct_id_of(ty));
+            let def = self.structs.get(crate::c5::types::struct_id_of(ty));
             return if def.is_some_and(|s| s.is_array) {
                 Operand::Pointer
             } else {
@@ -1097,7 +1100,7 @@ impl Compiler {
         if category.admits(self.operand(ty)) {
             return Ok(());
         }
-        let got = super::types::format_type(ty, &self.structs);
+        let got = crate::c5::types::format_type(ty, &self.structs);
         let want = match category {
             Category::Scalar => "a scalar",
             Category::Arithmetic => "an arithmetic",
@@ -1115,8 +1118,8 @@ impl Compiler {
     /// nor a structure or union with a const member at any depth
     /// (6.3.2.1p1). `what` names the operation.
     pub(super) fn require_modifiable(&self, ty: i64, what: &str) -> Result<(), C5Error> {
-        let t = super::types::format_type(ty, &self.structs);
-        let text = if super::types::is_const_object_ty(ty) {
+        let t = crate::c5::types::format_type(ty, &self.structs);
+        let text = if crate::c5::types::is_const_object_ty(ty) {
             alloc::format!("{what} of a read-only object of type `{t}`")
         } else if let Some(member) = self.const_member_of(ty) {
             alloc::format!("{what} of a `{t}` object, whose member `{member}` is read-only")
@@ -1132,12 +1135,12 @@ impl Compiler {
         if !is_struct_value_ty(ty) {
             return None;
         }
-        let def = self.structs.get(super::types::struct_id_of(ty))?;
+        let def = self.structs.get(crate::c5::types::struct_id_of(ty))?;
         if def.is_array || def.is_vector || def.name == "__int128" {
             return None;
         }
         def.fields.iter().find_map(|f| {
-            if super::types::is_const_object_ty(f.ty) {
+            if crate::c5::types::is_const_object_ty(f.ty) {
                 Some(f.name.clone())
             } else {
                 let inner = self.const_member_of(f.ty)?;
@@ -1161,8 +1164,8 @@ impl Compiler {
         if binary_operands_fit(op, compound, self.operand(lhs_ty), self.operand(rhs_ty)) {
             return Ok(());
         }
-        let l = super::types::format_type(lhs_ty, &self.structs);
-        let r = super::types::format_type(rhs_ty, &self.structs);
+        let l = crate::c5::types::format_type(lhs_ty, &self.structs);
+        let r = crate::c5::types::format_type(rhs_ty, &self.structs);
         let name = if compound {
             alloc::format!("`{op}=`")
         } else {
@@ -1217,7 +1220,7 @@ impl Compiler {
         declared: i64,
         actual: i64,
     ) -> Option<TypeMismatch> {
-        let reason = match super::types::discarded_pointee_quals(declared, actual, structs) {
+        let reason = match crate::c5::types::discarded_pointee_quals(declared, actual, structs) {
             (true, true) => "discards `const volatile` qualifiers from pointer target type",
             (true, false) => "discards `const` qualifier from pointer target type",
             (false, true) => "discards `volatile` qualifier from pointer target type",
@@ -1268,7 +1271,7 @@ impl Compiler {
         let is_int128 = |ty: i64| {
             is_struct_value_ty(ty)
                 && structs
-                    .get(super::types::struct_id_of(ty))
+                    .get(crate::c5::types::struct_id_of(ty))
                     .is_some_and(|s| s.name == "__int128")
         };
         // Both sides 128-bit: the tags differ only in signedness, which is
@@ -1287,7 +1290,7 @@ impl Compiler {
         // aggregate object on the non-pointer side still reaches them.
         if decl_is_ptr != act_is_ptr && !decl_is_object && !act_is_object {
             // C99 6.5.4p4: no conversion relates a pointer and a floating type.
-            let floating = super::types::is_floating_scalar;
+            let floating = crate::c5::types::is_floating_scalar;
             if floating(declared) || floating(actual) {
                 return Some(TypeMismatch {
                     code: Code::INCOMPATIBLE_TYPES,
@@ -1326,7 +1329,7 @@ impl Compiler {
             // missed 6.3.2.1p3 decay, and a union target keeps warning
             // severity (the call-argument path resolves `transparent_union`
             // acceptance before this reason is reported).
-            let def_of = |ty: i64| structs.get(super::types::struct_id_of(ty));
+            let def_of = |ty: i64| structs.get(crate::c5::types::struct_id_of(ty));
             let is_array_agg = |ty: i64| def_of(ty).is_some_and(|s| s.is_array);
             let object_mismatch = (decl_is_object || act_is_object)
                 && !is_array_agg(declared)
@@ -1361,9 +1364,9 @@ impl Compiler {
     ) -> bool {
         let vector = |ty: i64| {
             let def = structs
-                .get(super::types::struct_id_of(ty))
+                .get(crate::c5::types::struct_id_of(ty))
                 .filter(|s| s.is_vector)?;
-            let integer = !super::types::is_floating_scalar(def.fields.first()?.ty);
+            let integer = !crate::c5::types::is_floating_scalar(def.fields.first()?.ty);
             Some((def.size, integer))
         };
         match (vector(declared), vector(actual), lax) {
@@ -1385,7 +1388,7 @@ impl Compiler {
         declared: i64,
         actual: i64,
     ) -> Option<TypeMismatch> {
-        use super::types::{is_void_ptr_ty, pointer_conversion_key};
+        use crate::c5::types::{is_void_ptr_ty, pointer_conversion_key};
         if is_void_ptr_ty(declared) || is_void_ptr_ty(actual) {
             return None;
         }
@@ -1399,7 +1402,7 @@ impl Compiler {
         // The key drops the qualifiers of the pointer and of what it points
         // to; ones further down are part of the pointed-to type's identity
         // (C99 6.7.3p9), and a difference there alone warns.
-        let nested = super::types::without_level_qual_bits;
+        let nested = crate::c5::types::without_level_qual_bits;
         if pointees_compatible(structs, nested(d), nested(a)) {
             return TypeMismatch::warn(
                 Code::NESTED_QUALIFIERS,
@@ -1521,12 +1524,12 @@ impl Compiler {
         // TODO: constants of the 128-bit integer types, whose arithmetic the
         // AST carries as aggregate operations.
         let norm = |v: i128, ty: i64| {
-            let integer = super::types::is_integer_scalar_ty(ty) && !is_void_ty(ty);
+            let integer = crate::c5::types::is_integer_scalar_ty(ty) && !is_void_ty(ty);
             let bytes = self.size_of_type(ty);
             integer.then(|| {
-                super::types::narrow_const_int(
+                crate::c5::types::narrow_const_int(
                     bytes,
-                    super::types::is_unsigned_ty(ty),
+                    crate::c5::types::is_unsigned_ty(ty),
                     is_bool_ty(ty),
                     v,
                 )
@@ -1708,7 +1711,7 @@ impl Compiler {
         at: Site,
     ) {
         if self.unevaluated > 0
-            || !super::types::is_integer_scalar_ty(to)
+            || !crate::c5::types::is_integer_scalar_ty(to)
             || is_void_ty(to)
             || is_bool_ty(to)
         {
@@ -1723,13 +1726,13 @@ impl Compiler {
             return;
         }
         let low = value & ((1i128 << width) - 1);
-        let now = if !super::types::is_unsigned_ty(to) && low >> (width - 1) != 0 {
+        let now = if !crate::c5::types::is_unsigned_ty(to) && low >> (width - 1) != 0 {
             low - (1i128 << width)
         } else {
             low
         };
-        let from_s = super::types::format_type(from, &self.structs);
-        let to_s = super::types::format_type(unqualified_object_ty(to), &self.structs);
+        let from_s = crate::c5::types::format_type(from, &self.structs);
+        let to_s = crate::c5::types::format_type(unqualified_object_ty(to), &self.structs);
         let target = if bits > 0 {
             alloc::format!("a {bits}-bit `{to_s}` bit-field")
         } else {
@@ -1761,7 +1764,7 @@ impl Compiler {
         if !is_struct_value_ty(declared) || declared == unqualified_object_ty(actual) {
             return None;
         }
-        let def = structs.get(super::types::struct_id_of(declared))?;
+        let def = structs.get(crate::c5::types::struct_id_of(declared))?;
         if !def.is_union || !def.is_transparent_union {
             return None;
         }

@@ -5,7 +5,7 @@
 use super::super::ast::{BitfieldDesc, Expr, ExprId, expr_ty};
 use super::super::diag::Code;
 use super::Compiler;
-use super::types::{enum_id_of, enum_ty, format_type, ptr_depth_of, unqualified_version_ty};
+use crate::c5::types::{enum_id_of, enum_ty, format_type, ptr_depth_of, unqualified_version_ty};
 
 fn is_enum_value_ty(ty: i64) -> bool {
     enum_id_of(ty).is_some() && ptr_depth_of(ty) == 0

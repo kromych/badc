@@ -12,11 +12,11 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::decl_base;
-use super::types::{
+use super::{AnonBitfield, AnonMember, Compiler, StructField};
+use crate::c5::types::{
     as_long_double, is_decl_modifier, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up,
     struct_id_of, struct_ty_for,
 };
-use super::{AnonBitfield, AnonMember, Compiler, StructField};
 
 /// The running layout of one aggregate body: the next offset, the alignment
 /// maxima its members contribute, and the bit cursor of the current bitfield
@@ -532,7 +532,7 @@ impl Compiler {
             }
             let field_spelling = self.decl_spelling(base_spelling);
             let enum_tag = incomplete_enum_tag.filter(|&t| {
-                super::types::is_pointer_ty(field_ty) || self.is_ms_forward_enum(t as usize)
+                crate::c5::types::is_pointer_ty(field_ty) || self.is_ms_forward_enum(t as usize)
             });
             self.zig_note_field(struct_id);
             self.structs[struct_id].fields.push(StructField {
@@ -661,7 +661,7 @@ impl Compiler {
     /// attribute list that may follow it.
     fn parse_bitfield_width(&mut self, ty: i64, named: bool) -> Result<u32, C5Error> {
         // C11 6.7.2.1p5: no atomic type is among the bit-field types.
-        if super::types::is_atomic_object_ty(ty) {
+        if crate::c5::types::is_atomic_object_ty(ty) {
             return Err(self.compile_err(Code::INVALID_DECLARATION, "bit-field has atomic type"));
         }
         self.next()?; // `:`
@@ -875,7 +875,7 @@ impl Compiler {
             if is_union && field_storage > layout.offset {
                 layout.offset = field_storage;
             }
-            if layout.offset > super::types::MAX_OBJECT_BYTES as usize {
+            if layout.offset > crate::c5::types::MAX_OBJECT_BYTES as usize {
                 let kind = if is_union { "union" } else { "structure" };
                 return Err(self.compile_err(
                     Code::LIMIT,
@@ -1009,7 +1009,7 @@ impl Compiler {
             // `void m;` is a constraint violation (incomplete
             // type) c5 doesn't reject here; such a field just
             // allocates 1 byte, per the representation.
-            super::types::void_ty()
+            crate::c5::types::void_ty()
         } else if self.lex.tk == Token::Float {
             self.next()?;
             Ty::Float as i64
@@ -1098,7 +1098,7 @@ impl Compiler {
         // as for any other declaration, so a pointer declarator points to one.
         field_base = self.apply_pending_vector_size(field_base)?;
         self.adopt_base_addr_space(field_base);
-        field_base = super::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
+        field_base = crate::c5::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
         self.check_atomic_type(field_base)?;
         let base_spelling = self.take_base_spelling();
 
@@ -1426,7 +1426,7 @@ impl Compiler {
         let honored = def.is_union
             && n > 0
             && def.fields[0].bit_width == 0
-            && !super::types::is_floating_scalar(def.fields[0].ty)
+            && !crate::c5::types::is_floating_scalar(def.fields[0].ty)
             && (0..n)
                 .map(|i| self.packed_member_storage(struct_id, i))
                 .max()

@@ -11,12 +11,12 @@ use super::super::ir::BinOp;
 use super::super::symbol::{FnParams, FnType};
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::{
+use crate::c5::target::CallConv;
+use crate::c5::types::{
     is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_void_ty, level_qual_bits,
     pointee_ty, ptr_depth_of, strip_unsigned, struct_id_of, struct_ptr_depth, unqualified_at_level,
     unqualified_object_ty, unqualified_version_ty, with_quals,
 };
-use crate::c5::target::CallConv;
 
 /// `tag` of a value leading to `f` at `depth`, each return type along the
 /// chain unqualified: a function returns the unqualified version of its
@@ -166,7 +166,7 @@ impl Compiler {
         at: crate::c5::diag::Site,
         what: (&str, &str, &str),
     ) -> Result<bool, C5Error> {
-        use super::types::is_void_ptr_ty;
+        use crate::c5::types::is_void_ptr_ty;
         let (fn_side, other) = match (to.1, from.1) {
             (None, None) => return Ok(false),
             (Some(_), Some(_)) => {
@@ -242,7 +242,7 @@ impl Compiler {
     pub(super) fn typed_text(&self, ty: i64, f: &Option<(FnType, i64)>) -> alloc::string::String {
         match f {
             Some((f, depth)) => self.fn_type_text(ty, f, *depth),
-            None => super::types::format_type(ty, &self.structs),
+            None => crate::c5::types::format_type(ty, &self.structs),
         }
     }
 
@@ -397,7 +397,7 @@ impl Compiler {
     /// value tagged `tag`: the tag holds the return type plus a pointer
     /// level for each pointer in the chain, one for a designator.
     pub(super) fn fn_type_text(&self, tag: i64, f: &FnType, depth: i64) -> alloc::string::String {
-        super::types::fn_type_spelling(tag, f, depth, &self.structs)
+        crate::c5::types::fn_type_spelling(tag, f, depth, &self.structs)
     }
 
     /// The function type a call through `callee` has: the callee's, when
@@ -455,7 +455,7 @@ impl Compiler {
         (from_ty, from): (i64, &FnType),
         at: crate::c5::diag::Site,
     ) {
-        let void = super::types::void_ty();
+        let void = crate::c5::types::void_ty();
         let generic = |ret: i64, f: &FnType| {
             is_void_ty(ret)
                 && f.params.prototyped

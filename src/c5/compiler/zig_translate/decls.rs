@@ -5,12 +5,12 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::super::types as ct;
 use super::super::zig_record::{ParamSpelling, SrcAt};
 use super::bodies::{self, Param};
 use super::types::{Proto, ProtoList, ProtoParts, R, View, field_dims, sym_dims, tag_id};
 use super::{Container, Node, Tr, builtin_typedef, names};
 use crate::c5::symbol::Linkage;
+use crate::c5::types as ct;
 
 /// An enumerator: its name, its Zig type and its value.
 pub(super) type Enumerator = (String, String, String);

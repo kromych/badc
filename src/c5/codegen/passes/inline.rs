@@ -750,7 +750,7 @@ struct OutPtrReturn {
 /// before the redirected writes complete, and a write after the copy
 /// would be lost.
 fn out_ptr_return(c: &FunctionSsa) -> Option<OutPtrReturn> {
-    use crate::c5::compiler::types::{is_struct_ty, struct_ptr_depth};
+    use crate::c5::types::{is_struct_ty, struct_ptr_depth};
     if c.ret_agg.is_some() || c.blocks.len() != 1 {
         return None;
     }
@@ -1044,7 +1044,7 @@ fn shape_admits(
     // A mandatory request for a body no path returns from splices it
     // as-is, leaving the site's continuation unreachable. It has no value
     // to merge into the call's result, so a void callee only.
-    let void = (func.ret_type_tag).is_some_and(crate::c5::compiler::types::is_void_ty);
+    let void = (func.ret_type_tag).is_some_and(crate::c5::types::is_void_ty);
     if return_blocks == 0 && !void {
         say(format_args!("no Return block"));
         return None;
@@ -2489,7 +2489,7 @@ pub(super) fn remap_terminator(term: &mut Terminator, remap: &[ValueId]) {
 /// `float`, `F64` for a `double`, when each `Return` names a floating
 /// result or a constant; `None` otherwise, a `long double` included.
 fn fp_join_kind(func: &FunctionSsa) -> Option<LoadKind> {
-    use crate::c5::compiler::types::{is_double_ty, is_float_ty, is_long_double_ty};
+    use crate::c5::types::{is_double_ty, is_float_ty, is_long_double_ty};
     let tag = func.ret_type_tag?;
     let kind = match () {
         _ if is_long_double_ty(tag) => return None,
@@ -7204,7 +7204,7 @@ mod tests {
             |terminator: Terminator, is_noreturn: bool, is_always_inline: bool| FunctionSsa {
                 is_noreturn,
                 is_always_inline,
-                ret_type_tag: Some(crate::c5::compiler::types::void_ty()),
+                ret_type_tag: Some(crate::c5::types::void_ty()),
                 insts: alloc::vec![Inst::Imm(0)].into(),
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
                 f32_values: alloc::vec![false].into(),

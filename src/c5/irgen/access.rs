@@ -196,7 +196,7 @@ pub(super) fn store_kind_for_width(width: u32) -> StoreKind {
 }
 
 /// Map a c5 type tag to the matching `LoadKind`. Mirrors
-/// `compiler::types::load_op_for`.
+/// `crate::c5::types::load_op_for`.
 pub(super) fn load_kind_for(ty: i64, target: Target) -> LoadKind {
     // A wide-format `long double` object narrows to the f64 the
     // compute path carries as it loads.
@@ -378,7 +378,7 @@ pub(super) fn store_kind_for(ty: i64, target: Target) -> StoreKind {
     // `__seg_fs`-qualified type classifies by its underlying width.
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
-        return if crate::c5::compiler::types::is_ptr32_ty(ty) || target.ptr_width_bytes() == 4 {
+        return if crate::c5::types::is_ptr32_ty(ty) || target.ptr_width_bytes() == 4 {
             StoreKind::I32
         } else {
             StoreKind::I64

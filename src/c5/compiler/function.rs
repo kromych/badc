@@ -484,7 +484,10 @@ impl Compiler {
             let absorb_fn_type_ptr = self.pending.base_is_function_type && leading_ptr_count > 0;
             if absorb_fn_type_ptr {
                 self.pending.base_is_function_type = false;
-                ty = super::types::absorb_function_level(ty, super::types::ptr_depth_of(base));
+                ty = crate::c5::types::absorb_function_level(
+                    ty,
+                    crate::c5::types::ptr_depth_of(base),
+                );
             }
             // A parameter that is a pointer to a function-pointer typedef
             // base (`write_fn *p`) gains one fn-pointer
@@ -672,7 +675,7 @@ impl Compiler {
             // A parameter has automatic storage, which no named address
             // space covers (pointers into one are fine: the qualifier
             // then sits on the pointee).
-            if super::types::segment_of_object_ty(full_ty).is_some() {
+            if crate::c5::types::segment_of_object_ty(full_ty).is_some() {
                 return Err(self.compile_err(
                     Code::INVALID_DECLARATION,
                     "a named address space requires static storage",

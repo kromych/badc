@@ -22,7 +22,7 @@
 //! readable.
 
 use super::Compiler;
-use super::types::{
+use crate::c5::types::{
     is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_long_double_scalar,
     is_pointer_ty, is_struct_ty, is_unsigned_ty,
 };

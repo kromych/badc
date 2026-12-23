@@ -1504,9 +1504,9 @@ fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFunc
     } else {
         ValType::I32
     };
-    let is_f128_ret = crate::c5::compiler::types::is_long_double_ty(sym.type_)
+    let is_f128_ret = crate::c5::types::is_long_double_ty(sym.type_)
         && target.long_double() == crate::c5::target::LongDoubleKind::Binary128;
-    let is_void_ret = crate::c5::compiler::types::is_void_ty(sym.type_);
+    let is_void_ret = crate::c5::types::is_void_ty(sym.type_);
     let results = if is_f128_ret {
         params.push(ptr_ty);
         Vec::new()
@@ -1519,7 +1519,7 @@ fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFunc
         Vec::new()
     };
     for &ty_tag in sym.params() {
-        if crate::c5::compiler::types::is_long_double_ty(ty_tag)
+        if crate::c5::types::is_long_double_ty(ty_tag)
             && target.long_double() == crate::c5::target::LongDoubleKind::Binary128
         {
             params.push(ValType::I64);
@@ -1771,7 +1771,7 @@ fn collect_func_debug(
 ) -> WasmFuncDebug {
     let sym = sidx.def_sym(program, func.ent_pc);
     let is_external = sym.is_none_or(|s| s.linkage != Linkage::Internal);
-    let ret_ty_tag = sym.map_or(crate::c5::compiler::types::void_ty(), |s| s.type_);
+    let ret_ty_tag = sym.map_or(crate::c5::types::void_ty(), |s| s.type_);
     let (decl_file, decl_line) = lines.first().map_or((0, 0), |r| (r.file, r.line));
 
     let mut vars = Vec::with_capacity(var_indices.len());

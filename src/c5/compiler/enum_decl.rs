@@ -22,10 +22,10 @@ use alloc::vec::Vec;
 use super::super::error::C5Error;
 use super::super::symbol::{FnParams, FnType};
 use super::super::token::{Token, Ty};
-use super::types::{
+use super::{Compiler, EnumDef};
+use crate::c5::types::{
     enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for, unsigned_ty,
 };
-use super::{Compiler, EnumDef};
 
 /// The definition of an enum tag, applied to the types an earlier use of
 /// the tag built on its incomplete entry. Each applied tag is cleared, since

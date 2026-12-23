@@ -77,7 +77,7 @@ impl CCallee {
         let ret = ret_tag.map_or(crate::c5::codegen::ReturnExt::None, |tag| {
             crate::c5::codegen::return_extension(tag, target)
         });
-        let void = crate::c5::compiler::types::void_ty();
+        let void = crate::c5::types::void_ty();
         let ret_tag = target.is_wasm().then(|| ret_tag.unwrap_or(void));
         let widths = crate::c5::ir::ArgWidths::default();
         CCallee::External {
@@ -116,7 +116,7 @@ pub(crate) fn prototype_arg_widths(
 ) -> crate::c5::ir::ArgWidths {
     let mut widths = crate::c5::ir::ArgWidths::default();
     for (i, &tag) in params.iter().enumerate() {
-        let size = crate::c5::compiler::types::value_size(tag, &[], target);
+        let size = crate::c5::types::value_size(tag, &[], target);
         widths.set(i, size as u32);
     }
     widths
@@ -875,7 +875,7 @@ impl SsaBuilder {
                 ..
             } = &mut **call;
             *ret_slot_local = slot;
-            *ret_type_tag = Some(crate::c5::compiler::types::void_ty());
+            *ret_type_tag = Some(crate::c5::types::void_ty());
         }
     }
 

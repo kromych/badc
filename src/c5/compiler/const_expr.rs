@@ -36,7 +36,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
-use super::types::{
+use crate::c5::types::{
     add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty, is_long_double_ty,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty, long_double_ty,
     narrow_const_int, pointee_ty, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
@@ -383,7 +383,9 @@ impl ConstVal {
     /// negative.
     pub(super) fn as_float(self) -> f64 {
         match self {
-            ConstVal::Int { val, ty, .. } if super::types::is_unsigned_ty(ty) => val as u128 as f64,
+            ConstVal::Int { val, ty, .. } if crate::c5::types::is_unsigned_ty(ty) => {
+                val as u128 as f64
+            }
             ConstVal::Int { val, .. } => val as f64,
             ConstVal::Float { val, .. } => val.to_f64(),
             ConstVal::Addr(a) => a.value as f64,
@@ -1343,7 +1345,8 @@ impl Compiler {
             ConstVal::Float { val, .. } if is_bool => i128::from(!val.is_zero()),
             v => v.as_i128(),
         };
-        let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !super::types::is_ptr32_ty(ty));
+        let unsigned =
+            is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::c5::types::is_ptr32_ty(ty));
         let val = narrow_const_int(self.size_of_type(ty), unsigned, is_bool, val);
         ConstVal::Int {
             val,
@@ -1730,7 +1733,7 @@ impl Compiler {
                 root: ConstRoot::Label(label),
                 elem_size: 1,
                 pointee: None,
-                ty: self.ptr_level(super::types::void_ty()),
+                ty: self.ptr_level(crate::c5::types::void_ty()),
                 function: false,
             }));
         }
@@ -2194,7 +2197,7 @@ impl Compiler {
 
     /// The `size_t` type tag of the target.
     pub(super) fn size_t_ty(&self) -> i64 {
-        super::types::size_t_ty(self.target)
+        crate::c5::types::size_t_ty(self.target)
     }
 
     /// The `ptrdiff_t` type tag: the signed type of `size_t`'s width.
@@ -2494,7 +2497,7 @@ impl Compiler {
         let base_is_fn = core::mem::take(&mut self.pending.base_is_function_type);
         let absorbed = base_is_fn && ptr_levels > 0;
         let ty = if absorbed {
-            super::types::absorb_function_level(ptr.ty, super::types::ptr_depth_of(ty))
+            crate::c5::types::absorb_function_level(ptr.ty, crate::c5::types::ptr_depth_of(ty))
         } else {
             ptr.ty
         };
@@ -2514,7 +2517,7 @@ impl Compiler {
             dims,
             object_is_const: outer_const
                 || (base_is_const && ptr_levels == 0)
-                || super::types::is_const_object_ty(ty),
+                || crate::c5::types::is_const_object_ty(ty),
             fn_ty,
             is_function,
         })
@@ -2708,7 +2711,7 @@ impl Compiler {
         if self.is_func_name_ident() {
             let (off, sym, bytes) = self.intern_func_name_object();
             self.next()?;
-            let elem_ty = super::types::pointee_ty(self.func_name_ptr_ty());
+            let elem_ty = crate::c5::types::pointee_ty(self.func_name_ptr_ty());
             return Ok(ConstDesig {
                 value: off,
                 ty: self.array_desig_ty(elem_ty, &[], bytes),
@@ -2894,7 +2897,7 @@ impl Compiler {
     /// pointee (6.5.6p8), or by bytes for a `function` pointer (GNU C).
     pub(super) fn const_pointer_of(&self, v: i128, ty: i64, function: bool) -> ConstVal {
         let pointee = (!function).then(|| pointee_ty(ty));
-        let value = if self.target.ptr_width_bytes() == 4 && !super::types::is_ptr32_ty(ty) {
+        let value = if self.target.ptr_width_bytes() == 4 && !crate::c5::types::is_ptr32_ty(ty) {
             u64::from(v as u32) as i64
         } else {
             v as i64
@@ -3396,7 +3399,7 @@ impl Compiler {
                 value: off,
                 root: ConstRoot::Data(sym),
                 elem_size: 1,
-                pointee: Some(super::types::pointee_ty(ty)),
+                pointee: Some(crate::c5::types::pointee_ty(ty)),
                 ty,
                 function: false,
             }));
@@ -3669,6 +3672,6 @@ fn read_image_int(image: &[u8], at: usize, size: usize, ty: i64) -> i128 {
     for k in 0..size {
         v |= (image[at + k] as u64) << (k * 8);
     }
-    let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !super::types::is_ptr32_ty(ty));
+    let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::c5::types::is_ptr32_ty(ty));
     narrow_const_int(size, unsigned, false, v as i128)
 }

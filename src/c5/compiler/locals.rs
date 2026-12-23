@@ -16,7 +16,7 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::initializer::{DataStore, DesignatorRule, InitTarget};
-use super::types::{
+use crate::c5::types::{
     apply_qual_bits, is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty,
     is_struct_value_ty, is_vector_ty, remove_ptr_level, struct_id_of,
 };
@@ -412,11 +412,11 @@ impl Compiler {
     pub(super) fn record_multi_cell_temp(&mut self, slot: i64, cells: i64, ty: i64) {
         self.multi_cell_temps.push((slot, cells));
         let facts =
-            super::types::ssp_classify(&self.structs, ty, 0, false, &|t| self.size_of_type(t));
+            crate::c5::types::ssp_classify(&self.structs, ty, 0, false, &|t| self.size_of_type(t));
         if facts.has_array && !self.array_temps.contains(&slot) {
             self.array_temps.push(slot);
         }
-        if super::types::is_vector_ty(&self.structs, ty) && !self.vector_temps.contains(&slot) {
+        if crate::c5::types::is_vector_ty(&self.structs, ty) && !self.vector_temps.contains(&slot) {
             self.vector_temps.push(slot);
         }
     }
@@ -546,7 +546,7 @@ impl Compiler {
             let (mut ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;
             array_size = array_size_vla;
             if is_constexpr {
-                ty = super::types::add_object_const(ty);
+                ty = crate::c5::types::add_object_const(ty);
             }
             if implicit_int {
                 let what = super::decl_base::ImplicitInt::Declarator(loc_idx);
@@ -819,10 +819,10 @@ impl Compiler {
             self.symbols[d.loc_idx].is_constexpr = d.is_constexpr;
             self.symbols[d.loc_idx].is_const_qualified = object_const
                 && d.array_size == 0
-                && (super::types::is_integer_scalar_ty(d.ty)
+                && (crate::c5::types::is_integer_scalar_ty(d.ty)
                     || (d.is_constexpr
-                        && (super::types::is_floating_scalar(d.ty)
-                            || super::types::is_pointer_ty(d.ty))));
+                        && (crate::c5::types::is_floating_scalar(d.ty)
+                            || crate::c5::types::is_pointer_ty(d.ty))));
             self.symbols[d.loc_idx].storage_is_const = object_const;
             if d.is_constexpr {
                 let restrict_qual = d.base_spelling.base_restrict || d.base_spelling.outer_restrict;
@@ -871,7 +871,7 @@ impl Compiler {
             // TR 18037 5.1.2 (GNU C named address spaces): an object
             // in `__seg_gs` / `__seg_fs` needs static storage; a
             // frame slot has no segment.
-            if super::types::segment_of_object_ty(d.ty).is_some() {
+            if crate::c5::types::segment_of_object_ty(d.ty).is_some() {
                 return Err(self.compile_err(
                     Code::INVALID_DECLARATION,
                     "a named address space requires static storage",
@@ -913,10 +913,10 @@ impl Compiler {
                     ));
                 }
                 if d.array_size == 0
-                    && !super::types::is_struct_value_ty(d.ty)
-                    && (super::types::is_integer_scalar_ty(d.ty)
-                        || super::types::is_floating_scalar(d.ty)
-                        || super::types::is_pointer_ty(d.ty))
+                    && !crate::c5::types::is_struct_value_ty(d.ty)
+                    && (crate::c5::types::is_integer_scalar_ty(d.ty)
+                        || crate::c5::types::is_floating_scalar(d.ty)
+                        || crate::c5::types::is_pointer_ty(d.ty))
                 {
                     self.symbols[d.loc_idx].const_object_value =
                         Some(self.fold_constexpr_local_scalar(d.ty)?);
@@ -924,9 +924,9 @@ impl Compiler {
             } else if self.declared_object_is_const(d.ty)
                 && d.array_size == 0
                 && d.asm_reg.is_none()
-                && !super::types::is_volatile_ty(d.ty)
-                && (super::types::is_integer_scalar_ty(d.ty)
-                    || super::types::is_floating_scalar(d.ty))
+                && !crate::c5::types::is_volatile_ty(d.ty)
+                && (crate::c5::types::is_integer_scalar_ty(d.ty)
+                    || crate::c5::types::is_floating_scalar(d.ty))
                 && self.lex.tk == Token::Assign
             {
                 self.symbols[d.loc_idx].const_object_value =
@@ -952,7 +952,7 @@ impl Compiler {
             }
             let r = if r.is_ok()
                 && d.is_constexpr
-                && (d.array_size != 0 || super::types::is_struct_value_ty(d.ty))
+                && (d.array_size != 0 || crate::c5::types::is_struct_value_ty(d.ty))
             {
                 if !self.pending_local_runtime_elements.is_empty() {
                     Err(self.compile_err(
@@ -1997,7 +1997,7 @@ impl Compiler {
             self.pending.vla_dim_expr = Some(self.ast.push_expr(count, pos));
             return Ok((ty, super::VLA_ARRAY_SIZE));
         }
-        let elem = self.structs[super::types::struct_id_of(ty)].fields[0].ty;
+        let elem = self.structs[crate::c5::types::struct_id_of(ty)].fields[0].ty;
         let size_t = self.size_t_ty();
         let pos = self.ast_src_pos();
         let bytes = self.ast.push_expr(Expr::VlaSizeof { size_slot: slot }, pos);
@@ -2243,15 +2243,15 @@ impl Compiler {
                 // (a string literal's data offset), not a value.
                 ConstVal::Int { ty: vty, .. } if is_pointer_ty(vty) => None,
                 ConstVal::Int { .. } | ConstVal::Float { .. } => {
-                    if super::types::is_floating_scalar(ty) {
+                    if crate::c5::types::is_floating_scalar(ty) {
                         Some(ConstObjectValue::FloatBits(self.float_image(val, ty)))
                     } else {
                         // Convert to the declared type (C99 6.7.8p11).
                         let bytes = self.size_of_type(ty);
-                        let is_bool = super::types::strip_unsigned(ty) == Ty::Bool as i64;
-                        Some(ConstObjectValue::Int(super::types::narrow_const_int(
+                        let is_bool = crate::c5::types::strip_unsigned(ty) == Ty::Bool as i64;
+                        Some(ConstObjectValue::Int(crate::c5::types::narrow_const_int(
                             bytes,
-                            super::types::is_unsigned_ty(ty),
+                            crate::c5::types::is_unsigned_ty(ty),
                             is_bool,
                             val.as_i128(),
                         ) as i64))
@@ -2317,14 +2317,14 @@ impl Compiler {
         }
         let rec = if is_pointer_ty(ty) {
             ConstObjectValue::Int(0)
-        } else if super::types::is_floating_scalar(ty) {
+        } else if crate::c5::types::is_floating_scalar(ty) {
             ConstObjectValue::FloatBits(self.float_image(val, ty))
         } else {
             let bytes = self.size_of_type(ty);
-            let is_bool = super::types::strip_unsigned(ty) == Ty::Bool as i64;
-            ConstObjectValue::Int(super::types::narrow_const_int(
+            let is_bool = crate::c5::types::strip_unsigned(ty) == Ty::Bool as i64;
+            ConstObjectValue::Int(crate::c5::types::narrow_const_int(
                 bytes,
-                super::types::is_unsigned_ty(ty),
+                crate::c5::types::is_unsigned_ty(ty),
                 is_bool,
                 val.as_i128(),
             ) as i64)
@@ -3554,7 +3554,7 @@ impl Compiler {
             // (C99 6.7.8p20), its braces elided too.
             let row = rows.filter(|&r| r > 0 && k % r == 0);
             if self.is_traversable_aggregate_ty(ty) {
-                let sid = super::types::struct_id_of(ty);
+                let sid = crate::c5::types::struct_id_of(ty);
                 self.emit_struct_array_element_runtime(local_val, base + k * elem_size, sid)?;
                 k += 1;
             } else if let Some(row) = row
@@ -3721,7 +3721,7 @@ impl OperandScan {
     fn advance(&mut self, tk: super::super::token::Tok, typedef_name: bool) {
         if self.unclassified {
             if let Some(last) = self.parens.last_mut() {
-                *last = super::types::is_type_start_token(tk) || typedef_name;
+                *last = crate::c5::types::is_type_start_token(tk) || typedef_name;
             }
             self.unclassified = false;
         }

@@ -1879,7 +1879,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.set_call_arg_widths(call, widths);
         self.b.set_call_ret_type_tag(
             call,
-            Some((crate::c5::token::Ty::Char as i64) | crate::c5::compiler::types::UNSIGNED_BIT),
+            Some((crate::c5::token::Ty::Char as i64) | crate::c5::types::UNSIGNED_BIT),
         );
         if low_word_mask != 0 {
             self.b.set_call_low_word_args(call, low_word_mask);
@@ -2827,7 +2827,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         if ret_ty == TypeId::VOID || ret_abi.is_out_ptr() {
             self.b
-                .set_call_ret_type_tag(res, Some(crate::c5::compiler::types::void_ty()));
+                .set_call_ret_type_tag(res, Some(crate::c5::types::void_ty()));
         } else if matches!(ret_abi, C3ReturnAbi::Scalar)
             && let Some(tag) = super::c5_type_tag(&self.m.typed.types, ret_ty)
         {
@@ -3291,7 +3291,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         if ret_ty == TypeId::VOID || ret_abi.is_out_ptr() {
             self.b
-                .set_call_ret_type_tag(res, Some(crate::c5::compiler::types::void_ty()));
+                .set_call_ret_type_tag(res, Some(crate::c5::types::void_ty()));
         } else if matches!(ret_abi, C3ReturnAbi::Scalar)
             && let Some(tag) = super::c5_type_tag(&self.m.typed.types, ret_ty)
         {

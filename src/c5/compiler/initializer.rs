@@ -23,7 +23,7 @@ use super::super::token::{Token, Ty};
 use super::AnonMember;
 use super::Compiler;
 use super::const_expr::ConstVal;
-use super::types::{
+use crate::c5::types::{
     add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,
     struct_id_of, struct_ptr_depth, struct_ty_for,
@@ -542,7 +542,7 @@ impl Compiler {
     pub(super) fn reserve_zero_bytes(&mut self, align: usize, bytes: usize) -> i64 {
         // Each object is at most `MAX_OBJECT_BYTES`; a region of 2^15 of
         // them is past what an image holds, and its offsets stay in `i64`.
-        if self.zero_region.len > (super::types::MAX_OBJECT_BYTES as usize) << 15 {
+        if self.zero_region.len > (crate::c5::types::MAX_OBJECT_BYTES as usize) << 15 {
             self.size_past.set(true);
             return crate::c5::layout::ZERO_REGION_BASE;
         }
@@ -787,7 +787,8 @@ impl Compiler {
     /// narrower integer would need a truncating relocation, and a floating
     /// object takes no address (C99 6.5.4p4).
     pub(super) fn holds_address(&self, ty: i64) -> bool {
-        let floating = super::types::is_floating_scalar(ty) || super::types::is_long_double_ty(ty);
+        let floating =
+            crate::c5::types::is_floating_scalar(ty) || crate::c5::types::is_long_double_ty(ty);
         is_pointer_ty(ty)
             || (!floating
                 && !is_bool_ty(ty)
@@ -814,7 +815,7 @@ impl Compiler {
             Code::CONSTANT_EXPRESSION,
             format!(
                 "an address constant does not fit an object of type `{}`",
-                super::types::format_type(ty, &self.structs)
+                crate::c5::types::format_type(ty, &self.structs)
             ),
         ))
     }
@@ -999,8 +1000,11 @@ impl Compiler {
 
     /// The type `__func__` decays to: a pointer to `const char`.
     pub(super) fn func_name_ptr_ty(&self) -> i64 {
-        let c = super::types::plain_char_ty(self.lex.char_signed);
-        self.ptr_level(super::types::apply_qual_bits(c, super::types::CONST_BIT))
+        let c = crate::c5::types::plain_char_ty(self.lex.char_signed);
+        self.ptr_level(crate::c5::types::apply_qual_bits(
+            c,
+            crate::c5::types::CONST_BIT,
+        ))
     }
 
     /// Internal-linkage symbol naming the `__func__` storage at `off`, as
@@ -1016,7 +1020,7 @@ impl Compiler {
             name: sym_name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
-            type_: super::types::plain_char_ty(self.lex.char_signed),
+            type_: crate::c5::types::plain_char_ty(self.lex.char_signed),
             val: off,
             data_byte_size: bytes.max(0),
             array_size: bytes.max(0),
@@ -3795,7 +3799,7 @@ impl Compiler {
         self.next()?;
         let cast = self.lex_is_type_start() && {
             let name = self.parse_const_type_name()?;
-            let to = super::types::unqualified_object_ty(name.ty);
+            let to = crate::c5::types::unqualified_object_ty(name.ty);
             self.accept(')')? && self.lex.tk != '{' && to == union_ty
         };
         if !cast {

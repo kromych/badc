@@ -319,7 +319,7 @@ END Cyc.\n";
         .find(|s| s.name == "Cyc.p")
         .expect("Cyc.p symbol");
     assert!(
-        !crate::c5::compiler::types::is_struct_ty(p_sym.type_),
+        !crate::c5::types::is_struct_ty(p_sym.type_),
         "cyclic pointer tag escaped into struct band: {}",
         p_sym.type_
     );
@@ -379,7 +379,7 @@ export fn main() void = {\n\
         .find(|s| s.name == "g_cyc")
         .expect("g_cyc symbol");
     assert!(
-        !crate::c5::compiler::types::is_struct_ty(cyc_sym.type_),
+        !crate::c5::types::is_struct_ty(cyc_sym.type_),
         "cyclic pointer tag escaped into struct band: {}",
         cyc_sym.type_
     );
@@ -551,7 +551,7 @@ int main(void) {\n\
     )
     .compile()
     .expect("compile unsized ptr");
-    let pu_pointee = crate::c5::compiler::types::pointee_ty(
+    let pu_pointee = crate::c5::types::pointee_ty(
         prog.variables
             .iter()
             .find(|v| v.name == "pu")

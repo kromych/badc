@@ -12,7 +12,7 @@ use super::super::ms_intrinsic::{self, Op, Param, Scalar};
 use super::super::op::Intrinsic;
 use super::super::token::Ty;
 use super::Compiler;
-use super::types::{
+use crate::c5::types::{
     CONST_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,
 };
 
@@ -278,12 +278,14 @@ impl Compiler {
                 [] | [_] => Some(alloc::string::String::from(
                     "takes the named argument's address and slot size",
                 )),
-                [addr, ..] if !super::types::is_pointer_ty(addr) => {
+                [addr, ..] if !crate::c5::types::is_pointer_ty(addr) => {
                     Some(alloc::string::String::from(
                         "takes the named argument's address as its second operand",
                     ))
                 }
-                [_, size, ..] if super::types::unqualified_object_ty(size) != self.size_t_ty() => {
+                [_, size, ..]
+                    if crate::c5::types::unqualified_object_ty(size) != self.size_t_ty() =>
+                {
                     Some(alloc::string::String::from(
                         "takes the slot size as `size_t`, its third operand",
                     ))

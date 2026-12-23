@@ -28,7 +28,7 @@ use super::super::error::C5Error;
 use super::super::lexer;
 use super::super::token::Token;
 use super::Compiler;
-use super::types::{is_double_ty, is_float_ty};
+use crate::c5::types::{is_double_ty, is_float_ty};
 
 impl Compiler {
     /// The relocation of an 8-byte slot at `data_offset` holding `value`,

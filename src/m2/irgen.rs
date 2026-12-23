@@ -5,7 +5,6 @@ use alloc::vec::Vec;
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 use crate::c5::compiler::StructReturnAbi;
-use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
     ValueId,
@@ -16,6 +15,7 @@ use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
 use crate::c5::token::{Token, Ty};
+use crate::c5::types::UNSIGNED_BIT;
 
 use super::abi::{AbiTypes, AggArg};
 use super::dwarf::M2DwarfBuilder;
@@ -1057,7 +1057,7 @@ impl<'a> ModuleIrGen<'a> {
             for &init_pid in &self.typed.init_procs {
                 let pc = Self::ent_pc_of(init_pid);
                 let c = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-                b.set_call_ret_type_tag(c, Some(crate::c5::compiler::types::void_ty()));
+                b.set_call_ret_type_tag(c, Some(crate::c5::types::void_ty()));
                 if let Some(es) = exc_state {
                     let act_addr = b.imm_data(es.active);
                     let act = b.load(act_addr, LoadKind::U8);
@@ -1526,7 +1526,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 .b
                 .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
             self.b
-                .set_call_ret_type_tag(c, Some(crate::c5::compiler::types::void_ty()));
+                .set_call_ret_type_tag(c, Some(crate::c5::types::void_ty()));
             if let Some(es) = self.module.exc_state {
                 let a_addr = self.b.imm_data(es.active);
                 let act = self.b.load(a_addr, LoadKind::U8);
@@ -5576,7 +5576,7 @@ fn build_sig_abi_ex(
         }
     }
 
-    let void = Some(crate::c5::compiler::types::void_ty());
+    let void = Some(crate::c5::types::void_ty());
     let (ret_is_fp, ret_is_f32, ret_c5_tag) = match sig.return_type {
         Some(rt) if types.is_aggregate(rt) => (false, false, agg_abi.c_type(types, rt).or(void)),
         Some(rt) => match types.real_width(rt) {

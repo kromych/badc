@@ -468,7 +468,7 @@ impl<'a> Walker<'a> {
         if type_size_bytes(ty, self.target) < 8 {
             let narrowed = self.extend_atomic_result(b, raw, ty);
             b.binop(BinOp::Ne, raw, narrowed)
-        } else if crate::c5::compiler::types::is_unsigned_ty(ty) {
+        } else if crate::c5::types::is_unsigned_ty(ty) {
             unsigned_overflow64(b, op, va, vb, raw)
         } else {
             signed_overflow64(b, op, va, vb, raw)

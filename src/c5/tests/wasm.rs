@@ -460,9 +460,7 @@ fn wasm_basic_c_abi_classification_and_wide_arity() {
                 saw_wide_call = true;
             }
             if call.ret_slot_local != 0 {
-                assert!(crate::c5::compiler::types::is_void_ty(
-                    call.ret_type_tag.unwrap()
-                ));
+                assert!(crate::c5::types::is_void_ty(call.ret_type_tag.unwrap()));
                 saw_outptr_void = true;
             }
         }

@@ -572,7 +572,7 @@ pub struct Program {
     /// of the unit force-includes the same headers.
     pub auto_includes: Vec<AutoInclude>,
     /// `-ffreestanding`: an `_Atomic` object takes the freestanding layout
-    /// ([`crate::c5::compiler::types::atomic_layout`]).
+    /// ([`crate::c5::types::atomic_layout`]).
     pub(crate) freestanding: bool,
     /// The x86 extensions the unit targets (`-m<ext>`, `-march=`), which
     /// decide the vector widths its operations lower at.

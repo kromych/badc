@@ -31,7 +31,7 @@ use alloc::format;
 use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
-use super::types::is_decl_modifier;
+use crate::c5::types::is_decl_modifier;
 
 /// One derivation an abstract declarator spells (C99 6.7.6).
 pub(super) enum Derivation {
@@ -269,7 +269,7 @@ impl Compiler {
             } else if let Some(quals) = ptrs.last_mut() {
                 uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
                 *quals |= self.lex_qualifier_bits();
-                if uptr && *quals & super::types::SEG_MASK == super::types::PTR32_SPACE {
+                if uptr && *quals & crate::c5::types::SEG_MASK == crate::c5::types::PTR32_SPACE {
                     return Err(self.compile_err(
                         Code::UNSUPPORTED,
                         "a zero-extended (`__uptr`) `__ptr32` pointer is not supported",
@@ -924,9 +924,9 @@ impl Compiler {
                 self.param_sizes.push(size);
             }
             inner_ty = (self.ptr_levels(pointee, inner_ptr_levels))
-                | super::types::ptr_quals_over_array(
+                | crate::c5::types::ptr_quals_over_array(
                     inner_ty,
-                    super::types::ptr_depth_of(outer_ty_before_inner),
+                    crate::c5::types::ptr_depth_of(outer_ty_before_inner),
                 );
         }
         Ok((idx, inner_ty, inner_array_size, own_levels + group_levels))
@@ -1000,7 +1000,7 @@ impl Compiler {
                 } else if self.at_attribute_specifier() {
                     self.skip_declarator_attributes(entity_start)?;
                     if let Some(n) = self.pending.attrs.addr_space.take() {
-                        decl_addr_space = (n, super::types::ptr_depth_of(ty) as u8);
+                        decl_addr_space = (n, crate::c5::types::ptr_depth_of(ty) as u8);
                     }
                 } else {
                     break;
@@ -1064,7 +1064,7 @@ impl Compiler {
             self.pending.base_is_function_type = false;
         }
         if absorb_fn_type_ptr {
-            ty = super::types::absorb_function_level(ty, super::types::ptr_depth_of(base));
+            ty = crate::c5::types::absorb_function_level(ty, crate::c5::types::ptr_depth_of(base));
         }
         let own_levels = leading_ptr_count - i64::from(absorb_fn_type_ptr);
         // The pointers of this frame and the enclosing ones apply to the base

@@ -18,14 +18,14 @@ use super::super::error::C5Error;
 use super::super::ir::AggDesc;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::{
+use super::{StructDef, StructField};
+use crate::c5::target::Target;
+use crate::c5::types::{
     add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty, strip_unsigned,
     struct_id_of, struct_ptr_depth, struct_ty_for, unsigned_ty, usual_arith_common_ty,
     with_signedness_of,
 };
-use super::{StructDef, StructField};
-use crate::c5::target::Target;
 
 impl Compiler {
     /// Element size in bytes for a pointer type. Pointer-to-struct
@@ -35,7 +35,7 @@ impl Compiler {
     /// override: `long *` is 4 bytes on LLP64 (Windows) and 8
     /// bytes on LP64 (Linux / macOS).
     pub(super) fn pointee_size(&self, ptr_ty: i64) -> i64 {
-        if is_pointer_ty(ptr_ty) && super::types::is_atomic_object_ty(pointee_ty(ptr_ty)) {
+        if is_pointer_ty(ptr_ty) && crate::c5::types::is_atomic_object_ty(pointee_ty(ptr_ty)) {
             return self.size_of_type(pointee_ty(ptr_ty)) as i64;
         }
         if is_struct_ty(ptr_ty) && struct_ptr_depth(ptr_ty) == 1 {
@@ -49,7 +49,9 @@ impl Compiler {
         }
         // `long double *` strides by the storage size (16 on the wide
         // targets); deeper pointer levels stride by the pointer size.
-        if super::types::is_long_double_ty(ptr_ty) && stripped == add_ptr_level(Ty::Double as i64) {
+        if crate::c5::types::is_long_double_ty(ptr_ty)
+            && stripped == add_ptr_level(Ty::Double as i64)
+        {
             return self.target.long_double().size() as i64;
         }
         pointee_size_no_struct(ptr_ty, self.target)
@@ -283,7 +285,7 @@ impl Compiler {
         ty: i64,
         statik: bool,
     ) -> C5Error {
-        let t = super::types::format_type(ty, &self.structs);
+        let t = crate::c5::types::format_type(ty, &self.structs);
         let msg = if statik {
             alloc::format!("{what} `{name}` has sizeless type `{t}` and static storage duration")
         } else {
@@ -396,7 +398,7 @@ impl Compiler {
     /// array dimension rides `pending.typedef_base_array_size`, the
     /// same carrier an array-typedef base uses.
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
-        let ptr = self.ptr_level(super::types::void_ty());
+        let ptr = self.ptr_level(crate::c5::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
         let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
             Target::LinuxX64 => (
@@ -420,7 +422,7 @@ impl Compiler {
                 ],
                 32,
             ),
-            _ => return self.ptr_level(super::types::plain_char_ty(self.lex.char_signed)),
+            _ => return self.ptr_level(crate::c5::types::plain_char_ty(self.lex.char_signed)),
         };
         self.pending.set_base_array(1, Vec::new(), false);
         if let Some(id) = self.va_list_record {
@@ -544,7 +546,7 @@ impl Compiler {
     /// `ty` with its innermost element type made a vector of `n` bytes, each
     /// derivation keeping its qualifiers.
     fn vectorize_innermost(&mut self, ty: i64, n: i64) -> Result<i64, C5Error> {
-        use super::types::{
+        use crate::c5::types::{
             add_ptr_levels, derivation_quals, ptr_depth_of, strip_ptr_levels, with_quals,
             without_derivation_quals,
         };
@@ -568,13 +570,13 @@ impl Compiler {
             };
             let elem = self.vectorize_innermost(field.ty, n)?;
             let agg = self.array_agg_type(elem, &dims);
-            return Ok(add_ptr_levels(agg, depth) | super::types::ptr_quals_over_array(ty, 0));
+            return Ok(add_ptr_levels(agg, depth) | crate::c5::types::ptr_quals_over_array(ty, 0));
         }
         let elem = without_derivation_quals(base);
         use super::diag::Operand;
         let arithmetic = matches!(self.operand(elem), Operand::Integer | Operand::Floating);
-        if !arithmetic || super::types::is_bool_ty(elem) {
-            let t = super::types::format_type(elem, &self.structs);
+        if !arithmetic || crate::c5::types::is_bool_ty(elem) {
+            let t = crate::c5::types::format_type(elem, &self.structs);
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
                 alloc::format!("invalid vector element type `{t}`"),
@@ -805,7 +807,7 @@ impl Compiler {
             return self.ptr_level(elem_ty);
         }
         let row = self.array_agg_type(elem_ty, &dims[1..]);
-        self.ptr_level(super::types::with_volatile_bit_of(row, elem_ty))
+        self.ptr_level(crate::c5::types::with_volatile_bit_of(row, elem_ty))
     }
 
     /// The type of a variable-length array of `elem_ty` whose byte count the
@@ -862,7 +864,7 @@ impl Compiler {
     /// (6.5.6p3), so the qualifiers of the operands and of what they
     /// point to take no part and every other level's do.
     pub(super) fn ptr_diff_compatible(&self, a: i64, b: i64) -> bool {
-        use super::types::unqualified_pointee_ty;
+        use crate::c5::types::unqualified_pointee_ty;
         self.tags_compatible_as(unqualified_pointee_ty(a), unqualified_pointee_ty(b), true)
     }
 
@@ -906,7 +908,7 @@ impl Compiler {
         let dims = self.typedef_base_dims();
         let agg = self.array_agg_type(elem_ty, &dims);
         (self.ptr_levels(agg, ptr_levels))
-            | super::types::ptr_quals_over_array(ty, super::types::ptr_depth_of(elem_ty))
+            | crate::c5::types::ptr_quals_over_array(ty, crate::c5::types::ptr_depth_of(elem_ty))
     }
 
     /// True when the current lexer position starts a type. The free
@@ -995,13 +997,13 @@ impl Compiler {
             return Err(self.unknown_size_element_err());
         }
         let incomplete_tag = is_struct_value_ty(elem_ty) && self.is_incomplete_aggregate(elem_ty);
-        if dims.is_empty() || !(incomplete_tag || super::types::is_void_ty(elem_ty)) {
+        if dims.is_empty() || !(incomplete_tag || crate::c5::types::is_void_ty(elem_ty)) {
             return Ok(());
         }
         if incomplete_tag && self.structs[struct_id_of(elem_ty)].is_array {
             return Err(self.unknown_size_element_err());
         }
-        let t = super::types::format_type(elem_ty, &self.structs);
+        let t = crate::c5::types::format_type(elem_ty, &self.structs);
         let what = if self.sve_type_of(elem_ty).is_some() {
             "sizeless"
         } else {
@@ -1032,7 +1034,7 @@ impl Compiler {
                 alloc::format!("`{op}` on a pointer to sizeless type `{t}`"),
             ));
         }
-        let ty = super::types::format_type(ty, &self.structs);
+        let ty = crate::c5::types::format_type(ty, &self.structs);
         Err(self.compile_err(
             Code::INVALID_OPERANDS,
             alloc::format!("`{op}` operand has type `{ty}`, a pointer to an incomplete type"),
@@ -1050,24 +1052,24 @@ impl Compiler {
         if self.incomplete_aggregate_tag(ty).is_none() {
             return Ok(());
         }
-        let spelled = super::types::format_type(ty, &self.structs);
+        let spelled = crate::c5::types::format_type(ty, &self.structs);
         Err(self.compile_err(code, msg(&spelled)))
     }
 
     /// Size in bytes of a value of the given `ty`: an `_Atomic` object's
-    /// layout size, otherwise [`super::types::value_size`].
+    /// layout size, otherwise [`crate::c5::types::value_size`].
     pub(super) fn size_of_type(&self, ty: i64) -> usize {
-        if super::types::is_atomic_object_ty(ty) {
+        if crate::c5::types::is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).size;
         }
-        super::types::value_size(ty, &self.structs, self.target)
+        crate::c5::types::value_size(ty, &self.structs, self.target)
     }
 
     /// The layout of the `_Atomic` object `ty` describes.
-    pub(super) fn atomic_layout_of(&self, ty: i64) -> super::types::AtomicLayout {
-        let base = super::types::non_atomic_ty(ty);
+    pub(super) fn atomic_layout_of(&self, ty: i64) -> crate::c5::types::AtomicLayout {
+        let base = crate::c5::types::non_atomic_ty(ty);
         let (size, align) = (self.size_of_type(base), self.align_of_type(base));
-        super::types::atomic_layout(size, align, self.target, self.freestanding)
+        crate::c5::types::atomic_layout(size, align, self.target, self.freestanding)
     }
 
     /// Natural alignment (in bytes) for a value of the given `ty`.
@@ -1076,14 +1078,14 @@ impl Compiler {
     /// `long` / pointer = 8). Struct values inherit the max
     /// alignment of their fields, capped at `MAX_STATIC_ALIGN`.
     pub(super) fn align_of_type(&self, ty: i64) -> usize {
-        if super::types::is_atomic_object_ty(ty) {
+        if crate::c5::types::is_atomic_object_ty(ty) {
             return self.atomic_layout_of(ty).align;
         }
         if is_long_double_scalar(ty) {
             return self.target.long_double().align();
         }
         if is_pointer_ty(ty) {
-            return if super::types::is_ptr32_ty(ty) {
+            return if crate::c5::types::is_ptr32_ty(ty) {
                 4
             } else {
                 self.target.ptr_width_bytes()
@@ -1121,7 +1123,10 @@ impl Compiler {
     /// alignment its members require, which `align` no longer carries once
     /// an attribute raised or lowered it.
     pub(super) fn unattributed_align_of(&self, ty: i64) -> usize {
-        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 && !super::types::is_atomic_object_ty(ty) {
+        if is_struct_ty(ty)
+            && struct_ptr_depth(ty) == 0
+            && !crate::c5::types::is_atomic_object_ty(ty)
+        {
             let natural = self.structs[struct_id_of(ty)].natural_align;
             if natural > 0 {
                 return natural;
@@ -1162,7 +1167,7 @@ impl Compiler {
     /// Each c5 slot is 8 bytes; struct values and a wide-format
     /// `long double` may span several.
     pub(super) fn slots_of_type(&self, ty: i64) -> i64 {
-        if is_struct_value_ty(ty) && !super::types::is_atomic_object_ty(ty) {
+        if is_struct_value_ty(ty) && !crate::c5::types::is_atomic_object_ty(ty) {
             // Struct fields are 8-byte aligned (see parse_struct_body),
             // so the size is already a multiple of 8 -- the +7 round
             // is defensive in case a future change adds sub-8-byte
@@ -1180,7 +1185,7 @@ impl Compiler {
 /// `long` width follows the target data model (LP64 vs LLP64).
 fn flat_scalar_size(ty: i64, target: Target) -> u32 {
     if is_pointer_ty(ty) {
-        return if super::types::is_ptr32_ty(ty) {
+        return if crate::c5::types::is_ptr32_ty(ty) {
             4
         } else {
             target.ptr_width_bytes() as u32
@@ -1416,7 +1421,7 @@ pub(crate) fn homogeneous_aggregate(
 /// Whether `ty` is an `_Atomic` type the macOS AArch64 classification takes
 /// as no homogeneous base.
 fn atomic_opaque(target: Target, ty: i64) -> bool {
-    target == Target::MacOSAarch64 && super::types::is_atomic_object_ty(ty)
+    target == Target::MacOSAarch64 && crate::c5::types::is_atomic_object_ty(ty)
 }
 
 /// The base type as its leaf kind and width, `None` before the first

@@ -14,7 +14,6 @@ use alloc::vec::Vec;
 use crate::c5::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
 use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
-use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{StructDef, StructField};
 use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
@@ -23,6 +22,7 @@ use crate::c5::program::{ExportedFunction, Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
 use crate::c5::token::{Token, Ty};
+use crate::c5::types::struct_ty_for;
 
 use super::ast::SubprogramKind;
 use super::hir::*;
@@ -1020,7 +1020,7 @@ impl<'a> ModuleIrGen<'a> {
 
     /// The `size_t` type tag of the target.
     pub fn size_tag(&self) -> i64 {
-        crate::c5::compiler::types::size_t_ty(self.target)
+        crate::c5::types::size_t_ty(self.target)
     }
 
     /// The prototype of `fseek`, or on Windows of `_fseeki64`, whose offset

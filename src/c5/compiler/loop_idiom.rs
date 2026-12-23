@@ -70,7 +70,7 @@ use super::super::ir::BinOp;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::expr::{MAX_MEM_TRANSFER_ALIGN, mem_transfer_fits};
-use super::types::{
+use crate::c5::types::{
     add_ptr_level, has_volatile_marker, is_bool_ty, is_floating_ty, is_pointer_ty,
     is_struct_value_ty, is_unsigned_ty, narrow_const_int, strip_object_const, unsigned_ty,
 };

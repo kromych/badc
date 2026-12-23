@@ -6,10 +6,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::{Build, Target};
-use crate::c5::compiler::types;
 use crate::c5::layout::pad_to_align as pad_to_alignment;
 use crate::c5::program::Program;
 use crate::c5::token::Ty;
+use crate::c5::types;
 
 // DWARF spec constants ----  Names mirror the DWARF 4 standard's
 // `DW_*` identifiers so a reader cross-referencing the spec or another

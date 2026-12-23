@@ -14,7 +14,6 @@ use alloc::vec::Vec;
 
 use crate::c5::CODE_BASE;
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
-use crate::c5::compiler::types::{UNSIGNED_BIT, void_ty};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{
@@ -24,6 +23,7 @@ use crate::c5::program::{
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
 use crate::c5::token::{Token, Ty};
+use crate::c5::types::{UNSIGNED_BIT, void_ty};
 
 use crate::zig::diag::ZigError;
 use crate::zig::hir::*;

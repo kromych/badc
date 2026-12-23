@@ -9,8 +9,8 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::expr::TypeName;
-use super::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
 use super::{Compiler, Extent, ObjectRef, StructField};
+use crate::c5::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
 
 impl Compiler {
     /// Whether `sizeof ( id )` is the bare-identifier form: the identifier
@@ -703,7 +703,7 @@ impl Compiler {
     fn constant_p_operand_defers(&self, id: super::super::ast::ExprId) -> bool {
         use super::super::ast::{Expr, UnOp};
         use super::super::ir::BinOp;
-        use super::types::{is_struct_value_ty, is_volatile_ty, segment_of_ty};
+        use crate::c5::types::{is_struct_value_ty, is_volatile_ty, segment_of_ty};
         let plain_load =
             |ty| !is_volatile_ty(ty) && segment_of_ty(ty).is_none() && !is_struct_value_ty(ty);
         match self.ast.expr(id) {

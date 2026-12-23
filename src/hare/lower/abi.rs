@@ -105,8 +105,8 @@ pub(crate) fn ptr_store_kind(ts: &TypeStore) -> StoreKind {
 }
 
 pub(crate) fn hare_c_type_tag(ts: &TypeStore, ty: TypeId) -> i64 {
-    use crate::c5::compiler::types::{UNSIGNED_BIT, void_ty};
     use crate::c5::token::Ty;
+    use crate::c5::types::{UNSIGNED_BIT, void_ty};
     if is_zero_sized(ts, ty) {
         return void_ty();
     }

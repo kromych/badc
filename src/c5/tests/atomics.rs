@@ -1164,7 +1164,7 @@ fn atomic_operators_on_sixteen_bytes_take_the_paired_compare_exchange() {
 /// freestanding unit).
 #[test]
 fn atomic_layout_follows_the_system_compiler() {
-    use crate::c5::compiler::types::{AtomicAccess, atomic_layout};
+    use crate::c5::types::{AtomicAccess, atomic_layout};
     let inline = |n: u8| (n as usize, n as usize, AtomicAccess::Inline(n));
     let lock = |size: usize, at: usize| (size, 4, AtomicAccess::LockWord(at));
     let gcc = [

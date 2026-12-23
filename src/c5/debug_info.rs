@@ -4,10 +4,10 @@
 use alloc::vec::Vec;
 
 use super::compiler::StructField;
-use super::compiler::types::{MAX_PTR_LEVELS, UNSIGNED_BIT, VOID_BIT, ptr_depth_of};
 use super::program::VariableInfo;
 use super::symbol::{FnParams, Symbol};
 use super::token::Ty;
+use crate::c5::types::{MAX_PTR_LEVELS, UNSIGNED_BIT, VOID_BIT, ptr_depth_of};
 
 pub(crate) const VOID_TAG: i64 = (Ty::Char as i64) | VOID_BIT;
 

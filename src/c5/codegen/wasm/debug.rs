@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 use super::WasmFunc;
 use super::encode::{write_i32_leb, write_u32_leb};
 use super::reloc::{WasmReloc, reloc_type};
-use crate::c5::compiler::types;
 use crate::c5::token::Ty;
+use crate::c5::types;
 
 // DWARF 4 constants.
 const DW_TAG_COMPILE_UNIT: u8 = 0x11;

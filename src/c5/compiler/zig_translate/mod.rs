@@ -222,10 +222,12 @@ impl Tr<'_> {
             return None;
         }
         let ty = s.type_;
-        let id = match super::types::enum_id_of(ty) {
+        let id = match crate::c5::types::enum_id_of(ty) {
             Some(id) => id,
-            None if super::types::is_struct_ty(ty) && super::types::struct_ptr_depth(ty) == 0 => {
-                super::types::struct_id_of(ty)
+            None if crate::c5::types::is_struct_ty(ty)
+                && crate::c5::types::struct_ptr_depth(ty) == 0 =>
+            {
+                crate::c5::types::struct_id_of(ty)
             }
             None => return None,
         };

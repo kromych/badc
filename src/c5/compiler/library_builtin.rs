@@ -6,11 +6,11 @@ use alloc::vec::Vec;
 use super::super::preprocessor::builtins::library_prototype;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
-use super::types::{
+use crate::c5::symbol::FnParams;
+use crate::c5::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
+use crate::c5::types::{
     is_struct_value_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
 };
-use crate::c5::symbol::FnParams;
 
 impl Compiler {
     /// Whether the auto-include retry cannot declare library function `name`.
@@ -43,17 +43,19 @@ impl Compiler {
 
     /// Declare the generic `__atomic_*` functions of the libatomic runtime,
     /// through which an `_Atomic` object no instruction covers is
-    /// accessed ([`super::types::AtomicAccess::Library`]), when the unit
+    /// accessed ([`crate::c5::types::AtomicAccess::Library`]), when the unit
     /// formed such a type. Each takes a slot no source name reaches; the
     /// walker finds it by [`ATOMIC_LIBCALLS`]' slot name.
     pub(super) fn declare_atomic_libcalls(&mut self) {
         let formed = core::mem::take(&mut self.atomic_types_formed);
         let complete = |ty: i64| {
             !is_struct_value_ty(ty)
-                || (self.structs.get(super::types::struct_id_of(ty))).is_some_and(|s| s.is_complete)
+                || (self.structs.get(crate::c5::types::struct_id_of(ty)))
+                    .is_some_and(|s| s.is_complete)
         };
         let library = formed.iter().any(|&ty| {
-            complete(ty) && self.atomic_layout_of(ty).access == super::types::AtomicAccess::Library
+            complete(ty)
+                && self.atomic_layout_of(ty).access == crate::c5::types::AtomicAccess::Library
         });
         if !library && !self.atomic_generic_libcalls {
             return;

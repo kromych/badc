@@ -4,8 +4,8 @@
 
 use super::super::types::{is_bool_scalar, is_float_ty, is_floating_scalar};
 use super::*;
-use crate::c5::compiler::types::{LONG_DOUBLE_LIBCALLS, long_double_ty};
 use crate::c5::softfloat::F128;
+use crate::c5::types::{LONG_DOUBLE_LIBCALLS, long_double_ty};
 
 impl<'a> Walker<'a> {
     /// Whether a value of `ty` is a `long double` held as its image.

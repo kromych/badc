@@ -5,7 +5,7 @@ use super::access::{load_kind_for, store_kind_for};
 use super::types::{is_bool_scalar, is_floating_scalar, type_size_bytes};
 use super::*;
 use crate::c5::ast::expr_ty;
-use crate::c5::compiler::types::{
+use crate::c5::types::{
     ATOMIC_LIBCALLS, AtomicAccess, AtomicLayout, atomic_layout, is_atomic_object_ty, non_atomic_ty,
 };
 
@@ -183,10 +183,10 @@ impl<'a> Walker<'a> {
         } else if name == "__atomic_exchange" {
             widths.set(3, pw);
             widths.set(4, 4);
-            b.set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+            b.set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
         } else {
             widths.set(3, 4);
-            b.set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+            b.set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
         }
         b.set_call_arg_widths(call, widths);
         Ok(call)

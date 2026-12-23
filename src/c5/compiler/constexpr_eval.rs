@@ -15,7 +15,7 @@ use super::super::softfloat::Format;
 use super::super::token::Ty;
 use super::Compiler;
 use super::const_expr::{ConstAddr, ConstRoot, ConstVal, float_format};
-use super::types::{
+use crate::c5::types::{
     is_atomic_object_ty, is_floating_scalar, is_pointer_ty, is_struct_value_ty, is_unsigned_ty,
     is_void_ty, is_volatile_ty, narrow_const_int, strip_unsigned, struct_id_of,
 };

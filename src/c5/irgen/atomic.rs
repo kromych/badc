@@ -6,7 +6,7 @@ use super::bitfield::{extract_bitfield, merge_into_bitfield};
 use super::types::{is_float_ty, is_floating_scalar, type_size_bytes};
 use super::*;
 use crate::c5::ast::expr_ty;
-use crate::c5::compiler::types::pointee_ty;
+use crate::c5::types::pointee_ty;
 
 impl<'a> Walker<'a> {
     /// Lower a C11 7.17 atomic operation to `Inst::AtomicLoad`,
@@ -473,19 +473,16 @@ impl<'a> Walker<'a> {
         let target_size = type_size_bytes(to_ty, self.target);
         let source_size = type_size_bytes(src_ty, self.target);
         // A 32-bit pointer converts to a wider integer as its 32 bits.
-        if crate::c5::compiler::types::is_ptr32_ty(src_ty)
-            && !is_pointer_ty(to_ty)
-            && target_size >= 8
-        {
+        if crate::c5::types::is_ptr32_ty(src_ty) && !is_pointer_ty(to_ty) && target_size >= 8 {
             return b.binop_imm(BinOp::And, v, 0xffff_ffff);
         }
         if target_size == 0 || target_size >= 8 {
             return v;
         }
         let source_unsigned = is_unsigned_ty(src_ty)
-            || (is_pointer_ty(src_ty) && !crate::c5::compiler::types::is_ptr32_ty(src_ty));
+            || (is_pointer_ty(src_ty) && !crate::c5::types::is_ptr32_ty(src_ty));
         let target_unsigned = is_unsigned_ty(to_ty)
-            || (is_pointer_ty(to_ty) && !crate::c5::compiler::types::is_ptr32_ty(to_ty));
+            || (is_pointer_ty(to_ty) && !crate::c5::types::is_ptr32_ty(to_ty));
         if target_unsigned {
             let mask: i64 = match target_size {
                 1 => 0xff,

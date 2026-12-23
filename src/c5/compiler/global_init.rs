@@ -15,7 +15,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::initializer::{InitElemReloc, InitLeaf};
-use super::types::{is_pointer_ty, strip_unsigned};
+use crate::c5::types::{is_pointer_ty, strip_unsigned};
 
 /// A value's type and the function type it leads to, with its depth.
 type TypedFn = (i64, (crate::c5::symbol::FnType, i64));
@@ -374,7 +374,7 @@ impl Compiler {
         }
         // A 32-bit pointer holding an address takes a 32-bit relocation,
         // which the data writers do not emit. TODO: `IMAGE_REL_*_ADDR32`.
-        if super::types::is_ptr32_ty(var_ty) {
+        if crate::c5::types::is_ptr32_ty(var_ty) {
             let cp = self.mark_parse();
             let leaf = self.parse_constant_init_value();
             if let Ok(InitLeaf { reloc, .. }) = leaf

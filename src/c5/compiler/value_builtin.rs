@@ -14,7 +14,7 @@ use super::super::softfloat::{F128, Format};
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::const_expr::{ConstVal, float_format};
-use super::types::{
+use crate::c5::types::{
     add_ptr_level, is_floating_scalar, is_long_double_ty, is_pointer_ty, is_struct_ty,
     long_double_ty, plain_char_ty, pointer_to_const, strip_unsigned, unsigned_ty, void_ptr_ty,
     void_ty,
@@ -384,7 +384,7 @@ impl Compiler {
             return None;
         };
         let start = data_off as usize;
-        if self.size_of_type(super::types::pointee_ty(str_ty)) != 1 {
+        if self.size_of_type(crate::c5::types::pointee_ty(str_ty)) != 1 {
             return None;
         }
         let len = self.data[start..].iter().position(|&b| b == 0)?;
@@ -683,7 +683,7 @@ impl Compiler {
     /// GCC's class of `ty`, no array or function type; `promoted` takes
     /// a `_Bool` or an enumerated type as the `int` it promotes to.
     fn type_class(&self, ty: i64, promoted: bool) -> TypeClass {
-        use super::types::{enum_id_of, is_vector_ty, is_void_ty, struct_id_of};
+        use crate::c5::types::{enum_id_of, is_vector_ty, is_void_ty, struct_id_of};
         if is_pointer_ty(ty) {
             TypeClass::Pointer
         } else if is_void_ty(ty) {
@@ -1186,7 +1186,7 @@ impl Compiler {
     /// after the usual arithmetic conversions (C99 6.3.1.8). Both must be
     /// arithmetic and one floating.
     fn relation_common_ty(&self, name: &str, a: i64, b: i64) -> Result<i64, C5Error> {
-        use super::types::{is_floating_scalar, is_integer_scalar_ty};
+        use crate::c5::types::{is_floating_scalar, is_integer_scalar_ty};
         let arithmetic = |t: i64| is_floating_scalar(t) || is_integer_scalar_ty(t);
         if !(arithmetic(a) && arithmetic(b)) || !(is_floating_scalar(a) || is_floating_scalar(b)) {
             return Err(self.compile_err(
@@ -1194,7 +1194,7 @@ impl Compiler {
                 format!("non-floating-point arguments in call to `{name}`"),
             ));
         }
-        Ok(super::types::fp_result_ty(a, b))
+        Ok(crate::c5::types::fp_result_ty(a, b))
     }
 
     /// A call to a C99 7.12.14 comparison builtin, the `(` consumed: each

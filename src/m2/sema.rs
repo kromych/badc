@@ -2481,7 +2481,7 @@ impl Sema {
                     };
                     let esz = self.types.get(cur_elem).size;
                     let eal = self.types.get(cur_elem).align.max(1);
-                    let most = crate::c5::compiler::types::MAX_OBJECT_BYTES as u64;
+                    let most = crate::c5::types::MAX_OBJECT_BYTES as u64;
                     let stride = esz.checked_next_multiple_of(eal).unwrap_or(u64::MAX);
                     let total = match stride.checked_mul(len) {
                         Some(t) if t <= most => t,

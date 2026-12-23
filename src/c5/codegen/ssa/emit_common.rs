@@ -2478,7 +2478,7 @@ pub(crate) fn tail_call_site(
     let v = match ret {
         Some(v) => v,
         None => {
-            if !crate::c5::compiler::types::is_void_ty(func.ret_type_tag?) {
+            if !crate::c5::types::is_void_ty(func.ret_type_tag?) {
                 return None;
             }
             block.inst_range.clone().rev().find(|&p| emits(p))?

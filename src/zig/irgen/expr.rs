@@ -1565,7 +1565,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.lower_array_init(elems, sentinel.as_deref(), ty)
             }
             HirExprKind::VectorInit(elems) => self.lower_array_init(elems, None, ty),
-            HirExprKind::Splat(val_expr) => {
+            HirExprKind::Splat {
+                elem: val_expr,
+                sentinel,
+            } => {
                 let v = self.lower_expr(val_expr);
                 if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
                     let dst = self.alloc_vector_temp(ty);
@@ -1575,7 +1578,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     return IrVal::Addr(dst);
                 }
                 let dst = self.alloc_temp_addr(ty);
-                self.splat_at(v, dst, ty);
+                self.splat_at(v, dst, ty, sentinel.as_deref());
                 IrVal::Addr(dst)
             }
             HirExprKind::Shuffle { a, b: vb, mask } => self.lower_shuffle(a, vb, mask, ty),
@@ -1836,10 +1839,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::ArrayInit { elems, sentinel } if in_place && array => {
                 self.array_init_at(elems, sentinel.as_deref(), ty, dst);
             }
-            HirExprKind::Splat(e) if in_place && array => {
+            HirExprKind::Splat { elem: e, sentinel } if in_place && array => {
                 let v = self.lower_expr(e);
                 if !self.terminated {
-                    self.splat_at(v, dst, ty);
+                    self.splat_at(v, dst, ty, sentinel.as_deref());
                 }
             }
             // As Zig's `opt_eu_base_ptr_init`, the optional is non-null and the
@@ -1869,7 +1872,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// Stores the element value `v` to every element of the array of type
     /// `ty` at `dst`.
-    fn splat_at(&mut self, v: IrVal, dst: ValueId, ty: TypeId) {
+    fn splat_at(&mut self, v: IrVal, dst: ValueId, ty: TypeId, sentinel: Option<&HirExpr>) {
         let TypeKind::Array(a) = self.types().get(ty).clone() else {
             return;
         };
@@ -1877,14 +1880,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if a.len as i64 * esz > 64 {
             let count = self.b.imm(a.len as i64);
             self.fill_elems(dst, count, v, a.child);
-            return;
+        } else {
+            for i in 0..a.len as i64 {
+                let eaddr = match i {
+                    0 => dst,
+                    _ => self.b.binop_imm(BinOp::Add, dst, i * esz),
+                };
+                self.copy_val_to_addr(v, eaddr, a.child);
+            }
         }
-        for i in 0..a.len as i64 {
-            let eaddr = match i {
-                0 => dst,
-                _ => self.b.binop_imm(BinOp::Add, dst, i * esz),
-            };
-            self.copy_val_to_addr(v, eaddr, a.child);
+        if let Some(end) = sentinel {
+            let at = self.b.binop_imm(BinOp::Add, dst, a.len as i64 * esz);
+            self.lower_into(end, at, a.child);
         }
     }
 
@@ -2227,6 +2234,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.neg(sv)
                 }
             }
+            HirUnaryOp::BitNot if ty == TypeId::BOOL => self.b.binop_imm(BinOp::Xor, sv, 1),
             HirUnaryOp::BitNot => {
                 let r = self.b.binop_imm(BinOp::Xor, sv, -1);
                 if let Some((signed, bits)) = self.types().int_info(ty) {
@@ -5823,7 +5831,9 @@ enum IntWords {
 /// array literal, a splat, or one in an optional or an error union.
 fn builds_in_place(e: &HirExpr) -> bool {
     match &e.kind {
-        HirExprKind::StructInit(_) | HirExprKind::ArrayInit { .. } | HirExprKind::Splat(_) => true,
+        HirExprKind::StructInit(_) | HirExprKind::ArrayInit { .. } | HirExprKind::Splat { .. } => {
+            true
+        }
         HirExprKind::OptionalWrap(inner) | HirExprKind::ErrorUnionOk(inner) => {
             builds_in_place(inner)
         }

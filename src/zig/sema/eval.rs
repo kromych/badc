@@ -1159,6 +1159,7 @@ impl Sema {
                 else_capture.as_ref(),
                 else_expr,
                 target_ty,
+                false,
             ),
             ExprKind::While {
                 label,
@@ -1817,6 +1818,27 @@ impl Sema {
         operand: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
+        if let ExprKind::If {
+            cond,
+            capture,
+            then_expr,
+            else_capture,
+            else_expr: Some(ee),
+        } = self.files[file.0 as usize].ast.expr(operand).kind.clone()
+        {
+            return self.eval_comptime_if(
+                file,
+                cid,
+                frame,
+                cond,
+                capture.as_ref(),
+                then_expr,
+                else_capture.as_ref(),
+                Some(ee),
+                target_ty,
+                true,
+            );
+        }
         if let Some(flow) = self.eval_addr_of_unwrap(file, cid, frame, operand) {
             return flow;
         }
@@ -2625,6 +2647,9 @@ impl Sema {
                 _ => EvalFlow::Err,
             },
             UnaryOp::BitNot => match val.val {
+                ComptimeVal::Bool(b) => {
+                    EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(!b)))
+                }
                 ComptimeVal::Int(i) if self.types.int_info(val.ty).is_none_or(|t| t.1 <= 128) => {
                     let r = if let Some((signed, bits)) = self.types.int_info(val.ty) {
                         wrap_int(!i, signed, bits)
@@ -3044,6 +3069,15 @@ impl Sema {
             return EvalFlow::Err;
         }
 
+        if let (ComptimeVal::Bool(a), ComptimeVal::Bool(b)) = (&lv.val, &rv.val) {
+            let result = match op {
+                BinaryOp::BitAnd => a & b,
+                BinaryOp::BitOr => a | b,
+                BinaryOp::BitXor => a ^ b,
+                _ => return EvalFlow::Err,
+            };
+            return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(result)));
+        }
         // Arithmetic & bitwise on ints/floats.
         let pty = self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None));
         if self.types.is_float(pty) {
@@ -4808,7 +4842,15 @@ impl Sema {
         else_capture: Option<&Capture>,
         else_expr: Option<ExprId>,
         target_ty: Option<TypeId>,
+        by_ref: bool,
     ) -> EvalFlow {
+        let branch = |s: &mut Self, frame: &mut EvalFrame, e| {
+            if by_ref {
+                s.eval_addr_of(file, cid, frame, e, target_ty)
+            } else {
+                s.eval_expr_flow(file, cid, frame, e, target_ty)
+            }
+        };
         let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
             EvalFlow::Value(v) => self.null_tested(v),
             other => return other,
@@ -4823,7 +4865,7 @@ impl Sema {
         match self.types.get(cv.ty).clone() {
             // `null` holds no payload.
             TypeKind::Null if capture.is_some() => match else_expr {
-                Some(ee) => self.eval_expr_flow(file, cid, frame, ee, target_ty),
+                Some(ee) => branch(self, frame, ee),
                 None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
             },
             TypeKind::Optional(inner_ty) => match cv.val {
@@ -4837,19 +4879,19 @@ impl Sema {
                         let bound = self.bind_payload(cap.is_ptr, place, step, inner_ty, *inner);
                         frame.insert(cap.name.clone(), LocalSlot::Const(bound));
                     }
-                    let r = self.eval_expr_flow(file, cid, frame, then_expr, target_ty);
+                    let r = branch(self, frame, then_expr);
                     frame.pop_scope();
                     r
                 }
                 _ => {
                     if let Some(ee) = else_expr {
-                        self.eval_expr_flow(file, cid, frame, ee, target_ty)
+                        branch(self, frame, ee)
                     } else {
                         EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
                     }
                 }
             },
-            TypeKind::ErrorUnion { payload, .. } => match cv.val {
+            TypeKind::ErrorUnion { payload, err } => match cv.val {
                 ComptimeVal::ErrorUnion(Ok(inner)) => {
                     frame.push_scope();
                     if let Some(cap) = capture {
@@ -4860,7 +4902,7 @@ impl Sema {
                         let bound = self.bind_payload(cap.is_ptr, place, step, payload, *inner);
                         frame.insert(cap.name.clone(), LocalSlot::Const(bound));
                     }
-                    let r = self.eval_expr_flow(file, cid, frame, then_expr, target_ty);
+                    let r = branch(self, frame, then_expr);
                     frame.pop_scope();
                     r
                 }
@@ -4870,13 +4912,10 @@ impl Sema {
                         if let Some(ec) = else_capture {
                             frame.insert(
                                 ec.name.clone(),
-                                LocalSlot::Const(TypedComptime::new(
-                                    TypeId::ANYERROR,
-                                    ComptimeVal::Error(code),
-                                )),
+                                LocalSlot::Const(TypedComptime::new(err, ComptimeVal::Error(code))),
                             );
                         }
-                        let r = self.eval_expr_flow(file, cid, frame, ee, target_ty);
+                        let r = branch(self, frame, ee);
                         frame.pop_scope();
                         r
                     } else {
@@ -4891,9 +4930,9 @@ impl Sema {
                     return EvalFlow::Err;
                 };
                 if taken {
-                    self.eval_expr_flow(file, cid, frame, then_expr, target_ty)
+                    branch(self, frame, then_expr)
                 } else if let Some(ee) = else_expr {
-                    self.eval_expr_flow(file, cid, frame, ee, target_ty)
+                    branch(self, frame, ee)
                 } else {
                     EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
                 }
@@ -5317,43 +5356,105 @@ impl Sema {
         res
     }
 
-    /// The type of the `|*x|` capture of a union prong with several cases:
-    /// the peer type of a pointer to each case's field, `const` as `one`,
-    /// the capture's pointer for the case taken, is.
-    fn prong_capture_ptr(
+    /// A plain `else` captures the union itself. A named or inline
+    /// prong of a tagged union captures the selected field.
+    pub(super) fn switch_payload(
         &mut self,
-        file: FileId,
-        cid: ContainerId,
+        (file, cid): (FileId, ContainerId),
         frame: &mut EvalFrame,
+        (expr, place): (ExprId, Option<ComptimePlace>),
+        prongs: &[SwitchProng],
         prong: &SwitchProng,
-        union_ty: TypeId,
-        one: TypeId,
-    ) -> TypeId {
-        let TypeKind::Union(u) = self.types.get(union_ty).clone() else {
-            return one;
+        cond: &TypedComptime,
+    ) -> TypedComptime {
+        let by_ptr = prong.capture.as_ref().is_some_and(|c| c.is_ptr);
+        let (step, ty, val) = match (&cond.val, self.types.get(cond.ty)) {
+            (
+                ComptimeVal::Union {
+                    field_idx: i,
+                    payload,
+                    ..
+                },
+                TypeKind::Union(u),
+            ) if u.tag_ty.is_some() && (!prong.is_else || prong.is_inline) => {
+                let ty = u.fields.get(*i).map_or(TypeId::VOID, |f| f.ty);
+                (Some(ComptimePathStep::Field(*i)), ty, (**payload).clone())
+            }
+            (ComptimeVal::Error(code), TypeKind::ErrorSet(names)) if !names.is_empty() => {
+                let mut names = names.clone();
+                let mut codes = Vec::new();
+                if prong.is_inline {
+                    codes.push(*code);
+                } else {
+                    let listed = if prong.is_else {
+                        prongs
+                    } else {
+                        core::slice::from_ref(prong)
+                    };
+                    for case in listed.iter().flat_map(|p| &p.cases) {
+                        if let SwitchCase::Single(e) = case
+                            && let EvalFlow::Value(cv) =
+                                self.eval_expr_flow(file, cid, frame, *e, None)
+                            && let ComptimeVal::Error(c) = cv.val
+                        {
+                            codes.push(c);
+                        }
+                    }
+                }
+                let rest = prong.is_else && !prong.is_inline;
+                names.retain(|n| self.errors_map.get(n).is_some_and(|c| codes.contains(c)) != rest);
+                (None, self.types.intern_error_set(names), cond.val.clone())
+            }
+            _ => (None, cond.ty, cond.val.clone()),
         };
-        let is_const = matches!(self.types.get(one), TypeKind::Pointer(p) if p.is_const);
-        let mut res = one;
-        for case in &prong.cases {
-            let SwitchCase::Single(ce) = case else {
-                continue;
-            };
-            let EvalFlow::Value(tag) = self.eval_expr_flow(file, cid, frame, *ce, u.tag_ty) else {
-                continue;
-            };
-            let Some(i) = u.field_with_tag(&self.types, &tag.val) else {
-                continue;
-            };
-            let base = PlaceAttrs {
-                is_const,
-                ..Default::default()
-            };
-            let attrs = self.types.field_place(base, union_ty, i);
-            let fptr = self.types.place_ptr(u.fields[i].ty, attrs);
-            let at = self.files[file.0 as usize].ast.expr(*ce).span;
-            res = self.peer_type_at(file, prong.span, (res, None), (fptr, Some(at)));
+        let field = match step {
+            Some(ComptimePathStep::Field(i)) => Some(i),
+            _ => None,
+        };
+        let mut result = self.bind_payload(by_ptr, place.clone(), (cond.ty, step), ty, val);
+        if !by_ptr {
+            return result;
         }
-        res
+        let attrs = match place {
+            Some((_, _, attrs)) => attrs,
+            None if self.is_plain_place(file, expr) => {
+                self.runtime_place_attrs(file, cid, frame, expr)
+            }
+            None => PlaceAttrs {
+                is_const: true,
+                ..Default::default()
+            },
+        };
+        let Some(i) = field else {
+            result.ty = self.types.place_ptr(ty, attrs);
+            return result;
+        };
+        result.ty = self
+            .types
+            .place_ptr(ty, self.types.field_place(attrs, cond.ty, i));
+        if !prong.is_inline
+            && prong.cases.len() > 1
+            && let TypeKind::Union(u) = self.types.get(cond.ty).clone()
+        {
+            for case in &prong.cases {
+                let SwitchCase::Single(ce) = case else {
+                    continue;
+                };
+                let EvalFlow::Value(tag) = self.eval_expr_flow(file, cid, frame, *ce, u.tag_ty)
+                else {
+                    continue;
+                };
+                let Some(i) = u.field_with_tag(&self.types, &tag.val) else {
+                    continue;
+                };
+                let place = self.types.field_place(attrs, cond.ty, i);
+                let fptr = self.types.place_ptr(u.fields[i].ty, place);
+                let at = self.files[file.0 as usize].ast.expr(*ce).span;
+                result.ty =
+                    self.peer_type_at(file, prong.span, (result.ty, None), (fptr, Some(at)));
+            }
+        }
+        result
     }
 
     /// The comptime variable and the path in it that the operand `e` of a
@@ -5376,7 +5477,7 @@ impl Sema {
     /// What a capture binds to `val`, of type `ty`, which `step` reaches in
     /// an operand of type `holder` at `place`: the value, or for a `|*x|`
     /// capture (`by_ptr`) a pointer to it there, else to a constant copy.
-    fn bind_payload(
+    pub(super) fn bind_payload(
         &mut self,
         by_ptr: bool,
         place: Option<ComptimePlace>,
@@ -5459,7 +5560,8 @@ impl Sema {
             return EvalFlow::Err;
         }
         let case_target = match self.types.get(cur_cond.ty) {
-            TypeKind::Union(u) => u.tag_ty,
+            TypeKind::Union(u) if !self.types.is_packed(cur_cond.ty) => u.tag_ty,
+            TypeKind::ErrorSet(_) => Some(TypeId::ANYERROR),
             _ => Some(cur_cond.ty),
         };
         let mut matched: Option<&SwitchProng> = None;
@@ -5516,29 +5618,14 @@ impl Sema {
         if let Some(ref cap) = prong.capture
             && cap.name != "_"
         {
-            let (step, ty, val) = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
-                (
-                    ComptimeVal::Union {
-                        field_idx, payload, ..
-                    },
-                    TypeKind::Union(u),
-                ) => {
-                    let fty = u
-                        .fields
-                        .get(*field_idx)
-                        .map(|f| f.ty)
-                        .unwrap_or(TypeId::VOID);
-                    let step = Some(ComptimePathStep::Field(*field_idx));
-                    (step, fty, (**payload).clone())
-                }
-                _ => (None, cur_cond.ty, cur_cond.val.clone()),
-            };
-            let holder = (cur_cond.ty, step);
-            let mut cap_val = self.bind_payload(cap.is_ptr, place.clone(), holder, ty, val);
-            if cap.is_ptr && prong.cases.len() > 1 {
-                let union_ty = cur_cond.ty;
-                cap_val.ty = self.prong_capture_ptr(file, cid, frame, prong, union_ty, cap_val.ty);
-            }
+            let cap_val = self.switch_payload(
+                (file, cid),
+                frame,
+                (cond_expr, place),
+                prongs,
+                prong,
+                &cur_cond,
+            );
             frame.insert(cap.name.clone(), LocalSlot::Const(cap_val));
         }
         if let Some(tcap) = prong.tag_capture.as_ref().map(|c| &c.name)

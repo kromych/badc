@@ -675,7 +675,10 @@ pub enum HirExprKind {
         sentinel: Option<Box<HirExpr>>,
     },
     VectorInit(Vec<HirExpr>),
-    Splat(Box<HirExpr>),
+    Splat {
+        elem: Box<HirExpr>,
+        sentinel: Option<Box<HirExpr>>,
+    },
     Shuffle {
         a: Box<HirExpr>,
         b: Box<HirExpr>,
@@ -867,7 +870,6 @@ macro_rules! each_child {
             | K::ErrorUnionCode(e)
             | K::ErrorUnionPayload(e)
             | K::UnionTag(e)
-            | K::Splat(e)
             | K::Field { base: e, .. }
             | K::PtrByteOffset { base: e, .. }
             | K::OptionalUnwrap { base: e, .. }
@@ -905,6 +907,10 @@ macro_rules! each_child {
             }
             K::UnionInit { payload, .. } => payload.$iter().for_each(|e| f(e)),
             K::StructInit(fields) => fields.$iter().for_each(|(_, e)| f(e)),
+            K::Splat { elem, sentinel } => {
+                f(elem);
+                sentinel.$iter().for_each(|e| f(e));
+            }
             K::ArrayInit { elems, sentinel } => {
                 elems.$iter().for_each(&mut *f);
                 sentinel.$iter().for_each(|e| f(e));

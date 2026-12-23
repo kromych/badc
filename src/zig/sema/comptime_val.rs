@@ -974,6 +974,7 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
             };
             Some(ComptimeVal::Array(alloc::vec![elem; a.len as usize]))
         }
+        TypeKind::Vector(v) if v.len == 0 => Some(ComptimeVal::Vector(Vec::new())),
         TypeKind::Vector(v) => {
             let elem = one_possible_value(types, v.child)?;
             Some(ComptimeVal::Vector(alloc::vec![elem; v.len as usize]))
@@ -993,6 +994,8 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
 pub fn no_possible_value(types: &TypeTable, ty: TypeId) -> bool {
     match types.get(ty) {
         TypeKind::NoReturn | TypeKind::AnyOpaque | TypeKind::Opaque { .. } => true,
+        TypeKind::Enum(e) => e.fields.is_empty() && !e.non_exhaustive && !types.is_unresolved(ty),
+        TypeKind::ErrorSet(names) => names.is_empty() && !types.is_inferred_error_set(ty),
         TypeKind::Array(a) => a.len > 0 && no_possible_value(types, a.child),
         TypeKind::Vector(v) => v.len > 0 && no_possible_value(types, v.child),
         TypeKind::Struct(s) if !types.is_packed(ty) => {
@@ -1975,7 +1978,9 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
             }
             Some(ComptimeVal::Struct(vals))
         }
-        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
+        TypeKind::Union(u)
+            if matches!(u.layout, ContainerLayout::Packed | ContainerLayout::Extern) =>
+        {
             let width = types.bit_size_of(ty);
             let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
             let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))

@@ -2157,6 +2157,24 @@ impl Sema {
         {
             return Some(TypedComptime::new(a.ty, ComptimeVal::RuntimeValue));
         }
+        if let (TypeKind::Vector(x), TypeKind::Vector(y)) =
+            (self.types.get(a.ty), self.types.get(b.ty))
+        {
+            let (xt, yt) = (x.child, y.child);
+            let xs = self.extract_val_list(&a.val)?;
+            let ys = self.extract_val_list(&b.val)?;
+            if xs.len() != ys.len() {
+                self.err(file, span, "vector length mismatch in shift");
+                return None;
+            }
+            let mut lanes = Vec::with_capacity(xs.len());
+            for (x, y) in xs.into_iter().zip(ys) {
+                let xv = TypedComptime::new(xt, x);
+                let yv = TypedComptime::new(yt, y);
+                lanes.push(self.comptime_exact_shift(file, span, name, xv, yv)?.val);
+            }
+            return Some(TypedComptime::new(a.ty, ComptimeVal::Vector(lanes)));
+        }
         let x = int_value(&self.types, &a.val, a.ty)?;
         let s = int_value(&self.types, &b.val, b.ty)?.to_i128()?;
         let bits = self

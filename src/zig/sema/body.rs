@@ -1228,7 +1228,8 @@ impl<'a> FnAnalyzer<'a> {
     fn comptime_prong(&mut self, cv: &TypedComptime, prongs: &[SwitchProng]) -> Option<usize> {
         let env = self.current_comptime_env();
         let case_target = match self.sema.types.get(cv.ty) {
-            TypeKind::Union(u) => u.tag_ty,
+            TypeKind::Union(u) if !self.sema.types.is_packed(cv.ty) => u.tag_ty,
+            TypeKind::ErrorSet(_) => Some(TypeId::ANYERROR),
             _ => Some(cv.ty),
         };
         let (file, cid) = (self.file, self.cid);
@@ -1939,9 +1940,16 @@ impl<'a> FnAnalyzer<'a> {
                             ExprKind::Comptime(_)
                         )
                     });
+                // A branch can have one known result and still exit at run time.
+                let runtime_branch = vd.is_const
+                    && explicit_ty.is_some_and(comptime_number)
+                    && vd.init.is_some_and(|e| {
+                        self.passes_result(e, &ResultLoc::None)
+                            && self.expr_references_runtime_local(e)
+                    });
                 let comptime_decl = vd.is_comptime
                     || comptime_init
-                    || explicit_ty.is_some_and(|t| self.sema.comptime_only(t));
+                    || (!runtime_branch && explicit_ty.is_some_and(|t| self.sema.comptime_only(t)));
                 let diags = self.sema.reports;
                 self.sema.comptime_stop = None;
                 let live = (vd.init)
@@ -2016,7 +2024,7 @@ impl<'a> FnAnalyzer<'a> {
                     return;
                 }
                 if vd.is_const
-                    && explicit_ty.is_none()
+                    && (explicit_ty.is_none() || runtime_branch)
                     && let Some(h) = init_hir.as_mut().filter(|h| constant_of(h).is_some())
                     && let Some(c) = take_constant(h)
                     && let Some(val) = match c.kind {
@@ -2028,6 +2036,10 @@ impl<'a> FnAnalyzer<'a> {
                         out.push(HirStmt::Expr(core::mem::replace(h, self.void_expr(span))));
                     }
                     let cv = TypedComptime::new(c.ty, val);
+                    let cv = match explicit_ty {
+                        Some(t) => self.sema.coerce_comptime(self.file, span, cv, t),
+                        None => cv,
+                    };
                     self.bind_local(vd.name.clone(), LocalEntry::Comptime(cv));
                     return;
                 }
@@ -2075,6 +2087,13 @@ impl<'a> FnAnalyzer<'a> {
                 let lid = self.alloc_local(vd.name.clone(), ty, false, align, span);
                 self.locals[lid.0 as usize].is_var = !vd.is_const;
                 let ct_coerced = ct_val.map(|c| self.sema.coerce_comptime(self.file, span, c, ty));
+                let ct_coerced = ct_coerced.or_else(|| {
+                    if !vd.is_const {
+                        return None;
+                    }
+                    self.sema.ensure_type_laid_out(ty);
+                    one_possible_value(&self.sema.types, ty).map(|v| TypedComptime::new(ty, v))
+                });
                 self.bind_local(
                     vd.name.clone(),
                     LocalEntry::Runtime {
@@ -3604,16 +3623,19 @@ impl<'a> FnAnalyzer<'a> {
 
     /// The array `elems` of type `ty`, followed by the sentinel `ty` has.
     fn array_init(&mut self, elems: Vec<HirExpr>, ty: TypeId, span: Span) -> HirExpr {
-        let sentinel = match self.sema.types.get(ty) {
-            TypeKind::Array(a) => a.sentinel.map(|s| (s, a.child)),
-            _ => None,
-        };
-        let sentinel = sentinel.map(|(s, child)| Box::new(self.sentinel_hir(s, child, span)));
+        let sentinel = self.array_sentinel(ty, span);
         HirExpr {
             kind: HirExprKind::ArrayInit { elems, sentinel },
             ty,
             span,
         }
+    }
+
+    fn array_sentinel(&mut self, ty: TypeId, span: Span) -> Option<Box<HirExpr>> {
+        let TypeKind::Array(a) = self.sema.types.get(ty) else {
+            return None;
+        };
+        Some(Box::new(self.sentinel_hir(a.sentinel?, a.child, span)))
     }
 
     /// The sentinel `s` as a value of `elem`.
@@ -4834,6 +4856,16 @@ impl<'a> FnAnalyzer<'a> {
             HirBinOp::Ge => |o| o.is_ge(),
             _ => return None,
         };
+        let other = if c_left { r } else { l };
+        if matches!(op, HirBinOp::Eq | HirBinOp::Ne)
+            && let HirExprKind::UnionTag(base) = &other.kind
+            && let TypeKind::Union(u) = types.get(base.ty)
+            && u.tag_ty == Some(c_ty)
+            && let Some(i) = u.field_with_tag(types, &c)
+            && no_possible_value(types, u.fields[i].ty)
+        {
+            return Some(op == HirBinOp::Ne);
+        }
         known_number_comparison(
             types,
             &TypedComptime::new(c_ty, c),
@@ -6867,9 +6899,8 @@ impl<'a> FnAnalyzer<'a> {
         self.coerce_hir(recv, et)
     }
 
-    /// A `@shuffle` operand as a vector of `elem` as long as the operand, as
-    /// Zig's `analyzeShuffle` coerces an array or a vector.
-    fn shuffle_operand(&mut self, op: HirExpr, elem: TypeId) -> HirExpr {
+    /// An array or vector operand of `@shuffle` or `@select` as a vector of `elem`.
+    fn vector_operand(&mut self, op: HirExpr, elem: TypeId) -> HirExpr {
         let len = match self.sema.types.get(op.ty) {
             TypeKind::Array(a) => a.len as u32,
             TypeKind::Vector(v) => v.len,
@@ -7995,7 +8026,9 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 self.scopes.push(Scope::new());
                 if let Some(cap) = bind {
-                    let v = TypedComptime::new(ty, val);
+                    let v = self
+                        .sema
+                        .bind_payload(cap.is_ptr, None, (cv.ty, None), ty, val);
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                 }
                 let res = self.check_expr_rl(taken, rl);
@@ -8006,10 +8039,14 @@ impl<'a> FnAnalyzer<'a> {
                 ComptimeVal::Optional(Some(inner)) => {
                     self.scopes.push(Scope::new());
                     if let Some(cap) = capture {
-                        self.bind_local(
-                            cap.name.clone(),
-                            LocalEntry::Comptime(TypedComptime::new(inner_ty, *inner)),
+                        let v = self.sema.bind_payload(
+                            cap.is_ptr,
+                            None,
+                            (cv.ty, None),
+                            inner_ty,
+                            *inner,
                         );
+                        self.bind_local(cap.name.clone(), LocalEntry::Comptime(v));
                     }
                     let res = self.check_expr_rl(then_expr, rl);
                     self.scopes.pop();
@@ -10051,22 +10088,15 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(ref cap) = p.capture
                     && cap.name != "_"
                 {
-                    let cap_v = match (&cv.val, self.sema.types.get(cv.ty).clone()) {
-                        (
-                            ComptimeVal::Union {
-                                field_idx, payload, ..
-                            },
-                            TypeKind::Union(u),
-                        ) => {
-                            let fty = u
-                                .fields
-                                .get(*field_idx)
-                                .map(|f| f.ty)
-                                .unwrap_or(TypeId::VOID);
-                            TypedComptime::new(fty, (**payload).clone())
-                        }
-                        _ => cv.clone(),
-                    };
+                    let mut frame = super::eval::EvalFrame::new(&env);
+                    let cap_v = self.sema.switch_payload(
+                        (self.file, self.cid),
+                        &mut frame,
+                        (cond_expr, None),
+                        prongs,
+                        p,
+                        &cv,
+                    );
                     self.bind_local(cap.name.clone(), LocalEntry::Comptime(cap_v));
                 }
                 if let Some(tname) = p.tag_capture.as_ref().map(|c| &c.name)
@@ -10098,17 +10128,17 @@ impl<'a> FnAnalyzer<'a> {
 
         let cond = self.check_expr(cond_expr, None);
         let cond_ty = cond.ty;
-        let is_union = matches!(self.sema.types.get(cond_ty), TypeKind::Union(_));
-        let tag_ty = match self.sema.types.get(cond_ty).clone() {
-            TypeKind::Union(u) => u.tag_ty.unwrap_or(TypeId::U32),
-            _ => cond_ty,
+        let tag = match self.sema.types.get(cond_ty) {
+            TypeKind::Union(u) => u.tag_ty,
+            _ => None,
         };
+        let tag_ty = tag.unwrap_or(cond_ty);
 
         let has_ptr_cap = prongs
             .iter()
             .any(|p| p.capture.as_ref().is_some_and(|c| c.is_ptr));
         let (cond_init_stmt, cond_ref, operand_loc) = if has_ptr_cap {
-            let pty = self.sema.types.intern_one_ptr(cond_ty, false);
+            let pty = self.place_ptr_ty(&cond, cond_ty, false);
             let ploc = self.alloc_local(String::from("__swp"), pty, false, None, span);
             let init = HirStmt::InitLocal {
                 local: ploc,
@@ -10143,7 +10173,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             (init, lref, cond_loc)
         };
-        let sw_disc = if is_union {
+        let sw_disc = if tag.is_some() {
             HirExpr {
                 kind: HirExprKind::UnionTag(Box::new(cond_ref.clone())),
                 ty: tag_ty,
@@ -10208,7 +10238,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             for ranges in arms {
                 let field = self.union_field_for(cond_ty, &ranges);
-                let body = if self.selects_only_noreturn_fields(cond_ty, &ranges, false) {
+                let body = if self.uninhabited_switch_arm(cond_ty, &ranges, false) {
                     self.unreachable_expr(p.span)
                 } else {
                     self.check_switch_arm(p, &arm, field, &ranges, rl)
@@ -10233,7 +10263,7 @@ impl<'a> FnAnalyzer<'a> {
                         }
                         let ranges = [(v.clone(), v)];
                         let field = self.union_field_for(cond_ty, &ranges);
-                        let body = if self.selects_only_noreturn_fields(cond_ty, &ranges, false) {
+                        let body = if self.uninhabited_switch_arm(cond_ty, &ranges, false) {
                             self.unreachable_expr(p.span)
                         } else {
                             self.check_switch_arm(p, &arm, field, &ranges, rl)
@@ -10250,7 +10280,7 @@ impl<'a> FnAnalyzer<'a> {
                         .iter()
                         .flat_map(|c| c.ranges.iter().cloned())
                         .collect();
-                    let body = if self.selects_only_noreturn_fields(cond_ty, &covered, true) {
+                    let body = if self.uninhabited_switch_arm(cond_ty, &covered, true) {
                         self.unreachable_expr(p.span)
                     } else {
                         let arm = SwitchArmOperand {
@@ -10421,8 +10451,12 @@ impl<'a> FnAnalyzer<'a> {
         tag_ty: TypeId,
         env: &EvalEnv,
     ) -> Option<BigInt> {
-        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, env, e, Some(tag_ty))?;
-        let cv = self.sema.coerce_comptime(self.file, span, cv, tag_ty);
+        let item_ty = match self.sema.types.get(tag_ty) {
+            TypeKind::ErrorSet(_) => TypeId::ANYERROR,
+            _ => tag_ty,
+        };
+        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, env, e, Some(item_ty))?;
+        let cv = self.sema.coerce_comptime(self.file, span, cv, item_ty);
         if self.sema.types.is_packed(tag_ty) {
             let backing = self.sema.types.backing_int_of(tag_ty)?;
             let bits = self.sema.comptime_bitcast(cv, backing);
@@ -10441,6 +10475,7 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> Option<Vec<BigInt>> {
         self.sema.ensure_type_laid_out(tag_ty);
+        let scalar = self.sema.types.backing_int_of(tag_ty).unwrap_or(tag_ty);
         let types = &self.sema.types;
         if let Some(values) = types.named_tag_values(tag_ty) {
             return Some(
@@ -10450,7 +10485,7 @@ impl<'a> FnAnalyzer<'a> {
                     .collect(),
             );
         }
-        let (min, max) = match (types.get(tag_ty), types.int_info(tag_ty)) {
+        let (min, max) = match (types.get(tag_ty), types.int_info(scalar)) {
             (TypeKind::Bool, _) => (BigInt::from_i128(0), BigInt::from_i128(1)),
             (_, Some((signed, bits))) => BigInt::int_range(signed, bits),
             (TypeKind::ErrorSet(names), _) => {
@@ -10530,16 +10565,25 @@ impl<'a> FnAnalyzer<'a> {
             .next_back()
     }
 
-    /// Whether the fields of the tagged union `cond_ty` that `ranges` match,
-    /// or with `complement` those it leaves, are all `noreturn`: as in Zig,
-    /// such an arm is unreachable and its body is not analyzed.
-    fn selects_only_noreturn_fields(
+    /// A prong with no possible operand is unreachable.
+    fn uninhabited_switch_arm(
         &self,
         cond_ty: TypeId,
         ranges: &[(BigInt, BigInt)],
         complement: bool,
     ) -> bool {
         let types = &self.sema.types;
+        if let TypeKind::ErrorSet(names) = types.get(cond_ty)
+            && !types.is_inferred_error_set(cond_ty)
+        {
+            return !names.iter().any(|name| {
+                let Some(code) = self.sema.errors_map.get(name) else {
+                    return true;
+                };
+                let v = BigInt::from_i128(i128::from(*code));
+                ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi) != complement
+            });
+        }
         let TypeKind::Union(u) = types.get(cond_ty) else {
             return false;
         };
@@ -10550,9 +10594,7 @@ impl<'a> FnAnalyzer<'a> {
             let v = tag_value(types, tag_ty, f.tag());
             ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi) != complement
         });
-        u.tag_ty.is_some()
-            && fields.clone().next().is_some()
-            && fields.all(|f| f.ty == TypeId::NORETURN)
+        fields.clone().next().is_some() && fields.all(|f| no_possible_value(types, f.ty))
     }
 
     fn unreachable_expr(&self, span: Span) -> HirExpr {
@@ -10612,7 +10654,9 @@ impl<'a> FnAnalyzer<'a> {
             [(lo, hi)] if lo == hi => Some(lo.clone()),
             _ => None,
         };
-        let tag = single.clone().filter(|_| p.is_inline);
+        let tag = single.clone().filter(|_| {
+            p.is_inline || matches!(self.sema.types.get(op.cond_ty), TypeKind::Enum(_))
+        });
         self.scopes.push(Scope::new());
         let mut stmts = Vec::new();
         if let Some(ref cap) = p.capture
@@ -10655,7 +10699,24 @@ impl<'a> FnAnalyzer<'a> {
                         }
                     };
                     let (cap_ty, cap_init) = if cap.is_ptr {
-                        let pty = self.sema.types.intern_one_ptr(base.ty, false);
+                        let mut pty = self.place_ptr_ty(&base, base.ty, false);
+                        if field.is_some() && !p.is_inline && ranges.len() > 1 {
+                            let attrs = self.place_attrs(op.cond_ref);
+                            for range in ranges {
+                                if let Some((i, ty)) =
+                                    self.union_field_for(op.cond_ty, core::slice::from_ref(range))
+                                {
+                                    let place = self.sema.types.field_place(attrs, op.cond_ty, i);
+                                    let next = self.sema.types.place_ptr(ty, place);
+                                    pty = self.sema.peer_type_at(
+                                        self.file,
+                                        p.span,
+                                        (pty, None),
+                                        (next, Some(cap.span)),
+                                    );
+                                }
+                            }
+                        }
                         let addr = HirExpr {
                             kind: HirExprKind::AddrOf(Box::new(base)),
                             ty: pty,
@@ -11299,6 +11360,7 @@ impl<'a> FnAnalyzer<'a> {
             .and_then(|cv| cv.val.as_bytes(&self.sema.heap, &self.sema.types))
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
+        self.sema.ensure_fields(uty);
         if let TypeKind::Union(u) = self.sema.types.get(uty).clone()
             && let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.name == fname)
         {
@@ -12223,7 +12285,10 @@ impl<'a> FnAnalyzer<'a> {
                 let val = self.check_expr(args[0], Some(elem_ty));
                 let val = self.coerce_value(args[0], val, elem_ty);
                 return HirExpr {
-                    kind: HirExprKind::Splat(Box::new(val)),
+                    kind: HirExprKind::Splat {
+                        elem: Box::new(val),
+                        sentinel: self.array_sentinel(dst, span),
+                    },
                     ty: dst,
                     span,
                 };
@@ -12236,8 +12301,8 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.check_expr(args[1], None);
                 let b = self.check_expr(args[2], Some(a.ty));
                 let (a, b) = (
-                    self.shuffle_operand(a, elem_ty),
-                    self.shuffle_operand(b, elem_ty),
+                    self.vector_operand(a, elem_ty),
+                    self.vector_operand(b, elem_ty),
                 );
                 let mask_cv = self
                     .sema
@@ -12265,6 +12330,11 @@ impl<'a> FnAnalyzer<'a> {
                     .eval_type_expr(self.file, self.cid, env, args[0])
                     .unwrap_or(TypeId::F32);
                 let pred = self.check_expr(args[1], None);
+                let pred = if matches!(self.sema.types.get(pred.ty), TypeKind::Array(_)) {
+                    self.vector_operand(pred, TypeId::BOOL)
+                } else {
+                    pred
+                };
                 let a = self.check_expr(args[2], None);
                 let b = self.check_expr(args[3], Some(a.ty));
                 let vlen = match self.sema.types.get(pred.ty) {
@@ -13542,7 +13612,10 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             };
-            if self.sema.in_memory(dc, sc, false) {
+            // A vector has no lane for an array's trailing sentinel.
+            if self.sema.in_memory(dc, sc, false)
+                && !matches!(self.sema.types.get(expr.ty), TypeKind::Array(a) if a.sentinel.is_some())
+            {
                 return bitcast(expr, dst_ty);
             }
             let array = self.sema.types.intern_array(sl, dc, None);

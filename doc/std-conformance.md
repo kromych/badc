@@ -283,14 +283,13 @@ conversions and converts a `double` result for `strtold`, so the value keeps
 conversion of the `long double` value. TODO(#2997): format and parse binary128.
 
 The `long double` functions of `<math.h>` that manipulate, round, compare, or
-take a remainder, `sqrtl`, `cbrtl`, `hypotl`, `fmal`, the trigonometric
-functions, `expl`, `exp2l`, `expm1l`, `coshl`, `sinhl`, and `tanhl` compute on
-the binary128 value. The logarithmic, power, error, and gamma functions,
-`acoshl`, `asinhl`, and `atanhl` compute the `double` function of the
-converted argument: the result keeps 53 significand bits, and one outside
-`double`'s range is an infinity or a zero, so `isinf(logl(LDBL_MAX))` is 1.
-C17 7.12 gives each function its `long double` version, and 7.12.1 makes a
-range error only of a result the type cannot represent. TODO(#3333): compute
+take a remainder, `sqrtl`, `cbrtl`, `hypotl`, `fmal`, and the trigonometric,
+hyperbolic, exponential, and logarithmic functions compute on the binary128
+value. `powl` and the error and gamma functions compute the `double` function
+of the converted argument: the result keeps 53 significand bits, and one
+outside `double`'s range is an infinity or a zero, so `isinf(powl(2, 2000))`
+is 1. C17 7.12 gives each function its `long double` version, and 7.12.1 makes
+a range error only of a result the type cannot represent. TODO(#3333): compute
 them in binary128.
 
 ### An inline definition serves the calls of its unit

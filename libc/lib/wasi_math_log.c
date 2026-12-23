@@ -690,15 +690,4 @@ float atanhf(float x)
 	return s ? -y : y;
 }
 
-extern double __wasi_ldbl_to_f64(long double ld);
-extern long double __wasi_f64_to_ldbl(double d);
-
-long double logl(long double x) { return __wasi_f64_to_ldbl(log(__wasi_ldbl_to_f64(x))); }
-long double log10l(long double x) { return __wasi_f64_to_ldbl(log10(__wasi_ldbl_to_f64(x))); }
-long double log2l(long double x) { return __wasi_f64_to_ldbl(log2(__wasi_ldbl_to_f64(x))); }
-long double log1pl(long double x) { return __wasi_f64_to_ldbl(log1p(__wasi_ldbl_to_f64(x))); }
-long double asinhl(long double x) { return __wasi_f64_to_ldbl(asinh(__wasi_ldbl_to_f64(x))); }
-long double acoshl(long double x) { return __wasi_f64_to_ldbl(acosh(__wasi_ldbl_to_f64(x))); }
-long double atanhl(long double x) { return __wasi_f64_to_ldbl(atanh(__wasi_ldbl_to_f64(x))); }
-
 #endif /* __wasi__ */

@@ -63,6 +63,7 @@ impl OnDemandSources {
                 "wasi_math_expl.c",
                 "wasi_math_logl.c",
                 "wasi_math_powl.c",
+                "wasi_math_erfl.c",
                 "wasi_math_special.c",
                 "wasi_time.c",
                 "ctype_ext.c",

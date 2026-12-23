@@ -53,16 +53,17 @@ form, which calls rint; nexttoward and nexttowardf compare y through its
 binary128 encoding. The `long double` functions of wasi_math_special.c
 round their argument to double and call the double function.
 
-The files wasi_math_expl.c, wasi_math_logl.c, and wasi_math_powl.c are
-derived from FreeBSD's lib/msun at the tag release/15.1.0, commit
-96841ea08dcfa84b954a32dc5ae1a26c28966cf4, reduced to binary128. Each holds
-the functions of the msun files listed beside it:
+The files wasi_math_expl.c, wasi_math_logl.c, wasi_math_powl.c, and
+wasi_math_erfl.c are derived from FreeBSD's lib/msun at the tag
+release/15.1.0, commit 96841ea08dcfa84b954a32dc5ae1a26c28966cf4, reduced to
+binary128. Each holds the functions of the msun files listed beside it:
 
   wasi_math_expl.c     ld128/k_expl.h, ld128/s_expl.c, src/e_sinhl.c,
                        src/e_coshl.c, src/s_tanhl.c
   wasi_math_logl.c     ld128/s_logl.c, src/s_asinhl.c, src/e_acoshl.c,
                        src/e_atanhl.c
   wasi_math_powl.c     ld128/e_powl.c
+  wasi_math_erfl.c     ld128/s_erfl.c
 
 The ports drop the comments other than the notices, define the macros of
 src/math_private.h they use over the binary128 layout of long double, and
@@ -70,7 +71,9 @@ rename a static name two files share. They change msun's code as follows,
 and a comment beside each changed bound gives its reason: log1pl returns
 x - x^2/2 + x^3/3 - x^4/4 for |x| < 2^-32; log10l and log2l take the sums
 of their split constants as binary128 literals where msun adds them in the
-initializers.
+initializers; erfl returns x + efx * x for |x| < 2^-57 where msun does for
+|x| < 2^-40; erfcl returns 1 - x for |x| < 2^-115 where msun does for
+|x| < 2^-34.
 
 The functions whose results the interpreter computes from src/math come
 from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds
@@ -262,9 +265,9 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-Sun Microsystems' notice, in wasi_math_expl.c, wasi_math_logl.c, and
-wasi_math_powl.c; wasi_math_logl.c also holds it with "SunSoft" for
-"SunPro":
+Sun Microsystems' notice, in wasi_math_expl.c, wasi_math_logl.c,
+wasi_math_powl.c, and wasi_math_erfl.c; wasi_math_logl.c also holds it with
+"SunSoft" for "SunPro":
 
 Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
 

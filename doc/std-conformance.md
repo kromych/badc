@@ -284,8 +284,8 @@ conversion of the `long double` value. TODO(#2997): format and parse binary128.
 
 The `long double` functions of `<math.h>` that manipulate, round, compare, or
 take a remainder, `sqrtl`, `cbrtl`, `hypotl`, `fmal`, `powl`, and the
-trigonometric, hyperbolic, exponential, and logarithmic functions compute on
-the binary128 value. The error and gamma functions compute the `double`
+trigonometric, hyperbolic, exponential, logarithmic, and error functions
+compute on the binary128 value. `lgammal` and `tgammal` compute the `double`
 function of the converted argument: the result keeps 53 significand bits, and
 one outside `double`'s range is an infinity or a zero, so
 `isinf(tgammal(200))` is 1. C17 7.12 gives each function its `long double`

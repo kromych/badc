@@ -25,6 +25,7 @@ use badc::{
 
 use crate::bindings;
 use crate::flags::{BinaryKind, FrontendOptions, LanguageOptions};
+use crate::gfx::PlaygroundGfx;
 use crate::hare::{self, HareModule};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -905,6 +906,26 @@ pub fn compile_unit_objects(
     Ok(out)
 }
 
+/// `err` with one diagnostic in place of those that name an undefined
+/// function of `<playground.h>`, which only the page supplies.
+fn undefined_graphics(err: C5Error) -> C5Error {
+    let C5Error::Compile(mut diags) = err else {
+        return err;
+    };
+    let mut said = false;
+    diags.retain_mut(|d| {
+        let name = (d.text.strip_prefix("undefined reference to `"))
+            .and_then(|rest| rest.split('`').next())
+            .filter(|_| d.code == Code::UNDEFINED_SYMBOL);
+        if !name.is_some_and(PlaygroundGfx::supplies) {
+            return true;
+        }
+        d.text = "Not implemented for this program just yet. Check back later!".into();
+        !core::mem::replace(&mut said, true)
+    });
+    C5Error::Compile(diags)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_multi_unit(
     units: &[&ProjectFile],
@@ -1351,7 +1372,7 @@ pub fn build_multi_unit(
     };
 
     let mut merged = link_native_objects_with(&objs, &shared_libs, &link_opts)
-        .map_err(|e| (e.to_string(), all_diags.clone()))?;
+        .map_err(|e| (undefined_graphics(e).to_string(), all_diags.clone()))?;
     let plt = emit_plt_for(&mut merged, target, placed)
         .map_err(|e| (e.to_string(), all_diags.clone()))?;
 

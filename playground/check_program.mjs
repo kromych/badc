@@ -55,6 +55,53 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   console.log("2. a project linked for wasm32-wasi: ok");
 }
 
+// 2b. A build for a platform says once that a program that draws has none,
+//     beside what else is undefined, where the link has to resolve the names.
+{
+  const why = "Not implemented for this program just yet. Check back later!";
+  const count = (text, part) => text.split(part).length - 1;
+  const refused = (request) => {
+    const { meta } = pg.request("build", request);
+    assert.equal(meta.ok, false);
+    assert.equal(count(meta.error, why), 1, meta.error);
+    assert.ok(!meta.error.includes("pg_"), meta.error);
+    assert.deepEqual(meta.diagnostics.map((d) => [d.severity, d.text]), [["error", meta.error]]);
+    return meta.error;
+  };
+  const drawing = "pg_clear(1); pg_rect(0, 0, 1, 1, 2); pg_unclip();";
+  const draws = c(`int main(void) { ${drawing} return 0; }`);
+  const zig = { files: [{ name: "main.zig", content: `const pg = @import("playground");
+pub fn main() void {
+    _ = pg.pg_init(64, 48, "zig");
+    while (pg.pg_frame() != 0) pg.pg_clear(1);
+}
+` }] };
+  for (const request of [draws, zig]) {
+    for (const target of ["linux-x64", "linux-aarch64", "macos-aarch64", "windows-x64", "windows-arm64"]) {
+      assert.equal(refused({ ...request, target }).split("\n").length, 1);
+      assert.equal(pg.request("build", { ...request, target, binaryKind: "obj" }).meta.ok, true, target);
+    }
+  }
+  const mixed = refused(c(`int absent(void);\nint main(void) { ${drawing} return absent(); }`));
+  assert.equal(count(mixed, "undefined reference to `absent`"), 1, mixed);
+  assert.equal(mixed.split("\n").length, 2, mixed);
+
+  const lib = c(`int f(void) { ${drawing} return 0; }`);
+  const start = c(`void _start(void) { ${drawing} for (;;) {} }`);
+  refused({ ...lib, target: "windows-x64", binaryKind: "shared" });
+  refused({ ...lib, target: "macos-aarch64", binaryKind: "shared" });
+  refused({ ...lib, target: "macos-aarch64", binaryKind: "macos-bundle" });
+  refused({ ...draws, target: "windows-x64", binaryKind: "win-gui" });
+  refused({ ...start, binaryKind: "freestanding" });
+  // An ELF shared library may leave names to the program that loads it.
+  assert.equal(pg.request("build", { ...lib, binaryKind: "shared" }).meta.ok, true);
+  const own = "void pg_clear(uint32_t c) { exit((int)c); }\nint main(void) { pg_clear(1); return 0; }";
+  assert.equal(pg.request("build", c(own)).meta.ok, true);
+  const mistyped = pg.request("build", c("void pg_cleer(int);\nint main(void) { pg_cleer(1); return 0; }")).meta.error;
+  assert.match(mistyped, /^[^\n]*undefined reference to `pg_cleer`[^\n]*$/);
+  console.log("2b. a build of a program that draws: ok");
+}
+
 // 3. The C library over the page's imports does what the interpreter does.
 {
   const cases = {

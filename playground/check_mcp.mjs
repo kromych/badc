@@ -540,6 +540,14 @@ try {
   assert.ok(signedMacho.signature.includes("Mach-O CMS (badc MCP Test Signer, RSA-2048)"));
   const machoBytes = Buffer.from(signedMacho.binary_base64, "base64");
   assert.ok(machoBytes.includes(Buffer.from([0xfa, 0xde, 0x0b, 0x01])), "Mach-O CMS CSMAGIC_BLOBWRAPPER present");
+  const drawn = (
+    await client.callTool("playground_quick_run", {
+      code: "#include <playground.h>\nint main(void) { pg_clear(1); pg_unclip(); return 0; }\n",
+      mode: "build",
+    })
+  ).structuredContent;
+  assert.deepEqual([drawn.ok, drawn.error.match(/Not implemented for this program just yet\. Check back later!/g)?.length], [false, 1], drawn.error);
+  assert.ok(!drawn.error.includes("pg_"), drawn.error);
   console.log("10. code signing (self-signed PE32+ Authenticode & PEM-imported Mach-O CMS): ok");
 
   // 10b. Binary structural inspector (PE32+ SEH + Authenticode, Mach-O CMS, ELF64), Target probe, Load starter

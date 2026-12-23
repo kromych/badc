@@ -171,17 +171,7 @@ impl<'a> BodyChecker<'a> {
             ExprKind::MethodCall(__mc)
                 if { let MethodCallExpr { method, ty_args, .. } = __mc.as_ref(); matches!(
                     method.as_str(),
-                    "map_err"
-                        | "or"
-                        | "or_else"
-                        | "ok_or"
-                        | "ok_or_else"
-                        | "context"
-                        | "with_context"
-                        | "or_raise"
-                        | "or_error"
-                        | "optional"
-                        | "ok"
+                    "map_err" | "or" | "or_else" | "ok_or" | "ok_or_else" | "ok"
                 )
                 || (matches!(method.as_str(), "collect" | "try_collect")
                     && !ty_args.is_empty()
@@ -790,23 +780,14 @@ impl<'a> BodyChecker<'a> {
             })
         };
         if inner_exp.is_none() {
-            let keep_prev_ok = self.nom_parser_ie.is_some()
-                || matches!(
+            let keep_prev_ok = prev_try_ok.is_some()
+                && matches!(
                     &inner.kind,
                     ExprKind::MethodCall(__mc)
-                        if { let MethodCallExpr { method, ty_args, .. } = __mc.as_ref(); method == "parse_terminated" && ty_args.is_empty() })
-                || (prev_try_ok.is_some()
-                    && matches!(
-                        &inner.kind,
-                        ExprKind::MethodCall(__mc)
-                            if { let MethodCallExpr { method, args, .. } = __mc.as_ref(); !matches!(
-                                method.as_str(),
-                                "or_raise"
-                                    | "or_error"
-                                    | "map_err"
-                                    | "with_context"
-                                    | "ok_or_else"
-                            ) && args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. })) }));
+                        if { let MethodCallExpr { method, args, .. } = __mc.as_ref(); !matches!(
+                            method.as_str(),
+                            "map_err" | "ok_or_else"
+                        ) && args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. })) });
             self.try_ok_hint = expected.or_else(|| keep_prev_ok.then_some(prev_try_ok).flatten());
         } else {
             self.try_ok_hint = None;

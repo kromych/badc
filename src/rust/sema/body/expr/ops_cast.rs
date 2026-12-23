@@ -662,10 +662,7 @@ impl<'a> BodyChecker<'a> {
                                     .ok();
                             }
                         }
-                        if let Some((egid, emargs)) = self.sema.mono_type_origin.get(&ei).cloned()
-                            && self.sema.generic_types[egid.0 as usize].name == "IndexSlice"
-                            && emargs.len() == 2
-                            && let ExprKind::MethodCall(__mc) = &inner.kind
+                        if let ExprKind::MethodCall(__mc) = &inner.kind
                             && let MethodCallExpr {
                                 method, ty_args, ..
                             } = __mc.as_ref()
@@ -674,18 +671,17 @@ impl<'a> BodyChecker<'a> {
                                 kind: TypeExprKind::Path { segs, args: pargs },
                                 ..
                             })) = ty_args.first()
-                            && pargs.len() == 2
-                            && let Some(iv_gid) =
+                            && pargs.iter().any(
+                                |ga| matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te)),
+                            )
+                            && let Some(raw_gid) =
                                 self.sema.resolve_generic_type_path(segs, self.mod_id)
-                            && self.sema.generic_types
-                                [self.unwrap_generic_type_alias(iv_gid).0 as usize]
-                                .name
-                                == "IndexVec"
+                            && let Some(coll_ty) =
+                                crate::rust::sema::infer_cx::queries::solve_deref_target_adt(
+                                    self, raw_gid, pargs, ei, span,
+                                )
                         {
-                            return self
-                                .sema
-                                .instantiate_generic_type_mono(iv_gid, emargs, span)
-                                .ok();
+                            return Some(coll_ty);
                         }
                         let ok = (!self.sema.types.is_unsized(ei)
                             || matches!(

@@ -546,6 +546,18 @@ impl<'a> BodyChecker<'a> {
         expr: &Expr,
         item_ty: TypeId,
     ) -> Result<HirExpr, RustError> {
+        let saved_key = self.current_expr_key;
+        self.current_expr_key = crate::rust::sema::infer_cx::solve_expr::expr_key(expr);
+        let res = self.check_iter_expr_with_item_hint_inner(expr, item_ty);
+        self.current_expr_key = saved_key;
+        res
+    }
+
+    fn check_iter_expr_with_item_hint_inner(
+        &mut self,
+        expr: &Expr,
+        item_ty: TypeId,
+    ) -> Result<HirExpr, RustError> {
         let skip_iter_hint = matches!(
             &expr.kind,
             ExprKind::MethodCall(__mc) if { let MethodCallExpr {
@@ -749,30 +761,6 @@ impl<'a> BodyChecker<'a> {
                     0,
                 );
             }
-            let prev_tok = self.try_ok_hint.replace(item_ty);
-            let res = self.check_expr(expr, None);
-            self.try_ok_hint = prev_tok;
-            return res;
-        }
-        if let ExprKind::MethodCall(__mc) = &expr.kind
-            && let MethodCallExpr {
-                receiver,
-                method: sm,
-                ty_args: sta,
-                args: sargs,
-            } = __mc.as_ref()
-            && sm == "into_iter"
-            && sta.is_empty()
-            && sargs.is_empty()
-            && matches!(
-                &receiver.kind,
-                ExprKind::Try(inner)
-                    if matches!(
-                        &inner.kind,
-                        ExprKind::MethodCall(__mc)
-                            if { let MethodCallExpr { method: pm, ty_args: pta, .. } = __mc.as_ref(); pm == "parse_terminated" && pta.is_empty() })
-            )
-        {
             let prev_tok = self.try_ok_hint.replace(item_ty);
             let res = self.check_expr(expr, None);
             self.try_ok_hint = prev_tok;
@@ -1438,18 +1426,6 @@ impl<'a> BodyChecker<'a> {
                     expr.span,
                 )
             {
-                #[cfg(feature = "std")]
-                if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-                    && item_ty == TY_UNIT
-                    && self.sema.modules[self.mod_id]
-                        .path_prefix
-                        .contains("git_store")
-                {
-                    eprintln!(
-                        "[BADC_TRACE_FMAP] git_store filter_map item_ty=() mod={}",
-                        self.sema.modules[self.mod_id].path_prefix
-                    );
-                }
                 let hrecv = self.check_expr(receiver, None)?;
                 let prev_csig = self.expected_closure_sig.take();
                 self.expected_closure_sig = Some((Vec::new(), Some(opt_item_ty)));

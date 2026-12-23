@@ -63,7 +63,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            "Vec" | "TryVec" | "BinaryHeap" | "FuturesUnordered" if type_arity == 1 => {
+            "Vec" | "BinaryHeap" if type_arity == 1 => {
                 if let Some(elem) = self
                     .scan_stmts_for_method_args(name, &["push"], 1, rem_stmts, tail, default_nums)
                     .map(|ts| ts[0])
@@ -1058,8 +1058,7 @@ impl<'a> BodyChecker<'a> {
                         .ok(),
                 );
             }
-            "HashSet" | "IndexSet" | "UnordSet" | "MixedBitSet" | "DenseBitSet"
-            | "ChunkedBitSet" => {
+            "HashSet" => {
                 let Some(elem) = self
                     .scan_stmts_for_method_args(
                         name,
@@ -1438,60 +1437,15 @@ impl<'a> BodyChecker<'a> {
                     );
                 }
             }
-            "Punctuated" => {
-                let t_ty = self
-                    .scan_stmts_for_single_method_arg(
-                        name,
-                        "push_value",
-                        1,
-                        0,
-                        rem_stmts,
-                        tail,
-                        default_nums,
-                    )
-                    .or_else(|| {
-                        self.scan_stmts_for_single_method_arg(
-                            name,
-                            "push",
-                            1,
-                            0,
-                            rem_stmts,
-                            tail,
-                            default_nums,
-                        )
-                    });
-                let p_ty = self.scan_stmts_for_single_method_arg(
-                    name,
-                    "push_punct",
-                    1,
-                    0,
-                    rem_stmts,
-                    tail,
-                    default_nums,
-                );
-                if let (Some(tt), Some(pt)) = (t_ty, p_ty) {
-                    return ControlFlow::Break(
-                        self.sema
-                            .instantiate_generic_type_mono(
-                                gid,
-                                vec![MonoArg::Type(tt), MonoArg::Type(pt)],
-                                init.span,
-                            )
-                            .ok(),
-                    );
-                }
-            }
             _ => {
-                // Generic 1-param empty collection fallback (e.g. `FlatSet::new()`,
-                // `FlatSet::with_capacity(n)`). Exclude value wrappers like `ManuallyDrop::new(x)`.
+                // Generic 1-param empty collection fallback. Exclude value wrappers like `ManuallyDrop::new(x)`.
                 let is_empty_ctor = (ctor == "new" && call_args.is_empty())
                     || (matches!(ctor, "with_capacity" | "new_empty") && call_args.len() == 1);
                 if is_empty_ctor
-                    && type_name != "SmallVec"
                     && self.sema.generic_types[gid.0 as usize].generics.len() == 1
                     && matches!(
-                        self.sema.generic_types[gid.0 as usize].generics[0],
-                        GenericParam::Type(_)
+                        &self.sema.generic_types[gid.0 as usize].generics[0],
+                        GenericParam::Type(tp) if tp.trait_bounds.is_empty() && tp.trait_bound_args.is_empty()
                     )
                 {
                     let mut elem = None;

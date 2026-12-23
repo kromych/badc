@@ -153,8 +153,8 @@ pub(super) struct BodyChecker<'a> {
     pub(super) arg_future_output: Option<TypeId>,
     pub(super) expected_closure_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
     pub(super) expected_rpit_assoc: Option<(String, String, TypeId)>,
-    pub(super) nom_parser_ie: Option<(TypeId, TypeId)>,
-    pub(super) split_tuple_try_ok: bool,
+    pub(super) rpit_ret_te: Option<(TypeExpr, usize)>,
+    pub(super) rpit_ret_active: bool,
     pub(super) expected_closure_iter_item: Option<TypeId>,
     pub(super) rpit_inner_fn_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
     pub(super) expected_closure_partial_ret: Option<(usize, TypeExpr, Option<SubstEnv>)>,
@@ -208,11 +208,11 @@ pub(super) struct BodyChecker<'a> {
     pub(super) closure_sig_infer_depth: u8,
     pub(super) deref_active: Vec<TypeId>,
     pub(super) deferred_empty_vecs: BTreeMap<LocalId, DeferredEmptyVec>,
-    pub(super) layer_subscriber_hint: Option<TypeId>,
     pub(super) rechecking_deferred_block: bool,
     pub(super) deferred_recheck_closures: BTreeMap<DeferredClosureKey, TypeId>,
     pub(super) cur_local_block_span: Span,
     pub(super) solved_call_hints: crate::rust::sema::infer_cx::solve_expr::SolvedCallMap,
+    pub(super) current_expr_key: usize,
 }
 
 pub(super) type DeferredClosureKey = (FileId, Span, Vec<TypeId>, Vec<(String, TypeId)>);
@@ -1805,267 +1805,19 @@ impl Sema {
             }
         }
 
-        let extract_nom_ie = |sema: &Sema, ty: TypeId| -> Option<(TypeId, TypeId)> {
-            let TypeKind::Enum(res_et) = sema.types.get(ty) else {
-                return None;
-            };
-            let ok_v = res_et
-                .variants
-                .iter()
-                .find(|v| v.name == "Ok" && v.fields.len() == 1)?;
-            let err_v = res_et
-                .variants
-                .iter()
-                .find(|v| v.name == "Err" && v.fields.len() == 1)?;
-            let TypeKind::Tuple(ok_tup) = sema.types.get(ok_v.fields[0].ty) else {
-                return None;
-            };
-            if ok_tup.elems.len() != 2 {
-                return None;
-            }
-            let TypeKind::Enum(err_et) = sema.types.get(err_v.fields[0].ty) else {
-                return None;
-            };
-            let has_inc = err_et.variants.iter().any(|v| v.name == "Incomplete");
-            let has_fail = err_et.variants.iter().any(|v| v.name == "Failure");
-            let nom_e_v = err_et
-                .variants
-                .iter()
-                .find(|v| v.name == "Error" && v.fields.len() == 1)?;
-            if has_inc && has_fail {
-                Some((ok_tup.elems[0], nom_e_v.fields[0].ty))
-            } else {
-                None
-            }
-        };
-        let extract_winnow_ie = |sema: &Sema,
-                                 params: &[TypeId],
-                                 has_self: bool,
-                                 ret: TypeId|
-         -> Option<(TypeId, TypeId)> {
-            if params.len() < usize::from(has_self) + 1 {
-                return None;
-            }
-            let p0 = *params.get(usize::from(has_self))?;
-            let TypeKind::Ref {
-                mutable: true,
-                inner: inp_ty,
-            } = *sema.types.get(p0)
-            else {
-                return None;
-            };
-            let TypeKind::Enum(res_et) = sema.types.get(ret) else {
-                return None;
-            };
-            let err_v = res_et
-                .variants
-                .iter()
-                .find(|v| v.name == "Err" && v.fields.len() == 1)?;
-            let err_mode_ty = err_v.fields[0].ty;
-            let TypeKind::Enum(em_et) = sema.types.get(err_mode_ty) else {
-                return None;
-            };
-            let has_bt = em_et.variants.iter().any(|v| v.name == "Backtrack");
-            let has_cut = em_et.variants.iter().any(|v| v.name == "Cut");
-            if has_bt && has_cut {
-                Some((inp_ty, err_mode_ty))
-            } else {
-                None
-            }
-        };
-        let extract_rpit_parser_ioe =
-            |sema: &mut Sema| -> Option<(TypeId, Option<TypeId>, TypeId, bool)> {
-                let ret_te = pf.decl.ret.as_ref()?;
-                let TypeExprKind::ImplTrait(__it) = &ret_te.kind else {
-                    return None;
-                };
-                let ImplTraitTypeExpr {
-                    bound_args,
-                    assoc_bounds,
-                    ..
-                } = __it.as_ref();
-                for (bp, ba) in bound_args {
-                    let last = bp.last().map(String::as_str);
-                    if matches!(last, Some("Parser" | "ModalParser"))
-                        && let Some(tid) = sema.resolve_trait_path(bp, pf.mod_id)
-                    {
-                        let is_winnow = last == Some("ModalParser")
-                            || sema.traits[tid.0 as usize].decl.items.iter().any(
-                                |it| matches!(it, TraitItem::Fn(fd) if fd.name == "parse_next"),
-                            );
-                        let is_nom =
-                            !is_winnow
-                                && ba.len() == 3
-                                && sema.traits[tid.0 as usize].decl.items.iter().any(
-                                    |it| matches!(it, TraitItem::Fn(fd) if fd.name == "parse"),
-                                );
-                        if !is_winnow && !is_nom {
-                            continue;
-                        }
-                        let Some(GenericArg::Type(i_te)) = ba.first() else {
-                            continue;
-                        };
-                        let e_te_opt = if let Some(GenericArg::Type(e_te)) = ba.get(2) {
-                            Some(e_te)
-                        } else if last == Some("Parser") {
-                            assoc_bounds
-                                .iter()
-                                .find(|(abp, aname, _)| {
-                                    abp.last().map(String::as_str) == Some("Parser")
-                                        && aname == "Error"
-                                })
-                                .map(|(_, _, ate)| ate)
-                        } else {
-                            None
-                        };
-                        let Some(e_te) = e_te_opt else {
-                            continue;
-                        };
-                        let i_ty = sema.resolve_type(i_te, pf.mod_id, pf.self_ty).ok()?;
-                        let o_ty = match ba.get(1) {
-                            Some(GenericArg::Type(o_te)) => {
-                                sema.resolve_type(o_te, pf.mod_id, pf.self_ty).ok()
-                            }
-                            _ => None,
-                        };
-                        let mut e_ty = sema.resolve_type(e_te, pf.mod_id, pf.self_ty).ok()?;
-                        if is_nom {
-                            return Some((i_ty, o_ty, e_ty, true));
-                        }
-                        let wraps_err_mode = last == Some("ModalParser")
-                            || (last == Some("Parser")
-                                && sema.resolve_trait_path(bp, pf.mod_id).is_some_and(|tid| {
-                                    sema.traits[tid.0 as usize].decl.items.iter().any(|it| {
-                                        matches!(
-                                            it,
-                                            TraitItem::Fn(fd)
-                                                if fd.name == "parse_next"
-                                                    && matches!(
-                                                        fd.ret.as_ref().map(|r| &r.kind),
-                                                        Some(TypeExprKind::Path { segs, .. })
-                                                            if matches!(
-                                                                segs.last().map(String::as_str),
-                                                                Some("PResult" | "ModalResult")
-                                                            )
-                                                    )
-                                        )
-                                    })
-                                }));
-                        if wraps_err_mode
-                            && let Some(tid) = sema.resolve_trait_path(bp, pf.mod_id)
-                            && let Some(em_gid) = sema.resolve_generic_type_path(
-                                &[
-                                    String::from("crate"),
-                                    String::from("error"),
-                                    String::from("ErrMode"),
-                                ],
-                                sema.traits[tid.0 as usize].mod_id,
-                            )
-                            && let Ok(em_ty) = sema.instantiate_generic_type_mono(
-                                em_gid,
-                                vec![MonoArg::Type(e_ty)],
-                                ret_te.span,
-                            )
-                        {
-                            e_ty = em_ty;
-                        }
-                        return Some((i_ty, o_ty, e_ty, false));
-                    }
-                }
-                None
-            };
-        let rpit_parser_ioe = extract_rpit_parser_ioe(self);
-        #[cfg(feature = "std")]
-        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-            && self.modules[pf.mod_id]
-                .path_prefix
-                .contains("wax::token::parse")
-            && matches!(
-                pf.decl.name.as_str(),
-                "concatenation" | "glob" | "wildcard" | "annotate" | "flags"
-            )
-        {
-            eprintln!(
-                "[BADC_TRACE_WAX] fn={} fid={} is_rpit={} rpit_parser_ioe={:?} pre_hint={:?}",
-                pf.decl.name,
-                pf.fn_id.0,
-                is_rpit,
-                rpit_parser_ioe.is_some(),
-                rpit_closure_hint.as_ref().map(|(ps, r)| (
-                    ps.iter()
-                        .map(|t| self.types.type_name(*t))
-                        .collect::<Vec<_>>(),
-                    r.map(|t| self.types.type_name(t)),
-                ))
-            );
-        }
+        let rpit_ret_te = is_rpit
+            .then(|| pf.decl.ret.as_ref().map(|rt| (rt.clone(), pf.mod_id)))
+            .flatten();
         let rpit_closure_hint = rpit_closure_hint.or_else(|| {
-            let (i_ty, Some(o_ty), e_ty, is_nom) = rpit_parser_ioe? else {
-                return None;
-            };
-            let rgid = self.core_result_gid()?;
-            if is_nom {
-                let nom_err_ty = pf
-                    .decl
-                    .ret
-                    .as_ref()
-                    .and_then(|rt| match &rt.kind {
-                        TypeExprKind::ImplTrait(__it) => {
-                            let ImplTraitTypeExpr { bound_args, .. } = __it.as_ref();
-                            bound_args.iter().find_map(|(bp, _)| {
-                                (bp.last().map(String::as_str) == Some("Parser"))
-                                    .then(|| self.resolve_trait_path(bp, pf.mod_id))
-                                    .flatten()
-                            })
-                        }
-                        _ => None,
-                    })
-                    .and_then(|tid| {
-                        let tmod = self.traits[tid.0 as usize].mod_id;
-                        self.resolve_generic_type_path(&[String::from("Err")], tmod)
-                            .or_else(|| {
-                                self.resolve_generic_type_path(
-                                    &[String::from("crate"), String::from("Err")],
-                                    tmod,
-                                )
-                            })
-                    })
-                    .and_then(|egid| {
-                        self.instantiate_generic_type_mono(
-                            egid,
-                            vec![MonoArg::Type(e_ty)],
-                            pf.decl.span,
-                        )
-                        .ok()
-                    })?;
-                let ok_tup = self.types.intern_tuple(vec![i_ty, o_ty]);
-                let res_ty = self
-                    .instantiate_generic_type_mono(
-                        rgid,
-                        vec![MonoArg::Type(ok_tup), MonoArg::Type(nom_err_ty)],
-                        pf.decl.span,
-                    )
-                    .ok()?;
-                return Some((vec![i_ty], Some(res_ty)));
-            }
-            let res_ty = self
-                .instantiate_generic_type_mono(
-                    rgid,
-                    vec![MonoArg::Type(o_ty), MonoArg::Type(e_ty)],
-                    pf.decl.span,
-                )
-                .ok()?;
-            let mut_i = self.types.intern_ref(true, i_ty);
-            Some((vec![mut_i], Some(res_ty)))
+            let (rt, rmod) = rpit_ret_te.as_ref()?;
+            crate::rust::sema::infer_cx::solve_expr::derive_rpit_closure_hint(
+                self,
+                rt,
+                *rmod,
+                pf.self_ty,
+                pf.decl.span,
+            )
         });
-        let nom_parser_ie = extract_nom_ie(self, sig.ret)
-            .or_else(|| {
-                rpit_closure_hint
-                    .as_ref()
-                    .and_then(|(_, r)| (*r).and_then(|rt| extract_nom_ie(self, rt)))
-            })
-            .or_else(|| extract_winnow_ie(self, &sig.params, sig.self_param.is_some(), sig.ret))
-            .or_else(|| rpit_parser_ioe.map(|(i, _, e, _)| (i, e)));
 
         let mut bc = BodyChecker {
             sema: self,
@@ -2093,8 +1845,8 @@ impl Sema {
             arg_future_output: None,
             expected_closure_sig: rpit_closure_hint.clone(),
             expected_rpit_assoc: None,
-            nom_parser_ie,
-            split_tuple_try_ok: false,
+            rpit_ret_te,
+            rpit_ret_active: false,
             expected_closure_iter_item: None,
             rpit_inner_fn_sig,
             expected_closure_partial_ret: None,
@@ -2148,11 +1900,11 @@ impl Sema {
             closure_sig_infer_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
-            layer_subscriber_hint: None,
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
             solved_call_hints: BTreeMap::new(),
+            current_expr_key: 0,
         };
 
         // Bind parameters (including pattern destructuring in parameter lists).
@@ -2353,8 +2105,8 @@ impl<'a> BodyChecker<'a> {
             arg_future_output: None,
             expected_closure_sig: None,
             expected_rpit_assoc: None,
-            nom_parser_ie: None,
-            split_tuple_try_ok: false,
+            rpit_ret_te: None,
+            rpit_ret_active: false,
             expected_closure_iter_item: None,
             rpit_inner_fn_sig: None,
             expected_closure_partial_ret: None,
@@ -2408,11 +2160,11 @@ impl<'a> BodyChecker<'a> {
             closure_sig_infer_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
-            layer_subscriber_hint: None,
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
             solved_call_hints: BTreeMap::new(),
+            current_expr_key: 0,
         }
     }
 
@@ -2477,6 +2229,7 @@ impl<'a> BodyChecker<'a> {
         self.local_consts.pop();
         if let Some(Some(saved_mod)) = self.local_mod_restores.pop() {
             self.sema.modules[self.mod_id] = saved_mod;
+            self.sema.invalidate_mod_in_scope_traits(self.mod_id);
             self.sema
                 .glob_sync_lens
                 .retain(|&(m, _, _), _| m != self.mod_id);

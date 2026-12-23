@@ -738,6 +738,19 @@ pub mod iter {
         pub peeked: Option<Option<I::Item>>,
     }
 
+    impl<I: Iterator + crate::clone::Clone> crate::clone::Clone for Peekable<I>
+    where
+        I::Item: crate::clone::Clone,
+    {
+        #[inline]
+        fn clone(&self) -> Peekable<I> {
+            Peekable {
+                iter: crate::clone::Clone::clone(&self.iter),
+                peeked: crate::clone::Clone::clone(&self.peeked),
+            }
+        }
+    }
+
     impl<I: Iterator> Peekable<I> {
         pub fn peek(&mut self) -> Option<&I::Item> {
             if self.peeked.is_none() {

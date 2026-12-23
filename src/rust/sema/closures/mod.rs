@@ -501,15 +501,6 @@ impl<'a> BodyChecker<'a> {
                         }
                     {
                         resolved
-                    } else if i == 0
-                        && let Some((nom_i, _)) = self.nom_parser_ie
-                        && let TypeExprKind::Ref {
-                            mutable: true,
-                            inner,
-                        } = &te.kind
-                        && matches!(inner.kind, TypeExprKind::Infer)
-                    {
-                        self.sema.types.intern_ref(true, nom_i)
                     } else if matches!(cp.pat.kind, PatKind::Wildcard)
                         && let TypeExprKind::Ref { mutable, inner } = &te.kind
                         && matches!(inner.kind, TypeExprKind::Infer)
@@ -539,13 +530,6 @@ impl<'a> BodyChecker<'a> {
                 && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
             {
                 inferred
-            } else if i == 0
-                && params.len() == 1
-                && let Some((nom_i, _)) = self.nom_parser_ie
-                && let PatKind::Ident { name, .. } = &cp.pat.kind
-                && super::body::ast_util::expr_mentions_ident(body, name)
-            {
-                nom_i
             } else if let PatKind::Ref { mutable, inner } = &cp.pat.kind
                 && let PatKind::Ident {
                     name, subpat: None, ..
@@ -920,7 +904,7 @@ impl<'a> BodyChecker<'a> {
             self.expected_closure_partial_ret.clone()
         };
         let explicit_ret_is_unsized = explicit_ret.is_some_and(|rt| self.sema.types.is_unsized(rt));
-        let inherited_try_err = if self.provisional_result_ok.is_some() {
+        let inherited_try_err = if explicit_ret.is_some() || self.provisional_result_ok.is_some() {
             None
         } else {
             self.try_err_hint.or_else(|| {
@@ -1158,8 +1142,8 @@ impl<'a> BodyChecker<'a> {
                 .flatten(),
             expected_closure_sig: None,
             expected_rpit_assoc: None,
-            nom_parser_ie: self.nom_parser_ie,
-            split_tuple_try_ok: false,
+            rpit_ret_te: None,
+            rpit_ret_active: false,
             expected_closure_iter_item: None,
             rpit_inner_fn_sig: if consumed_rpit_inner {
                 None
@@ -1225,11 +1209,11 @@ impl<'a> BodyChecker<'a> {
             closure_sig_infer_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
-            layer_subscriber_hint: None,
             rechecking_deferred_block: self.rechecking_deferred_block,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
-            solved_call_hints: BTreeMap::new(),
+            solved_call_hints: self.solved_call_hints.clone(),
+            current_expr_key: 0,
         };
 
         let mut fn_params: Vec<(LocalId, TypeId)> = Vec::new();
@@ -2600,23 +2584,6 @@ impl<'a> BodyChecker<'a> {
 
         // Check body expression. If return type wasn't explicitly specified, infer from body or `return`!
         let pre_body_locals_len = inner_bc.locals.len();
-        #[cfg(feature = "std")]
-        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-            && inner_bc.sema.modules[inner_bc.mod_id]
-                .path_prefix
-                .contains("git_store")
-            && let Some(rt) = explicit_ret
-            && inner_bc.sema.types.type_name(rt) == "Option<()>"
-        {
-            eprintln!(
-                "[BADC_TRACE_OPT_UNIT] closure in {} explicit_ret=Option<()> expected={:?} ecs={:?}",
-                inner_bc.sema.modules[inner_bc.mod_id].path_prefix,
-                expected.map(|t| inner_bc.sema.types.type_name(t)),
-                self.expected_closure_sig
-                    .as_ref()
-                    .and_then(|(_, r)| r.map(|t| inner_bc.sema.types.type_name(t)))
-            );
-        }
         let pre_body_scopes = if explicit_ret.is_none() {
             Some(inner_bc.scopes.clone())
         } else {

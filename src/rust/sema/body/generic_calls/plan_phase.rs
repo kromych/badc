@@ -19,10 +19,9 @@ impl<'a> BodyChecker<'a> {
             param_tes,
             ..
         } = *ctx;
-        // Pre-unify `&iter.collect::<IndexVec<_, _>>()` against `&IndexSlice<I, F>` /
-        // `&IndexVec<I, F>` using the iterator's element type so associated trait bounds
-        // like `F: Deref<Target = &LayoutData<FieldIdx, VariantIdx>>` can resolve `I` before
-        // checking the argument.
+        // Pre-unify `&iter.collect::<Coll<...>>()` against `&Param` / `Param` via
+        // `FromIterator` + `Deref` so associated trait bounds on the callee can resolve
+        // before checking the argument.
         for (a, pte) in args.iter().zip(param_tes.iter()) {
             let inner_a = match &a.kind {
                 ExprKind::Unary {
@@ -52,28 +51,24 @@ impl<'a> BodyChecker<'a> {
                         },
                     ..
                 })) = ty_args.first()
-                && cpargs.len() == 2
-                && csegs.last().map(String::as_str) == Some("IndexVec")
-                && let TypeExprKind::Path {
-                    segs: psegs,
-                    args: ppargs,
-                } = &inner_pte.kind
-                && ppargs.len() == 2
-                && matches!(
-                    psegs.last().map(String::as_str),
-                    Some("IndexSlice" | "IndexVec")
-                )
-                && let GenericArg::Type(elem_pte) = &ppargs[1]
+                && cpargs
+                    .iter()
+                    .any(|ga| matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te)))
+                && let Some(raw_gid) = self.sema.resolve_generic_type_path(csegs, self.mod_id)
                 && let Some(item_ty) = self.infer_for_iter_elem_ty(receiver, false)
             {
-                self.sema.unify_type_expr(
-                    elem_pte,
+                crate::rust::sema::infer_cx::queries::solve_collect_arg_against_param_te(
+                    self,
+                    raw_gid,
+                    cpargs,
                     item_ty,
+                    inner_pte,
                     &decl.generics,
-                    &mut state.inf_types,
-                    &mut state.inf_consts,
                     tpl_mod,
                     self_ty,
+                    &mut state.inf_types,
+                    &mut state.inf_consts,
+                    span,
                 );
                 self.propagate_trait_bound_args(
                     &decl.generics,
@@ -97,99 +92,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
-        let mut checked_args: Vec<Option<HirExpr>> = vec![None; args.len()];
-
-        if decl.name == "alt"
-            && args.len() == 1
-            && let ExprKind::Tuple(arm_es) = &args[0].kind
-            && arm_es.len() >= 2
-            && let Some((nom_i, _)) = self.nom_parser_ie
-            && arm_es.iter().any(|ae| {
-                super::super::ast_util::expr_needs_inference_hint(ae)
-                    || self.expr_has_unbound_generic_ret(ae)
-            })
-        {
-            let mut arm_hirs: Vec<Option<HirExpr>> = vec![None; arm_es.len()];
-            let mut arm_ret: Option<TypeId> = state.incoming_closure_ret;
-            let mut deferred = vec![false; arm_es.len()];
-            for (ai, ae) in arm_es.iter().enumerate() {
-                if super::super::ast_util::expr_needs_inference_hint(ae) {
-                    deferred[ai] = true;
-                } else {
-                    let wl_snap = self.sema.mono_worklist.len();
-                    let prev_csig = if let Some(aret) = arm_ret {
-                        let p = self.expected_closure_sig.take();
-                        self.expected_closure_sig = Some((vec![nom_i], Some(aret)));
-                        Some(p)
-                    } else {
-                        None
-                    };
-                    let res = self.check_expr(ae, None);
-                    if let Some(p) = prev_csig {
-                        self.expected_closure_sig = p;
-                    }
-                    if let Ok(ha) = res {
-                        if arm_ret.is_none() {
-                            arm_ret =
-                                self.sema.closures.get(&ha.ty).map(|c| c.ret).or_else(
-                                    || match self.sema.types.get(ha.ty) {
-                                        TypeKind::FnPtr(fp) => Some(fp.ret),
-                                        _ => None,
-                                    },
-                                );
-                        }
-                        arm_hirs[ai] = Some(ha);
-                    } else {
-                        self.sema.discard_mono_worklist_from(wl_snap);
-                        deferred[ai] = true;
-                    }
-                }
-            }
-            if let Some(aret) = arm_ret {
-                let mut all_ok = true;
-                for (ai, ae) in arm_es.iter().enumerate() {
-                    if !deferred[ai] {
-                        continue;
-                    }
-                    let prev_csig = self.expected_closure_sig.take();
-                    self.expected_closure_sig = Some((vec![nom_i], Some(aret)));
-                    let r = self.check_expr(ae, None);
-                    self.expected_closure_sig = prev_csig;
-                    if let Ok(ha) = r {
-                        arm_hirs[ai] = Some(ha);
-                    } else {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                if all_ok {
-                    let elems: Vec<HirExpr> = arm_hirs.into_iter().flatten().collect();
-                    let elem_tys: Vec<TypeId> = elems.iter().map(|e| e.ty).collect();
-                    let tup_ty = self.sema.types.intern_tuple(elem_tys);
-                    let ha = HirExpr {
-                        kind: HirExprKind::TupleInit(elems),
-                        ty: tup_ty,
-                        span: args[0].span,
-                    };
-                    if let Some(isub) = eff_impl_subst {
-                        self.sema.push_subst(isub.clone());
-                    }
-                    self.sema.unify_type_expr(
-                        &param_tes[0],
-                        tup_ty,
-                        &decl.generics,
-                        &mut state.inf_types,
-                        &mut state.inf_consts,
-                        tpl_mod,
-                        self_ty,
-                    );
-                    if eff_impl_subst.is_some() {
-                        self.sema.pop_subst();
-                    }
-                    checked_args[0] = Some(ha);
-                }
-            }
-        }
+        let checked_args: Vec<Option<HirExpr>> = vec![None; args.len()];
 
         let mut defer_to_b = vec![false; args.len()];
         let has_closure_arg = args.iter().any(|a| {

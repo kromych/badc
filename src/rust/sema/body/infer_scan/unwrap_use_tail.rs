@@ -168,24 +168,9 @@ impl<'a> BodyChecker<'a> {
                     .sema
                     .vec_elem_ty(expected)
                     .or_else(|| {
-                        let (gid, margs) = self.sema.mono_type_origin.get(&expected).cloned()?;
-                        match self.sema.generic_types[gid.0 as usize].name.as_str() {
-                            "HashMap" | "BTreeMap" | "IndexMap" => {
-                                if let (Some(MonoArg::Type(k)), Some(MonoArg::Type(v))) =
-                                    (margs.first(), margs.get(1))
-                                {
-                                    Some(self.sema.types.intern_tuple(vec![*k, *v]))
-                                } else {
-                                    None
-                                }
-                            }
-                            "HashSet" | "BTreeSet" | "VecDeque" | "BinaryHeap" | "IndexSet"
-                            | "UnordSet" => match margs.first() {
-                                Some(MonoArg::Type(e)) => Some(*e),
-                                _ => None,
-                            },
-                            _ => None,
-                        }
+                        crate::rust::sema::infer_cx::queries::solve_from_iterator_item(
+                            self, expected, expr.span,
+                        )
                     })
                     .or_else(|| {
                         let inner = self
@@ -211,23 +196,9 @@ impl<'a> BodyChecker<'a> {
                         return None;
                     }
                     let tgid = this.hint_target_gid?;
-                    let base_gid = this.unwrap_generic_type_alias(tgid);
-                    if matches!(
-                        this.sema.generic_types[base_gid.0 as usize].name.as_str(),
-                        "Option"
-                            | "Vec"
-                            | "HashSet"
-                            | "BTreeSet"
-                            | "VecDeque"
-                            | "IndexSet"
-                            | "UnordSet"
-                    ) {
-                        this.sema
-                            .instantiate_generic_type_mono(tgid, vec![MonoArg::Type(elem)], sp)
-                            .ok()
-                    } else {
-                        None
-                    }
+                    crate::rust::sema::infer_cx::queries::solve_into_iter_container(
+                        this, tgid, elem, sp,
+                    )
                 };
                 if is_var_path(&args[0], name)
                     && let Some(ct) = target_wrap(self, expected, expr.span)
@@ -1069,23 +1040,10 @@ impl<'a> BodyChecker<'a> {
                     return self.unwrap_var_use(receiver, name, vty);
                 }
                 if let Some(tgid) = self.hint_target_gid
-                    && {
-                        let base_gid = self.unwrap_generic_type_alias(tgid);
-                        matches!(
-                            self.sema.generic_types[base_gid.0 as usize].name.as_str(),
-                            "Option"
-                                | "HashMap"
-                                | "BTreeMap"
-                                | "IndexMap"
-                                | "HashSet"
-                                | "BTreeSet"
-                                | "VecDeque"
-                                | "BinaryHeap"
-                                | "IndexSet"
-                                | "UnordSet"
-                        )
-                    }
-                    && let Some(cty) = self.instantiate_collect_container(tgid, expected, expr.span)
+                    && let Some(cty) = crate::rust::sema::infer_cx::queries::solve_into_iter_container(
+                        self, tgid, expected, expr.span,
+                    )
+                    .or_else(|| self.instantiate_collect_container(tgid, expected, expr.span))
                     && let Some(t) = self.unwrap_var_use(receiver, name, cty)
                 {
                     return Some(t);
@@ -1199,34 +1157,12 @@ impl<'a> BodyChecker<'a> {
                     .types
                     .deref_inner(raw_key_ty)
                     .unwrap_or(raw_key_ty);
-                let eff_gid = self.unwrap_generic_type_alias(tgid);
-                let map_name = self.sema.generic_types[eff_gid.0 as usize].name.as_str();
-                if matches!(map_name, "HashMap" | "BTreeMap" | "IndexMap" | "UnordMap")
-                    && !self.sema.types.is_unsized(key_ty)
-                {
-                    let (tmod, tgens) = {
-                        let tpl = &self.sema.generic_types[tgid.0 as usize];
-                        (tpl.mod_id, tpl.generics.clone())
-                    };
-                    let mut margs = vec![MonoArg::Type(key_ty), MonoArg::Type(val_ty)];
-                    let mut ok = tgens.len() >= 2;
-                    for gp in tgens.iter().skip(2) {
-                        if let GenericParam::Type(__tp) = gp && let TypeGenericParam {
-                            default: Some(def_te),
-                            ..
-                        } = __tp.as_ref()
-                            && let Ok(dt) = self.sema.resolve_type(def_te, tmod, None)
-                        {
-                            margs.push(MonoArg::Type(dt));
-                        } else {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok
-                        && let Ok(mt) = self
-                            .sema
-                            .instantiate_generic_type_mono(tgid, margs, expr.span)
+                if !self.sema.types.is_unsized(key_ty) {
+                    let pair = self.sema.types.intern_tuple(vec![key_ty, val_ty]);
+                    if let Some(mt) =
+                        crate::rust::sema::infer_cx::queries::solve_from_iterator_container(
+                            self, tgid, &[], pair, None, expr.span,
+                        )
                     {
                         return Some(mt);
                     }

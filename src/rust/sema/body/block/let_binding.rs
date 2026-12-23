@@ -121,14 +121,30 @@ impl<'a> BodyChecker<'a> {
             }
             has_uc(ie)
         };
+        let is_callable_path = matches!(
+            &ie.kind,
+            ExprKind::Path { segs, args: __pa }
+                if segs.len() >= 2
+                    && __pa.ty_args().is_empty()
+                    && self
+                        .sema
+                        .resolve_const_path(segs, self.mod_id, self.self_ty)
+                        .is_none()
+                    && !self
+                        .sema
+                        .resolve_type_path(&segs[..segs.len() - 1], self.mod_id, self.self_ty)
+                        .is_some_and(|et| match self.sema.types.get(et) {
+                            TypeKind::Enum(e) => e
+                                .variants
+                                .iter()
+                                .any(|v| v.name == segs[segs.len() - 1] && v.fields.is_empty()),
+                            _ => false,
+                        })
+        );
         if (expr_is_closure_like(ie) && (!closure_all_params_typed || closure_body_needs_hint))
             || init_contains_untyped_closure
             || self.expr_has_unbound_generic_ret(ie)
-            || matches!(
-                &ie.kind,
-                ExprKind::Path { segs, args: __pa }
-                    if segs.len() >= 2 && __pa.ty_args().is_empty()
-            )
+            || is_callable_path
             || matches!(
                 &ie.kind,
                 ExprKind::If { then_blk, .. }
@@ -161,8 +177,14 @@ impl<'a> BodyChecker<'a> {
                     })
                     .collect();
             }
-            closure_sig_hint =
-                self.infer_closure_sig_hint(name, rem, block.tail.as_deref(), expected);
+            let need_ret = !expr_is_closure_like(ie) || closure_body_needs_hint;
+            closure_sig_hint = self.infer_closure_sig_hint_ex(
+                name,
+                rem,
+                block.tail.as_deref(),
+                expected,
+                need_ret,
+            );
             self.closure_known_param_hints = prev_ckph;
             if closure_sig_hint
                 .as_ref()
@@ -355,6 +377,21 @@ impl<'a> BodyChecker<'a> {
                 || self.expr_branches_have_unbound_generic(ie))
             || matches!(
                 &ie.kind,
+                ExprKind::Call { callee, .. }
+                    if matches!(
+                        &callee.kind,
+                        ExprKind::Path { segs, args: __pa }
+                            if segs.len() >= 2
+                                && __pa.parent_ty_args().is_empty()
+                                && __pa.ty_args().is_empty()
+                                && self
+                                    .sema
+                                    .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+                                    .is_some()
+                    )
+            )
+            || matches!(
+                &ie.kind,
                 ExprKind::StructLit(__sl)
                     if { let StructLitExpr { path, ty_args, .. } = __sl.as_ref(); ty_args.is_empty()
                         && self
@@ -469,13 +506,16 @@ impl<'a> BodyChecker<'a> {
             )
             || {
                 let mut cur = ie;
-                while let ExprKind::Block { block: b, .. } = &cur.kind {
-                    if b.stmts.is_empty()
-                        && let Some(t) = b.tail.as_deref()
-                    {
-                        cur = t;
-                    } else {
-                        break;
+                loop {
+                    match &cur.kind {
+                        ExprKind::Block { block: b, .. }
+                            if b.stmts.is_empty()
+                                && let Some(t) = b.tail.as_deref() =>
+                        {
+                            cur = t;
+                        }
+                        ExprKind::Try(inner) => cur = inner,
+                        _ => break,
                     }
                 }
                 if let ExprKind::MethodCall(__mc) = &cur.kind
@@ -552,6 +592,21 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         {
+            if hint_ty.is_none()
+                && let Some(inferred) =
+                    crate::rust::sema::infer_cx::solve_expr::solve_local_binding_ty(
+                        self,
+                        name,
+                        ie,
+                        rem,
+                        block.tail.as_deref(),
+                        expected,
+                        partial_ann,
+                        false,
+                    )
+            {
+                return (closure_sig_hint, Some(inferred), iter_item_hint);
+            }
             let init_mc = {
                 let mut cur = ie;
                 while let ExprKind::Block { block: b, .. } = &cur.kind {

@@ -103,99 +103,6 @@ impl<'a> BodyChecker<'a> {
             }
             return Some(TY_USIZE);
         }
-        if method == "parse_terminated" && args.len() == 2 && ty_args.is_empty() {
-            let elem_ty_opt: Option<TypeId> = match &args[0].kind {
-                ExprKind::Closure {
-                    params: cparams,
-                    body: cbody,
-                    ..
-                } if cparams.len() == 1 => {
-                    let mark = self.hint_env.len();
-                    if let Some(te) = &cparams[0].ty
-                        && !type_expr_has_infer(te)
-                        && let Ok(pt) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
-                    {
-                        self.push_pat_hint_bindings(&cparams[0].pat, pt, "");
-                    }
-                    let body_ty = self.quick_infer_expr_ty(cbody).or_else(|| {
-                        if let ExprKind::MethodCall(__mc) = &cbody.kind
-                            && let MethodCallExpr {
-                                method: bm,
-                                ty_args: bta,
-                                args: bargs,
-                                ..
-                            } = __mc.as_ref()
-                            && bm == "parse"
-                            && bargs.is_empty()
-                            && bta.len() == 1
-                            && let GenericArg::Type(tte) = &bta[0]
-                            && !type_expr_has_infer(tte)
-                        {
-                            self.sema.resolve_type(tte, self.mod_id, self.self_ty).ok()
-                        } else {
-                            None
-                        }
-                    });
-                    self.hint_env.truncate(mark);
-                    body_ty.map(|bt| {
-                        if let TypeKind::Enum(et) = self.sema.types.get(bt).clone()
-                            && let Some(ok_v) = et
-                                .variants
-                                .iter()
-                                .find(|v| v.name == "Ok" && v.fields.len() == 1)
-                        {
-                            ok_v.fields[0].ty
-                        } else {
-                            bt
-                        }
-                    })
-                }
-                _ => None,
-            };
-            if let Some(elem_ty) = elem_ty_opt
-                && !self.sema.types.is_unsized(elem_ty)
-                && let Some(res_gid) = self.sema.core_result_gid()
-            {
-                let cont_ty = self
-                    .sema
-                    .resolve_generic_type_path(
-                        &[
-                            String::from("syn"),
-                            String::from("punctuated"),
-                            String::from("Punctuated"),
-                        ],
-                        self.mod_id,
-                    )
-                    .and_then(|pgid| {
-                        self.sema
-                            .instantiate_generic_type_mono(
-                                pgid,
-                                vec![MonoArg::Type(elem_ty), MonoArg::Type(TY_UNIT)],
-                                expr.span,
-                            )
-                            .ok()
-                    })
-                    .or_else(|| {
-                        let vgid = self.sema.core_vec_gid()?;
-                        self.sema
-                            .instantiate_generic_type_mono(
-                                vgid,
-                                vec![MonoArg::Type(elem_ty)],
-                                expr.span,
-                            )
-                            .ok()
-                    });
-                if let Some(ct) = cont_ty
-                    && let Ok(rt) = self.sema.instantiate_generic_type_mono(
-                        res_gid,
-                        vec![MonoArg::Type(ct), MonoArg::Type(TY_UNIT)],
-                        expr.span,
-                    )
-                {
-                    return Some(rt);
-                }
-            }
-        }
         if method == "unwrap_or"
             && args.len() == 1
             && ty_args.is_empty()
@@ -562,26 +469,23 @@ impl<'a> BodyChecker<'a> {
                 kind: TypeExprKind::Path { segs, args: pa },
                 ..
             }) = &ty_args[0]
-            && pa.len() == 1
-            && matches!(&pa[0], GenericArg::Type(te) if type_expr_has_infer(te))
-            && !matches!(
-                segs.last().map(String::as_str),
-                Some("Result" | "Option" | "SmallVec")
-            )
+            && !pa.is_empty()
+            && pa
+                .iter()
+                .any(|ga| matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te)))
+            && !matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
             && let Some(gid) = self.sema.resolve_generic_type_path(segs, self.mod_id)
             && let Some(elem) = self.infer_for_iter_elem_ty(receiver, false)
         {
-            let eff_gid = self.unwrap_generic_type_alias(gid);
-            let eff_name = self.sema.generic_types[eff_gid.0 as usize].name.as_str();
-            if eff_name != "SmallVec" {
-                let inner_arg = if let GenericArg::Type(TypeExpr {
-                    kind: TypeExprKind::Slice(si),
-                    ..
-                }) = &pa[0]
-                    && matches!(si.kind, TypeExprKind::Infer)
-                {
-                    self.sema.types.intern_slice(elem)
-                } else if matches!(eff_name, "Box" | "Rc" | "Arc")
+            if let Some(cty) = crate::rust::sema::infer_cx::queries::solve_from_iterator_container(
+                self, gid, pa, elem, None, expr.span,
+            ) {
+                return Some(cty);
+            }
+            if pa.len() == 1 {
+                let eff_gid = self.unwrap_generic_type_alias(gid);
+                let eff_name = self.sema.generic_types[eff_gid.0 as usize].name.as_str();
+                if matches!(eff_name, "Box" | "Rc" | "Arc")
                     && matches!(
                         &pa[0],
                         GenericArg::Type(TypeExpr {
@@ -590,21 +494,27 @@ impl<'a> BodyChecker<'a> {
                         })
                     )
                 {
-                    self.sema.types.intern_slice(elem)
-                } else {
-                    elem
-                };
-                if let Ok(cty) = self.sema.instantiate_generic_type_mono(
-                    gid,
-                    vec![MonoArg::Type(inner_arg)],
-                    expr.span,
-                ) {
-                    return Some(cty);
+                    let sl = self.sema.types.intern_slice(elem);
+                    if let Ok(cty) = self.sema.instantiate_generic_type_mono(
+                        gid,
+                        vec![MonoArg::Type(sl)],
+                        expr.span,
+                    ) {
+                        return Some(cty);
+                    }
                 }
             }
         }
         if method == "clone" && args.is_empty() {
             let mut rty = self.quick_infer_expr_ty(receiver)?;
+            if let TypeKind::Ref {
+                mutable: true,
+                inner,
+            } = *self.sema.types.get(rty)
+                && !self.sema.types.is_unsized(inner)
+            {
+                rty = inner;
+            }
             if let Some(inner) = self.sema.types.deref_inner(rty)
                 && !self.sema.types.is_unsized(inner)
                 && (self
@@ -1097,7 +1007,7 @@ impl<'a> BodyChecker<'a> {
                         .get(&inner_r)
                         .and_then(|(gid, ma)| {
                             let gname = self.sema.generic_types[gid.0 as usize].name.as_str();
-                            if matches!(gname, "BTreeMap" | "HashMap" | "IndexMap")
+                            if matches!(gname, "BTreeMap" | "HashMap")
                                 && let Some(&MonoArg::Type(v)) = ma.get(1)
                             {
                                 Some(v)

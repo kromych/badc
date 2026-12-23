@@ -162,7 +162,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some((gid, margs)) = self.sema.mono_type_origin.get(&rty).cloned()
                 && matches!(
                     self.sema.generic_types[gid.0 as usize].name.as_str(),
-                    "HashMap" | "BTreeMap" | "IndexMap" | "HashSet" | "BTreeSet"
+                    "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet"
                 )
                 && let Some(&MonoArg::Type(key_ty)) = margs.first()
             {
@@ -960,7 +960,30 @@ impl<'a> BodyChecker<'a> {
                         {
                             for (tpath, aname, ate) in assoc_bounds {
                                 let tlast = tpath.last().map(String::as_str);
-                                if matches!(tlast, Some("IntoIterator" | "Iterator" | "SliceLike"))
+                                let is_iter_like =
+                                    matches!(tlast, Some("IntoIterator" | "Iterator"))
+                                        || self.sema.resolve_trait_path(tpath, fn_mod).is_some_and(
+                                            |tid| {
+                                                let ii =
+                                                    self.sema.core_trait_id("iter", "IntoIterator");
+                                                let it =
+                                                    self.sema.core_trait_id("iter", "Iterator");
+                                                self.sema.traits[tid.0 as usize]
+                                                    .decl
+                                                    .supertraits
+                                                    .iter()
+                                                    .any(|sp| {
+                                                        let st = self.sema.resolve_trait_path(
+                                                            sp,
+                                                            self.sema.traits[tid.0 as usize].mod_id,
+                                                        );
+                                                        st.is_some() && (st == ii || st == it)
+                                                    })
+                                            },
+                                        );
+                                let is_non_std_iter_like = is_iter_like
+                                    && !matches!(tlast, Some("IntoIterator" | "Iterator"));
+                                if is_iter_like
                                     && aname == "Item"
                                     && !type_expr_has_infer(ate)
                                     && let Ok(item_ty) =
@@ -1002,7 +1025,7 @@ impl<'a> BodyChecker<'a> {
                                         })
                                     } else if matches!(a.kind, ExprKind::Array(_))
                                         || (self.hint_target_gid.is_none()
-                                            && (tlast == Some("SliceLike")
+                                            && (is_non_std_iter_like
                                                 || self.hint_prefer_slice
                                                 || self.hint_option_array_len.is_some()))
                                     {
@@ -1192,10 +1215,18 @@ impl<'a> BodyChecker<'a> {
                                                 }
                                             }
                                         }
-                                        if matches!(
-                                            tlast,
-                                            Some("IntoIterator" | "Iterator" | "SliceLike")
-                                        ) && aname == "Item"
+                                        let is_iter_like = matches!(tlast, Some("IntoIterator" | "Iterator"))
+                                            || self.sema.resolve_trait_path(tpath, fn_mod).is_some_and(|tid| {
+                                                let ii = self.sema.core_trait_id("iter", "IntoIterator");
+                                                let it = self.sema.core_trait_id("iter", "Iterator");
+                                                self.sema.traits[tid.0 as usize].decl.supertraits.iter().any(|sp| {
+                                                    let st = self.sema.resolve_trait_path(sp, self.sema.traits[tid.0 as usize].mod_id);
+                                                    st.is_some() && (st == ii || st == it)
+                                                })
+                                            });
+                                        let is_non_std_iter_like = is_iter_like
+                                            && !matches!(tlast, Some("IntoIterator" | "Iterator"));
+                                        if is_iter_like && aname == "Item"
                                             && !type_expr_has_infer(ate)
                                             && let Ok(item_ty) = self.sema.resolve_type(
                                                 ate,
@@ -1245,7 +1276,7 @@ impl<'a> BodyChecker<'a> {
                                                 })
                                             } else if matches!(a.kind, ExprKind::Array(_))
                                                 || (self.hint_target_gid.is_none()
-                                                    && (tlast == Some("SliceLike")
+                                                    && (is_non_std_iter_like
                                                         || self.hint_prefer_slice
                                                         || self.hint_option_array_len.is_some()))
                                             {

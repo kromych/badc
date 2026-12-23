@@ -210,7 +210,6 @@ impl<'a> BodyChecker<'a> {
                         let prev_prov_ok = self.provisional_result_ok;
                         let prev_prov_err = self.provisional_result_err;
                         let prev_arg_rfo_let = self.arg_future_output;
-                        let prev_layer_sub = self.layer_subscriber_hint;
                         let prev_try_err_let = self.try_err_hint;
                         let prev_try_ok_let = self.try_ok_hint;
                         self.provisional_result_ok = None;
@@ -1050,40 +1049,26 @@ impl<'a> BodyChecker<'a> {
                                 } else {
                                     TY_UNIT
                                 };
-                                let ph_gid = if self.sema.generic_types[cgid.0 as usize].name
-                                    == "SelectAll"
-                                {
-                                    let sa_mod = self.sema.generic_types[cgid.0 as usize].mod_id;
-                                    self.sema.modules[sa_mod]
-                                        .parent
-                                        .and_then(|pm| {
-                                            self.sema.resolve_generic_type_path(
-                                                &[String::from("Pending")],
-                                                pm,
-                                            )
-                                        })
-                                        .or_else(|| {
-                                            self.sema.resolve_generic_type_path(
-                                                &[
-                                                    String::new(),
-                                                    String::from("core"),
-                                                    String::from("future"),
-                                                    String::from("Pending"),
-                                                ],
-                                                self.mod_id,
-                                            )
-                                        })
-                                } else {
-                                    self.sema.resolve_generic_type_path(
-                                        &[
-                                            String::new(),
-                                            String::from("core"),
-                                            String::from("future"),
-                                            String::from("Pending"),
-                                        ],
-                                        self.mod_id,
-                                    )
-                                };
+                                let sa_mod = self.sema.generic_types[cgid.0 as usize].mod_id;
+                                let ph_gid = self.sema.modules[sa_mod]
+                                    .parent
+                                    .and_then(|pm| {
+                                        self.sema.resolve_generic_type_path(
+                                            &[String::from("Pending")],
+                                            pm,
+                                        )
+                                    })
+                                    .or_else(|| {
+                                        self.sema.resolve_generic_type_path(
+                                            &[
+                                                String::new(),
+                                                String::from("core"),
+                                                String::from("future"),
+                                                String::from("Pending"),
+                                            ],
+                                            self.mod_id,
+                                        )
+                                    });
                                 ph_gid.and_then(|pgid| {
                                     self.sema
                                         .instantiate_generic_type_mono(
@@ -1117,7 +1102,6 @@ impl<'a> BodyChecker<'a> {
                                     self.provisional_try_ret = prev_prov_try;
                                     self.provisional_result_err = prev_prov_err;
                                     self.arg_future_output = prev_arg_rfo_let;
-                                    self.layer_subscriber_hint = prev_layer_sub;
                                     self.try_err_hint = prev_try_err_let;
                                 }
                                 let provisional_result_ok = self.infer_vec_item_result_ok_hint(
@@ -1206,7 +1190,6 @@ impl<'a> BodyChecker<'a> {
                                     self.provisional_try_ret = prev_prov_try;
                                     self.provisional_result_err = prev_prov_err;
                                     self.arg_future_output = prev_arg_rfo_let;
-                                    self.layer_subscriber_hint = prev_layer_sub;
                                     self.try_err_hint = prev_try_err_let;
                                 }
                                 let checked = match check_res {
@@ -1248,7 +1231,6 @@ impl<'a> BodyChecker<'a> {
                                     self.provisional_try_ret = prev_prov_try;
                                     self.provisional_result_err = prev_prov_err;
                                     self.arg_future_output = prev_arg_rfo_let;
-                                    self.layer_subscriber_hint = prev_layer_sub;
                                     self.try_err_hint = prev_try_err_let;
                                 }
                                 None
@@ -1663,26 +1645,21 @@ impl<'a> BodyChecker<'a> {
                             },
                         );
                     let saved_tail_try_ok = self.try_ok_hint;
+                    let saved_rpit_active = self.rpit_ret_active;
+                    if tail_exp.is_none()
+                        && self.scopes.len() <= top_scope_depth
+                        && self.is_inferring_ret
+                        && self.rpit_ret_te.is_some()
+                    {
+                        self.rpit_ret_active = true;
+                    }
                     let rpit_tail_ok = if tail_exp.is_none()
                         && self.scopes.len() <= 2
                         && self.is_inferring_ret
                         && self.inferred_ret.is_none()
                         && self.try_ok_hint.is_none()
                     {
-                        self.provisional_result_ok.or_else(|| {
-                            self.nom_parser_ie?;
-                            let (_, Some(res_ty)) = self.expected_closure_sig.as_ref()? else {
-                                return None;
-                            };
-                            match self.sema.types.get(*res_ty) {
-                                TypeKind::Enum(et) => et
-                                    .variants
-                                    .iter()
-                                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
-                                    .map(|v| v.fields[0].ty),
-                                _ => None,
-                            }
-                        })
+                        self.provisional_result_ok
                     } else {
                         None
                     };
@@ -1855,6 +1832,7 @@ impl<'a> BodyChecker<'a> {
                             },
                         )
                     })();
+                    self.rpit_ret_active = saved_rpit_active;
                     if rpit_tail_ok.is_some() {
                         self.try_ok_hint = saved_tail_try_ok;
                     }

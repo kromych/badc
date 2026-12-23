@@ -511,7 +511,7 @@ impl<'a> BodyChecker<'a> {
             }
             for gt in local_gt_start..self.sema.generic_types.len() {
                 if self.sema.generic_types[gt].mod_id == self.mod_id {
-                    self.sema.generic_types[gt].mod_id = snap_mod_id;
+                    alloc::rc::Rc::make_mut(&mut self.sema.generic_types[gt]).mod_id = snap_mod_id;
                 }
             }
             if updated_ti && self.sema.trait_impl_index_len > local_ti_start {
@@ -825,7 +825,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
                     let g = GenericTypeId(self.sema.generic_types.len() as u32);
-                    self.sema.generic_types.push(
+                    self.sema.generic_types.push(alloc::rc::Rc::new(
                         crate::rust::sema::generics::GenericTypeTemplate {
                             mod_id: self.mod_id,
                             name: s.name.clone(),
@@ -833,7 +833,7 @@ impl<'a> BodyChecker<'a> {
                             repr,
                             kind: GenericTypeKind::Struct(s.as_ref().clone()),
                         },
-                    );
+                    ));
                     self.sema.local_generic_types.insert(key, g);
                     if !item.attrs.is_empty() {
                         self.sema.synthesize_derives_for(
@@ -870,7 +870,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
                     let g = GenericTypeId(self.sema.generic_types.len() as u32);
-                    self.sema.generic_types.push(
+                    self.sema.generic_types.push(alloc::rc::Rc::new(
                         crate::rust::sema::generics::GenericTypeTemplate {
                             mod_id: self.mod_id,
                             name: u.name.clone(),
@@ -878,7 +878,7 @@ impl<'a> BodyChecker<'a> {
                             repr,
                             kind: GenericTypeKind::Union(u.as_ref().clone()),
                         },
-                    );
+                    ));
                     self.sema.local_generic_types.insert(key, g);
                     if crate::rust::sema::has_derive(&item.attrs, "Clone") {
                         self.sema.synthesize_derives_for(
@@ -915,7 +915,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     let repr = crate::rust::sema::parse_repr_attrs(&item.attrs);
                     let g = GenericTypeId(self.sema.generic_types.len() as u32);
-                    self.sema.generic_types.push(
+                    self.sema.generic_types.push(alloc::rc::Rc::new(
                         crate::rust::sema::generics::GenericTypeTemplate {
                             mod_id: self.mod_id,
                             name: e.name.clone(),
@@ -923,7 +923,7 @@ impl<'a> BodyChecker<'a> {
                             repr,
                             kind: GenericTypeKind::Enum(e.as_ref().clone()),
                         },
-                    );
+                    ));
                     self.sema.local_generic_types.insert(key, g);
                     if !item.attrs.is_empty() {
                         self.sema.synthesize_derives_for(
@@ -962,7 +962,7 @@ impl<'a> BodyChecker<'a> {
                     cached
                 } else {
                     let g = GenericTypeId(self.sema.generic_types.len() as u32);
-                    self.sema.generic_types.push(
+                    self.sema.generic_types.push(alloc::rc::Rc::new(
                         crate::rust::sema::generics::GenericTypeTemplate {
                             mod_id: self.mod_id,
                             name: name.clone(),
@@ -970,7 +970,7 @@ impl<'a> BodyChecker<'a> {
                             repr: Repr::default(),
                             kind: GenericTypeKind::Alias(ty.clone()),
                         },
-                    );
+                    ));
                     self.sema.local_generic_types.insert(key, g);
                     g
                 };
@@ -1075,6 +1075,7 @@ impl<'a> BodyChecker<'a> {
                 self.sema.modules[self.mod_id]
                     .traits
                     .insert(t.name.clone(), tid);
+                self.sema.invalidate_mod_in_scope_traits(self.mod_id);
             }
             ItemKind::Impl(imp) if imp.trait_path.is_some() => {
                 if imp.is_negative {

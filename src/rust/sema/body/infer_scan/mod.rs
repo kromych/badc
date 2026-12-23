@@ -998,7 +998,6 @@ impl<'a> BodyChecker<'a> {
                     "unwrap"
                         | "expect"
                         | "ok"
-                        | "optional"
                         | "err"
                         | "unwrap_or"
                         | "unwrap_or_default"
@@ -1009,10 +1008,6 @@ impl<'a> BodyChecker<'a> {
                         | "and_then"
                         | "or_else"
                         | "transpose"
-                        | "context"
-                        | "with_context"
-                        | "log_err"
-                        | "read_error"
                 ) && self.expr_has_unbound_generic_ret(receiver)
                 {
                     return true;

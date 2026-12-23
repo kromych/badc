@@ -701,24 +701,32 @@ impl<'a> BodyChecker<'a> {
                     None
                 } else {
                     self.quick_infer_expr_ty(index)
+                        .or_else(|| is_untyped_int_expr(index).then_some(TY_USIZE))
                 };
                 let idx_is_non_int =
                     !idx_is_range && idx_ty_opt.is_some_and(|it| !self.sema.types.is_int(it));
                 let mut elem = None;
                 for _ in 0..4 {
-                    if !idx_is_non_int && let Some(vt) = self.sema.vec_elem_ty(bt) {
-                        elem = Some(vt);
-                        break;
+                    if !idx_is_non_int {
+                        if let Some(vt) = self.sema.vec_elem_ty(bt) {
+                            elem = Some(vt);
+                            break;
+                        }
+                        match self.sema.types.get(bt) {
+                            TypeKind::Array { elem: e, .. } | TypeKind::Slice(e) => {
+                                elem = Some(*e);
+                                break;
+                            }
+                            _ => {}
+                        }
                     }
                     if !idx_is_range
-                        && let Some((gid, margs)) = self.sema.mono_type_origin.get(&bt)
-                        && matches!(
-                            self.sema.generic_types[gid.0 as usize].name.as_str(),
-                            "IndexVec" | "IndexSlice"
-                        )
-                        && let Some(MonoArg::Type(et)) = margs.get(1)
+                        && let Some(out_ty) =
+                            crate::rust::sema::infer_cx::queries::solve_index_output_ty(
+                                self, bt, idx_ty_opt, expr.span,
+                            )
                     {
-                        elem = Some(*et);
+                        elem = Some(out_ty);
                         break;
                     }
                     if let Some(bin) = self.sema.box_inner_ty(bt) {
@@ -734,15 +742,6 @@ impl<'a> BodyChecker<'a> {
                             || self.sema.is_string_ty(bt))
                     {
                         return Some(TY_STR);
-                    }
-                    if !idx_is_non_int {
-                        match self.sema.types.get(bt) {
-                            TypeKind::Array { elem: e, .. } | TypeKind::Slice(e) => {
-                                elem = Some(*e);
-                                break;
-                            }
-                            _ => {}
-                        }
                     }
                     if idx_is_range
                         && matches!(self.sema.types.get(bt), TypeKind::Struct(_))
@@ -763,8 +762,8 @@ impl<'a> BodyChecker<'a> {
                     }
                     if !idx_is_range && let Some(idx_tid) = self.sema.core_trait_id("ops", "Index")
                     {
-                        if let Some(idx_ty) = self.quick_infer_expr_ty(index)
-                            && let Some(out_ty) = self.sema.resolve_assoc_type_with_args(
+                        if let Some(idx_ty) = idx_ty_opt {
+                            if let Some(out_ty) = self.sema.resolve_assoc_type_with_args(
                                 bt,
                                 Some(idx_tid),
                                 &[idx_ty],
@@ -773,11 +772,10 @@ impl<'a> BodyChecker<'a> {
                                 self.mod_id,
                                 self.self_ty,
                                 expr.span,
-                            )
-                        {
-                            return Some(out_ty);
-                        }
-                        if let Some(out_ty) =
+                            ) {
+                                return Some(out_ty);
+                            }
+                        } else if let Some(out_ty) =
                             self.sema.resolve_assoc_type(bt, Some(idx_tid), "Output")
                         {
                             return Some(out_ty);

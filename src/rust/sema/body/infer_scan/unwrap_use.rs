@@ -2017,19 +2017,13 @@ impl<'a> BodyChecker<'a> {
                     && let ExprKind::Path { segs, .. } = &callee.kind
                     && segs.len() >= 2
                     && segs.last().map(String::as_str) == Some("from")
-                    && let Some((egid, emargs)) =
-                        self.sema.mono_type_origin.get(&expected).cloned()
-                    && matches!(
-                        self.sema.generic_types[self.unwrap_generic_type_alias(egid).0 as usize]
-                            .name
-                            .as_str(),
-                        "HashMap" | "BTreeMap" | "IndexMap" | "UnordMap"
-                    )
-                    && let (Some(&MonoArg::Type(kt)), Some(&MonoArg::Type(vt))) =
-                        (emargs.first(), emargs.get(1)) =>
+                    && let Some(item_ty) =
+                        crate::rust::sema::infer_cx::queries::solve_from_iterator_item(
+                            self, expected, expr.span,
+                        )
+                    && matches!(self.sema.types.get(item_ty), TypeKind::Tuple(tt) if tt.elems.len() == 2) =>
             {
-                let pair = self.sema.types.intern_tuple(vec![kt, vt]);
-                let sl = self.sema.types.intern_slice(pair);
+                let sl = self.sema.types.intern_slice(item_ty);
                 self.unwrap_var_use(&args[0], name, sl)
             }
             ExprKind::Call { callee, args }

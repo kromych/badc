@@ -69,13 +69,6 @@ impl<'a> BodyChecker<'a> {
         };
         let outer_rfo = self.arg_future_output;
         let outer_try_ok = self.try_ok_hint;
-        if decl.name == "parse_terminated"
-            && let Some(ok_t) = outer_try_ok
-            && let Some(GenericParam::Type(__tp)) = decl.generics.first()
-            && let TypeGenericParam { name, .. } = __tp.as_ref()
-        {
-            state.inf_types.entry(name.clone()).or_insert(ok_t);
-        }
         let pending_arg0 = self.pending_arg0_hint.take();
         state.outer_rfo = outer_rfo;
         state.outer_try_ok = outer_try_ok;
@@ -224,7 +217,6 @@ impl<'a> BodyChecker<'a> {
             decl,
             args,
             expected,
-            span,
             ..
         } = *ctx;
         let try_ok_is_nested_result_closure = state.try_ok_is_nested_result_closure;
@@ -624,127 +616,25 @@ impl<'a> BodyChecker<'a> {
                         .flatten()
                     })
                 })?;
-            let tok_ty = self
-                .try_resolve_under(
-                    &tok_te,
-                    tpl_mod,
-                    self_ty,
-                    eff_impl_subst,
-                    &state.inf_types,
-                    &state.inf_consts,
-                )
-                .or_else(|| {
-                    let (nom_i, _) = self.nom_parser_ie?;
-                    self.sema.resolve_assoc_type(nom_i, None, "Token")
-                })?;
+            let tok_ty = self.try_resolve_under(
+                &tok_te,
+                tpl_mod,
+                self_ty,
+                eff_impl_subst,
+                &state.inf_types,
+                &state.inf_consts,
+            )?;
             Some((vec![tok_ty], Some(TY_BOOL)))
         });
-        let merged_csig = if (self.nom_parser_ie.is_some()
-            || (decl.name == "map" && self_ty.is_none()))
-            && !matches!(
-                decl.name.as_str(),
-                "repeat" | "separated" | "separated0" | "separated1" | "repeat_till"
-            )
+        let merged_csig = if decl.name == "map"
+            && self_ty.is_none()
             && let Some(ok_t) = self.try_ok_hint
+            && let Some((ps, None)) = merged_csig
         {
-            if decl.name == "map"
-                    && let Some((ps, None)) = merged_csig
-                {
-                    Some((ps, Some(ok_t)))
-                } else if merged_csig.as_ref().is_none_or(|(_, r)| r.is_none())
-                    && let Some((nom_i, nom_e)) = self.nom_parser_ie
-                    && let TypeExprKind::Path {
-                        segs: psegs,
-                        args: pargs,
-                    } = &pte.kind
-                    && psegs.len() == 1
-                    && pargs.is_empty()
-                    && (decl.generics.iter().any(|gp| {
-                        matches!(
-                            gp,
-                            GenericParam::Type(__tp)
-                                if { let TypeGenericParam { name, trait_bound_args, .. } = __tp.as_ref(); name == &psegs[0]
-                                    && trait_bound_args.iter().any(|(bp, _)| {
-                                        let last = bp.last().map(String::as_str);
-                                        matches!(last, Some("Parser" | "ModalParser"))
-                                            && (last == Some("ModalParser")
-                                                || self
-                                                    .sema
-                                                    .resolve_trait_path(bp, tpl_mod)
-                                                    .is_some_and(|tid| {
-                                                        self.sema.traits[tid.0 as usize]
-                                                            .decl
-                                                            .items
-                                                            .iter()
-                                                            .any(|it| {
-                                                                matches!(
-                                                                    it,
-                                                                    TraitItem::Fn(fd)
-                                                                        if fd.name == "parse_next"
-                                                                )
-                                                            })
-                                                    }))
-                                    }) })
-                    }) || decl.where_trait_bounds.iter().any(|(lhs, bp, _)| {
-                        let last = bp.last().map(String::as_str);
-                        matches!(last, Some("Parser" | "ModalParser"))
-                            && (last == Some("ModalParser")
-                                || self
-                                    .sema
-                                    .resolve_trait_path(bp, tpl_mod)
-                                    .is_some_and(|tid| {
-                                        self.sema.traits[tid.0 as usize].decl.items.iter().any(
-                                            |it| {
-                                                matches!(
-                                                    it,
-                                                    TraitItem::Fn(fd)
-                                                        if fd.name == "parse_next"
-                                                )
-                                            },
-                                        )
-                                    }))
-                            && matches!(
-                                &lhs.kind,
-                                TypeExprKind::Path { segs, args }
-                                    if segs.len() == 1 && args.is_empty() && segs[0] == psegs[0]
-                            )
-                    }))
-                    && let Some(rgid) = self.sema.core_result_gid()
-                    && let Ok(res_ty) = self.sema.instantiate_generic_type_mono(
-                        rgid,
-                        vec![MonoArg::Type(ok_t), MonoArg::Type(nom_e)],
-                        span,
-                    )
-                {
-                    let mut_i = self.sema.types.intern_ref(true, nom_i);
-                    Some((vec![mut_i], Some(res_ty)))
-                } else {
-                    merged_csig
-                }
+            Some((ps, Some(ok_t)))
         } else {
             merged_csig
         };
-        #[cfg(feature = "std")]
-        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-            && self.sema.modules[self.mod_id]
-                .path_prefix
-                .contains("git_store")
-            && let Some((_, Some(rt))) = merged_csig
-            && self.sema.types.type_name(rt) == "Option<()>"
-        {
-            eprintln!(
-                "[BADC_TRACE_PASS_A] fn={} merged_csig=Option<()> saved={:?} inf_types={:?}",
-                decl.name,
-                saved_csig
-                    .as_ref()
-                    .and_then(|(_, r)| r.map(|t| self.sema.types.type_name(t))),
-                state
-                    .inf_types
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), self.sema.types.type_name(*v)))
-                    .collect::<Vec<_>>()
-            );
-        }
         self.expected_closure_sig = merged_csig;
         // For `K: Borrow<Q>` or `Q: Equivalent<K>` lookup params `key: &Q`,
         // hint untyped key expressions with `&K` and peel redundant `&&K` refs.
@@ -969,14 +859,6 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-        }
-        if hint.is_none()
-            && decl.name == "value"
-            && args.len() == 1
-            && self.nom_parser_ie.is_some()
-            && let Some(ok_t) = self.try_ok_hint
-        {
-            hint = Some(ok_t);
         }
         if hint.is_none()
             && is_untyped_int_expr(a)
@@ -2230,17 +2112,7 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
-        let keep_parser_hints = self.nom_parser_ie.is_some()
-            && matches!(
-                (decl.name.as_str(), i),
-                ("ws" | "cut_err" | "terminated", 0)
-                    | ("cut_node" | "preceded" | "delimited" | "trace", 1)
-            );
-        let saved_ep_a = if keep_parser_hints {
-            None
-        } else {
-            Some(self.expected_partial_ty.take())
-        };
+        let saved_ep_a = Some(self.expected_partial_ty.take());
         let derived_elem_tb = if hint.is_none()
             && let TypeExprKind::Path { segs: ps, args: pa } = &pte.kind
             && ps.len() == 1
@@ -2420,27 +2292,7 @@ impl<'a> BodyChecker<'a> {
             },
             ExprKind::Closure { .. }
         );
-        let saved_tok_acc_arg = if self.nom_parser_ie.is_some()
-            && (matches!(
-                decl.name.as_str(),
-                "repeat" | "separated" | "separated0" | "separated1" | "repeat_till" | "opt"
-            ) || matches!(
-                (decl.name.as_str(), i),
-                ("preceded" | "delimited", 0) | ("terminated", 1) | ("delimited", 2)
-            )) {
-            let prev = self.try_ok_hint.take();
-            if decl.name == "opt"
-                && let Some(ok_t) = prev
-                && let TypeKind::Enum(et) = self.sema.types.get(ok_t)
-                && let Some(sv) = et
-                    .variants
-                    .iter()
-                    .find(|v| v.name == "Some" && v.fields.len() == 1)
-            {
-                self.try_ok_hint = Some(sv.fields[0].ty);
-            }
-            Some(prev)
-        } else if a_is_closure_or_ref_closure
+        let saved_tok_acc_arg = if a_is_closure_or_ref_closure
             && !is_closure_ret_passthrough
             && self.try_ok_hint.is_some()
         {
@@ -2494,102 +2346,7 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
-        let saved_nom_and_then = if decl.name == "and_then"
-            && i == 0
-            && let Some((nom_i, nom_e)) = self.nom_parser_ie
-            && let Some(recv_o) = eff_impl_subst
-                .and_then(|s| s.types.get("O").copied())
-                .or_else(|| state.inf_types.get("O").copied())
-            && recv_o != nom_i
-        {
-            Some(self.nom_parser_ie.replace((recv_o, nom_e)))
-        } else {
-            None
-        };
-        let ha_res = if decl.name == "alt"
-            && i == 0
-            && hint.is_none()
-            && let Some((nom_i, nom_e)) = self.nom_parser_ie
-            && let ExprKind::Tuple(elems) = &a.kind
-            && elems.len() >= 2
-        {
-            let mut slots: Vec<Option<HirExpr>> = vec![None; elems.len()];
-            let mut alt_out: Option<TypeId> = self.try_ok_hint;
-            for (ei, el) in elems.iter().enumerate() {
-                let wl_snap = self.sema.mono_worklist.len();
-                if let Ok(he) = self.check_expr(el, None) {
-                    if alt_out.is_none() {
-                        alt_out = self.resolve_winnow_parser_output(he.ty, nom_i, nom_e, 0);
-                    }
-                    slots[ei] = Some(he);
-                } else {
-                    self.sema.discard_mono_worklist_from(wl_snap);
-                }
-            }
-            let mut all_ok = true;
-            let mut first_err: Option<RustError> = None;
-            if slots.iter().any(Option::is_none) {
-                let prev_tok_alt = self.try_ok_hint;
-                if let Some(ao) = alt_out {
-                    self.try_ok_hint = Some(ao);
-                }
-                for (ei, el) in elems.iter().enumerate() {
-                    if slots[ei].is_none() {
-                        let el_exp = if let Some(ao) = alt_out
-                            && let ExprKind::Path {
-                                segs: esegs,
-                                args: __pa,
-                            } = &el.kind
-                            && __pa.parent_ty_args().is_empty()
-                            && __pa.ty_args().is_empty()
-                            && self
-                                .sema
-                                .resolve_generic_fn_path(esegs, self.mod_id)
-                                .is_some()
-                            && let Some(rgid) = self.sema.core_result_gid()
-                            && let Ok(res_ty) = self.sema.instantiate_generic_type_mono(
-                                rgid,
-                                vec![MonoArg::Type(ao), MonoArg::Type(nom_e)],
-                                el.span,
-                            ) {
-                            let mut_i = self.sema.types.intern_ref(true, nom_i);
-                            Some(self.sema.types.intern_fn_ptr(FnPtrType {
-                                params: vec![mut_i],
-                                ret: res_ty,
-                                is_c_abi: false,
-                                is_variadic: false,
-                            }))
-                        } else {
-                            None
-                        };
-                        match self.check_expr(el, el_exp) {
-                            Ok(he) => slots[ei] = Some(he),
-                            Err(e) => {
-                                all_ok = false;
-                                if first_err.is_none() {
-                                    first_err = Some(e);
-                                }
-                            }
-                        }
-                    }
-                }
-                self.try_ok_hint = prev_tok_alt;
-            }
-            if all_ok {
-                let h_elems: Vec<HirExpr> = slots.into_iter().flatten().collect();
-                let elem_tys: Vec<TypeId> = h_elems.iter().map(|h| h.ty).collect();
-                let tup_ty = self.sema.types.intern_tuple(elem_tys);
-                Ok(HirExpr {
-                    kind: HirExprKind::TupleInit(h_elems),
-                    ty: tup_ty,
-                    span: a.span,
-                })
-            } else {
-                Err(first_err.unwrap_or_else(|| {
-                    RustError::new(Phase::Sema, a.span, "failed to check alt tuple")
-                }))
-            }
-        } else if let Some(item_ty) = (i == 0
+        let ha_res = if let Some(item_ty) = (i == 0
             && hint.is_none()
             && matches!(
                 pending_arg0,
@@ -2633,9 +2390,6 @@ impl<'a> BodyChecker<'a> {
         }
         if let Some(prev_tok) = saved_tok_acc_arg {
             self.try_ok_hint = prev_tok;
-        }
-        if let Some(prev_nom) = saved_nom_and_then {
-            self.nom_parser_ie = prev_nom;
         }
         if let Some(prev_ep) = saved_ep_a {
             self.expected_partial_ty = prev_ep;

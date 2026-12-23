@@ -20,32 +20,20 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
-        let try_ok = if self.nom_parser_ie.is_some() && method == "context" {
-            self.try_ok_hint
-        } else {
-            self.try_ok_hint.take().or_else(|| {
-                if matches!(
-                    method,
-                    "map_err"
-                        | "or_else"
-                        | "read_error"
-                        | "context"
-                        | "with_context"
-                        | "or_raise"
-                        | "or_error"
-                ) && let Some(exp_ty) = expected
-                    && let TypeKind::Enum(et) = self.sema.types.get(exp_ty)
-                    && let Some(ok_v) = et
-                        .variants
-                        .iter()
-                        .find(|v| v.name == "Ok" && v.fields.len() == 1)
-                {
-                    Some(ok_v.fields[0].ty)
-                } else {
-                    None
-                }
-            })
-        };
+        let try_ok = self.try_ok_hint.take().or_else(|| {
+            if matches!(method, "map_err" | "or_else")
+                && let Some(exp_ty) = expected
+                && let TypeKind::Enum(et) = self.sema.types.get(exp_ty)
+                && let Some(ok_v) = et
+                    .variants
+                    .iter()
+                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
+            {
+                Some(ok_v.fields[0].ty)
+            } else {
+                None
+            }
+        });
         if recv_exp.is_none()
             && method == "map_err"
             && args.len() == 1
@@ -271,23 +259,6 @@ impl<'a> BodyChecker<'a> {
                     .find(|v| v.name == "Some" && v.fields.len() == 1)
             {
                 self.try_ok_hint = Some(sv.fields[0].ty);
-            } else if method == "optional"
-                && args.is_empty()
-                && let TypeKind::Enum(et) = self.sema.types.get(ok_ty).clone()
-                && let Some(sv) = et
-                    .variants
-                    .iter()
-                    .find(|v| v.name == "Some" && v.fields.len() == 1)
-                && let Some(res_gid) = self.sema.core_result_gid()
-            {
-                recv_exp = self
-                    .sema
-                    .instantiate_generic_type_mono(
-                        res_gid,
-                        vec![MonoArg::Type(sv.fields[0].ty), MonoArg::Type(TY_UNIT)],
-                        span,
-                    )
-                    .ok();
             } else if method == "map_err"
                 && args.len() == 1
                 && let Some(res_gid) = self.sema.core_result_gid()
@@ -343,76 +314,60 @@ impl<'a> BodyChecker<'a> {
                     )
                     .ok();
             } else if (method == "ok" && args.is_empty())
-                || (matches!(
-                    method,
-                    "map_err"
-                        | "or_else"
-                        | "read_error"
-                        | "context"
-                        | "with_context"
-                        | "or_raise"
-                        | "or_error"
-                ) && (matches!(
-                    &receiver.kind,
-                    ExprKind::MethodCall(__mc)
-                        if { let MethodCallExpr { method: rm, .. } = __mc.as_ref(); matches!(
-                            rm.as_str(),
-                            "map_err"
-                                | "or_else"
-                                | "map"
-                                | "and_then"
-                                | "find_map"
-                                | "filter"
-                                | "get"
-                                | "get_mut"
-                                | "collect"
-                                | "try_collect"
-                                | "ok_or"
-                                | "ok_or_else"
-                                | "ok_or_raise"
-                                | "transpose"
-                                | "try_into"
-                                | "parse"
-                                | "map_or"
-                                | "map_or_else"
-                        ) })
-                    || matches!(
+                || (matches!(method, "map_err" | "or_else")
+                    && (matches!(
                         &receiver.kind,
-                        ExprKind::Field { field: FieldName::Named(fnm), .. } if fnm == "await"
-                    )
-                    || matches!(
-                        &receiver.kind,
-                        ExprKind::Call { callee, .. }
-                            if matches!(
-                                &callee.kind,
-                                ExprKind::Path { segs, .. }
-                                    if segs.last().is_some_and(|s| matches!(s.as_str(), "try_into" | "try_from"))
-                            )
-                    )
-                    || matches!(
-                        &receiver.kind,
-                        ExprKind::If { .. } | ExprKind::IfLet(_) | ExprKind::Match { .. }
-                    )))
+                        ExprKind::MethodCall(__mc)
+                            if { let MethodCallExpr { method: rm, .. } = __mc.as_ref(); matches!(
+                                rm.as_str(),
+                                "map_err"
+                                    | "or_else"
+                                    | "map"
+                                    | "and_then"
+                                    | "find_map"
+                                    | "filter"
+                                    | "get"
+                                    | "get_mut"
+                                    | "collect"
+                                    | "try_collect"
+                                    | "ok_or"
+                                    | "ok_or_else"
+                                    | "transpose"
+                                    | "try_into"
+                                    | "parse"
+                                    | "map_or"
+                                    | "map_or_else"
+                            ) })
+                        || matches!(
+                            &receiver.kind,
+                            ExprKind::Field { field: FieldName::Named(fnm), .. } if fnm == "await"
+                        )
+                        || matches!(
+                            &receiver.kind,
+                            ExprKind::Call { callee, .. }
+                                if matches!(
+                                    &callee.kind,
+                                    ExprKind::Path { segs, .. }
+                                        if segs.last().is_some_and(|s| matches!(s.as_str(), "try_into" | "try_from"))
+                                )
+                        )
+                        || matches!(
+                            &receiver.kind,
+                            ExprKind::If { .. } | ExprKind::IfLet(_) | ExprKind::Match { .. }
+                        )))
             {
                 self.try_ok_hint = Some(ok_ty);
-            } else if matches!(
-                method,
-                "map_err"
-                    | "or_else"
-                    | "read_error"
-                    | "context"
-                    | "with_context"
-                    | "or_raise"
-                    | "or_error"
-            ) && !matches!(
-                receiver.kind,
-                ExprKind::Match { .. }
-                    | ExprKind::If { .. }
-                    | ExprKind::IfLet(_)
-                    | ExprKind::Loop { .. }
-                    | ExprKind::Try(_)
-            ) && (expr_needs_inference_hint(receiver)
-                || self.expr_has_unbound_generic_ret(receiver))
+            } else if matches!(method, "map_err" | "or_else")
+                && !matches!(
+                    receiver.kind,
+                    ExprKind::Match { .. }
+                        | ExprKind::If { .. }
+                        | ExprKind::IfLet(_)
+                        | ExprKind::Loop { .. }
+                        | ExprKind::Try(_)
+                )
+                && (expr_needs_inference_hint(receiver)
+                    || self.expr_has_unbound_generic_ret(receiver))
                 && let Some(res_gid) = self.sema.core_result_gid()
             {
                 let err_t_opt = if method == "map_err" && args.len() == 1 {
@@ -525,7 +480,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     self.try_ok_hint = Some(ok_ty);
                 }
-            } else if matches!(method, "ok_or" | "ok_or_else" | "ok_or_raise")
+            } else if matches!(method, "ok_or" | "ok_or_else")
                 && let Some(opt_gid) = self.sema.core_option_gid()
             {
                 recv_exp = self
@@ -677,10 +632,7 @@ impl<'a> BodyChecker<'a> {
                             method: m2,
                             ..
                         } = __mc1.as_ref()
-                            && matches!(
-                                m2.as_str(),
-                                "read_error" | "context" | "with_context" | "map_err"
-                            ) =>
+                            && m2 == "map_err" =>
                     {
                         inner = r2;
                     }
@@ -838,7 +790,7 @@ impl<'a> BodyChecker<'a> {
                             } = __mc2.as_ref()
                                 && matches!(
                                     m2.as_str(),
-                                    "unwrap" | "expect" | "ok_or" | "ok_or_else" | "ok_or_raise"
+                                    "unwrap" | "expect" | "ok_or" | "ok_or_else"
                                 ) =>
                         {
                             cur = r2;

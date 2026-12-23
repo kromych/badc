@@ -567,6 +567,9 @@ pub mod fmt {
         pub fn sign_plus(&self) -> bool { self.__sign_plus }
         pub fn sign_minus(&self) -> bool { false }
         pub fn sign_aware_zero_pad(&self) -> bool { self.__zero_pad }
+        pub fn write_str(&mut self, data: &str) -> Result {
+            (self.__write_fn)(self.__ctx, data)
+        }
         pub fn write_fmt(&mut self, args: Arguments) -> Result {
             self.write_str(args.fmt.as_str())
         }

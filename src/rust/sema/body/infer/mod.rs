@@ -23,7 +23,6 @@ mod channels;
 mod closure_sig;
 mod collection_ctor;
 mod collection_ctor_generic;
-mod collection_ctor_index_map;
 mod collection_ctor_map;
 mod collection_ctor_seq;
 mod destr_assign;
@@ -1372,7 +1371,7 @@ impl<'a> BodyChecker<'a> {
                     .as_ref()
                     .and_then(|d| self.sema.resolve_type(d, tpl_mod, None).ok())
                     .or_else(|| {
-                        if idx == 1 && matches!(tpl.name.as_str(), "IndexSet" | "HashSet") {
+                        if idx == 1 && tpl.name == "HashSet" {
                             self.sema.resolve_type_path(
                                 &[
                                     String::new(),

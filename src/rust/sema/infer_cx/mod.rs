@@ -1,7 +1,9 @@
 //! Hindley-Milner type inference context with transactional union-find,
 //! occurs check, generic type-alias expansion, and trait obligation solving.
 
+pub(crate) mod queries;
 pub(crate) mod solve_expr;
+mod solve_expr_methods;
 pub(crate) mod traits;
 
 use alloc::collections::BTreeMap;
@@ -29,6 +31,7 @@ pub(crate) struct ConstVarId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VarKind {
     General,
+    MaybeUnsized,
     Int,
     Float,
 }
@@ -78,6 +81,9 @@ pub(crate) enum InferTy {
     Opaque {
         bounds: Vec<TraitPredicate>,
         fn_sig: Option<(Vec<InferTyId>, InferTyId)>,
+        /// For monomorphized bounded parameters, retains the concrete monomorphized
+        /// `TypeId`; `None` for truly opaque RPIT `impl Trait` types.
+        underlying: Option<TypeId>,
     },
 }
 
@@ -91,6 +97,8 @@ pub(crate) enum UnifyError {
 pub(crate) struct InferSubst {
     pub types: BTreeMap<String, InferTyId>,
     pub consts: BTreeMap<String, InferConst>,
+    pub self_trait_id: Option<crate::rust::sema::TraitId>,
+    pub self_trait_args: Vec<InferArg>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,13 +114,24 @@ enum UndoEntry {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Snapshot {
+    undo_len: usize,
+    obligations: Vec<Obligation>,
+    nodes_len: usize,
+    ty_vars_len: usize,
+    const_vars_len: usize,
+    progress_epoch: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LightSnapshot {
     undo_len: usize,
     obligations_len: usize,
     nodes_len: usize,
     ty_vars_len: usize,
     const_vars_len: usize,
+    progress_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +147,8 @@ pub(crate) struct InferCx {
     undo_log: Vec<UndoEntry>,
     pub(crate) obligations: Vec<Obligation>,
     pub(crate) progress_epoch: u64,
+    pub(super) last_solved_epoch: u64,
+    pub(super) last_solved_ob_len: usize,
 }
 
 impl InferCx {
@@ -139,6 +160,8 @@ impl InferCx {
             undo_log: Vec::new(),
             obligations: Vec::new(),
             progress_epoch: 0,
+            last_solved_epoch: u64::MAX,
+            last_solved_ob_len: 0,
         }
     }
 
@@ -162,6 +185,31 @@ impl InferCx {
         self.fresh_var(VarKind::General)
     }
 
+    pub(crate) fn fresh_ty_var_for_param(
+        &mut self,
+        tp: &TypeGenericParam,
+        where_trait_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+    ) -> InferTyId {
+        let maybe_unsized = tp
+            .trait_bounds
+            .iter()
+            .any(|p| p.len() == 1 && p[0] == "?Sized")
+            || where_trait_bounds.iter().any(|(lhs, bpath, _)| {
+                bpath.len() == 1
+                    && bpath[0] == "?Sized"
+                    && matches!(
+                        &lhs.kind,
+                        TypeExprKind::Path { segs, args }
+                            if segs.len() == 1 && args.is_empty() && segs[0] == tp.name
+                    )
+            });
+        if maybe_unsized {
+            self.fresh_var(VarKind::MaybeUnsized)
+        } else {
+            self.fresh_ty_var()
+        }
+    }
+
     pub(crate) fn fresh_int_var(&mut self) -> InferTyId {
         self.fresh_var(VarKind::Int)
     }
@@ -179,10 +227,11 @@ impl InferCx {
     pub(crate) fn snapshot(&self) -> Snapshot {
         Snapshot {
             undo_len: self.undo_log.len(),
-            obligations_len: self.obligations.len(),
+            obligations: self.obligations.clone(),
             nodes_len: self.nodes.len(),
             ty_vars_len: self.ty_vars.len(),
             const_vars_len: self.const_vars.len(),
+            progress_epoch: self.progress_epoch,
         }
     }
 
@@ -203,10 +252,48 @@ impl InferCx {
                 }
             }
         }
+        self.obligations = snap.obligations;
+        self.nodes.truncate(snap.nodes_len);
+        self.ty_vars.truncate(snap.ty_vars_len);
+        self.const_vars.truncate(snap.const_vars_len);
+        self.progress_epoch = snap.progress_epoch;
+        self.last_solved_epoch = u64::MAX;
+    }
+
+    pub(crate) fn snapshot_light(&self) -> LightSnapshot {
+        LightSnapshot {
+            undo_len: self.undo_log.len(),
+            obligations_len: self.obligations.len(),
+            nodes_len: self.nodes.len(),
+            ty_vars_len: self.ty_vars.len(),
+            const_vars_len: self.const_vars.len(),
+            progress_epoch: self.progress_epoch,
+        }
+    }
+
+    pub(crate) fn rollback_light(&mut self, snap: LightSnapshot) {
+        while self.undo_log.len() > snap.undo_len {
+            match self.undo_log.pop().unwrap() {
+                UndoEntry::TyVar {
+                    id,
+                    prev_val,
+                    prev_kind,
+                } => {
+                    let slot = &mut self.ty_vars[id.0 as usize];
+                    slot.val = prev_val;
+                    slot.kind = prev_kind;
+                }
+                UndoEntry::ConstVar { id, prev_val } => {
+                    self.const_vars[id.0 as usize] = prev_val;
+                }
+            }
+        }
         self.obligations.truncate(snap.obligations_len);
         self.nodes.truncate(snap.nodes_len);
         self.ty_vars.truncate(snap.ty_vars_len);
         self.const_vars.truncate(snap.const_vars_len);
+        self.progress_epoch = snap.progress_epoch;
+        self.last_solved_epoch = u64::MAX;
     }
 
     pub(crate) fn node(&self, id: InferTyId) -> &InferTy {
@@ -295,7 +382,7 @@ impl InferCx {
                 params.iter().any(|&p| self.occurs(needle, p, depth + 1))
                     || self.occurs(needle, *ret, depth + 1)
             }
-            InferTy::Opaque { bounds, fn_sig } => {
+            InferTy::Opaque { bounds, fn_sig, .. } => {
                 fn_sig.as_ref().is_some_and(|(ps, r)| {
                     ps.iter().any(|&p| self.occurs(needle, p, depth + 1))
                         || self.occurs(needle, *r, depth + 1)
@@ -344,11 +431,60 @@ impl InferCx {
                     .any(|&p| self.has_unresolved_var_depth(p, depth + 1))
                     || self.has_unresolved_var_depth(*ret, depth + 1)
             }
-            InferTy::Opaque { fn_sig, .. } => fn_sig.as_ref().is_some_and(|(ps, r)| {
-                ps.iter()
-                    .any(|&p| self.has_unresolved_var_depth(p, depth + 1))
-                    || self.has_unresolved_var_depth(*r, depth + 1)
-            }),
+            InferTy::Opaque { fn_sig, bounds, .. } => {
+                fn_sig.as_ref().is_some_and(|(ps, r)| {
+                    ps.iter()
+                        .any(|&p| self.has_unresolved_var_depth(p, depth + 1))
+                        || self.has_unresolved_var_depth(*r, depth + 1)
+                }) || bounds.iter().any(|b| {
+                    b.args.iter().any(|a| match a {
+                        InferArg::Type(t) => self.has_unresolved_var_depth(*t, depth + 1),
+                        InferArg::Const(c) => matches!(self.resolve_const(*c), InferConst::Var(_)),
+                    }) || b
+                        .assoc_eqs
+                        .iter()
+                        .any(|(_, t)| self.has_unresolved_var_depth(*t, depth + 1))
+                })
+            }
+        }
+    }
+
+    pub(crate) fn obligation_has_var(&self, ob: &Obligation) -> bool {
+        match ob {
+            Obligation::FnBound {
+                self_ty,
+                params,
+                ret,
+                ..
+            } => {
+                self.has_unresolved_var(*self_ty)
+                    || params.iter().any(|&p| self.has_unresolved_var(p))
+                    || self.has_unresolved_var(*ret)
+            }
+            Obligation::Trait(pred) => {
+                self.has_unresolved_var(pred.self_ty)
+                    || pred.args.iter().any(|a| match a {
+                        InferArg::Type(t) => self.has_unresolved_var(*t),
+                        InferArg::Const(c) => matches!(self.resolve_const(*c), InferConst::Var(_)),
+                    })
+                    || pred
+                        .assoc_eqs
+                        .iter()
+                        .any(|(_, t)| self.has_unresolved_var(*t))
+            }
+            Obligation::Projection {
+                target,
+                self_ty,
+                trait_args,
+                ..
+            } => {
+                self.has_unresolved_var(*target)
+                    || self.has_unresolved_var(*self_ty)
+                    || trait_args.iter().any(|a| match a {
+                        InferArg::Type(t) => self.has_unresolved_var(*t),
+                        InferArg::Const(c) => matches!(self.resolve_const(*c), InferConst::Var(_)),
+                    })
+            }
         }
     }
 
@@ -428,8 +564,15 @@ impl InferCx {
                 (VarKind::Int, VarKind::Float) | (VarKind::Float, VarKind::Int) => {
                     return Err(UnifyError::Mismatch);
                 }
-                (VarKind::Int, VarKind::General) => self.set_ty_var_kind(other, VarKind::Int),
-                (VarKind::Float, VarKind::General) => self.set_ty_var_kind(other, VarKind::Float),
+                (VarKind::Int, VarKind::General | VarKind::MaybeUnsized) => {
+                    self.set_ty_var_kind(other, VarKind::Int);
+                }
+                (VarKind::Float, VarKind::General | VarKind::MaybeUnsized) => {
+                    self.set_ty_var_kind(other, VarKind::Float);
+                }
+                (VarKind::General, VarKind::MaybeUnsized) => {
+                    self.set_ty_var_kind(other, VarKind::General);
+                }
                 _ => {}
             }
             self.bind_ty_var(vid, target);
@@ -439,7 +582,7 @@ impl InferCx {
             return Err(UnifyError::OccursCheck);
         }
         match self.var_kind(vid) {
-            VarKind::General => {
+            VarKind::General | VarKind::MaybeUnsized => {
                 self.bind_ty_var(vid, target);
                 Ok(())
             }
@@ -707,6 +850,36 @@ impl InferCx {
                 }
                 self.unify(sema, ret, cr)
             }
+            (
+                InferTy::Opaque {
+                    underlying: Some(u1),
+                    ..
+                },
+                InferTy::Opaque {
+                    underlying: Some(u2),
+                    ..
+                },
+            ) if u1 == u2 => Ok(()),
+            (
+                InferTy::Opaque {
+                    underlying: Some(u),
+                    ..
+                },
+                _,
+            ) => {
+                let uid = self.concrete(u);
+                self.unify(sema, uid, b)
+            }
+            (
+                _,
+                InferTy::Opaque {
+                    underlying: Some(u),
+                    ..
+                },
+            ) => {
+                let uid = self.concrete(u);
+                self.unify(sema, a, uid)
+            }
             _ => Err(UnifyError::Mismatch),
         }
     }
@@ -803,6 +976,7 @@ impl InferCx {
                 self.alloc(InferTy::Opaque {
                     bounds: Vec::new(),
                     fn_sig: Some((ps, r)),
+                    underlying: None,
                 })
             }
             TypeExprKind::ImplTrait(__it) => {
@@ -865,6 +1039,7 @@ impl InferCx {
                 self.alloc(InferTy::Opaque {
                     bounds: preds,
                     fn_sig: None,
+                    underlying: None,
                 })
             }
             TypeExprKind::Qualified(__qt) => {
@@ -926,12 +1101,32 @@ impl InferCx {
                     && args.is_empty()
                     && let Some(st) = self_ty
                 {
+                    let assoc_name = &segs[1];
+                    let (proj_tid, proj_targs) = if let Some(tid) = subst.self_trait_id {
+                        let declaring = sema
+                            .collect_supertraits(tid)
+                            .into_iter()
+                            .find(|&stid| {
+                                sema.traits[stid.0 as usize].decl.items.iter().any(|it| {
+                                    matches!(it, TraitItem::Type { name, .. } if name == assoc_name)
+                                })
+                            })
+                            .unwrap_or(tid);
+                        let targs = if declaring == tid {
+                            subst.self_trait_args.clone()
+                        } else {
+                            Vec::new()
+                        };
+                        (Some(declaring), targs)
+                    } else {
+                        (None, Vec::new())
+                    };
                     let proj_var = self.fresh_ty_var();
                     self.obligations.push(Obligation::Projection {
                         target: proj_var,
                         self_ty: st,
-                        trait_id: None,
-                        trait_args: Vec::new(),
+                        trait_id: proj_tid,
+                        trait_args: proj_targs,
                         assoc: segs[1].clone(),
                     });
                     return proj_var;
@@ -1018,10 +1213,10 @@ impl InferCx {
                             }
                         }
                     }
-                    if let GenericTypeKind::Alias(aliased_te) = tpl.kind {
+                    if let GenericTypeKind::Alias(ref aliased_te) = tpl.kind {
                         return self.lower_type_expr_depth(
                             sema,
-                            &aliased_te,
+                            aliased_te,
                             tpl.mod_id,
                             None,
                             &alias_subst,
@@ -1048,7 +1243,7 @@ impl InferCx {
                 }
                 self.fresh_ty_var()
             }
-            TypeExprKind::DynTrait(_) => {
+            TypeExprKind::DynTrait(dt) => {
                 let concrete_self =
                     self_ty.and_then(|st| match self.nodes[self.resolve_shallow(st).0 as usize] {
                         InferTy::Concrete(ct) => Some(ct),
@@ -1056,6 +1251,26 @@ impl InferCx {
                     });
                 if let Ok(ct) = sema.resolve_type(te, mod_id, concrete_self) {
                     return self.concrete(ct);
+                }
+                if let Some(fb) = &dt.fn_bound {
+                    let ps: Vec<InferTyId> = fb
+                        .params
+                        .iter()
+                        .map(|p| {
+                            self.lower_type_expr_depth(sema, p, mod_id, self_ty, subst, depth + 1)
+                        })
+                        .collect();
+                    let r = match fb.ret.as_deref() {
+                        Some(rt) => {
+                            self.lower_type_expr_depth(sema, rt, mod_id, self_ty, subst, depth + 1)
+                        }
+                        None => self.concrete(TY_UNIT),
+                    };
+                    return self.alloc(InferTy::Opaque {
+                        bounds: Vec::new(),
+                        fn_sig: Some((ps, r)),
+                        underlying: None,
+                    });
                 }
                 self.fresh_ty_var()
             }
@@ -1085,7 +1300,6 @@ impl InferCx {
         self.fresh_const_var()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_numeric_fallback(&mut self) {
         let n = self.ty_vars.len();
         for i in 0..n {
@@ -1093,7 +1307,7 @@ impl InferCx {
                 let fallback = match self.ty_vars[i].kind {
                     VarKind::Int => Some(TY_I32),
                     VarKind::Float => Some(TY_F64),
-                    VarKind::General => None,
+                    VarKind::General | VarKind::MaybeUnsized => None,
                 };
                 if let Some(ft) = fallback {
                     let cid = self.concrete(ft);
@@ -1109,7 +1323,19 @@ impl InferCx {
         id: InferTyId,
         span: Span,
     ) -> Option<TypeId> {
-        self.materialize_depth(sema, id, span, 0)
+        self.materialize_depth(sema, id, span, 0, false)
+    }
+
+    /// Final materialization after all downstream constraints and worklist obligations have
+    /// been solved: allows unconstrained trailing generic parameters with AST defaults
+    /// (such as `S = RandomState` on `IndexMap<K, V, S>`) to fall back to their defaults.
+    pub(crate) fn materialize_final(
+        &mut self,
+        sema: &mut Sema,
+        id: InferTyId,
+        span: Span,
+    ) -> Option<TypeId> {
+        self.materialize_depth(sema, id, span, 0, true)
     }
 
     fn materialize_depth(
@@ -1118,6 +1344,7 @@ impl InferCx {
         id: InferTyId,
         span: Span,
         depth: u32,
+        allow_defaults: bool,
     ) -> Option<TypeId> {
         if depth > 32 {
             return None;
@@ -1125,21 +1352,28 @@ impl InferCx {
         let id = self.resolve_shallow(id);
         match self.nodes[id.0 as usize].clone() {
             InferTy::Concrete(ct) => Some(ct),
-            InferTy::Var(_) | InferTy::Opaque { .. } => None,
+            InferTy::Var(_)
+            | InferTy::Opaque {
+                underlying: None, ..
+            } => None,
+            InferTy::Opaque {
+                underlying: Some(u),
+                ..
+            } => Some(u),
             InferTy::Ref { mutable, inner } => {
-                let it = self.materialize_depth(sema, inner, span, depth + 1)?;
+                let it = self.materialize_depth(sema, inner, span, depth + 1, allow_defaults)?;
                 Some(sema.types.intern_ref(mutable, it))
             }
             InferTy::Ptr { mutable, inner } => {
-                let it = self.materialize_depth(sema, inner, span, depth + 1)?;
+                let it = self.materialize_depth(sema, inner, span, depth + 1, allow_defaults)?;
                 Some(sema.types.intern_ptr(mutable, it))
             }
             InferTy::Slice(inner) => {
-                let it = self.materialize_depth(sema, inner, span, depth + 1)?;
+                let it = self.materialize_depth(sema, inner, span, depth + 1, allow_defaults)?;
                 Some(sema.types.intern_slice(it))
             }
             InferTy::Array { elem, len } => {
-                let el = self.materialize_depth(sema, elem, span, depth + 1)?;
+                let el = self.materialize_depth(sema, elem, span, depth + 1, allow_defaults)?;
                 let InferConst::Concrete(v) = self.resolve_const(len) else {
                     return None;
                 };
@@ -1154,42 +1388,106 @@ impl InferCx {
                 }
                 let mut concrete_es = Vec::with_capacity(es.len());
                 for e in es {
-                    concrete_es.push(self.materialize_depth(sema, e, span, depth + 1)?);
+                    concrete_es.push(self.materialize_depth(
+                        sema,
+                        e,
+                        span,
+                        depth + 1,
+                        allow_defaults,
+                    )?);
                 }
                 Some(sema.types.intern_tuple(concrete_es))
             }
             InferTy::Adt { gid, args } => {
-                let mut margs = Vec::with_capacity(args.len());
-                for a in args {
-                    match a {
-                        InferArg::Type(t) => {
-                            let ct = self.materialize_depth(sema, t, span, depth + 1)?;
+                let tpl = sema.generic_types[gid.0 as usize].clone();
+                let mut margs = Vec::with_capacity(tpl.generics.len().max(args.len()));
+                let mut subst = InferSubst::default();
+                for (idx, gp) in tpl.generics.iter().enumerate() {
+                    match gp {
+                        GenericParam::Type(tp) => {
+                            let ct = match args.get(idx).copied() {
+                                Some(InferArg::Type(t)) => {
+                                    if let Some(c) = self.materialize_depth(
+                                        sema,
+                                        t,
+                                        span,
+                                        depth + 1,
+                                        allow_defaults,
+                                    ) {
+                                        c
+                                    } else if allow_defaults
+                                        && idx > 0
+                                        && let Some(def_te) = &tp.default
+                                    {
+                                        let dt = self.lower_type_expr(
+                                            sema, def_te, tpl.mod_id, None, &subst,
+                                        );
+                                        self.materialize_depth(
+                                            sema,
+                                            dt,
+                                            span,
+                                            depth + 1,
+                                            allow_defaults,
+                                        )?
+                                    } else {
+                                        return None;
+                                    }
+                                }
+                                None => {
+                                    let def_te = tp.default.as_ref()?;
+                                    let dt = self
+                                        .lower_type_expr(sema, def_te, tpl.mod_id, None, &subst);
+                                    self.materialize_depth(
+                                        sema,
+                                        dt,
+                                        span,
+                                        depth + 1,
+                                        allow_defaults,
+                                    )?
+                                }
+                                _ => return None,
+                            };
                             if sema.types.is_unsized(ct) {
-                                // Only allow unsized type args if the generic param has `?Sized`.
-                                let idx = margs.len();
-                                let allows_unsized = sema.generic_types[gid.0 as usize]
-                                    .generics
-                                    .get(idx)
-                                    .is_some_and(|gp| match gp {
-                                        GenericParam::Type(__tp) => {
-                                            let TypeGenericParam { trait_bounds, .. } =
-                                                __tp.as_ref();
-                                            trait_bounds.iter().any(|tb| {
-                                                tb.last().map(String::as_str) == Some("?Sized")
-                                            })
-                                        }
-                                        _ => false,
-                                    });
+                                let allows_unsized = tp
+                                    .trait_bounds
+                                    .iter()
+                                    .any(|tb| tb.last().map(String::as_str) == Some("?Sized"));
                                 if !allows_unsized {
                                     return None;
                                 }
                             }
+                            subst.types.insert(tp.name.clone(), self.concrete(ct));
                             margs.push(MonoArg::Type(ct));
                         }
-                        InferArg::Const(c) => {
-                            let InferConst::Concrete(v) = self.resolve_const(c) else {
-                                return None;
+                        GenericParam::Const(cp) => {
+                            let v = match args.get(idx).copied() {
+                                Some(InferArg::Const(c)) => match self.resolve_const(c) {
+                                    InferConst::Concrete(v) => v,
+                                    InferConst::Var(_) if allow_defaults && idx > 0 => {
+                                        let def_ce = cp.default.as_ref()?;
+                                        let dc =
+                                            self.lower_const_expr(sema, def_ce, tpl.mod_id, &subst);
+                                        match self.resolve_const(dc) {
+                                            InferConst::Concrete(v) => v,
+                                            InferConst::Var(_) => return None,
+                                        }
+                                    }
+                                    InferConst::Var(_) => return None,
+                                },
+                                None => {
+                                    let def_ce = cp.default.as_ref()?;
+                                    let dc =
+                                        self.lower_const_expr(sema, def_ce, tpl.mod_id, &subst);
+                                    match self.resolve_const(dc) {
+                                        InferConst::Concrete(v) => v,
+                                        InferConst::Var(_) => return None,
+                                    }
+                                }
+                                _ => return None,
                             };
+                            subst
+                                .consts
+                                .insert(cp.name.clone(), InferConst::Concrete(v));
                             margs.push(MonoArg::Const(v));
                         }
                     }
@@ -1206,9 +1504,9 @@ impl InferCx {
                 }
                 let mut ps = Vec::with_capacity(params.len());
                 for p in params {
-                    ps.push(self.materialize_depth(sema, p, span, depth + 1)?);
+                    ps.push(self.materialize_depth(sema, p, span, depth + 1, allow_defaults)?);
                 }
-                let r = self.materialize_depth(sema, ret, span, depth + 1)?;
+                let r = self.materialize_depth(sema, ret, span, depth + 1, allow_defaults)?;
                 Some(sema.types.intern_fn_ptr(FnPtrType {
                     params: ps,
                     ret: r,
@@ -1258,7 +1556,7 @@ impl InferCx {
         match &self.nodes[id.0 as usize] {
             InferTy::Concrete(t) => sema.types.type_name(*t),
             InferTy::Var(v) => match self.var_kind(*v) {
-                VarKind::General => format!("?T{}", v.0),
+                VarKind::General | VarKind::MaybeUnsized => format!("?T{}", v.0),
                 VarKind::Int => format!("?I{}", v.0),
                 VarKind::Float => format!("?F{}", v.0),
             },

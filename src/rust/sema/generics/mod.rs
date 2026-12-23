@@ -1991,17 +1991,6 @@ impl Sema {
             subst: Some(subst),
             enclosing_generics,
         };
-        #[cfg(feature = "std")]
-        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-            && decl.name == "collect"
-            && let Some(&b_ty) = pf.subst.as_ref().and_then(|s| s.types.get("B"))
-        {
-            let bname = self.types.type_name(b_ty);
-            if bname.contains("Cow") || bname.contains("TextEdit") {
-                let sname = self_ty.map(|t| self.types.type_name(t));
-                eprintln!("[BADC_TRACE_COLLECT] self={:?} B={}", sname, bname);
-            }
-        }
         if is_rpit {
             self.pending_rpit_fns.insert(fid, pf);
         } else {

@@ -360,6 +360,17 @@ impl<'a> BodyChecker<'a> {
             }
             (is_direct_param_bound, recv_is_concrete_local, hints)
         };
+        let mut in_scope_tids = self.traits_in_scope_for_method(method);
+        for (btid, _) in &param_bound_hints {
+            for stid in self.sema.collect_supertraits(*btid) {
+                if !in_scope_tids.contains(&stid) {
+                    in_scope_tids.push(stid);
+                }
+            }
+        }
+        if in_scope_tids.is_empty() {
+            return Ok(None);
+        }
         let deref_has_inherent_borrow =
             matches!(method, "borrow" | "borrow_mut") && args.is_empty() && {
                 let base_ty = self
@@ -643,6 +654,7 @@ impl<'a> BodyChecker<'a> {
                         "Borrow"
                     },
                 )
+                && in_scope_tids.contains(&btid)
             {
                 found_tr = self.sema.find_trait_impl_method_ex(
                     tr_self,
@@ -656,6 +668,7 @@ impl<'a> BodyChecker<'a> {
                 && method == "extend"
                 && args.len() == 1
                 && let Some(ext_tid) = self.sema.core_trait_id("iter", "Extend")
+                && in_scope_tids.contains(&ext_tid)
             {
                 let slice_ref_hint = self
                     .sema
@@ -1218,31 +1231,14 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if found_tr.is_none() && !args.is_empty() && !matches!(method, "into" | "try_into") {
-                let cand_sig =
-                    self.find_trait_method_by_sig(tr_self, method, ty_args.len(), args, expected);
-                if let Some((fidx, ..)) = cand_sig {
-                    let out_of_scope = !local_generic_tids.is_empty()
-                        && !matches!(
-                            method,
-                            "into"
-                                | "try_into"
-                                | "into_deserializer"
-                                | "as_ref"
-                                | "as_mut"
-                                | "borrow"
-                                | "borrow_mut"
-                        )
-                        && self.sema.trait_impls[fidx].trait_id.is_some_and(|ftid| {
-                            self.impl_trait_id != Some(ftid)
-                                && !self.sema.modules[self.mod_id]
-                                    .traits
-                                    .values()
-                                    .any(|&t| t == ftid)
-                        });
-                    if !out_of_scope {
-                        found_tr = cand_sig;
-                    }
-                }
+                found_tr = self.find_trait_method_by_sig(
+                    tr_self,
+                    method,
+                    ty_args.len(),
+                    args,
+                    expected,
+                    want_ref_opt,
+                );
             }
             if found_tr.is_none()
                 && !local_generic_tids.is_empty()
@@ -1329,6 +1325,9 @@ impl<'a> BodyChecker<'a> {
                 })
             {
                 for &ltid in &local_generic_tids {
+                    if self.sema.traits[ltid.0 as usize].decl.generics.len() != 1 {
+                        continue;
+                    }
                     if let Some(m) = self.sema.find_trait_impl_method_ex(
                         tr_self,
                         method,
@@ -1342,25 +1341,6 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            let check_out_of_scope = !local_generic_tids.is_empty()
-                && !matches!(
-                    method,
-                    "into"
-                        | "try_into"
-                        | "into_deserializer"
-                        | "as_ref"
-                        | "as_mut"
-                        | "borrow"
-                        | "borrow_mut"
-                );
-            let is_out_of_scope_tr =
-                |sema: &Sema, mod_id: usize, impl_tid: Option<TraitId>, fidx: usize| -> bool {
-                    check_out_of_scope
-                        && sema.trait_impls[fidx].trait_id.is_some_and(|ftid| {
-                            impl_tid != Some(ftid)
-                                && !sema.modules[mod_id].traits.values().any(|&t| t == ftid)
-                        })
-                };
             if found_tr.is_none()
                 && !matches!(method, "into" | "try_into")
                 && let Some(itid) = self.impl_trait_id
@@ -1396,24 +1376,21 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if found_tr.is_none() && !matches!(method, "into" | "try_into") {
-                found_tr =
-                    self.find_trait_method_by_sig(tr_self, method, ty_args.len(), args, expected);
-                if let Some((fidx, ..)) = found_tr
-                    && is_out_of_scope_tr(self.sema, self.mod_id, self.impl_trait_id, fidx)
-                {
-                    found_tr = None;
-                }
+                found_tr = self.find_trait_method_by_sig(
+                    tr_self,
+                    method,
+                    ty_args.len(),
+                    args,
+                    expected,
+                    want_ref_opt,
+                );
             }
             if found_tr.is_none()
                 && args.len() == 1
                 && let Some(aty) = self.quick_infer_expr_ty(&args[0])
             {
-                found_tr = self.find_ref_aware_trait_method(tr_self, method, aty, true);
-                if let Some((fidx, ..)) = found_tr
-                    && is_out_of_scope_tr(self.sema, self.mod_id, self.impl_trait_id, fidx)
-                {
-                    found_tr = None;
-                }
+                found_tr =
+                    self.find_ref_aware_trait_method(tr_self, method, aty, true, want_ref_opt);
             }
             if found_tr.is_none()
                 && let Some(exp_ty) = expected
@@ -1421,28 +1398,43 @@ impl<'a> BodyChecker<'a> {
                 let is_ref_ret_trait =
                     matches!(method, "borrow" | "borrow_mut" | "as_ref" | "as_mut");
                 if is_ref_ret_trait && let Some(inner) = self.sema.types.deref_inner(exp_ty) {
-                    found_tr =
-                        self.sema
-                            .find_trait_impl_method_ex(tr_self, method, None, &[inner], true);
+                    found_tr = self.find_in_scope_trait_method_ex(
+                        tr_self,
+                        method,
+                        &in_scope_tids,
+                        &[inner],
+                        true,
+                        want_ref_opt,
+                    );
                     // If `&T` doesn't implement `Borrow<U>` / `AsRef<U>` directly but
                     // auto-deref `T` does, skip `&T` so the deref chain reaches `T`.
                     if found_tr.is_none()
                         && let Some(derefed_self) = self.sema.types.deref_inner(tr_self)
                         && self
-                            .sema
-                            .find_trait_impl_method_ex(derefed_self, method, None, &[inner], true)
+                            .find_in_scope_trait_method_ex(
+                                derefed_self,
+                                method,
+                                &in_scope_tids,
+                                &[inner],
+                                true,
+                                None,
+                            )
                             .is_some()
                     {
                         continue;
                     }
                 }
                 if found_tr.is_none() && method != "try_into" {
-                    found_tr =
-                        self.sema
-                            .find_trait_impl_method_ex(tr_self, method, None, &[exp_ty], true);
+                    found_tr = self.find_in_scope_trait_method_ex(
+                        tr_self,
+                        method,
+                        &in_scope_tids,
+                        &[exp_ty],
+                        true,
+                        want_ref_opt,
+                    );
                     if let Some((fidx, _, ref fdecl, ..)) = found_tr
-                        && (is_out_of_scope_tr(self.sema, self.mod_id, self.impl_trait_id, fidx)
-                            || exp_ty_unbound_arg0(self.sema, fidx, fdecl))
+                        && exp_ty_unbound_arg0(self.sema, fidx, fdecl)
                     {
                         found_tr = None;
                     }
@@ -1451,24 +1443,29 @@ impl<'a> BodyChecker<'a> {
                     && args.len() == 1
                     && let Some(aty) = self.quick_infer_expr_ty(&args[0])
                 {
-                    found_tr = self.sema.find_trait_impl_method_ex(
+                    found_tr = self.find_in_scope_trait_method_ex(
                         tr_self,
                         method,
-                        None,
+                        &in_scope_tids,
                         &[aty, exp_ty],
                         true,
+                        want_ref_opt,
                     );
                 }
                 if found_tr.is_none()
                     && !is_ref_ret_trait
                     && let Some(inner) = self.sema.types.deref_inner(exp_ty)
                 {
-                    found_tr =
-                        self.sema
-                            .find_trait_impl_method_ex(tr_self, method, None, &[inner], true);
+                    found_tr = self.find_in_scope_trait_method_ex(
+                        tr_self,
+                        method,
+                        &in_scope_tids,
+                        &[inner],
+                        true,
+                        want_ref_opt,
+                    );
                     if let Some((fidx, _, ref fdecl, ..)) = found_tr
-                        && (is_out_of_scope_tr(self.sema, self.mod_id, self.impl_trait_id, fidx)
-                            || exp_ty_unbound_arg0(self.sema, fidx, fdecl))
+                        && exp_ty_unbound_arg0(self.sema, fidx, fdecl)
                     {
                         found_tr = None;
                     }
@@ -1512,12 +1509,13 @@ impl<'a> BodyChecker<'a> {
                     && exp_margs.len() == 1
                     && let MonoArg::Type(inner_arg) = exp_margs[0]
                 {
-                    found_tr = self.sema.find_trait_impl_method_ex(
+                    found_tr = self.find_in_scope_trait_method_ex(
                         tr_self,
                         method,
-                        None,
+                        &in_scope_tids,
                         &[inner_arg],
                         true,
+                        want_ref_opt,
                     );
                 }
                 if found_tr.is_none()
@@ -1527,9 +1525,14 @@ impl<'a> BodyChecker<'a> {
                     && let MonoArg::Type(b_inner) = bmargs[0]
                 {
                     let elem = self.sema.types.deref_inner(b_inner).unwrap_or(b_inner);
-                    found_tr =
-                        self.sema
-                            .find_trait_impl_method_ex(tr_self, method, None, &[elem], true);
+                    found_tr = self.find_in_scope_trait_method_ex(
+                        tr_self,
+                        method,
+                        &in_scope_tids,
+                        &[elem],
+                        true,
+                        want_ref_opt,
+                    );
                 }
             }
             if found_tr.is_none() && method != "try_into" && !local_generic_tids.is_empty() {
@@ -1632,9 +1635,14 @@ impl<'a> BodyChecker<'a> {
                     }
                 })
             {
-                found_tr =
-                    self.sema
-                        .find_trait_impl_method_ex(tr_self, method, None, &[err_ty], true);
+                found_tr = self.find_in_scope_trait_method_ex(
+                    tr_self,
+                    method,
+                    &in_scope_tids,
+                    &[err_ty],
+                    true,
+                    want_ref_opt,
+                );
             }
             if found_tr.is_none() {
                 // Prefer non-generic traits explicitly in scope in the current module/block
@@ -1680,6 +1688,14 @@ impl<'a> BodyChecker<'a> {
                         self.sema
                             .find_trait_impl_method_ex(tr_self, method, Some(tid), &[], true)
                     {
+                        if let Some(wr) = want_ref_opt
+                            && matches!(
+                                m.2.params.first(),
+                                Some(FnParam::SelfParam { is_ref, .. }) if *is_ref != wr
+                            )
+                        {
+                            continue;
+                        }
                         matches_found.push(m);
                     }
                 }
@@ -2082,8 +2098,14 @@ impl<'a> BodyChecker<'a> {
                     };
                     found_tr = op_arg_ty
                         .and_then(|a0| {
-                            self.sema
-                                .find_trait_impl_method_ex(tr_self, method, None, &[a0], true)
+                            self.find_in_scope_trait_method_ex(
+                                tr_self,
+                                method,
+                                &in_scope_tids,
+                                &[a0],
+                                true,
+                                want_ref_opt,
+                            )
                         })
                         .or_else(|| {
                             if method == "try_into"
@@ -2121,23 +2143,39 @@ impl<'a> BodyChecker<'a> {
                                         &[],
                                         true,
                                     ) && m.2.params.len() == args.len() + 1
+                                        && want_ref_opt.is_none_or(|wr| {
+                                            matches!(
+                                                m.2.params.first(),
+                                                Some(FnParam::SelfParam { is_ref, .. }) if *is_ref == wr
+                                            )
+                                        })
                                     {
                                         return Some(m);
                                     }
                                 }
                             }
-                            self.sema
-                                .find_trait_impl_method_ex(tr_self, method, None, &[], true)
+                            self.find_in_scope_trait_method_ex(
+                                tr_self,
+                                method,
+                                &in_scope_tids,
+                                &[],
+                                true,
+                                want_ref_opt,
+                            )
                         })
                         .or_else(|| {
                             for (_, bargs) in &param_bound_hints {
                                 if bargs.is_empty() {
                                     continue;
                                 }
-                                if let Some(m) = self
-                                    .sema
-                                    .find_trait_impl_method_ex(tr_self, method, None, bargs, true)
-                                {
+                                if let Some(m) = self.find_in_scope_trait_method_ex(
+                                    tr_self,
+                                    method,
+                                    &in_scope_tids,
+                                    bargs,
+                                    true,
+                                    want_ref_opt,
+                                ) {
                                     return Some(m);
                                 }
                             }
@@ -2148,24 +2186,22 @@ impl<'a> BodyChecker<'a> {
                             || fdecl.generics.len() < ty_args.len())
                     {
                         let bad_tid = self.sema.trait_impls[*f_idx].trait_id;
-                        let alt_tids: Vec<TraitId> = self
-                            .sema
-                            .traits
+                        let alt_tids: Vec<TraitId> = in_scope_tids
                             .iter()
-                            .enumerate()
-                            .filter_map(|(i, tr)| {
-                                let tid = TraitId(i as u32);
-                                (Some(tid) != bad_tid
-                                    && tr.decl.items.iter().any(|it| {
-                                        matches!(
-                                            it,
-                                            TraitItem::Fn(f)
-                                                if f.name == method
-                                                    && f.params.len() == args.len() + 1
-                                                    && f.generics.len() >= ty_args.len()
-                                        )
-                                    }))
-                                .then_some(tid)
+                            .copied()
+                            .filter(|&tid| {
+                                Some(tid) != bad_tid
+                                    && self.sema.traits[tid.0 as usize].decl.items.iter().any(
+                                        |it| {
+                                            matches!(
+                                                it,
+                                                TraitItem::Fn(f)
+                                                    if f.name == method
+                                                        && f.params.len() == args.len() + 1
+                                                        && f.generics.len() >= ty_args.len()
+                                            )
+                                        },
+                                    )
                             })
                             .collect();
                         let mut alt_found = None;
@@ -2277,18 +2313,14 @@ impl<'a> BodyChecker<'a> {
                         };
                         if expects_fn_mismatch {
                             let bad_tid = self.sema.trait_impls[*f_idx].trait_id;
-                            let alt_tids: Vec<TraitId> = self
-                                .sema
-                                .traits
+                            let alt_tids: Vec<TraitId> = in_scope_tids
                                 .iter()
-                                .enumerate()
-                                .filter_map(|(i, tr)| {
-                                    let tid = TraitId(i as u32);
-                                    (Some(tid) != bad_tid
-                                        && tr.decl.items.iter().any(
+                                .copied()
+                                .filter(|&tid| {
+                                    Some(tid) != bad_tid
+                                        && self.sema.traits[tid.0 as usize].decl.items.iter().any(
                                             |it| matches!(it, TraitItem::Fn(f) if f.name == method),
-                                        ))
-                                    .then_some(tid)
+                                        )
                                 })
                                 .collect();
                             for alt_tid in alt_tids {
@@ -2671,7 +2703,6 @@ impl<'a> BodyChecker<'a> {
                 let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
                 if let Some(tid) = self.sema.trait_impls[impl_idx].trait_id {
                     let tr_gens = self.sema.traits[tid.0 as usize].decl.generics.clone();
-                    let tr_name = self.sema.traits[tid.0 as usize].decl.name.clone();
                     let imp_targs = self.sema.trait_impls[impl_idx]
                         .block
                         .trait_path
@@ -2732,64 +2763,29 @@ impl<'a> BodyChecker<'a> {
                             bind_slot(&mut impl_subst, bi, bty);
                         }
                     }
-                    if tr_name == "Parser"
-                        && method != "parse_next"
-                        && tr_gens.len() >= 3
-                        && self.sema.traits[tid.0 as usize]
-                            .decl
-                            .items
-                            .iter()
-                            .any(|it| matches!(it, TraitItem::Fn(fd) if fd.name == "parse_next"))
-                        && let Some((nom_i, nom_e)) = self.nom_parser_ie
+                    if let Some(hint) = self.solved_call_hints.get(&self.current_expr_key)
+                        && hint.span == span
                     {
-                        let imp_target = self.sema.trait_impls[impl_idx].block.target.clone();
-                        let force_bind_slot = |sub: &mut SubstEnv, idx: usize, ty: TypeId| {
-                            if let Some(GenericParam::Type(__tp)) = tr_gens.get(idx) && let TypeGenericParam { name, .. } = __tp.as_ref()
-                                && !impl_generics.iter().any(|gp| {
-                                    matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name: gn, .. } = __tp.as_ref(); gn == name })
-                                })
-                            {
-                                sub.types.entry(name.clone()).or_insert(ty);
+                        for (k, &v) in &hint.generic_types {
+                            let in_impl = impl_generics
+                                .iter()
+                                .any(|gp| matches!(gp, GenericParam::Type(tp) if tp.name == *k));
+                            let in_trait = tr_gens
+                                .iter()
+                                .any(|gp| matches!(gp, GenericParam::Type(tp) if tp.name == *k));
+                            if in_impl || in_trait {
+                                impl_subst.types.entry(k.clone()).or_insert(v);
                             }
-                            if let Some(GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::Path { segs, args: pa },
-                                ..
-                            })) = imp_targs.get(idx)
-                                && segs.len() == 1
-                                && pa.is_empty()
-                                && impl_generics.iter().any(|gp| {
-                                    matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name, .. } = __tp.as_ref(); name == &segs[0] })
-                                })
-                            {
-                                if !super::super::ast_util::type_expr_mentions_ident(
-                                    &imp_target,
-                                    &segs[0],
-                                ) {
-                                    sub.types.insert(segs[0].clone(), ty);
-                                } else {
-                                    sub.types.entry(segs[0].clone()).or_insert(ty);
-                                }
-                            }
-                        };
-                        let eff_nom_e = self.unwrap_winnow_parser_err(tid, nom_e);
-                        force_bind_slot(&mut impl_subst, 0, nom_i);
-                        force_bind_slot(&mut impl_subst, 2, eff_nom_e);
-                        if let Some(out_ty) =
-                            self.resolve_winnow_parser_output(tr_self, nom_i, nom_e, 0)
-                        {
-                            force_bind_slot(&mut impl_subst, 1, out_ty);
-                            if self.sema.trait_impl_uses_default_method(
-                                &self.sema.trait_impls[impl_idx],
-                                method,
-                            ) {
-                                for (idx, ty) in [(0, nom_i), (1, out_ty), (2, eff_nom_e)] {
-                                    if let Some(GenericParam::Type(__tp)) = tr_gens.get(idx)
-                                        && let TypeGenericParam { name, .. } = __tp.as_ref()
-                                    {
-                                        impl_subst.types.insert(name.clone(), ty);
-                                    }
-                                }
-                                impl_subst.trait_header_bound = true;
+                        }
+                        for (k, &v) in &hint.generic_consts {
+                            let in_impl = impl_generics
+                                .iter()
+                                .any(|gp| matches!(gp, GenericParam::Const(cp) if cp.name == *k));
+                            let in_trait = tr_gens
+                                .iter()
+                                .any(|gp| matches!(gp, GenericParam::Const(cp) if cp.name == *k));
+                            if in_impl || in_trait {
+                                impl_subst.consts.entry(k.clone()).or_insert(v);
                             }
                         }
                     }

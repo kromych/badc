@@ -1,6 +1,7 @@
 //! Closure signature and sibling closure-array return hint inference.
 
 use super::*;
+use crate::rust::sema::body::ast_util::{stmt_mentions_ident, stmts_mention_both};
 
 impl<'a> BodyChecker<'a> {
     pub(in super::super) fn infer_closure_sig_hint(
@@ -10,25 +11,48 @@ impl<'a> BodyChecker<'a> {
         tail: Option<&Expr>,
         block_expected: Option<TypeId>,
     ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
+        self.infer_closure_sig_hint_ex(name, rem_stmts, tail, block_expected, true)
+    }
+
+    pub(in super::super) fn infer_closure_sig_hint_ex(
+        &mut self,
+        name: &str,
+        rem_stmts: &[Stmt],
+        tail: Option<&Expr>,
+        block_expected: Option<TypeId>,
+        need_ret: bool,
+    ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
+        if !rem_stmts.iter().any(|st| stmt_mentions_ident(st, name))
+            && !tail.is_some_and(|te| expr_mentions_ident(te, name))
+        {
+            return None;
+        }
         let env_mark = self.hint_env.len();
         let saved_cli = self.closure_local_inits.clone();
         let mut found: Option<(Vec<TypeId>, Option<TypeId>)> = None;
+        let mut local_hint_probes: usize = 0;
         for (si, st) in rem_stmts.iter().enumerate() {
             match &st.kind {
                 StmtKind::Let(__ls) => {
                     let LetStmt { pat, ty, init, .. } = __ls.as_ref();
+                    let ie_mentions_name = init
+                        .as_ref()
+                        .is_some_and(|ie| expr_mentions_ident(ie, name));
                     let ann = ty
                         .as_ref()
                         .filter(|te| !type_expr_has_infer(te))
                         .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok())
                         .or_else(|| {
-                            if let PatKind::Ident {
-                                name: vname,
-                                subpat: None,
-                                ..
-                            } = &pat.kind
+                            if ie_mentions_name
+                                && local_hint_probes < 6
+                                && let PatKind::Ident {
+                                    name: vname,
+                                    subpat: None,
+                                    ..
+                                } = &pat.kind
                                 && vname != name
                             {
+                                local_hint_probes += 1;
                                 self.infer_local_hint(
                                     vname,
                                     &rem_stmts[si + 1..],
@@ -70,7 +94,8 @@ impl<'a> BodyChecker<'a> {
                                 None
                             }
                         });
-                    if let Some(ie) = init
+                    if ie_mentions_name
+                        && let Some(ie) = init
                         && ann.is_none()
                         && let PatKind::Ident {
                             name: vname,
@@ -103,7 +128,8 @@ impl<'a> BodyChecker<'a> {
                         found = Some((p_sig, Some(ret_item)));
                         break;
                     }
-                    if let Some(ie) = init
+                    if ie_mentions_name
+                        && let Some(ie) = init
                         && self.closure_sig_infer_depth < 6
                         && let PatKind::Ident {
                             name: cname,
@@ -205,161 +231,51 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                     }
-                    if let Some(ie) = init
+                    if ie_mentions_name
+                        && let Some(ie) = init
                         && ann.is_none()
                         && let PatKind::Tuple {
                             elems: pelems,
                             rest_pos: None,
                         } = &pat.kind
+                        && let ExprKind::Tuple(ies) = &ie.kind
+                        && ies.len() == pelems.len()
                     {
-                        if let ExprKind::Tuple(ies) = &ie.kind
-                            && ies.len() == pelems.len()
-                        {
-                            for (ep, ie_i) in pelems.iter().zip(ies.iter()) {
-                                if !expr_mentions_ident(ie_i, name) {
-                                    continue;
-                                }
-                                let elem_ann = if let PatKind::Ident {
+                        for (ep, ie_i) in pelems.iter().zip(ies.iter()) {
+                            if !expr_mentions_ident(ie_i, name) {
+                                continue;
+                            }
+                            let elem_ann = if local_hint_probes < 6
+                                && let PatKind::Ident {
                                     name: vname,
                                     subpat: None,
                                     ..
                                 } = &ep.kind
-                                    && vname != name
-                                {
-                                    self.infer_local_hint(
-                                        vname,
-                                        &rem_stmts[si + 1..],
-                                        tail,
-                                        block_expected,
-                                    )
-                                    .filter(|&t| !self.sema.types.is_unsized(t))
-                                } else {
-                                    None
-                                };
-                                if let Some(sig) =
-                                    self.scan_expr_for_closure_sig(name, ie_i, elem_ann)
-                                {
-                                    found = Some(sig);
-                                    break;
-                                }
-                            }
-                            if found.is_some() {
+                                && vname != name
+                            {
+                                local_hint_probes += 1;
+                                self.infer_local_hint(
+                                    vname,
+                                    &rem_stmts[si + 1..],
+                                    tail,
+                                    block_expected,
+                                )
+                                .filter(|&t| !self.sema.types.is_unsized(t))
+                            } else {
+                                None
+                            };
+                            if let Some(sig) = self.scan_expr_for_closure_sig(name, ie_i, elem_ann)
+                            {
+                                found = Some(sig);
                                 break;
                             }
                         }
-                        let parse_inner = match &ie.kind {
-                            ExprKind::Try(inner) => inner.as_ref(),
-                            _ => ie,
-                        };
-                        if pelems.len() == 2
-                            && let ExprKind::MethodCall(__mc) = &parse_inner.kind
-                            && let MethodCallExpr {
-                                receiver: preceiver,
-                                method: pm,
-                                args: pargs,
-                                ..
-                            } = __mc.as_ref()
-                            && matches!(pm.as_str(), "parse" | "parse_complete")
-                            && pargs.len() == 1
-                            && expr_mentions_ident(preceiver, name)
-                        {
-                            fn peel_nom_parser(mut e: &Expr) -> (&Expr, bool) {
-                                let mut had_opt = false;
-                                for _ in 0..8 {
-                                    let ExprKind::Call { callee, args } = &e.kind else {
-                                        break;
-                                    };
-                                    let ExprKind::Path { segs, .. } = &callee.kind else {
-                                        break;
-                                    };
-                                    match (segs.last().map(String::as_str), args.len()) {
-                                        (Some("terminated"), 2) => e = &args[0],
-                                        (Some("preceded"), 2) => e = &args[1],
-                                        (Some("delimited"), 3) => e = &args[1],
-                                        (Some("opt"), 1) => {
-                                            had_opt = true;
-                                            e = &args[0];
-                                        }
-                                        _ => break,
-                                    }
-                                }
-                                (e, had_opt)
-                            }
-                            fn collect_nom_pairs<'a>(
-                                p: &'a Pat,
-                                e: &'a Expr,
-                                had_opt: bool,
-                                out: &mut Vec<(&'a str, &'a Expr, bool)>,
-                            ) {
-                                let (peeled, o2) = peel_nom_parser(e);
-                                let opt = had_opt || o2;
-                                match (&p.kind, &peeled.kind) {
-                                    (
-                                        PatKind::Tuple {
-                                            elems: ps,
-                                            rest_pos: None,
-                                        },
-                                        ExprKind::Tuple(es),
-                                    ) if ps.len() == es.len() => {
-                                        for (pp, ee) in ps.iter().zip(es.iter()) {
-                                            collect_nom_pairs(pp, ee, opt, out);
-                                        }
-                                    }
-                                    (
-                                        PatKind::Ident {
-                                            name: vn,
-                                            subpat: None,
-                                            ..
-                                        },
-                                        _,
-                                    ) => {
-                                        out.push((vn.as_str(), peeled, opt));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            let mut pairs = Vec::new();
-                            collect_nom_pairs(&pelems[1], preceiver, false, &mut pairs);
-                            for (vn, pe, opt_wrapped) in pairs {
-                                if vn == name {
-                                    continue;
-                                }
-                                if let ExprKind::Call {
-                                    callee,
-                                    args: cargs,
-                                } = &pe.kind
-                                    && is_var_path(callee, name)
-                                    && cargs.len() == 1
-                                    && is_untyped_int_expr(&cargs[0])
-                                    && let Some(raw_ht) = self.infer_local_hint(
-                                        vn,
-                                        &rem_stmts[si + 1..],
-                                        tail,
-                                        block_expected,
-                                    )
-                                {
-                                    let eff_ht = if opt_wrapped
-                                        && let Some((og, ma)) =
-                                            self.sema.mono_type_origin.get(&raw_ht)
-                                        && Some(*og) == self.sema.core_option_gid()
-                                        && let Some(&MonoArg::Type(it)) = ma.first()
-                                    {
-                                        it
-                                    } else {
-                                        raw_ht
-                                    };
-                                    if self.sema.types.is_int(eff_ht) {
-                                        found = Some((vec![eff_ht], None));
-                                        break;
-                                    }
-                                }
-                            }
-                            if found.is_some() {
-                                break;
-                            }
+                        if found.is_some() {
+                            break;
                         }
                     }
-                    if let Some(ie) = init
+                    if ie_mentions_name
+                        && let Some(ie) = init
                         && let Some(sig) = self.scan_expr_for_closure_sig(name, ie, ann)
                     {
                         let has_coercible_param = sig.0.iter().any(|&pt| {
@@ -371,7 +287,7 @@ impl<'a> BodyChecker<'a> {
                             )
                         });
                         let complete = !has_coercible_param
-                            && sig.1.is_some()
+                            && (!need_ret || sig.1.is_some())
                             && (!sig.0.is_empty() || self.closure_known_param_hints.is_empty());
                         if complete {
                             found = Some(sig);
@@ -411,10 +327,35 @@ impl<'a> BodyChecker<'a> {
                     if pat_binds_name(pat, name) {
                         break;
                     }
-                    if let Some(bty) = ann.or_else(|| {
-                        init.as_ref()
-                            .and_then(|ie| self.quick_infer_expr_ty_ex(ie, true))
-                    }) {
+                    if let Some(bty) = ann
+                        .or_else(|| {
+                            init.as_ref()
+                                .and_then(|ie| self.quick_infer_expr_ty_ex(ie, true))
+                        })
+                        .or_else(|| {
+                            if !ie_mentions_name
+                                && local_hint_probes < 6
+                                && let PatKind::Ident {
+                                    name: vname,
+                                    subpat: None,
+                                    ..
+                                } = &pat.kind
+                                && vname != name
+                                && stmts_mention_both(&rem_stmts[si + 1..], tail, vname, name)
+                            {
+                                local_hint_probes += 1;
+                                self.infer_local_hint(
+                                    vname,
+                                    &rem_stmts[si + 1..],
+                                    tail,
+                                    block_expected,
+                                )
+                                .filter(|&t| !self.sema.types.is_unsized(t))
+                            } else {
+                                None
+                            }
+                        })
+                    {
                         self.push_pat_hint_bindings(pat, bty, name);
                     } else if let Some(ie) = init
                         && let PatKind::Ident {
@@ -428,7 +369,9 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 StmtKind::Expr { expr, .. } => {
-                    if let Some(sig) = self.scan_expr_for_closure_sig(name, expr, None) {
+                    if expr_mentions_ident(expr, name)
+                        && let Some(sig) = self.scan_expr_for_closure_sig(name, expr, None)
+                    {
                         let has_coercible_param = sig.0.iter().any(|&pt| {
                             matches!(
                                 self.sema.types.get(pt),
@@ -438,7 +381,7 @@ impl<'a> BodyChecker<'a> {
                             )
                         });
                         let complete = !has_coercible_param
-                            && sig.1.is_some()
+                            && (!need_ret || sig.1.is_some())
                             && (!sig.0.is_empty() || self.closure_known_param_hints.is_empty());
                         if complete {
                             found = Some(sig);
@@ -1297,13 +1240,6 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 let rty_opt = self.quick_infer_expr_ty(receiver);
-                if is_var_path(receiver, name)
-                    && method == "parse_next"
-                    && args.len() == 1
-                    && let Some(a0_ty) = self.quick_infer_expr_ty(&args[0])
-                {
-                    return Some((vec![a0_ty], None));
-                }
                 for (i, a) in args.iter().enumerate() {
                     let a_inner = match &a.kind {
                         ExprKind::Unary {

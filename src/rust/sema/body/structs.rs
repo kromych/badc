@@ -929,7 +929,7 @@ impl<'a> BodyChecker<'a> {
                             GenericTypeKind::Alias(next_alias) => {
                                 cur_te = next_alias.clone();
                                 cur_mod = next_tpl.mod_id;
-                                cur_gens = next_tpl.generics;
+                                cur_gens = next_tpl.generics.clone();
                             }
                             _ => {
                                 for (gp, ga) in next_tpl.generics.iter().zip(target_args.iter()) {
@@ -1019,30 +1019,6 @@ impl<'a> BodyChecker<'a> {
                 &mut inf_consts,
                 tpl.mod_id,
             );
-            if let Some((_, nom_e)) = self.nom_parser_ie {
-                for df in &decl_fields {
-                    if let TypeExprKind::Path { segs, args } = &df.ty.kind
-                        && segs.last().map(String::as_str) == Some("PhantomData")
-                        && args.len() == 1
-                        && let GenericArg::Type(TypeExpr {
-                            kind:
-                                TypeExprKind::Path {
-                                    segs: p_segs,
-                                    args: p_args,
-                                },
-                            ..
-                        }) = &args[0]
-                        && p_segs.len() == 1
-                        && p_args.is_empty()
-                        && (df.name == "e" || matches!(p_segs[0].as_str(), "E" | "Error"))
-                        && tpl.generics.iter().any(|gp| {
-                            matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name, .. } = __tp.as_ref(); name == &p_segs[0] })
-                        })
-                    {
-                        inf_types.entry(p_segs[0].clone()).or_insert(nom_e);
-                    }
-                }
-            }
             for df in &decl_fields {
                 if let TypeExprKind::Path { segs, args } = &df.ty.kind
                     && segs.last().map(String::as_str) == Some("PhantomData")

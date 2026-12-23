@@ -99,34 +99,70 @@ impl<'a> BodyChecker<'a> {
         expr: &Expr,
         expected: Option<TypeId>,
     ) -> Result<HirExpr, RustError> {
-        // Solve nested generic call / tuple / closure trait obligations via HM `InferCx`
-        // once at the root of a combinator expression tree.
+        // Solve nested generic call / method / tuple / closure / RPIT trait obligations
+        // via HM `InferCx` once at the root of a combinator expression tree.
+        let rpit_constraint = if self.rpit_ret_active {
+            self.rpit_ret_te.clone()
+        } else {
+            None
+        };
+        let is_combinator_root = match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                !args.is_empty()
+                    && (args.iter().any(|a| {
+                        matches!(
+                            a.kind,
+                            ExprKind::Call { .. }
+                                | ExprKind::Tuple(_)
+                                | ExprKind::Closure { .. }
+                                | ExprKind::MethodCall(_)
+                                | ExprKind::Path { .. }
+                        )
+                    }) || matches!(
+                        callee.kind,
+                        ExprKind::Call { .. } | ExprKind::MethodCall(_) | ExprKind::Closure { .. }
+                    ))
+            }
+            ExprKind::MethodCall(mc) => matches!(
+                mc.receiver.kind,
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall(_)
+                    | ExprKind::Try(_)
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Closure { .. }
+                    | ExprKind::Path { .. }
+                    | ExprKind::CharLit(_)
+                    | ExprKind::StrLit(_)
+                    | ExprKind::ByteStrLit(_)
+            ),
+            ExprKind::Try(inner) => matches!(
+                inner.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall(_) | ExprKind::Try(_)
+            ),
+            _ => false,
+        };
         let installed_root_hints = if self.solved_call_hints.is_empty()
-            && (expected.is_some() || self.expected_closure_sig.is_some())
-            && let ExprKind::Call { callee, args } = &expr.kind
-            && !args.is_empty()
-            && args.iter().any(|a| {
-                matches!(
-                    a.kind,
-                    ExprKind::Call { .. }
-                        | ExprKind::Tuple(_)
-                        | ExprKind::Closure { .. }
-                        | ExprKind::MethodCall(_)
-                )
-            })
-            && let ExprKind::Path { segs, args: __pa } = &callee.kind
-            && __pa.parent_ty_args().is_empty()
-            && self
-                .sema
-                .resolve_generic_fn_path(segs, self.mod_id)
-                .is_some()
+            && (expected.is_some()
+                || self.expected_closure_sig.is_some()
+                || self.try_ok_hint.is_some()
+                || self.try_err_hint.is_some()
+                || self.expected_partial_ty.is_some()
+                || rpit_constraint.is_some())
+            && is_combinator_root
         {
             let cur_csig = self.expected_closure_sig.clone();
+            let cur_tok = self.try_ok_hint;
+            let cur_terr = self.try_err_hint;
+            let cur_ep = self.expected_partial_ty.clone();
             let solved = crate::rust::sema::infer_cx::solve_expr::solve_generic_call_tree(
                 self,
                 expr,
                 expected,
                 cur_csig.as_ref(),
+                cur_tok,
+                cur_terr,
+                rpit_constraint.as_ref().map(|(te, m)| (te, *m)),
+                cur_ep.as_ref().map(|(m, te, _)| (te, *m)),
             );
             if !solved.is_empty() {
                 self.solved_call_hints = solved;
@@ -138,27 +174,59 @@ impl<'a> BodyChecker<'a> {
             false
         };
 
+        let saved_rpit_active = self.rpit_ret_active;
+        self.rpit_ret_active = false;
+        let ekey = crate::rust::sema::infer_cx::solve_expr::expr_key(expr);
+        let saved_expr_key = self.current_expr_key;
+        self.current_expr_key = ekey;
+
+        let mut eff_expected = expected;
         let saved_solved_ctx = if !self.solved_call_hints.is_empty()
-            && matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Closure { .. })
-            && let Some(hint) = self.solved_call_hints.get(&expr.span).cloned()
-            && let Some(csig) = hint.expected_closure_sig
+            && let Some(hint) = self.solved_call_hints.get(&ekey).cloned()
         {
-            let prev_csig = self.expected_closure_sig.take();
-            let prev_tok = self.try_ok_hint.take();
-            let merged = match (&prev_csig, &csig) {
-                (Some((pp, Some(pr))), (sp, None)) if pp.len() == sp.len() => {
-                    (sp.clone(), Some(*pr))
-                }
-                _ => csig,
-            };
-            self.expected_closure_sig = Some(merged);
-            Some((prev_csig, prev_tok))
+            if eff_expected.is_none()
+                && matches!(
+                    expr.kind,
+                    ExprKind::Path { .. } | ExprKind::StructLit(_) | ExprKind::Closure { .. }
+                )
+                && let Some(et) = hint.expected_ty
+                && !self.sema.types.is_unsized(et)
+            {
+                eff_expected = Some(et);
+            }
+            if matches!(
+                expr.kind,
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall(_)
+                    | ExprKind::Closure { .. }
+                    | ExprKind::Path { .. }
+            ) && let Some(csig) = hint.expected_closure_sig
+            {
+                let prev_csig = self.expected_closure_sig.take();
+                let prev_tok = self.try_ok_hint.take();
+                let merged = match (&prev_csig, &csig) {
+                    (Some((pp, Some(pr))), _) if pp.len() == csig.0.len() => {
+                        (pp.clone(), Some(*pr))
+                    }
+                    (Some((pp, None)), (_, Some(sr))) if pp.len() == csig.0.len() => {
+                        (pp.clone(), Some(*sr))
+                    }
+                    (Some((pp, None)), (_, None)) if pp.len() == csig.0.len() => (pp.clone(), None),
+                    _ => csig,
+                };
+                self.expected_closure_sig = Some(merged);
+                Some((prev_csig, prev_tok))
+            } else {
+                None
+            }
         } else {
             None
         };
 
-        let res = self.check_expr_core(expr, expected);
+        let res = self.check_expr_core(expr, eff_expected);
 
+        self.current_expr_key = saved_expr_key;
+        self.rpit_ret_active = saved_rpit_active;
         if let Some((prev_csig, prev_tok)) = saved_solved_ctx {
             self.expected_closure_sig = prev_csig;
             self.try_ok_hint = prev_tok;
@@ -680,17 +748,6 @@ impl<'a> BodyChecker<'a> {
                     } else {
                         None
                     };
-                let split_tok_elems: Option<Vec<TypeId>> =
-                    if core::mem::replace(&mut self.split_tuple_try_ok, false)
-                        && exp_elems.is_none()
-                        && let Some(ok_t) = self.try_ok_hint
-                        && let TypeKind::Tuple(tt) = self.sema.types.get(ok_t)
-                        && tt.elems.len() == elems.len()
-                    {
-                        Some(tt.elems.clone())
-                    } else {
-                        None
-                    };
                 let mut sibling_bound_ty: Option<TypeId> = None;
                 for pass in [false, true] {
                     for (i, e) in elems.iter().enumerate() {
@@ -721,31 +778,7 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             None
                         };
-                        let prev_tok_tup = if et.is_none()
-                            && let Some(ref st_elems) = split_tok_elems
-                        {
-                            Some(self.try_ok_hint.replace(st_elems[i]))
-                        } else if et.is_none()
-                            && self.nom_parser_ie.is_some()
-                            && let Some((pm, ref pts, ref psub)) = partial_tup
-                            && !super::ast_util::type_expr_has_infer(&pts[i])
-                            && let Some(el_ty) = self.try_resolve_under(
-                                &pts[i],
-                                pm,
-                                self.self_ty,
-                                psub.as_ref(),
-                                &BTreeMap::new(),
-                                &BTreeMap::new(),
-                            )
-                        {
-                            Some(self.try_ok_hint.replace(el_ty))
-                        } else {
-                            None
-                        };
                         let he_res = self.check_expr(e, et);
-                        if let Some(prev_tok) = prev_tok_tup {
-                            self.try_ok_hint = prev_tok;
-                        }
                         if let Some(prev) = prev_ep {
                             self.expected_partial_ty = prev;
                         }

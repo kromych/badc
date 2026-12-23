@@ -32,7 +32,7 @@ impl<'a> BodyChecker<'a> {
             } = __mc.as_ref()
             && args.is_empty()
             && ty_args.is_empty()
-            && matches!(method.as_str(), "panic_on_oom" | "unwrap" | "expect")
+            && matches!(method.as_str(), "unwrap" | "expect")
             && let Some(h) = self.infer_collection_ctor_hint(
                 name,
                 inner,
@@ -167,67 +167,6 @@ impl<'a> BodyChecker<'a> {
                         .types
                         .intern_ref(matches!(op, UnaryOp::AddrOfMut), t)
                 });
-        }
-        if let ExprKind::MethodCall(__mc) = &init.kind
-            && let MethodCallExpr {
-                receiver,
-                method,
-                ty_args: mta,
-                args: margs,
-            } = __mc.as_ref()
-            && method == "pipe"
-            && mta.is_empty()
-            && margs.len() == 1
-            && let ExprKind::Path { segs, args: __pa } = &margs[0].kind
-            && segs.len() >= 2
-            && __pa.parent_ty_args().is_empty()
-            && __pa.ty_args().is_empty()
-        {
-            if segs[segs.len() - 2] == "ManuallyDrop"
-                && segs.last().map(String::as_str) == Some("new")
-            {
-                if let Some(inner_ty) = self.infer_collection_ctor_hint(
-                    name,
-                    receiver,
-                    rem_stmts,
-                    tail,
-                    block_expected,
-                    default_nums,
-                ) && let Some(md_gid) = self.sema.resolve_generic_type_path(
-                    &[
-                        String::new(),
-                        String::from("core"),
-                        String::from("mem"),
-                        String::from("ManuallyDrop"),
-                    ],
-                    self.mod_id,
-                ) {
-                    return self
-                        .sema
-                        .instantiate_generic_type_mono(
-                            md_gid,
-                            vec![MonoArg::Type(inner_ty)],
-                            init.span,
-                        )
-                        .ok();
-                }
-                return None;
-            }
-            let synth_call = Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(margs[0].clone()),
-                    args: vec![receiver.as_ref().clone()],
-                },
-                span: init.span,
-            };
-            return self.infer_collection_ctor_hint(
-                name,
-                &synth_call,
-                rem_stmts,
-                tail,
-                block_expected,
-                default_nums,
-            );
         }
         if let ExprKind::If {
             then_blk,
@@ -982,47 +921,6 @@ impl<'a> BodyChecker<'a> {
                 return Some(wrapped_ty);
             }
         }
-        if segs.len() >= 2
-            && segs.last().map(String::as_str) == Some("new")
-            && segs[segs.len() - 2] == "Wrap"
-            && parent_ty_args.is_empty()
-            && ty_args.is_empty()
-            && call_args.len() == 1
-            && let Some(exp) = block_expected
-            && let Some(mut t) = tail
-        {
-            while let ExprKind::Block { block: b, .. } = &t.kind {
-                if b.stmts.is_empty()
-                    && let Some(bt) = b.tail.as_deref()
-                {
-                    t = bt;
-                } else {
-                    break;
-                }
-            }
-            if let ExprKind::MethodCall(__mc) = &t.kind
-                && let MethodCallExpr {
-                    receiver,
-                    method,
-                    args,
-                    ..
-                } = __mc.as_ref()
-                && matches!(method.as_str(), "transmute_ref" | "transmute_mut")
-                && args.is_empty()
-                && is_var_path(receiver, name)
-                && let Some(src_ty) = self.quick_infer_expr_ty_ex(&call_args[0], default_nums)
-                && let Some(gid) = self
-                    .sema
-                    .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
-                && let Ok(wrap_ty) = self.sema.instantiate_generic_type_mono(
-                    self.unwrap_generic_type_alias(gid),
-                    vec![MonoArg::Type(src_ty), MonoArg::Type(exp)],
-                    init.span,
-                )
-            {
-                return Some(wrap_ty);
-            }
-        }
         if segs.len() == 1
             && parent_ty_args.is_empty()
             && ty_args.is_empty()
@@ -1714,37 +1612,9 @@ impl<'a> BodyChecker<'a> {
         {
             return Some(exp_ty);
         }
-        let raw_name = self.sema.generic_types[raw_gid.0 as usize].name.clone();
         let raw_arity = self.sema.generic_types[raw_gid.0 as usize].generics.len();
-        if matches!(ctor, "new" | "with_capacity")
-            && raw_name == "FuturesUnordered"
-            && raw_arity == 1
-            && let Some(elem) = self
-                .scan_stmts_for_method_args(name, &["push"], 1, rem_stmts, tail, default_nums)
-                .map(|ts| ts[0])
-        {
-            return self
-                .sema
-                .instantiate_generic_type_mono(raw_gid, vec![MonoArg::Type(elem)], init.span)
-                .ok();
-        }
         let type_name = self.sema.generic_types[gid.0 as usize].name.clone();
         let type_arity = self.sema.generic_types[gid.0 as usize].generics.len();
-        if let ControlFlow::Break(res) = self.infer_index_map_ctor_hint(
-            name,
-            init,
-            rem_stmts,
-            tail,
-            default_nums,
-            call_args,
-            parent_ty_args,
-            ctor,
-            gid,
-            &type_name,
-            type_arity,
-        ) {
-            return res;
-        }
         if matches!(
             ctor,
             "new"
@@ -1755,10 +1625,7 @@ impl<'a> BodyChecker<'a> {
                 | "new_empty"
                 | "empty"
         ) {
-            if matches!(
-                type_name.as_str(),
-                "HashMap" | "BTreeMap" | "IndexMap" | "UnordMap"
-            ) {
+            if matches!(type_name.as_str(), "HashMap" | "BTreeMap") {
                 return self.infer_map_ctor_hint(
                     name,
                     init,

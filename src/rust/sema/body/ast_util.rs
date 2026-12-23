@@ -659,9 +659,6 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 | "split_first_chunk_mut"
                 | "split_last_chunk"
                 | "split_last_chunk_mut"
-                | "bp_as_chunks"
-                | "bp_as_chunks_mut"
-                | "bp_as_rchunks"
                 | "sum"
                 | "product"
                 | "finish"
@@ -674,9 +671,18 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                     matches!(
                         ga,
                         GenericArg::Type(TypeExpr {
-                            kind: TypeExprKind::Path { segs, args: pa },
+                            kind: TypeExprKind::Path { args: pa, .. },
                             ..
-                        }) if matches!(segs.last().map(String::as_str), Some("Result" | "Option" | "SmallVec"))
+                        }) if (pa.len() >= 2
+                            || pa.iter().any(|a| {
+                                matches!(
+                                    a,
+                                    GenericArg::Type(TypeExpr {
+                                        kind: TypeExprKind::Array(_, _),
+                                        ..
+                                    })
+                                )
+                            }))
                             && pa.iter().any(|a| matches!(a, GenericArg::Type(t) if type_expr_has_infer(t)))
                     )
                 }))
@@ -707,7 +713,6 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 method.as_str(),
                 "unwrap"
                     | "expect"
-                    | "panic_on_oom"
                     | "ok"
                     | "unwrap_or"
                     | "unwrap_or_default"

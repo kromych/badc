@@ -42,13 +42,14 @@ impl Sema {
                     let repr = parse_repr_attrs(&item.attrs);
                     if !s.generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types.push(GenericTypeTemplate {
-                            mod_id,
-                            name: s.name.clone(),
-                            generics: s.generics.clone(),
-                            repr,
-                            kind: GenericTypeKind::Struct(s.as_ref().clone()),
-                        });
+                        self.generic_types
+                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
+                                mod_id,
+                                name: s.name.clone(),
+                                generics: s.generics.clone(),
+                                repr,
+                                kind: GenericTypeKind::Struct(s.as_ref().clone()),
+                            }));
                         self.modules[mod_id]
                             .generic_types
                             .insert(s.name.clone(), gid);
@@ -105,13 +106,14 @@ impl Sema {
                     let repr = parse_repr_attrs(&item.attrs);
                     if !u.generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types.push(GenericTypeTemplate {
-                            mod_id,
-                            name: u.name.clone(),
-                            generics: u.generics.clone(),
-                            repr,
-                            kind: GenericTypeKind::Union(u.as_ref().clone()),
-                        });
+                        self.generic_types
+                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
+                                mod_id,
+                                name: u.name.clone(),
+                                generics: u.generics.clone(),
+                                repr,
+                                kind: GenericTypeKind::Union(u.as_ref().clone()),
+                            }));
                         self.modules[mod_id]
                             .generic_types
                             .insert(u.name.clone(), gid);
@@ -159,13 +161,14 @@ impl Sema {
                     let repr = parse_repr_attrs(&item.attrs);
                     if !e.generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types.push(GenericTypeTemplate {
-                            mod_id,
-                            name: e.name.clone(),
-                            generics: e.generics.clone(),
-                            repr,
-                            kind: GenericTypeKind::Enum(e.as_ref().clone()),
-                        });
+                        self.generic_types
+                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
+                                mod_id,
+                                name: e.name.clone(),
+                                generics: e.generics.clone(),
+                                repr,
+                                kind: GenericTypeKind::Enum(e.as_ref().clone()),
+                            }));
                         self.modules[mod_id]
                             .generic_types
                             .insert(e.name.clone(), gid);
@@ -336,13 +339,14 @@ impl Sema {
                         } else {
                             GenericTypeKind::Alias(eff_ty)
                         };
-                        self.generic_types.push(GenericTypeTemplate {
-                            mod_id,
-                            name: name.clone(),
-                            generics: generics.clone(),
-                            repr: Repr::default(),
-                            kind,
-                        });
+                        self.generic_types
+                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
+                                mod_id,
+                                name: name.clone(),
+                                generics: generics.clone(),
+                                repr: Repr::default(),
+                                kind,
+                            }));
                         self.modules[mod_id].generic_types.insert(name.clone(), gid);
                         if matches!(item.vis, Vis::Private) {
                             self.modules[mod_id]
@@ -977,6 +981,7 @@ impl Sema {
         let mut buf = prefix.to_vec();
         let mut changed = false;
         self.apply_use_tree_inner(mod_id, &mut buf, tree, false, true, &mut changed);
+        self.invalidate_mod_in_scope_traits(mod_id);
     }
 
     fn apply_use_tree_inner(
@@ -1160,6 +1165,10 @@ impl Sema {
                     }
                     for (k, &v) in &src.traits {
                         if k.starts_with("__anon_trait_") {
+                            if can_see_priv && dst.traits.get(k) != Some(&v) {
+                                dst.traits.insert(k.clone(), v);
+                                *changed = true;
+                            }
                             continue;
                         }
                         if k.starts_with("__pub_anon_trait_") {
@@ -2080,6 +2089,8 @@ impl Sema {
     pub(super) fn register_trait_impls(&mut self) {
         let mut remaining = Vec::new();
         let impls = core::mem::take(&mut self.pending_impls);
+        self.pending_impl_const_fns.clear();
+        self.pending_impl_const_fns_len = 0;
         for imp in impls {
             if imp.block.is_negative {
                 continue;
@@ -2113,6 +2124,8 @@ impl Sema {
 
     pub(super) fn resolve_impl_headers(&mut self) {
         let impls = core::mem::take(&mut self.pending_impls);
+        self.pending_impl_const_fns.clear();
+        self.pending_impl_const_fns_len = 0;
         let mut added_trait_impl = false;
         for imp in impls {
             if imp.block.is_negative {

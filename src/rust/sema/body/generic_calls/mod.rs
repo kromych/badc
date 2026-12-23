@@ -56,7 +56,6 @@ struct GenericCallCtx<'b> {
 struct GenericCallState {
     inf_types: BTreeMap<String, TypeId>,
     inf_consts: BTreeMap<String, (i128, TypeId)>,
-    incoming_closure_ret: Option<TypeId>,
     pre_exp_inf_keys: Vec<String>,
     try_ok_is_nested_result_closure: bool,
     checked_args: Vec<Option<HirExpr>>,
@@ -237,8 +236,10 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                     let tpl = self.sema.generic_types[resolved_gid.0 as usize].clone();
-                    if let crate::rust::sema::generics::GenericTypeKind::Alias(aliased) = tpl.kind {
-                        let expanded = subst_alias_te(&aliased, &tpl.generics, args);
+                    if let crate::rust::sema::generics::GenericTypeKind::Alias(ref aliased) =
+                        tpl.kind
+                    {
+                        let expanded = subst_alias_te(aliased, &tpl.generics, args);
                         if saved_stack.is_none() && cur_saved_alias_stack.is_none() {
                             cur_saved_alias_stack =
                                 Some(core::mem::take(&mut self.sema.subst_stack));
@@ -963,7 +964,7 @@ impl<'a> BodyChecker<'a> {
                 break;
             };
             let tpl = self.sema.generic_types[gid.0 as usize].clone();
-            let crate::rust::sema::generics::GenericTypeKind::Alias(aliased) = tpl.kind else {
+            let crate::rust::sema::generics::GenericTypeKind::Alias(ref aliased) = tpl.kind else {
                 break;
             };
             let mut map = BTreeMap::new();
@@ -987,7 +988,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             cur_mod = tpl.mod_id;
-            cur_te = subst_te(&aliased, &map);
+            cur_te = subst_te(aliased, &map);
         }
         (cur_mod, cur_te)
     }

@@ -330,10 +330,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if recv_exp.is_none()
-            && matches!(
-                method,
-                "context" | "with_context" | "map_err" | "or_raise" | "or_error"
-            )
+            && method == "map_err"
             && (matches!(
                 &receiver.kind,
                 ExprKind::MethodCall(__mc)
@@ -877,24 +874,28 @@ impl<'a> BodyChecker<'a> {
             }))];
             let mut uniq: Option<TypeId> = None;
             let mut multi = false;
-            let n_traits = self.sema.traits.len();
-            for ti in 0..n_traits {
-                let tr_mod = self.sema.traits[ti].mod_id;
-                let ret_te_opt = self.sema.traits[ti]
-                    .decl
-                    .items
-                    .iter()
-                    .find_map(|it| match it {
-                        TraitItem::Fn(fd)
-                            if fd.name == method
-                                && fd.generics.is_empty()
-                                && fd.params.len() == 1
-                                && matches!(fd.params.first(), Some(FnParam::SelfParam { .. })) =>
-                        {
-                            fd.ret.clone()
-                        }
-                        _ => None,
-                    });
+            let in_scope = self.traits_in_scope_for_method(method);
+            for tid in in_scope {
+                let tr_mod = self.sema.traits[tid.0 as usize].mod_id;
+                let ret_te_opt =
+                    self.sema.traits[tid.0 as usize]
+                        .decl
+                        .items
+                        .iter()
+                        .find_map(|it| match it {
+                            TraitItem::Fn(fd)
+                                if fd.name == method
+                                    && fd.generics.is_empty()
+                                    && fd.params.len() == 1
+                                    && matches!(
+                                        fd.params.first(),
+                                        Some(FnParam::SelfParam { .. })
+                                    ) =>
+                            {
+                                fd.ret.clone()
+                            }
+                            _ => None,
+                        });
                 let Some(ret_te) = ret_te_opt else {
                     continue;
                 };

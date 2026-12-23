@@ -724,3 +724,72 @@ pub(crate) enum CallConv {
 /// granularity a PE image loads at; a Mach-O image keeps less
 /// (`BinaryFormat::max_object_align`).
 pub(crate) const MAX_STATIC_ALIGN: usize = 65536;
+
+/// Windows PE subsystem selector, mirroring `<winnt.h>`'s
+/// `IMAGE_SUBSYSTEM_*`. The PE writer reads it for the optional
+/// header's `Subsystem` field and for the entry stub:
+///
+/// * `Console` / `Windows` take a CRT stub importing
+///   `msvcrt!__getmainargs` / `msvcrt!exit`, which calls the entry with
+///   `(argc, argv)` or the WinMain argument set.
+/// * `Native`, `Driver` and the `Efi*` kinds take no stub: the
+///   loader invokes the entry directly with the platform signature
+///   (`NtProcessStartup(PPEB)`, `DriverEntry(PDRIVER_OBJECT,
+///   PUNICODE_STRING)`, `(EFI_HANDLE, EFI_SYSTEM_TABLE *)`), so
+///   `AddressOfEntryPoint` points at the user's function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subsystem {
+    /// `IMAGE_SUBSYSTEM_WINDOWS_CUI` (3) -- console subsystem.
+    Console,
+    /// `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2) -- windowed subsystem.
+    Windows,
+    /// `IMAGE_SUBSYSTEM_NATIVE` (1) for an NT-native user-mode program,
+    /// which takes the C runtime from ntdll.dll.
+    Native,
+    /// `IMAGE_SUBSYSTEM_NATIVE` (1) for a kernel-mode driver, as
+    /// `link.exe /DRIVER` builds one: its resident sections are not
+    /// paged, and it takes the C runtime from ntoskrnl.exe.
+    Driver,
+    /// `IMAGE_SUBSYSTEM_EFI_APPLICATION` (10).
+    EfiApplication,
+    /// `IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER` (11).
+    EfiBootServiceDriver,
+    /// `IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER` (12).
+    EfiRuntimeDriver,
+    /// `IMAGE_SUBSYSTEM_EFI_ROM` (13).
+    EfiRom,
+}
+
+impl Subsystem {
+    /// The accepted spellings, for a diagnostic.
+    pub const KINDS: &'static str = "console (or cui), windows (or gui), native (or nt), \
+                                     driver, efi_application, efi_boot_service_driver, \
+                                     efi_runtime_driver, efi_rom, in any case and with `-` \
+                                     for `_`";
+
+    /// The kind `name` spells; case-insensitive, `-` and `_` alike.
+    pub fn parse(name: &str) -> Option<Self> {
+        let key: alloc::string::String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c == '-' {
+                    '_'
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect();
+        Some(match key.as_str() {
+            "console" | "cui" => Self::Console,
+            "windows" | "gui" => Self::Windows,
+            "native" | "nt" => Self::Native,
+            "driver" => Self::Driver,
+            "efi_application" => Self::EfiApplication,
+            "efi_boot_service_driver" => Self::EfiBootServiceDriver,
+            "efi_runtime_driver" => Self::EfiRuntimeDriver,
+            "efi_rom" => Self::EfiRom,
+            _ => return None,
+        })
+    }
+}

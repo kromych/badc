@@ -589,7 +589,7 @@ pub struct Program {
     /// PE writer's default (`Console`). Read only by the PE
     /// writers; non-PE targets (Mach-O / ELF) ignore this
     /// field.
-    pub subsystem: Option<crate::c5::preprocessor::Subsystem>,
+    pub subsystem: Option<crate::c5::target::Subsystem>,
     /// Per-function AST snapshots paired with their function-
     /// shaped metadata (ent_pc, n_params, is_variadic, n_locals,
     /// name). Populated by the parser's dual-emit; the SSA walker

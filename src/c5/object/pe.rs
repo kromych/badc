@@ -451,7 +451,7 @@ impl<'a> PeWriter<'a> {
         machine: Machine,
         target: super::Target,
     ) -> Result<Self, C5Error> {
-        use crate::c5::preprocessor::Subsystem;
+        use crate::c5::target::Subsystem;
         let is_dll = build.output_kind == super::OutputKind::SharedLibrary;
         let subsystem = match program.subsystem {
             Some(Subsystem::Windows) => IMAGE_SUBSYSTEM_WINDOWS_GUI,
@@ -2782,8 +2782,8 @@ enum CRuntime {
 }
 
 impl CRuntime {
-    fn of(subsystem: Option<crate::c5::preprocessor::Subsystem>) -> Self {
-        use crate::c5::preprocessor::Subsystem as S;
+    fn of(subsystem: Option<crate::c5::target::Subsystem>) -> Self {
+        use crate::c5::target::Subsystem as S;
         match subsystem {
             Some(S::Driver) => CRuntime::Nt(true),
             Some(S::Native) => CRuntime::Nt(false),

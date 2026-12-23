@@ -2847,7 +2847,7 @@ pub struct Compiler {
     /// preprocessor. Default `None` means "PE writer
     /// picks `Console`". Read only by the PE writers.
     @[keep Unit]
-    pp_subsystem: Option<crate::c5::preprocessor::Subsystem>,
+    pp_subsystem: Option<crate::c5::target::Subsystem>,
     /// `#pragma comment(lib, ...)` names drained from the preprocessor.
     @[keep Unit]
     pp_default_libs: Vec<String>,

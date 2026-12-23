@@ -171,7 +171,7 @@ pub use linker::{read_archive_at, read_indexed_archive_at};
 pub use object::crt_defined::alias_program_definitions as alias_crt_definitions;
 pub use object::crt_defined::program_alias as crt_program_alias;
 #[cfg(feature = "linker")]
-pub use preprocessor::{Binding, DylibSpec, Subsystem};
+pub use preprocessor::{Binding, DylibSpec};
 #[cfg(feature = "linker")]
 pub use runtime::{
     CRT_INTERPOSERS, EntryShape, RUNTIME_ENTRY, RuntimeVariant, embedded_compiler_rt,
@@ -185,6 +185,8 @@ pub use runtime_set::{
 };
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;
+#[cfg(feature = "linker")]
+pub use target::Subsystem;
 
 /// `len` zero bytes, their pages untouched, or `None` where the allocation
 /// fails: `vec![0; len]` ends the process there.

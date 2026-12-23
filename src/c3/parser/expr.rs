@@ -1535,10 +1535,16 @@ impl Parser {
         let mut generic_args = Vec::new();
         while self.eat(&TokenKind::Scope) {
             if matches!(self.peek_kind(), TokenKind::TypeIdent(_))
-                && matches!(self.peek_at(1), TokenKind::Dot | TokenKind::Scope)
+                && (self.type_path_len())
+                    .is_some_and(|n| matches!(self.peek_at(n), TokenKind::Dot | TokenKind::Scope))
             {
-                let (tname, tspan) = self.expect_any_ident("type name");
+                let (tname, mut tspan) = self.expect_any_ident("type name");
                 segments.push(tname);
+                if *self.peek_kind() == TokenKind::LBrace {
+                    let (args, end) = self.parse_generic_args();
+                    generic_args = args;
+                    tspan = tspan.merge(end);
+                }
                 let ty = TypeExpr {
                     kind: crate::c3::ast::TypeExprKind::Named {
                         path: segments,

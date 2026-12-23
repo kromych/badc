@@ -762,6 +762,26 @@ fn generic_value_arguments_of_one_value_make_one_instance() {
     assert_eq!(run_all(src), 210);
 }
 
+/// A generic value argument naming an enum value through its module, and a
+/// property of a generic type written with its module path, are
+/// expressions; a parenthesized type path before `{` stays a compound
+/// literal.
+#[test]
+fn path_qualified_type_values_and_properties_parse_as_expressions() {
+    let src = "module k <N>;\nfn int kf() => (int)N;\n\
+               module h;\nenum En { AA, BB }\nstruct Pt { int x; int y; }\n\
+               module g <Type>;\nstruct Box { Type v; }\n\
+               module app;\nimport k, h, g;\n\
+               fn int main() {\n\
+                 typeid t = g::Box{int}::typeid;\n\
+                 int n = (int)g::Box{int}::cname.len;\n\
+                 int p = (h::Pt){ .x = 4, .y = 5 }.y;\n\
+                 int q = (g::Box{int}){ .v = 6 }.v;\n\
+                 return k::kf{h::En.BB}() * 100 + n + (t == int::typeid ? 1000 : 0) + p * 10 + q;\n\
+               }\n";
+    assert_eq!(run_all(src), 166);
+}
+
 /// A compiler-made global is live only through a reference: the storage an
 /// attempt to evaluate a constant made and dropped is not emitted.
 #[test]

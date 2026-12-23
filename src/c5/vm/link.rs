@@ -727,44 +727,8 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             inits.push((f.priority, f.is_destructor, f.ent_pc + b.pc));
         }
         if let Some(dbg) = debug_info.as_mut() {
-            let n_files = u.program.source_files.len().max(1);
-            let mut file_map: Vec<u32> = Vec::with_capacity(n_files);
-            for i in 0..n_files {
-                let raw = u.program.source_file_name(i);
-                let name = if !raw.is_empty() {
-                    raw
-                } else {
-                    u.program.source_path.as_str()
-                };
-                let idx = if let Some(&existing) = file_indices.get(name) {
-                    existing
-                } else {
-                    let next = dbg.source_files.len() as u32;
-                    dbg.source_files.push(name.to_string());
-                    file_indices.insert(name.to_string(), next);
-                    next
-                };
-                file_map.push(idx);
-            }
+            let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
             let default_file = file_map[0];
-            for f in &mut funcs {
-                for src in &mut f.inst_src {
-                    if src.line > 0 {
-                        src.file = file_map
-                            .get(src.file as usize)
-                            .copied()
-                            .unwrap_or(default_file);
-                    }
-                }
-                for block in &mut f.blocks {
-                    if block.term_src.line > 0 {
-                        block.term_src.file = file_map
-                            .get(block.term_src.file as usize)
-                            .copied()
-                            .unwrap_or(default_file);
-                    }
-                }
-            }
             let typedefs = spelled_typedefs(&u.program);
             let mut vars_by_pc: BTreeMap<u64, Vec<super::debug::DebugLocal>> = BTreeMap::new();
             for v in core::mem::take(&mut u.program.variables) {
@@ -903,6 +867,56 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     out.data = image;
     out.debug = debug_info;
     Ok(out)
+}
+
+/// Adds the source files of `program` to the run's table and points the
+/// positions in its functions at them. Returns the run's index of each file
+/// of the unit, the first being the unit's own.
+fn merge_source_files(
+    dbg: &mut super::debug::VmDebugInfo,
+    file_indices: &mut BTreeMap<String, u32>,
+    program: &Program,
+    funcs: &mut [FunctionSsa],
+) -> Vec<u32> {
+    let n_files = program.source_files.len().max(1);
+    let mut file_map: Vec<u32> = Vec::with_capacity(n_files);
+    for i in 0..n_files {
+        let raw = program.source_file_name(i);
+        let name = if !raw.is_empty() {
+            raw
+        } else {
+            program.source_path.as_str()
+        };
+        let idx = if let Some(&existing) = file_indices.get(name) {
+            existing
+        } else {
+            let next = dbg.source_files.len() as u32;
+            dbg.source_files.push(name.to_string());
+            file_indices.insert(name.to_string(), next);
+            next
+        };
+        file_map.push(idx);
+    }
+    let default_file = file_map[0];
+    for f in funcs {
+        for src in &mut f.inst_src {
+            if src.line > 0 {
+                src.file = file_map
+                    .get(src.file as usize)
+                    .copied()
+                    .unwrap_or(default_file);
+            }
+        }
+        for block in &mut f.blocks {
+            if block.term_src.line > 0 {
+                block.term_src.file = file_map
+                    .get(block.term_src.file as usize)
+                    .copied()
+                    .unwrap_or(default_file);
+            }
+        }
+    }
+    file_map
 }
 
 /// The name and type of each typedef an object or member of `program`

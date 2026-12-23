@@ -3426,7 +3426,7 @@ impl Analyzer {
                     let is_exported = self.is_export(&gv_attrs, &sec.attrs);
                     let vis = visibility_of(&gv_attrs, &sec.attrs);
                     let is_tu_public = vis == Visibility::Public
-                        && !mname.starts_with("std::")
+                        && !is_stdlib_module_name(mname)
                         && !self.generic_inst_mods.contains(mname);
                     let ext_only = self
                         .unit_external_only
@@ -3657,7 +3657,7 @@ impl Analyzer {
         let is_exported = self.is_export(&f_attrs, sec_attrs);
         let vis = visibility_of(&f_attrs, sec_attrs);
         let is_tu_public = vis == Visibility::Public
-            && !mname.starts_with("std::")
+            && !is_stdlib_module_name(mname)
             && !self.generic_inst_mods.contains(mname);
         let is_extern_effective =
             f.is_extern || f.body.is_none() || (ext_only && (is_exported || is_tu_public));

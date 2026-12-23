@@ -622,6 +622,45 @@ fn c3_dotted_and_dollar_names_link_through_archives_gc_and_shared_libraries() {
     run(&exe_path(&dir, "from_shared"));
 }
 
+/// A definition of the standard library's `libc` module is local to each
+/// unit that uses it, as `std::` ones are: a program and an archive that
+/// both carry it link.
+#[test]
+fn c3_libc_module_definitions_are_local_to_each_unit() {
+    let dir = TempDir::new("badc-cli-c3-libc-local");
+    let std_dir = dir.join("custom").join("std");
+    std::fs::create_dir_all(std_dir.join("core")).unwrap();
+    std::fs::create_dir_all(std_dir.join("libc")).unwrap();
+    std::fs::write(
+        std_dir.join("core").join("builtin.c3"),
+        "module std::core::builtin;\nconst int UNUSED @builtin = 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        std_dir.join("libc").join("libc.c3"),
+        "module libc;\nfn int errno_like() => 7;\n",
+    )
+    .unwrap();
+    let lib = "module l;\nimport libc;\n\
+               fn int twice() @export(\"twice\") => libc::errno_like() * 2;\n";
+    let main = "module m;\nimport libc;\nextern fn int twice();\n\
+                fn int main() => twice() + libc::errno_like() - 21;\n";
+    std::fs::write(dir.join("l.c3"), lib).unwrap();
+    std::fs::write(dir.join("m.c3"), main).unwrap();
+    let build = |args: &[&str]| {
+        let out = (badc().args(["--c3-stdlib", "custom/std"]).args(args))
+            .current_dir(&*dir)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "badc {args:?}:\n{err}");
+    };
+    build(&["--ar", "l.c3", "-o", "libl.a"]);
+    let exe = exe_path(&dir, "app");
+    build(&["m.c3", "libl.a", "-o", &exe.to_string_lossy()]);
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(0));
+}
+
 #[test]
 fn c3_c_abi_aggregate_interop() {
     let dir = TempDir::new("badc-cli-c3-abi");

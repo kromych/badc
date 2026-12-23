@@ -252,16 +252,26 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// A library routine selected from another unit must see the same
+    /// exception state and program arguments as its caller.
+    fn runtime_data(&mut self, name: &str, bytes: &[u8]) -> i64 {
+        let off = self.alloc_data(bytes, 8, false);
+        if !self.target.is_wasm() {
+            self.shared_object(alloc::format!("__badc_m2_{name}"), off, bytes.len(), "data");
+        }
+        off
+    }
+
     fn layout_runtime_state(&mut self) {
         if self.typed.uses_exceptions {
-            let active = self.alloc_data(&[0u8; 8], 8, false);
-            let handling = self.alloc_data(&[0u8; 8], 8, false);
-            let source = self.alloc_data(&[0u8; 8], 8, false);
-            let number = self.alloc_data(&[0u8; 8], 8, false);
+            let active = self.runtime_data("active", &[0u8; 8]);
+            let handling = self.runtime_data("handling", &[0u8; 8]);
+            let source = self.runtime_data("source", &[0u8; 8]);
+            let number = self.runtime_data("number", &[0u8; 8]);
             let mut next_init = [0u8; 8];
             next_init[..4].copy_from_slice(&FIRST_ALLOCATED_EXC_SOURCE.to_le_bytes());
-            let next_src = self.alloc_data(&next_init, 8, false);
-            let msg = self.alloc_data(&[0u8; 256], 8, false);
+            let next_src = self.runtime_data("next_src", &next_init);
+            let msg = self.runtime_data("msg", &[0u8; 256]);
             self.exc_state = Some(ExcStateOffsets {
                 active,
                 handling,
@@ -272,16 +282,16 @@ impl<'a> ModuleIrGen<'a> {
             });
         }
         if self.typed.uses_args {
-            let argc = self.alloc_data(&[0u8; 8], 8, false);
-            let argv = self.alloc_data(&[0u8; 8], 8, false);
+            let argc = self.runtime_data("argc", &[0u8; 8]);
+            let argv = self.runtime_data("argv", &[0u8; 8]);
             self.args_state = Some(ArgsStateOffsets { argc, argv });
         }
         if self.typed.uses_protection {
-            self.prot_level = Some(self.alloc_data(&[0u8; 8], 8, false));
+            self.prot_level = Some(self.runtime_data("protection", &[0u8; 8]));
         }
         if self.typed.uses_termination || !self.typed.finally_procs.is_empty() {
-            let terminating = self.alloc_data(&[0u8; 8], 8, false);
-            let halted = self.alloc_data(&[0u8; 8], 8, false);
+            let terminating = self.runtime_data("terminating", &[0u8; 8]);
+            let halted = self.runtime_data("halted", &[0u8; 8]);
             self.term_state = Some(TermStateOffsets {
                 terminating,
                 halted,
@@ -531,6 +541,34 @@ impl<'a> ModuleIrGen<'a> {
         off
     }
 
+    /// Each unit emits just the referenced members of the bundled modules.
+    /// Private members have module-qualified names too, so a procedure and
+    /// the state it uses can come from different copies.
+    fn link_once(sym: &mut Symbol, section: &str) {
+        sym.linkage = Linkage::External;
+        sym.link_once = true;
+        sym.discardable = true;
+        sym.section_name = Some(alloc::format!(".{section}.{}", sym.link_name()));
+    }
+
+    fn shared_object(&mut self, name: String, val: i64, size: usize, section: &str) {
+        let mut sym = Symbol {
+            name,
+            class: Token::Glo as i64,
+            val,
+            defined_here: true,
+            data_byte_size: size as i64,
+            data_align: 8,
+            ..Default::default()
+        };
+        Self::link_once(&mut sym, section);
+        self.symbols.push(sym);
+    }
+
+    fn is_bundled(&self, unit: u32) -> bool {
+        unit == super::stdlib::STDLIB_UNIT && !self.target.is_wasm()
+    }
+
     fn layout_globals(&mut self) {
         for (i, g) in self.typed.globals.iter().enumerate() {
             if g.external && g.address.is_none() {
@@ -570,6 +608,9 @@ impl<'a> ModuleIrGen<'a> {
                 },
                 ..Default::default()
             };
+            if self.is_bundled(g.span.unit) {
+                Self::link_once(&mut sym, "bss");
+            }
             (self.dwarf.object_type(&self.typed.types, g.ty)).apply_to_symbol(&mut sym);
             sym.binding.decl_file = self.files.of_unit.get(&g.span.unit).copied().unwrap_or(0);
             self.symbols.push(sym);
@@ -640,7 +681,7 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             let ent_pc = Self::ent_pc_of(p.id);
-            let sym = Symbol {
+            let mut sym = Symbol {
                 name: p.name.clone(),
                 class: Token::Fun as i64,
                 val: ent_pc as i64,
@@ -653,6 +694,9 @@ impl<'a> ModuleIrGen<'a> {
                 wasm_export_name: (self.target.is_wasm() && p.exported).then(|| p.name.clone()),
                 ..Default::default()
             };
+            if self.is_bundled(p.span.unit) {
+                Self::link_once(&mut sym, "text");
+            }
             self.symbols.push(sym);
             let func = self.lower_proc(p);
             self.ssa_funcs.push(func);
@@ -1138,29 +1182,7 @@ impl<'a> ModuleIrGen<'a> {
             saved_exc_slots,
         };
 
-        if fgen.module.typed.finally_procs.contains(&proc.id) {
-            let ran_off = fgen.module.alloc_data(&[0u8], 1, false);
-            let r_addr = fgen.b.imm_data(ran_off);
-            let already = fgen.b.load(r_addr, LoadKind::U8);
-            let skip_blk = fgen.b.new_block();
-            let run_blk = fgen.b.new_block();
-            fgen.b.branch_nonzero(already, skip_blk, run_blk);
-            fgen.b.switch_to(skip_blk);
-            fgen.b.return_none();
-            fgen.b.switch_to(run_blk);
-            let one = fgen.b.imm(1);
-            let r_addr2 = fgen.b.imm_data(ran_off);
-            fgen.b.store(r_addr2, one, StoreKind::I8);
-            if let Some(ts) = fgen.module.term_state {
-                let t_addr = fgen.b.imm_data(ts.terminating);
-                fgen.b.store(t_addr, one, StoreKind::I8);
-            }
-            if let Some(off) = fgen.module.prot_level {
-                let z = fgen.b.imm(0);
-                let paddr = fgen.b.imm_data(off);
-                fgen.b.store(paddr, z, StoreKind::I32);
-            }
-        }
+        fgen.guard_module_body();
 
         if let (Some(prio), Some(slot), Some(off)) = (
             proc.module_priority,
@@ -1427,6 +1449,46 @@ struct FuncIrGen<'m, 'a, 'b> {
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     fn types(&self) -> &'a TypeTable {
         &self.module.typed.types
+    }
+
+    /// Several objects may put the same module body into their startup
+    /// lists. Its shared flag makes the first importer run it exactly once.
+    fn guard_module_body(&mut self) {
+        let finalizer = self.module.typed.finally_procs.contains(&self.proc.id);
+        let bundled = self.module.is_bundled(self.proc.span.unit);
+        if finalizer || (bundled && self.module.typed.init_procs.contains(&self.proc.id)) {
+            let ran_off = if bundled {
+                let off = self.module.zero.reserve(8, 1);
+                self.module
+                    .shared_object(alloc::format!("{}ed", self.proc.name), off, 1, "bss");
+                off
+            } else {
+                self.module.alloc_data(&[0u8], 1, false)
+            };
+            let r_addr = self.b.imm_data(ran_off);
+            let already = self.b.load(r_addr, LoadKind::U8);
+            let skip_blk = self.b.new_block();
+            let run_blk = self.b.new_block();
+            self.b.branch_nonzero(already, skip_blk, run_blk);
+            self.b.switch_to(skip_blk);
+            self.b.return_none();
+            self.b.switch_to(run_blk);
+            let one = self.b.imm(1);
+            let r_addr2 = self.b.imm_data(ran_off);
+            self.b.store(r_addr2, one, StoreKind::I8);
+        }
+        if finalizer {
+            let one = self.b.imm(1);
+            if let Some(ts) = self.module.term_state {
+                let t_addr = self.b.imm_data(ts.terminating);
+                self.b.store(t_addr, one, StoreKind::I8);
+            }
+            if let Some(off) = self.module.prot_level {
+                let z = self.b.imm(0);
+                let paddr = self.b.imm_data(off);
+                self.b.store(paddr, z, StoreKind::I32);
+            }
+        }
     }
 
     /// Leave without a computed value: an aggregate result returns its

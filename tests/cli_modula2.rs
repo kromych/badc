@@ -15,6 +15,8 @@ mod def_binding;
 mod jit_c_library;
 #[path = "cli_modula2/joined_units.rs"]
 mod joined_units;
+#[path = "cli_modula2/link_once.rs"]
+mod link_once;
 #[path = "cli_modula2/opaque.rs"]
 mod opaque;
 #[path = "cli_modula2/ordinal_operands.rs"]

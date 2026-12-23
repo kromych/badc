@@ -402,6 +402,14 @@ extern int M2Lib__Accum(int x);
 int main(void) { return M2Lib__Accum(12); }
 ```
 
+### Compiling Modules Separately
+
+With `-c`, badc reads imported definition modules and leaves their user
+implementations for the link. Each native object can supply the bundled
+modules it needs. Both badc and ELF linkers keep one copy of each bundled
+procedure and variable through COMDAT groups. The first importer runs a
+bundled module's initializer once. User definitions retain ordinary linkage.
+
 ### Running and Linking Mixed Builds
 
 Pass `.c` and `.mod`/`.def` files together under `--interp`, `--jit`, or native

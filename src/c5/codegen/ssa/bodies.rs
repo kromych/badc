@@ -59,6 +59,10 @@ pub(crate) trait FunctionBodies:
     /// Moves the body at `from` to the free entry pc `to`, under `name`.
     #[cfg(feature = "linker")]
     fn rename(&mut self, from: usize, to: usize, name: &str);
+    /// Rebind references to objects whose definition another unit supplies.
+    /// A frontend lowering after the join already sees the updated symbols.
+    #[cfg(feature = "linker")]
+    fn redirect_data(&mut self, _symbols: &BTreeMap<i64, u32>) {}
     fn clone_box(&self) -> Box<dyn FunctionBodies>;
 }
 
@@ -182,6 +186,22 @@ impl FunctionBodies for SsaBodies {
             f.name = name.into();
             f.is_weak = false;
             f.is_internal = true;
+        }
+    }
+
+    #[cfg(feature = "linker")]
+    fn redirect_data(&mut self, symbols: &BTreeMap<i64, u32>) {
+        for f in &mut self.0 {
+            let named: BTreeSet<_> = f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+            for (v, inst) in f.insts.iter_mut().enumerate() {
+                if let Inst::ImmData(off) = inst
+                    && let Some(&sym) = symbols.get(off)
+                    && !named.contains(&(v as u32))
+                {
+                    f.extern_imm_data_refs.push((v as u32, sym));
+                    *off = 0;
+                }
+            }
         }
     }
 

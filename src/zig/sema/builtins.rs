@@ -64,6 +64,35 @@ impl Sema {
         Some(ty)
     }
 
+    /// A known integer must fit the tag type and name a field of an exhaustive enum.
+    pub(crate) fn enum_from_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        dst: TypeId,
+        val: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let TypeKind::Enum(e) = self.types.get(dst) else {
+            return None;
+        };
+        let Some(v) = int_value(&self.types, &val.val, val.ty) else {
+            return Some(TypedComptime::new(dst, val.val));
+        };
+        let image = int_of_type(&self.types, &v, e.backing_ty, false);
+        let found = image.filter(|i| e.non_exhaustive || e.field_with(&self.types, i).is_some());
+        if found.is_none() {
+            let name = self.types.type_name(dst);
+            let msg = match e.non_exhaustive {
+                true => {
+                    format!("int value `{v}` out of range of non-exhaustive enum `{name}`")
+                }
+                false => format!("enum `{name}` has no tag with value `{v}`"),
+            };
+            self.err(file, span, msg);
+        }
+        found.map(|i| TypedComptime::new(dst, i))
+    }
+
     /// Evaluate a `@builtin(...)` call at comptime.
     pub(crate) fn eval_comptime_builtin(
         &mut self,
@@ -844,26 +873,7 @@ impl Sema {
                 let dst = target_ty?;
                 self.ensure_type_laid_out(dst);
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let TypeKind::Enum(e) = self.types.get(dst).clone() else {
-                    return None;
-                };
-                let Some(v) = int_value(&self.types, &val.val, val.ty) else {
-                    return Some(TypedComptime::new(dst, val.val));
-                };
-                let image = int_of_type(&self.types, &v, e.backing_ty, false);
-                let found =
-                    image.filter(|i| e.non_exhaustive || e.field_with(&self.types, i).is_some());
-                if found.is_none() {
-                    let name = self.types.type_name(dst);
-                    let msg = match e.non_exhaustive {
-                        true => {
-                            format!("int value `{v}` out of range of non-exhaustive enum `{name}`")
-                        }
-                        false => format!("enum `{name}` has no tag with value `{v}`"),
-                    };
-                    self.err(file, span, msg);
-                }
-                found.map(|i| TypedComptime::new(dst, i))
+                self.enum_from_int(file, span, dst, val)
             }
             "enumFromInt" | "fromBackingInt" => {
                 if let Some(t) = target_ty {

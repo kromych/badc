@@ -13797,6 +13797,149 @@ pub fn main() u8 {
     }
 }
 
+fn run_variadic(src: &str, expected: i64) {
+    run_zig_both(src, expected);
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+        Target::Wasm32Wasi,
+        Target::Wasm64Wasi,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile");
+        let got = Vm::new(prog)
+            .run()
+            .unwrap_or_else(|e| panic!("{target:?}: {e:?}"));
+        assert_eq!(got, expected, "{target:?}");
+    }
+}
+
+#[test]
+fn variadic_definitions_advance_and_copy_the_target_list() {
+    let src = r#"
+fn first(...) callconv(.c) c_int {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    _ = @cVaArg(&ap, c_int);
+    return @cVaArg(&ap, c_int);
+}
+fn sum(count: usize, ...) callconv(.c) c_int {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    var copy = @cVaCopy(&ap);
+    defer @cVaEnd(&copy);
+    var result: c_int = 0;
+    for (0..count) |_| {
+        result += @cVaArg(&ap, c_int);
+        result += @cVaArg(&copy, c_int) * 2;
+    }
+    return result;
+}
+fn mixed(x: c_int, ...) callconv(.c) c_int {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    const a = @cVaArg(&ap, f32);
+    const b = @cVaArg(&ap, f64);
+    const p = @cVaArg(&ap, *c_int);
+    if (a != 2.25 or b != -7.125) return 0;
+    return x + p.*;
+}
+pub fn main() u8 {
+    if (first(@as(c_int, -9), @as(c_int, 7)) != 7) return 1;
+    if (sum(9, @as(i8, -1), @as(u8, 2), @as(c_int, 3), @as(c_int, 4), @as(c_int, 5),
+        @as(c_int, 6), @as(c_int, 7), @as(c_int, 8), @as(c_int, 9)) != 129) return 2;
+    var x: c_int = 37;
+    if (mixed(5, @as(f32, 2.25), @as(f64, -7.125), &x) != 42) return 3;
+    return 0;
+}
+"#;
+    run_variadic(src, 0);
+}
+
+#[test]
+fn variadic_aggregate_arguments_use_the_target_register_classes() {
+    let src = r#"
+const std = @import("std");
+const Mix = extern struct { x: f64, y: c_int };
+const Hom = extern struct { a: f64, b: f64 };
+const Big = extern struct { x: i64, y: i64, z: i64 };
+fn read(ap: *std.builtin.VaList) c_int {
+    const a = @cVaArg(ap, Mix);
+    const b = @cVaArg(ap, Hom);
+    const c = @cVaArg(ap, Big);
+    if (a.x != 1.25 or a.y != 10) return 1;
+    if (b.a != -7.5 or b.b != 0.75) return 2;
+    if (c.x != 111 or c.y != 222 or c.z != 333) return 3;
+    return @cVaArg(ap, c_int);
+}
+fn records(...) callconv(.c) c_int {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    return read(&ap);
+}
+pub fn main() u8 {
+    const v = records(Mix{ .x = 1.25, .y = 10 }, Hom{ .a = -7.5, .b = 0.75 },
+        Big{ .x = 111, .y = 222, .z = 333 }, @as(c_int, 42));
+    return @intCast(v);
+}
+"#;
+    run_variadic(src, 42);
+}
+
+#[test]
+fn a_required_tail_call_checks_the_variadic_part_of_the_signature() {
+    for (outer, inner) in [(", ...", ""), ("", ", ..."), (", ...", ", ...")] {
+        let source = format!(
+            r#"
+fn target(n: u32{inner}) callconv(.c) u32 {{ return n; }}
+fn caller(n: u32{outer}) callconv(.c) u32 {{ return @call(.always_tail, target, .{{n}}); }}
+pub fn main() u8 {{ return @truncate(caller(7)); }}
+"#
+        );
+        let errors = compile_errors(&source);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("unable to perform tail call")),
+            "{source}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn variadic_builtins_require_a_variadic_callee_and_a_c_parameter_type() {
+    for (src, text) in [
+        (
+            "pub fn main() void { _ = @cVaStart(); }",
+            "non-variadic function",
+        ),
+        (
+            r#"fn get(...) callconv(.c) void {
+            var ap = @cVaStart();
+            _ = @cVaArg(&ap, []const u8);
+        }
+        pub fn main() void { get(); }"#,
+            "from variadic argument",
+        ),
+        (
+            r#"fn get(...) callconv(.c) void { }
+        pub fn main() void { get(1.0); }"#,
+            "must be casted",
+        ),
+    ] {
+        let Err(errors) = compile_source(src) else {
+            panic!("{src} compiled")
+        };
+        assert!(
+            errors.iter().any(|e| e.message.contains(text)),
+            "{errors:?}"
+        );
+    }
+}
+
 /// A variadic argument passes as Zig's `coerceVarArgParam` takes it: a
 /// float narrower than `f64` as `f64`, an integer as `c_int` or `c_uint`
 /// when one holds it; a literal needs a fixed-size type.
@@ -19046,6 +19189,34 @@ fn check() u8 {
 pub fn main() u8 { return comptime check(); }
 "#,
         42,
+    );
+}
+
+#[test]
+fn a_wide_atomic_load_never_exchanges_read_only_storage() {
+    run_zig_both(
+        r#"
+const value: u128 = (1 << 99) | 42;
+pub fn main() u8 {
+    const n = @atomicLoad(u128, &value, .seq_cst);
+    return if (n == value) 42 else 0;
+}
+"#,
+        42,
+    );
+    let errors = compile_errors(
+        r#"
+export fn read(p: *const u128) u8 {
+    return @truncate(@atomicLoad(u128, p, .acquire));
+}
+pub fn main() u8 { return 0; }
+"#,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("requires a writable pointer")),
+        "{errors:?}"
     );
 }
 

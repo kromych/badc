@@ -332,6 +332,7 @@ pub struct HirFn {
     pub align: Option<u64>,
     /// Declared `noinline`: no call to it is inlined.
     pub is_noinline: bool,
+    pub is_varargs: bool,
     pub callconv: CallConvKind,
     /// The `incoming_stack_alignment` of the convention's options.
     pub stack_align: Option<u64>,
@@ -712,6 +713,10 @@ pub enum HirExprKind {
         op: HirBuiltinOp,
         args: Vec<HirExpr>,
     },
+    VaStart,
+    VaArg(Box<HirExpr>),
+    VaCopy(Box<HirExpr>),
+    VaEnd(Box<HirExpr>),
     AtomicLoad {
         ptr: Box<HirExpr>,
     },
@@ -849,6 +854,7 @@ macro_rules! each_child {
             | K::Continue { .. }
             | K::Unreachable
             | K::FailedCheck(_)
+            | K::VaStart
             | K::NakedEnd => {}
             K::AddrOf(e)
             | K::Deref(e)
@@ -869,6 +875,9 @@ macro_rules! each_child {
             | K::Reduce { val: e, .. }
             | K::Unary { operand: e, .. }
             | K::Cast { operand: e, .. }
+            | K::VaArg(e)
+            | K::VaCopy(e)
+            | K::VaEnd(e)
             | K::AtomicLoad { ptr: e } => f(e),
             K::Index { base: a, index: b }
             | K::SliceInit { ptr: a, len: b }

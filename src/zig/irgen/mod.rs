@@ -80,6 +80,24 @@ pub(crate) struct AbiSig {
     pub conv: CallConv,
 }
 
+impl AbiSig {
+    /// A variadic Windows ARM64 call passes even named homogeneous
+    /// aggregates as integers, or by address when larger than two words.
+    fn variadic(&mut self, target: Target) {
+        if target.abi_row(self.conv) == Target::WindowsAarch64 {
+            for slot in &mut self.param_agg_descs {
+                if let Some(desc) = slot {
+                    if desc.size > 16 {
+                        *slot = None;
+                    } else {
+                        desc.homogeneous = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A library a binding names: its `#pragma dylib` name and its path.
 pub(crate) type Library = (&'static str, &'static str);
 
@@ -599,7 +617,10 @@ impl<'a> ModuleIrGen<'a> {
             self.fn_ent_pcs.insert(f.id, pc);
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
             let conv = codegen_conv(f.callconv);
-            let abi = compute_abi_sig(&self.hir.types, self.target, conv, &param_tys, f.ret);
+            let mut abi = compute_abi_sig(&self.hir.types, self.target, conv, &param_tys, f.ret);
+            if f.is_varargs {
+                abi.variadic(self.target);
+            }
             self.fn_abis.insert(f.id, abi);
 
             if f.name != f.link_name {
@@ -609,6 +630,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
+            sym.fn_type.params.variadic = f.is_varargs;
             sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
             sym.linkage = if f.is_exported {
                 Linkage::External

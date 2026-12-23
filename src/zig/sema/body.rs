@@ -289,6 +289,7 @@ pub fn analyze_body_expr(
         sym: existing.sym.clone(),
         align: existing.align,
         is_noinline: existing.is_noinline,
+        is_varargs: existing.is_varargs,
         callconv: existing.callconv,
         stack_align: existing.stack_align,
         params,
@@ -6605,7 +6606,7 @@ impl<'a> FnAnalyzer<'a> {
             .iter()
             .map(|&(_, t)| t)
             .collect();
-        let coerced_args: Vec<HirExpr> = runtime_args
+        let mut coerced_args: Vec<HirExpr> = runtime_args
             .into_iter()
             .enumerate()
             .map(|(i, a)| {
@@ -6617,6 +6618,11 @@ impl<'a> FnAnalyzer<'a> {
             })
             .collect();
 
+        if proto.is_varargs {
+            let fixed = proto.params.len().saturating_sub(usize::from(has_recv));
+            let extra = arg_exprs.get(fixed..).unwrap_or_default();
+            coerced_args.extend(self.check_call_args(&[], true, extra));
+        }
         HirExpr {
             kind: HirExprKind::Call {
                 must_tail: false,
@@ -7413,7 +7419,12 @@ impl<'a> FnAnalyzer<'a> {
             } => {
                 let f = &self.sema.hir_fns[callee.0 as usize];
                 *must_tail = true;
-                owner.callconv == f.callconv
+                if owner.is_varargs && f.is_varargs {
+                    self.sema.err(self.file,span,"unable to perform tail call: variadic calls cannot reuse the caller's frame");
+                    return self.void_expr(span);
+                }
+                !f.is_varargs
+                    && owner.callconv == f.callconv
                     && owner.stack_align == f.stack_align
                     && params().eq(f.params.iter().map(|&(_, t)| t))
             }
@@ -7437,7 +7448,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => false,
         };
-        if !matches || owner.ret != call.ty {
+        if !matches || owner.is_varargs || owner.ret != call.ty {
             self.sema.err(
                 self.file,
                 span,
@@ -12038,6 +12049,61 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    fn va_list_type(&mut self) -> TypeId {
+        if let Some(ty) = self.sema.std_builtin_type("VaList") {
+            return ty;
+        }
+        // A freestanding compilation without std still needs the cursor
+        // or the register-save-area structure in its target's layout.
+        let target = self.sema.config.target;
+        let types = &mut self.sema.types;
+        match target {
+            crate::Target::LinuxX64 => types.intern_array(3, TypeId::USIZE, None),
+            crate::Target::LinuxAarch64 => types.intern_array(4, TypeId::USIZE, None),
+            t if t.is_wasm() => types.intern_one_ptr(TypeId::ANYOPAQUE, false),
+            _ => types.intern_one_ptr(TypeId::U8, false),
+        }
+    }
+
+    fn check_va_builtin(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        span: Span,
+        env: &EvalEnv,
+    ) -> HirExpr {
+        let list = self.va_list_type();
+        if name == "cVaStart" {
+            if !self.sema.hir_fns[self.fn_id.0 as usize].is_varargs {
+                self.sema
+                    .err(self.file, span, "'@cVaStart' in a non-variadic function");
+                return self.void_expr(span);
+            }
+            return HirExpr {
+                kind: HirExprKind::VaStart,
+                ty: list,
+                span,
+            };
+        }
+        let ptr = self.sema.types.intern_one_ptr(list, false);
+        let ap = self.check_expr(args[0], Some(ptr));
+        let ap = Box::new(self.coerce_value(args[0], ap, ptr));
+        let (kind, ty) = match name {
+            "cVaCopy" => (HirExprKind::VaCopy(ap), list),
+            "cVaEnd" => (HirExprKind::VaEnd(ap), TypeId::VOID),
+            "cVaArg" => {
+                let Some(ty) = self.sema.eval_type_expr(self.file, self.cid, env, args[1]) else {
+                    return self.void_expr(span);
+                };
+                let at = self.sema.files[self.file.0 as usize].ast.expr(args[1]).span;
+                self.sema.check_va_arg_type(self.file, at, ty);
+                (HirExprKind::VaArg(ap), ty)
+            }
+            _ => unreachable!(),
+        };
+        HirExpr { kind, ty, span }
+    }
+
     fn check_atomic(&mut self, name: &str, args: &[ExprId], span: Span, env: &EvalEnv) -> HirExpr {
         let site = EvalSite {
             file: self.file,
@@ -12056,6 +12122,39 @@ impl<'a> FnAnalyzer<'a> {
         else {
             return self.void_expr(span);
         };
+        // The 16-byte load is a compare-exchange. Even a failed exchange
+        // may write, so a runtime pointer must permit writes.
+        if name == "atomicLoad"
+            && self.sema.size_of(ty) == 16
+            && let TypeKind::Pointer(p) = self.sema.types.get(ptr.ty)
+            && p.is_const
+        {
+            let volatile = p.is_volatile;
+            self.sema
+                .atomic_orders(site, &mut frame, Atomic::Load, args, true);
+            if !volatile
+                && !self.has_effects(args[1])
+                && let Some(v) = self.try_eval_comptime(args[1], None)
+                && self.sema.coercion_ok(v.ty, dst, true)
+                && match &v.val {
+                    ComptimeVal::Ptr(ComptimePtr::Slot { slot, .. }) => {
+                        self.sema.heap.is_const(*slot)
+                    }
+                    ComptimeVal::Ptr(ComptimePtr::Const { .. }) => true,
+                    _ => false,
+                }
+                && let Some(value) = self.sema.read_comptime_ptr(&v.val, ty)
+                && !value.holds_runtime()
+            {
+                return self.comptime_to_hir(TypedComptime::new(ty, value), None, span);
+            }
+            self.sema.err(
+                self.file,
+                ptr.span,
+                "a runtime 16-byte atomic load requires a writable pointer",
+            );
+            return self.void_expr(span);
+        }
         let ptr = Box::new(self.coerce_hir(ptr, dst));
         let Some(op) = self.sema.atomic_op(site, &mut frame, name, args, ty, true) else {
             return self.void_expr(span);
@@ -12271,6 +12370,9 @@ impl<'a> FnAnalyzer<'a> {
                     ty: tuple_ty,
                     span,
                 };
+            }
+            "cVaStart" | "cVaArg" | "cVaCopy" | "cVaEnd" => {
+                return self.check_va_builtin(name, args, span, env);
             }
             "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak" => {
                 return self.check_atomic(name, args, span, env);

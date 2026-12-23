@@ -1120,7 +1120,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     pub(super) fn eval_common_addr(&mut self, block: CommonId, offset: u64) -> ValueId {
         let idx = block.0 as usize;
         let is_internal_eqv = self.m.hir.commons[idx].link_name.starts_with("__eqv_");
-        let base = if self.m.weak_refs_by_name && !is_internal_eqv {
+        // By name: another unit's strong definition replaces a weak one.
+        let base = if !is_internal_eqv {
             self.b.imm_data_extern(self.m.common_syms[idx])
         } else {
             self.b.imm_data(self.m.common_offsets[idx])

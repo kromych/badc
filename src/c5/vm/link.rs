@@ -552,6 +552,12 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 );
             for ((v, sym), tls) in objects {
                 let Some(name) = u.undefined_symbol(sym) else {
+                    // The unit's own, which `settle` left it.
+                    let at = u.program.symbols.get(sym as usize).map_or(0, |s| s.val);
+                    f.insts[v as usize] = match tls {
+                        true => Inst::TlsAddr(at),
+                        false => Inst::ImmData(at),
+                    };
                     continue;
                 };
                 f.insts[v as usize] = match resolve(name) {

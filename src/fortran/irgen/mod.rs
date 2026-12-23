@@ -39,7 +39,6 @@ pub(crate) const NEWUNIT_BASE: i64 = -10;
 pub struct LowerOptions {
     pub debug_sources: Vec<(String, LineMap)>,
     pub primary_source_idx: usize,
-    pub weak_refs_by_name: bool,
 }
 
 /// Lower a semantically analyzed Fortran [`HirProgram`] into a [`Program`].
@@ -176,8 +175,8 @@ fn runtime_c_prototype(name: &str) -> (Vec<i64>, i64) {
     )
 }
 
-/// Offset and weak external symbol index for a shared Fortran runtime global.
-pub(crate) type RuntimeGlobal = (i64, u32);
+/// The weak external symbol of a shared Fortran runtime global.
+pub(crate) type RuntimeGlobal = u32;
 
 /// Default xorshift64* initial PRNG seed when the weak runtime state starts at 0.
 pub(crate) const DEFAULT_RNG_SEED: i64 = 0x2545_F491_4F6C_DD1Du64 as i64;
@@ -188,7 +187,6 @@ pub(crate) struct ModuleIrGen<'a> {
     pub target: Target,
     pub debug_sources: Vec<(String, LineMap)>,
     pub primary_source_idx: usize,
-    pub weak_refs_by_name: bool,
 
     pub data: Vec<u8>,
     pub data_object_starts: Vec<i64>,
@@ -301,7 +299,6 @@ impl<'a> ModuleIrGen<'a> {
             target,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
-            weak_refs_by_name: opts.weak_refs_by_name,
             data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
@@ -583,15 +580,11 @@ impl<'a> ModuleIrGen<'a> {
         sym.is_weak = true;
         self.symbols.push(sym);
         self.exported_objects.push(String::from(name));
-        (off, sym_idx)
+        sym_idx
     }
 
     pub fn emit_runtime_global(&self, b: &mut SsaBuilder, g: RuntimeGlobal) -> ValueId {
-        if self.weak_refs_by_name {
-            b.imm_data_extern(g.1)
-        } else {
-            b.imm_data(g.0)
-        }
+        b.imm_data_extern(g)
     }
 
     pub fn ensure_argc_argv_globals(&mut self) -> (RuntimeGlobal, RuntimeGlobal) {
@@ -1234,7 +1227,7 @@ impl<'a> ModuleIrGen<'a> {
             code_relocs: Vec::new(),
             sys_trampolines: Vec::new(),
             bind_trampoline_slots: false,
-            weak_refs_by_name: self.weak_refs_by_name,
+            weak_refs_by_name: true,
             interposable_refs: false,
             no_plt_calls: false,
             fp_contract_fast: false,

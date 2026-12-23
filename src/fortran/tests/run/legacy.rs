@@ -911,3 +911,63 @@ end program result_kinds
         440
     );
 }
+
+/// A COMMON block several files define is one object: the strong definition
+/// of a C file or a BLOCK DATA unit, else the first weak one.
+#[test]
+#[cfg(all(feature = "std", feature = "linker"))]
+fn a_common_block_of_several_files_is_one_object() {
+    use crate::OnDemandSources;
+    let main = "program p\n  integer :: n, k, f\n  common /blk/ n, k\n  n = n + 1\n\
+        \x20 stop f() + n\nend program\n";
+    let f90 = "integer function f()\n  integer :: n, k\n  common /blk/ n, k\n  k = 5\n\
+        \x20 f = 10 * n + k\nend function\n";
+    let data = "block data\n  integer :: n, k\n  common /blk/ n, k\n  data n /6/\nend block data\n";
+    let c = "extern struct { int n, k; } blk_;\n\
+        int f_(void) { blk_.k = 5; return 10 * blk_.n + blk_.k; }\n";
+    let strong = c.replace(
+        "extern struct { int n, k; } blk_;",
+        "struct { int n, k; } blk_ = {6, 0};",
+    );
+    let weak = c.replace("extern struct", "__attribute__((weak)) struct");
+    // `stop` gives n + 10 n + 5, n one more than its initial value.
+    let cases: [(&[&str], i64); 6] = [
+        (&[f90], 16),
+        (&[c], 16),
+        (&[&weak], 16),
+        (&[&strong], 82),
+        (&[f90, data], 82),
+        (&[data, f90], 82),
+    ];
+    let host = Target::host();
+    let unit = |src: &&str| match src.contains("blk_") {
+        true => {
+            let opts = crate::CompileOptions::default().with_no_entry_point(true);
+            crate::Compiler::with_options(String::from(*src), host, opts)
+                .compile()
+                .expect("C")
+        }
+        false => compile_source(src).expect("Fortran"),
+    };
+    for (files, want) in cases {
+        for ahead in [0, files.len()] {
+            let sources = || {
+                let units = files.iter().map(unit).collect();
+                OnDemandSources::new(host, crate::CompileOptions::default())
+                    .with_programs(units, ahead)
+            };
+            let vm =
+                crate::Vm::with_sources(unit(&main), crate::StdHost::default(), &sources()).run();
+            assert_eq!(vm.expect("the interpreter"), want, "{files:?} {ahead}");
+            #[cfg(feature = "optimizer")]
+            for opts in [
+                crate::NativeOptions::new(),
+                crate::NativeOptions::new().with_optimize(),
+            ] {
+                let (program, sources) = (unit(&main), sources());
+                let rc = crate::jit_run_with_sources(&program, &[], opts, &sources, &mut |_| {});
+                assert_eq!(rc.expect("the JIT"), want as i32, "{files:?} {ahead}");
+            }
+        }
+    }
+}

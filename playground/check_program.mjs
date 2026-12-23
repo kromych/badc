@@ -290,6 +290,18 @@ async function openWorker(url) {
     assert.ok(native.ok, `${name}: ${native.error}`);
     for (const [by, meta] of Object.entries(runs)) assert.equal(meta.exit_code, want, `${name}: ${by}: ${meta.error}`);
   }
+  // A Fortran COMMON block is a weak definition; a C file or BLOCK DATA has a strong one.
+  const block = "  integer :: n, k\n  common /blk/ n, k\n";
+  const main = { name: "main.f90", content: `program p\n${block}  integer :: f\n  n = n + 1\n  stop f() + n\nend program\n` };
+  const f90 = { name: "f.f90", content: `integer function f()\n${block}  k = 5\n  f = 10 * n + k\nend function\n` };
+  const data = { name: "d.f90", content: `block data\n${block}  data n /6/\nend block data\n` };
+  const c = (decl) => ({ name: "a.c", content: `${decl};\nint f_(void) { blk_.k = 5; return 10 * blk_.n + blk_.k; }\n` });
+  const type = "struct { int n, k; } blk_";
+  for (const [want, ...files] of [[16, main, f90], [16, main, c(`extern ${type}`)], [82, main, c(`${type} = {6, 0}`)], [82, main, f90, data]]) {
+    const names = files.map((f) => f.name).join(" ");
+    assert.equal(pg.runInterp({ files }).meta.exit_code, want, `COMMON in ${names}: interp`);
+    assert.equal((await pg.runWasm({ files })).meta.exit_code, want, `COMMON in ${names}: wasm`);
+  }
   console.log("8. a name that several files define: ok");
 }
 

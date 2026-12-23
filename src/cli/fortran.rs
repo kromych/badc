@@ -104,7 +104,7 @@ pub(crate) fn run_fortran(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if cli.syntax_only {
-        let _ = compile_fortran_sources(&cli, &f_sources, stdin, false, false, false);
+        let _ = compile_fortran_sources(&cli, &f_sources, stdin, false, false);
         if !inputs.sources.is_empty() {
             super::objects::check_syntax(&cli, &inputs, stdin);
         }
@@ -430,7 +430,6 @@ fn compile_loaded_fortran(
     stdin: &StdinSource,
     discovered_external_only: bool,
     emit_mods: bool,
-    weak_refs_by_name: bool,
 ) -> badc::Program {
     let mut loaded_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut defined_mods: BTreeSet<String> = BTreeSet::new();
@@ -514,8 +513,7 @@ fn compile_loaded_fortran(
         .with_default_int_kind(cli.front.fortran_default_int_kind.unwrap_or(4))
         .with_implicit_none(cli.front.fortran_implicit_none)
         .with_external_modules(external_modules)
-        .with_debug_sources(debug_sources)
-        .with_weak_refs_by_name(weak_refs_by_name);
+        .with_debug_sources(debug_sources);
 
     match compile_units_with_mods(&units, &opts) {
         Ok((program, emitted_mods)) => {
@@ -542,7 +540,6 @@ fn compile_fortran_sources(
     stdin: &StdinSource,
     discovered_external_only: bool,
     emit_mods: bool,
-    weak_refs_by_name: bool,
 ) -> badc::Program {
     let search_dirs = collect_search_dirs(cli, f_sources);
     let loaded: Vec<LoadedUnit> = f_sources
@@ -556,7 +553,6 @@ fn compile_fortran_sources(
         stdin,
         discovered_external_only,
         emit_mods,
-        weak_refs_by_name,
     )
 }
 
@@ -601,7 +597,6 @@ fn run_fortran_in_process(
         stdin,
         false,
         cli.front.fortran_mod_dir.is_some(),
-        false,
     );
     let mut prog_args: Vec<String> = vec![f_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
@@ -699,7 +694,7 @@ fn compile_each_fortran_unit<F>(
                 units.push(other.clone());
             }
         }
-        let program = compile_loaded_fortran(cli, units, &search_dirs, stdin, true, true, true);
+        let program = compile_loaded_fortran(cli, units, &search_dirs, stdin, true, true);
         on_unit(idx, src, program);
     }
 }
@@ -727,7 +722,7 @@ fn compile_fortran_objects(cli: &Cli, f_sources: &[String], inputs: &Inputs, std
     let extension = if cli.assembly { "s" } else { "o" };
 
     if let Some(out) = cli.output_path.as_deref() {
-        let program = compile_fortran_sources(cli, f_sources, stdin, true, true, true);
+        let program = compile_fortran_sources(cli, f_sources, stdin, true, true);
         let (bytes, dump) = emit_fortran_reloc_bytes(cli, program, opts);
         eprint!("{dump}");
         if cli.assembly && out == Path::new("-") {
@@ -794,7 +789,6 @@ fn link_fortran_image(cli: &Cli, f_sources: &[String], inputs: Inputs, stdin: &S
         stdin,
         false,
         cli.front.fortran_mod_dir.is_some(),
-        true,
     );
     let first = &f_sources[0];
     if cli.target.is_wasm() {

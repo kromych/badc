@@ -55,7 +55,6 @@ pub struct CompileOptions {
     pub external_modules: Vec<ModuleInterface>,
     pub debug_sources: Vec<(String, LineMap)>,
     pub primary_source_idx: usize,
-    pub weak_refs_by_name: bool,
 }
 
 impl Default for CompileOptions {
@@ -72,7 +71,6 @@ impl Default for CompileOptions {
             external_modules: Vec::new(),
             debug_sources: Vec::new(),
             primary_source_idx: 0,
-            weak_refs_by_name: false,
         }
     }
 }
@@ -115,11 +113,6 @@ impl CompileOptions {
 
     pub fn with_debug_sources(mut self, sources: Vec<(String, LineMap)>) -> Self {
         self.debug_sources = sources;
-        self
-    }
-
-    pub fn with_weak_refs_by_name(mut self, enable: bool) -> Self {
-        self.weak_refs_by_name = enable;
         self
     }
 }
@@ -200,7 +193,6 @@ pub fn compile_units_with_mods(
         LowerOptions {
             debug_sources: opts.debug_sources.clone(),
             primary_source_idx: opts.primary_source_idx,
-            weak_refs_by_name: opts.weak_refs_by_name,
         },
     );
     Ok((prog, emitted_mods))

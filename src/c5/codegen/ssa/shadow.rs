@@ -135,7 +135,7 @@ pub(crate) fn produce_ssa_funcs_on(
         // keeps (a walked body still naming it).
         // Every object stays under the knob, and so must what one names.
         let all_data = data_dce_disabled();
-        let reachable = super::ast_reach::reachable_functions(graph, all_data);
+        let reachable = super::bodies::reachable_functions(graph, all_data);
         let (mut funcs, failed) = walk_program(program, target, optimize, jump_tables, &reachable);
         // C99 6.2.2: a function with internal linkage that no reachable
         // code or data references is unobservable; drop it before codegen

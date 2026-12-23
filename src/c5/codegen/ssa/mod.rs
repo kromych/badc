@@ -4,8 +4,8 @@
 
 pub(crate) mod alias;
 pub(crate) mod asm_outputs;
-pub(crate) mod ast_reach;
 pub(crate) mod block_plan;
+pub(crate) mod bodies;
 pub(crate) mod build;
 pub(crate) mod cfi;
 pub(crate) mod code_buf;

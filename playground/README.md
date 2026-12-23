@@ -350,9 +350,10 @@ itself, and uses what the page does and also:
 * While the canvas has the focus, Tab, the arrows, Page Up, Page Down, Space
   and F1 to F10 go to the program and not to the browser. Escape goes to the
   program and leaves the canvas, from where Tab goes on as on any page; the
-  toolbar says so while the canvas has the focus. The browser keeps F11, F12,
-  and its combinations with Ctrl, Alt or Cmd, such as Ctrl+W, which closes
-  the tab. Only Space and the arrows go to the program with Ctrl or Alt held.
+  toolbar says so while the canvas has the focus. A program that uses Escape
+  for something else gets the key, and needs a click on the canvas before it
+  gets the next one. The browser keeps F11, F12, and its combinations with
+  Ctrl, Alt or Cmd, such as Ctrl+W, which closes the tab. Only Space and the arrows go to the program with Ctrl or Alt held.
 * A program's static storage is bounded at 64 MiB and a
   line's macro expansion at 2^20 tokens, both refused past the bound, and the
   program's memory at 512 MiB, past which an allocation returns a null

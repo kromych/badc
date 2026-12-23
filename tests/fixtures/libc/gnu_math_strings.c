@@ -1,7 +1,8 @@
 /* GNU exp10, exp10f and exp10l and BSD index and rindex through the bundled
-** headers: 10^0 to 10^22 exact in double and 10^0 to 10^10 in float, the
-** overflow, the underflow into the subnormals and to zero, NaN and both
-** infinities; isnan stays the header's macro and function. */
+** headers: 10^0 to 10^22 exact in double and 10^0 to 10^10 in float, exp10l
+** to double's precision, as glibc's binary128 one is inexact, the overflow,
+** the underflow into the subnormals and to zero, NaN and both infinities;
+** isnan stays the header's macro and function. */
 
 #define _GNU_SOURCE
 #include <math.h>
@@ -29,9 +30,16 @@ int main(void) {
         if (n <= 10 && exp10f((float)(n * one)) != (float)p10[n])
             return fail(name, exp10f((float)(n * one)));
         snprintf(name, sizeof name, "exp10l(%d)", n);
-        if (exp10l(n * one) != p10[n])
+        if ((double)exp10l(n * one) != p10[n])
             return fail(name, (double)exp10l(n * one));
     }
+#ifdef __wasi__
+    volatile long double wide = 400.0L, tiny = 0x1p-80L;
+    if (!(exp10l(wide) > 1e399L && exp10l(wide) < 1e401L && exp10l(-wide) > 0.0L))
+        return fail("exp10l range", (double)exp10l(wide));
+    if (!(exp10l(tiny) > 1.0L && exp10l(tiny) < 1.0L + 3.0L * tiny))
+        return fail("exp10l precision", (double)exp10l(tiny));
+#endif
     if (exp10(308.3 * one) != inf || exp10f(38.6f * (float)one) != inf)
         return fail("overflow", exp10(308.3 * one));
     double sub = exp10(-310 * one);

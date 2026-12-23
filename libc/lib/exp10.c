@@ -24,9 +24,12 @@ float __c5_exp10f(float x) {
     return (float)__c5_exp10(x);
 }
 
-// TODO(#3333): on WASI, long double is binary128.
 long double __c5_exp10l(long double x) {
+#ifdef __wasi__
+    return powl(10.0L, x);
+#else
     return __c5_exp10((double)x);
+#endif
 }
 
 extern __typeof__(__c5_exp10) exp10 __attribute__((weak, alias("__c5_exp10")));

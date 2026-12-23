@@ -238,7 +238,7 @@ impl Sema {
     }
 
     /// Apply the target type before reading an integer as a length, index or count.
-    fn checked_integer(
+    pub(super) fn checked_integer(
         &mut self,
         file: FileId,
         span: Span,
@@ -4597,6 +4597,9 @@ impl Sema {
             StmtKind::VarDecl(vd) => {
                 let env = frame.env();
                 let explicit_ty = vd.ty.and_then(|e| self.eval_type_expr(file, cid, &env, e));
+                let align = vd
+                    .align
+                    .and_then(|e| self.resolve_align(file, cid, &env, e));
                 // Zig allocates a variable, and a constant whose initializer
                 // takes it as its result location.
                 let alloc = !vd.is_const || vd.init.is_some_and(|ie| self.is_init_expr(file, ie));
@@ -4635,14 +4638,8 @@ impl Sema {
                     );
                 } else {
                     let slot = self.heap.alloc(ty, init_val);
-                    if let Some(ae) = vd.align {
-                        match self.eval_expr_flow(file, cid, frame, ae, Some(TypeId::USIZE)) {
-                            EvalFlow::Value(a) => match a.val.as_int() {
-                                Some(a) if a > 0 => self.heap.set_align(slot, a as u64),
-                                _ => {}
-                            },
-                            other => return other,
-                        }
+                    if let Some(a) = align {
+                        self.heap.set_align(slot, a);
                     }
                     frame.insert(vd.name.clone(), LocalSlot::Var { slot, ty });
                 }

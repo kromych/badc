@@ -4156,26 +4156,10 @@ impl Sema {
             return src;
         }
         if !self.ensure_layout_resolved(file, span, dst_ty, layout::LayoutReason::Coerce) {
-            return src;
+            return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
-        // A comptime-known integer or float takes the comptime type of its kind.
-        if dst_ty == TypeId::COMPTIME_INT {
-            return match comptime_val::int_value(&self.types, &src.val, src.ty) {
-                Some(v) if self.types.is_int(src.ty) => {
-                    TypedComptime::new(dst_ty, ComptimeVal::from_big(v))
-                }
-                _ => src,
-            };
-        }
-        if dst_ty == TypeId::COMPTIME_FLOAT {
-            return match src.val {
-                ComptimeVal::Float(_) if self.types.is_float(src.ty) => {
-                    TypedComptime::new(dst_ty, src.val)
-                }
-                _ => src,
-            };
-        }
-        if !self.coercion_ok(src.ty, dst_ty, true) {
+        let known = !matches!(src.val, ComptimeVal::RuntimeValue);
+        if !self.coercion_ok(src.ty, dst_ty, known) {
             self.err_coercion(file, span, src.ty, dst_ty);
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
@@ -4187,6 +4171,14 @@ impl Sema {
         }
         self.ensure_fields(dst_ty);
         match self.types.get(dst_ty).clone() {
+            TypeKind::ComptimeInt => {
+                let v = match src.val {
+                    ComptimeVal::Float(fv) => self.int_from_float(file, span, fv, dst_ty, true),
+                    _ => comptime_val::int_value(&self.types, &src.val, src.ty)
+                        .map(ComptimeVal::from_big),
+                };
+                return TypedComptime::new(dst_ty, v.unwrap_or(ComptimeVal::Undef));
+            }
             TypeKind::Int { signed, bits } => {
                 if (bits > 128 || matches!(src.val, ComptimeVal::BigInt(_)))
                     && let Some(v) = comptime_val::int_value(&self.types, &src.val, src.ty)
@@ -4211,7 +4203,7 @@ impl Sema {
                     );
                 }
             }
-            TypeKind::Float { .. } => {
+            TypeKind::Float { .. } | TypeKind::ComptimeFloat => {
                 let fmt = comptime_val::float_format(&self.types, dst_ty);
                 // An integer or a typed float coerces only to a float holding
                 // its value exactly; a `comptime_float` rounds.
@@ -4523,10 +4515,20 @@ impl Sema {
                                 TypedComptime::new(sty, sv),
                                 df.ty,
                             );
+                            if dst_s.is_tuple
+                                && df.is_comptime
+                                && let Some(ci) = df.comptime_val_idx
+                                && self.comptime_defaults[ci].val.to_key() != c.val.to_key()
+                            {
+                                self.err(file, span, "value stored in comptime field does not match the default value of the field");
+                            }
                             out_vals.push(c.val);
                         } else if let Some(ci) = df.comptime_val_idx {
                             out_vals.push(self.comptime_defaults[ci].val.clone());
                         } else {
+                            if dst_s.is_tuple {
+                                self.err(file, span, format!("missing tuple field: {di}"));
+                            }
                             self.ensure_type_fields_deep(df.ty);
                             out_vals.push(comptime_val::default_undef_val(&self.types, df.ty));
                         }

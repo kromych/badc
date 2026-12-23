@@ -14385,6 +14385,267 @@ pub fn main() u8 {
     }
 }
 
+/// `@export` and `linksection` set a symbol's visibility and section, and
+/// `.linkage = .weak` its binding, in the object of each target; a further
+/// name of a definition is in its section.
+#[test]
+#[cfg(all(
+    feature = "linker",
+    feature = "target-aarch64",
+    feature = "target-x86_64"
+))]
+fn export_options_set_the_visibility_and_section() {
+    const SRC: &str = r#"
+fn f() callconv(.c) c_int {
+    return 1;
+}
+fn g() callconv(.c) c_int {
+    return 2;
+}
+var d: c_int = 4;
+var e: c_int = 5;
+var hit: u8 = 0;
+fn init() callconv(.c) void {
+    hit = 42;
+}
+export const init_ptr: *const fn () callconv(.c) void linksection(".init_array") = &init;
+export fn first() linksection(".text.first") void {}
+export var ls: u32 linksection("__DATA,lsec") = 6;
+export fn lf() linksection("__TEXT,lftext") callconv(.c) c_int {
+    return 7;
+}
+comptime {
+    @export(&f, .{ .name = "hid", .visibility = .hidden });
+    @export(&g, .{ .name = "tsec", .section = "__TEXT,mytext", .visibility = .protected });
+    @export(&d, .{ .name = "sec", .section = "__DATA,mysec" });
+    @export(&d, .{ .name = "sec2" });
+    @export(&e, .{ .name = "wk", .linkage = .weak, .visibility = .hidden });
+}
+"#;
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(SRC, &opts).expect("compile failed");
+        let nopts = NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            ..NativeOptions::default()
+        };
+        let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit failed");
+        let object = crate::parse_native_object(&bytes).expect("object");
+        let at = |n: &str| {
+            let s = (object.symbols.iter()).find(|s| s.name == n);
+            let s = s.unwrap_or_else(|| panic!("{target:?}: no `{n}`"));
+            let sec = s
+                .input_section
+                .map(|i| object.sections[i as usize].name.as_str());
+            (sec.unwrap_or(""), s.binding, s.visibility)
+        };
+        let (global, weak) = (1, 2);
+        let (default, hidden, protected) = (0, 2, 3);
+        let text = at("hid").0;
+        assert_eq!(at("hid"), (text, global, hidden), "{target:?}");
+        assert_eq!(
+            at("tsec"),
+            ("__TEXT,mytext", global, protected),
+            "{target:?}"
+        );
+        assert_eq!(at("sec").0, "__DATA,mysec", "{target:?}");
+        assert_eq!(at("sec2").0, "__DATA,mysec", "{target:?}");
+        assert_eq!(at("wk").1..=at("wk").2, weak..=hidden, "{target:?}");
+        assert_eq!(at("ls"), ("__DATA,lsec", global, default), "{target:?}");
+        assert_eq!(at("lf"), ("__TEXT,lftext", global, default), "{target:?}");
+        assert_eq!(at("init_ptr").0, ".init_array", "{target:?}");
+        assert_eq!(at("first").0, ".text.first", "{target:?}");
+    }
+}
+
+/// On Mach-O a section name with a comma is a section specifier, which
+/// must name a segment, a section, and a known type; ELF takes the name as
+/// it is.
+#[test]
+fn a_mach_o_section_of_export_is_a_valid_specifier() {
+    let src = "var d: u32 = 1;\ncomptime {\n    @export(&d, .{ .name = \"s\", .section = \"__DATA,x,bogus\" });\n}\n";
+    let mac = CompileOptions::default().with_target(Target::MacOSAarch64);
+    let errs = compile_source_with_options(src, &mac).expect_err("refused");
+    let want = "mach-o section specifier uses an unknown section type";
+    assert!(errs.iter().any(|e| e.message == want), "{errs:?}");
+    let linux = CompileOptions::default().with_target(Target::LinuxX64);
+    assert!(compile_source_with_options(src, &linux).is_ok());
+}
+
+/// `@extern` gives a pointer to the variable or function its options
+/// name: one this program defines, the same object for each use of a
+/// name, and an optional pointer for a weak symbol.
+#[test]
+fn extern_points_to_the_symbol_its_options_name() {
+    run_zig_both(
+        r#"
+export var gg: u32 = 40;
+fn f() callconv(.c) c_int {
+    return 9;
+}
+comptime {
+    @export(&f, .{ .name = "hid", .visibility = .hidden });
+}
+const p = @extern(*u32, .{ .name = "gg" });
+pub fn main() u8 {
+    const q = @extern(*u32, .{ .name = "gg", .visibility = .hidden });
+    const c = comptime @extern(*const u32, .{ .name = "gg" });
+    const g = @extern(*const fn () callconv(.c) c_int, .{ .name = "hid" });
+    const w = @extern(*u32, .{ .name = "gg", .linkage = .weak });
+    if (@TypeOf(w) != ?*u32) return 1;
+    p.* += 1;
+    if (q.* != 41 or c.* != 41 or (w orelse return 2).* != 41) return 3;
+    if (p != @extern(*u32, .{ .name = "gg" })) return 4;
+    return @intCast(gg + @as(u32, @intCast(g())) - 8);
+}
+"#,
+        42,
+    );
+}
+
+/// The address of a weak symbol defined elsewhere is null when no
+/// definition is linked, so `if`, `orelse`, `.?`, and `== null` test it at
+/// run time: in an optional, a C pointer, a pointer that allows zero, a
+/// stored copy, and a comptime parameter.
+#[test]
+fn a_weak_extern_symbol_is_tested_for_null_at_run_time() {
+    run_zig_both(
+        r#"
+const w = @extern(*u32, .{ .name = "absent_w", .linkage = .weak });
+const wf = @extern(*const fn () callconv(.c) c_int, .{ .name = "absent_f", .linkage = .weak });
+const c = @extern([*c]u32, .{ .name = "absent_c", .linkage = .weak });
+const z = @extern(*allowzero u32, .{ .name = "absent_z", .linkage = .weak });
+const held = .{ .p = w, .q = c };
+const all = [_]?*u32{ w, w };
+export var here: u32 = 3;
+fn isSet(comptime p: ?*u32) bool {
+    return if (p) |_| true else false;
+}
+pub fn main() u8 {
+    const h = @extern(*u32, .{ .name = "here", .linkage = .weak });
+    const hc = @extern([*c]u32, .{ .name = "here", .linkage = .weak });
+    const hz = @extern(*allowzero u32, .{ .name = "here", .linkage = .weak });
+    if (w) |p| return @intCast(p.*);
+    if (wf != null) return 2;
+    if ((w orelse &here) != &here) return 3;
+    if (h == null or hc == null or held.p != null or held.q != null) return 4;
+    if (c != null or !(c == null) or @intFromPtr(z) != 0 or @intFromPtr(hz) == 0) return 5;
+    if ((c orelse hc) != hc or isSet(w)) return 6;
+    inline for (all) |p| {
+        if (p != null) return 8;
+    }
+    return @intCast(h.?.* + hc.* + 1);
+}
+"#,
+        7,
+    );
+}
+
+/// Comptime decides neither whether a weak external symbol's address is
+/// null nor what a thread-local variable's address is.
+#[test]
+fn comptime_knows_no_weak_null_state_or_threadlocal_address() {
+    for (decl, used) in [
+        ("const known = w != null;", "_ = known;"),
+        ("const p = w orelse unreachable;", "_ = p;"),
+        ("comptime {\n    if (w) |_| {}\n}", ""),
+        ("comptime {\n    if (w == null) {}\n}", ""),
+        ("comptime {\n    @export(&tl, .{ .name = \"tl2\" });\n}", ""),
+    ] {
+        let src = format!(
+            "const w = @extern(*u32, .{{ .name = \"absent_w\", .linkage = .weak }});\n\
+             threadlocal var tl: u32 = 5;\n{decl}\npub fn main() void {{\n    {used}\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert_eq!(errs.len(), 1, "{decl}: {errs:?}");
+        assert_eq!(
+            errs[0].message, "unable to resolve comptime value",
+            "{decl}"
+        );
+    }
+    let src =
+        "threadlocal var tl: u32 = 5;\ncomptime {\n    @export(&tl, .{ .name = \"tl2\" });\n}\n";
+    let errs = compile_errors(src);
+    let note = errs[0].notes.first().map(|n| n.message.as_str());
+    assert_eq!(note, Some("export target must be comptime-known"));
+}
+
+/// `@extern` refuses what Zig's `zirBuiltinExtern` refuses: a type that
+/// is no pointer or not extern compatible, and options no symbol can have.
+#[test]
+fn extern_refuses_a_type_or_options_no_symbol_can_have() {
+    for (body, want) in [
+        (
+            "_ = @extern(u32, .{ .name = \"x\" });",
+            "expected (optional) pointer",
+        ),
+        (
+            "_ = @extern([]u32, .{ .name = \"x\" });",
+            "expected (optional) pointer",
+        ),
+        (
+            "_ = @extern(*fn () callconv(.c) void, .{ .name = \"x\" });",
+            "extern symbol cannot have type `*fn () callconv(.c) void`",
+        ),
+        (
+            "_ = @extern(*[]u8, .{ .name = \"x\" });",
+            "extern symbol cannot have type `*[]u8`",
+        ),
+        (
+            "_ = @extern(*const fn () void, .{ .name = \"x\" });",
+            "extern symbol cannot have type `*const fn () void`",
+        ),
+        (
+            "_ = @extern(*u32, .{ .name = \"\" });",
+            "extern symbol name cannot be empty",
+        ),
+        (
+            "_ = @extern(*u32, .{ .name = \"x\", .library_name = \"\" });",
+            "library name cannot be empty",
+        ),
+        (
+            "_ = @extern(*u32, .{ .name = \"x\", .linkage = .link_once });",
+            "enum `std.builtin.GlobalLinkage` has no member named `link_once`",
+        ),
+        (
+            "_ = @extern(*u32, .{ .name = \"x\", .relocation = .pcrel });",
+            "cannot require a pc-relative relocation to a symbol with default visibility",
+        ),
+        (
+            "_ = @extern(*u32, .{ .name = \"x\", .decoration = .{ .location = 0 } });",
+            "`location` decoration requires `input` or `output` address space",
+        ),
+        (
+            "var n: []const u8 = \"x\";\n    _ = &n;\n    _ = @extern(*u32, .{ .name = n });",
+            "unable to resolve comptime value",
+        ),
+        (
+            "_ = @extern(*u32, .{ .nam = \"x\" });",
+            "no field named `nam` in struct `std.builtin.ExternOptions`",
+        ),
+        (
+            "_ = @extern(*u32, \"x\");",
+            "expected type `std.builtin.ExternOptions`",
+        ),
+    ] {
+        let src = format!("pub fn main() void {{\n    {body}\n}}\n");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+    }
+    let ok = "pub fn main() void {\n    _ = @extern(*u32, .{ .name = \"x\", .relocation = .pcrel, .visibility = .hidden });\n}\n";
+    assert!(compile_source(ok).is_ok());
+}
+
 /// An exported `main` is the program's entry point, as the C runtime calls
 /// it.
 #[test]

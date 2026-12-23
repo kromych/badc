@@ -253,46 +253,47 @@ fn each_declaration_evaluates_under_its_own_branch_quota() {
 }
 
 /// `@export` gives a function or a variable its name in the object, with
-/// weak binding for `.weak` and `.link_once`; `.internal` exports nothing.
+/// the binding, visibility, and section of its options; the section of a
+/// further name is the definition's.
 #[test]
-fn export_names_a_function_or_variable_with_its_linkage() {
+fn export_names_a_function_or_variable_with_its_options() {
     let hir = analyze_source(
         "fn f() callconv(.c) u32 { return 1; }\n\
          fn g() callconv(.c) u32 { return 2; }\n\
-         fn h() callconv(.c) u32 { return 3; }\n\
          var v: u32 = 4;\n\
          comptime {\n\
              @export(&f, .{ .name = \"f_strong\" });\n\
-             @export(&g, .{ .name = \"g_weak\", .linkage = .weak });\n\
-             @export(&h, .{ .name = \"h_internal\", .linkage = .internal });\n\
-             @export(&v, .{ .name = \"v_once\", .linkage = .link_once });\n\
+             @export(&g, .{ .name = \"g_weak\", .linkage = .weak, .visibility = .hidden });\n\
+             @export(&v, .{ .name = \"v\", .section = \"vsec\", .visibility = .protected });\n\
+             @export(&v, .{ .name = \"v_also\", .linkage = .weak });\n\
          }",
     )
     .expect("analyze");
+    use crate::zig::hir::{HirSymbolOptions, HirVisibility};
+    let sym = |weak, visibility, section: Option<&str>| HirSymbolOptions {
+        weak,
+        visibility,
+        section: section.map(alloc::string::String::from),
+        dll_import: false,
+    };
     let fns: Vec<_> = (hir.fns.iter())
-        .map(|f| {
-            (
-                f.name.as_str(),
-                f.link_name.ends_with("_h"),
-                f.is_exported,
-                f.is_weak,
-            )
-        })
+        .map(|f| (f.link_name.as_str(), f.is_exported, f.sym.clone()))
         .collect();
+    let def = HirVisibility::Default;
     assert_eq!(
         fns,
         [
-            ("f", false, true, false),
-            ("g", false, true, true),
-            ("h", true, false, false)
+            ("f_strong", true, sym(false, def, None)),
+            ("g_weak", true, sym(true, HirVisibility::Hidden, None)),
         ]
     );
-    assert_eq!(hir.fns[0].link_name, "f_strong");
-    assert_eq!(hir.fns[1].link_name, "g_weak");
     let g = hir.globals.iter().find(|g| g.name == "v").expect("v");
+    let protected = sym(false, HirVisibility::Protected, Some("vsec"));
+    assert_eq!((g.link_name.as_str(), &g.sym), ("v", &protected));
+    let alias = (hir.export_aliases.iter()).map(|a| (a.name.as_str(), a.sym.clone()));
     assert_eq!(
-        (g.link_name.as_str(), g.is_exported, g.is_weak),
-        ("v_once", true, true)
+        alias.collect::<Vec<_>>(),
+        [("v_also", sym(true, def, None))]
     );
 }
 

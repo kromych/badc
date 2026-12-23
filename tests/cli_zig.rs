@@ -1325,6 +1325,94 @@ pub fn main() u8 {
     }
 }
 
+/// A weak `@extern` symbol is null when no object defines it and the
+/// definition when one does. Mach-O links no undefined weak symbol but one a
+/// dynamic library defines, as ld64 does.
+#[test]
+fn zig_weak_extern_is_null_without_a_definition() {
+    let dir = TempDir::new("badc-cli-zig-weak-extern");
+    let (src, def) = (dir.join("prog.zig"), dir.join("def.c"));
+    std::fs::write(
+        &src,
+        r#"
+const w = @extern(*u32, .{ .name = "weak_w", .linkage = .weak });
+const wf = @extern(*const fn () callconv(.c) c_int, .{ .name = "weak_f", .linkage = .weak });
+pub fn main() u8 {
+    if (w == null and wf == null) return 7;
+    const p = w orelse return 1;
+    const f = wf orelse return 2;
+    return @intCast(p.* + @as(u32, @intCast(f())));
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &def,
+        "unsigned weak_w = 30;\nint weak_f(void) { return 12; }\n",
+    )
+    .unwrap();
+    let mut runs = vec![(vec![def.clone()], 42)];
+    if !cfg!(target_os = "macos") {
+        runs.push((vec![], 7));
+    }
+    for (objs, want) in runs {
+        for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+            let bin = exe_path(&dir, &format!("prog_{tag}_{want}"));
+            let out = (badc().args(&extra).arg(&src).args(&objs))
+                .arg("-o")
+                .arg(&bin)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "badc ({tag}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let run = Command::new(&bin).output().unwrap();
+            assert_eq!(run.status.code(), Some(want), "exit status ({tag})");
+        }
+    }
+}
+
+/// `@extern` with `.is_thread_local` reaches the executing thread's copy of
+/// the thread-local variable it names.
+#[test]
+// TODO(#3375): an exported thread-local variable links for Windows.
+#[cfg(not(windows))]
+fn zig_extern_reaches_a_threadlocal_variable() {
+    let dir = TempDir::new("badc-cli-zig-extern-tls");
+    let src = dir.join("prog.zig");
+    std::fs::write(
+        &src,
+        r#"
+export threadlocal var tl: u32 = 5;
+pub fn main() u8 {
+    const p = @extern(*u32, .{ .name = "tl", .is_thread_local = true });
+    p.* += 2;
+    return @intCast(tl + @intFromBool(@intFromPtr(p) == @intFromPtr(&tl)));
+}
+"#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("prog_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(8), "exit status ({tag})");
+    }
+}
+
 /// An address in a global's initializer is relocated when the global is
 /// thread-local and when the target is an extern variable or a function.
 #[test]

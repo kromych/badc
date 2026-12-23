@@ -385,6 +385,7 @@ impl Sema {
                     _ => options::EXPORT_OPTIONS,
                 };
                 let target = match args {
+                    [t, _] if name == "export" => Some(self.export_target(file, cid, frame, *t)?),
                     [t, _] => Some(self.arg_val(file, cid, frame, *t, None)?),
                     _ => None,
                 };
@@ -397,6 +398,13 @@ impl Sema {
                     _ => {}
                 }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            "extern" => {
+                let ty = self.arg_type(file, cid, frame, *args.first()?)?;
+                let ty_span = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let opt = options::EXTERN_OPTIONS;
+                let opts = self.builtin_option((file, cid), frame, *args.get(1)?, opt, false);
+                self.extern_symbol((file, span), (ty, ty_span), &opts.known()?)
             }
             "compileLog" => {
                 let mut out = Vec::with_capacity(args.len());
@@ -2437,86 +2445,6 @@ impl Sema {
                 TypedComptime::new(dst, val.val)
             }
             _ => TypedComptime::new(dst, val.val),
-        }
-    }
-
-    /// `@export(target, opts)`: the function or variable `target` points to
-    /// takes the name `opts.name` and the binding of `opts.linkage`; one
-    /// exported already keeps its name and gains `opts.name` as a further
-    /// symbol.
-    fn export_symbol(
-        &mut self,
-        file: FileId,
-        span: Span,
-        target: TypedComptime,
-        opts: &TypedComptime,
-    ) {
-        let name = (self.option_field(opts, "name"))
-            .and_then(|v| v.val.as_bytes(&self.heap, &self.types))
-            .and_then(|b| String::from_utf8(b).ok());
-        let Some(name) = name else {
-            self.err(file, span, "@export needs a comptime-known `name`");
-            return;
-        };
-        if name.is_empty() {
-            self.err(file, span, "exported symbol name cannot be empty");
-            return;
-        }
-        let linkage = self.option_field(opts, "linkage");
-        let is_weak = match linkage.and_then(|l| self.enum_tag_name(&l)).as_deref() {
-            Some("internal") => return,
-            None | Some("strong") => false,
-            Some("weak" | "link_once") => true,
-            Some(_) => {
-                let msg = "@export: `linkage` is not a `std.builtin.GlobalLinkage`";
-                self.err(file, span, msg);
-                return;
-            }
-        };
-        let fid = match target.val {
-            ComptimeVal::Ptr(ComptimePtr::Fn(fid)) | ComptimeVal::FnConcrete(fid) => Some(fid),
-            ComptimeVal::FnTemplate(ref key) => {
-                self.instantiate_concrete(key, super::CallSite::at(file, span))
-            }
-            _ => None,
-        };
-        use crate::zig::hir::{HirExportAlias, HirExportTarget};
-        let export = match (fid, &target.val) {
-            (Some(fid), _) => HirExportTarget::Fn(fid),
-            (None, ComptimeVal::Ptr(ComptimePtr::Global { id, offset: 0 })) => {
-                HirExportTarget::Global(*id)
-            }
-            _ => {
-                self.err(
-                    file,
-                    span,
-                    "@export takes a pointer to a function or a variable",
-                );
-                return;
-            }
-        };
-        let (link_name, is_exported, weak) = match export {
-            HirExportTarget::Fn(fid) => {
-                let f = &mut self.hir_fns[fid.0 as usize];
-                (&mut f.link_name, &mut f.is_exported, &mut f.is_weak)
-            }
-            HirExportTarget::Global(id) => {
-                let g = &mut self.hir_globals[id.0 as usize];
-                (&mut g.link_name, &mut g.is_exported, &mut g.is_weak)
-            }
-        };
-        if !*is_exported || *link_name == name {
-            (*link_name, *is_exported, *weak) = (name, true, is_weak);
-            return;
-        }
-        let known = |a: &HirExportAlias| a.target == export && a.name == name;
-        if !self.export_aliases.iter().any(known) {
-            let alias = HirExportAlias {
-                target: export,
-                name,
-                is_weak,
-            };
-            self.export_aliases.push(alias);
         }
     }
 

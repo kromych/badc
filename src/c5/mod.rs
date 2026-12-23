@@ -29,7 +29,7 @@ mod line_marker;
 #[cfg(feature = "linker")]
 mod linker;
 pub mod lz;
-mod mach_o_name;
+pub(crate) mod mach_o_name;
 mod ms_intrinsic;
 mod object;
 pub(crate) mod op;

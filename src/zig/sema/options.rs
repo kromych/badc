@@ -72,6 +72,11 @@ pub(crate) const EXPORT_OPTIONS: BuiltinOption = option(
     "export options must be comptime-known",
     true,
 );
+pub(crate) const EXTERN_OPTIONS: BuiltinOption = option(
+    "ExternOptions",
+    "extern options must be comptime-known",
+    true,
+);
 
 /// The value of an option operand.
 pub(crate) enum Operand {

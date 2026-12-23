@@ -262,6 +262,8 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     ir.b.set_end_pc(ent_pc + 1);
     let mut func = ir.b.finish();
     func.is_noinline = f.is_noinline;
+    func.is_weak = f.sym.weak;
+    func.section = f.sym.section.clone();
     func.is_naked = naked;
     func.conv = conv;
     func

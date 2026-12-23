@@ -122,6 +122,14 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - Of two equal floats, `@min`, `@max`, and `@reduce(.Min)` and `.Max`
   return the first, so of -0.0 and +0.0 the first one, at comptime and at
   run time. Zig leaves the choice unspecified.
+- A weak `@extern` symbol's address is null when no definition is linked,
+  so `if`, `orelse`, `.?`, and `== null` test it at run time and comptime
+  does not decide them. Zig 0.17.1 folds the test to non-null, and a
+  program that calls through an absent weak symbol faults.
+- Two `@extern` of one symbol give pointers that compare equal at
+  comptime, as their addresses are. Zig 0.17.1 compares them unequal.
+- `@export`'s `.section` places a function as `linksection` does. Zig
+  0.17.1 drops it for a function.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.

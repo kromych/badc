@@ -285,7 +285,7 @@ pub fn analyze_body_expr(
         name: existing.name,
         link_name: existing.link_name,
         is_exported: existing.is_exported,
-        is_weak: existing.is_weak,
+        sym: existing.sym.clone(),
         align: existing.align,
         is_noinline: existing.is_noinline,
         callconv: existing.callconv,
@@ -5318,7 +5318,8 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> Option<HirExpr> {
         let target_ty = rl.ty();
-        let cv = self.try_eval_comptime(lhs_expr, None)?;
+        let cv =
+            (self.try_eval_comptime(lhs_expr, None)).filter(|v| !self.sema.null_unknown(&v.val))?;
         match (self.sema.types.get(cv.ty).clone(), cv.val) {
             (TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))
             | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
@@ -7817,7 +7818,8 @@ impl<'a> FnAnalyzer<'a> {
         rl: &ResultLoc,
         span: Span,
     ) -> Option<HirExpr> {
-        let cv = self.try_eval_comptime(cond_expr, None)?;
+        let cv = (self.try_eval_comptime(cond_expr, None))
+            .filter(|v| !self.sema.null_unknown(&v.val))?;
         match self.sema.types.get(cv.ty).clone() {
             TypeKind::Bool => {
                 let cspan = self.sema.files[self.file.0 as usize]
@@ -8375,6 +8377,11 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(cv) = self.eval_comptime_checked(cond_expr, None, cspan) else {
                     break;
                 };
+                if self.sema.null_unknown(&cv.val) {
+                    let msg = "unable to resolve comptime value";
+                    self.sema.err(self.file, cspan, msg);
+                    break;
+                }
                 let (keep, cap_val) = match self.sema.types.get(cv.ty).clone() {
                     TypeKind::Optional(inner_ty) => match cv.val {
                         ComptimeVal::Optional(Some(v)) => {
@@ -11337,6 +11344,7 @@ impl<'a> FnAnalyzer<'a> {
                         | "compileError"
                         | "compileLog"
                         | "export"
+                        | "extern"
                         | "setEvalBranchQuota"
                         | "src"
                         | "disableInstrumentation"

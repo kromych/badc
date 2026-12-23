@@ -17,7 +17,7 @@ use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::program::{
     AliasBind, CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, FunctionAlias, Program,
-    VariableInfo,
+    SymVisibility, VariableInfo,
 };
 use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::symbol::{Linkage, Symbol};
@@ -615,7 +615,7 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 Linkage::Internal
             };
-            sym.is_weak = f.is_weak;
+            apply_symbol_options(&mut sym, &f.sym);
             sym.code_align = f.align.map_or(0, |a| a as u32);
             self.symbols.push(sym);
             if f.is_exported {
@@ -655,6 +655,12 @@ impl<'a> ModuleIrGen<'a> {
                 let ret = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
                 let pc = self.extern_import_pc(&ef.link_name, ret);
                 self.extern_fn_pcs.insert(ef.id, pc);
+            }
+            let fun = Token::Fun as i64;
+            let import = (self.symbols.iter_mut())
+                .find(|s| !s.defined_here && s.class == fun && s.link_name() == ef.link_name);
+            if let Some(s) = import.filter(|_| ef.sym != HirSymbolOptions::default()) {
+                apply_symbol_options(s, &ef.sym);
             }
         }
     }
@@ -860,6 +866,8 @@ impl<'a> ModuleIrGen<'a> {
                 sym.data_align = al as i64;
                 sym.defined_here = false;
                 sym.linkage = Linkage::External;
+                sym.is_thread_local = g.is_threadlocal;
+                apply_symbol_options(&mut sym, &g.sym);
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
                 let from_libc =
@@ -925,7 +933,7 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 Linkage::Internal
             };
-            sym.is_weak = g.is_weak;
+            apply_symbol_options(&mut sym, &g.sym);
             self.symbols.push(sym);
             self.global_sym_indices[i] = Some(sym_idx);
             if g.is_exported {
@@ -966,13 +974,20 @@ impl<'a> ModuleIrGen<'a> {
             };
             sym.is_alias = true;
             sym.linkage = Linkage::External;
-            sym.is_weak = a.is_weak;
+            apply_symbol_options(&mut sym, &a.sym);
+            // The name is at the definition, in its section.
+            sym.section_name = match a.target {
+                HirExportTarget::Fn(fid) => self.hir.fns[fid.0 as usize].sym.section.clone(),
+                HirExportTarget::Global(gid) => {
+                    self.hir.globals[gid.0 as usize].sym.section.clone()
+                }
+            };
             self.symbols.push(sym);
             if let Some(target) = target {
                 self.function_aliases.push(FunctionAlias {
                     name: a.name.clone(),
                     target,
-                    bind: if a.is_weak {
+                    bind: if a.sym.weak {
                         AliasBind::Weak
                     } else {
                         AliasBind::Global
@@ -1361,6 +1376,19 @@ impl<'a> ModuleIrGen<'a> {
             function_aliases: self.function_aliases,
         }
     }
+}
+
+/// States on `sym` the binding, visibility, and section `o` gives.
+fn apply_symbol_options(sym: &mut Symbol, o: &HirSymbolOptions) {
+    sym.is_weak = o.weak;
+    sym.visibility = match o.visibility {
+        HirVisibility::Default => None,
+        HirVisibility::Hidden => Some(SymVisibility::Hidden),
+        HirVisibility::Protected => Some(SymVisibility::Protected),
+    };
+    sym.visibility_stated = sym.visibility.is_some();
+    sym.section_name = o.section.clone();
+    sym.dllimport = o.dll_import;
 }
 
 pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {

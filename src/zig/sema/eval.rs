@@ -1012,7 +1012,7 @@ impl Sema {
             ExprKind::Deref(base) => self.eval_deref(file, cid, frame, base),
             ExprKind::UnwrapOptional(base) => {
                 let base_val = match self.eval_expr_flow(file, cid, frame, base, None) {
-                    EvalFlow::Value(v) => v,
+                    EvalFlow::Value(v) => self.null_tested(v),
                     other => return other,
                 };
                 let child_ty = match self.types.get(base_val.ty) {
@@ -1516,6 +1516,31 @@ impl Sema {
 
     /// A builtin's argument: a value, or `None` with any control transfer
     /// it performed left in `frame` for the builtin's caller.
+    /// The pointer operand `expr` of `@export`, which must be comptime-known.
+    pub(crate) fn export_target(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> Option<TypedComptime> {
+        let v = match self.eval_expr_flow(file, cid, frame, expr, None) {
+            EvalFlow::Value(v) => v,
+            EvalFlow::Err => return None,
+            flow => {
+                frame.arg_flow.get_or_insert(flow);
+                return None;
+            }
+        };
+        if !v.val.holds_runtime() {
+            return Some(v);
+        }
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let note = (span, String::from("export target must be comptime-known"));
+        self.err_with_notes(file, span, "unable to resolve comptime value", vec![note]);
+        None
+    }
+
     pub(crate) fn arg_val(
         &mut self,
         file: FileId,
@@ -1938,6 +1963,18 @@ impl Sema {
             }
             _ => temp,
         }
+    }
+
+    /// Reports an optional or error union condition `cv` of `cond` that
+    /// only the run time knows; a `bool` one `comptime_cond` reports.
+    fn runtime_cond(&mut self, file: FileId, cond: ExprId, cv: &TypedComptime) -> bool {
+        let unknown = matches!(cv.val, ComptimeVal::RuntimeValue)
+            && !matches!(self.types.get(cv.ty), TypeKind::Bool);
+        if unknown {
+            let span = self.files[file.0 as usize].ast.expr(cond).span;
+            self.err(file, span, "unable to resolve comptime value");
+        }
+        unknown
     }
 
     /// The address of global `id` at `offset`. A `threadlocal` variable's is
@@ -2691,7 +2728,7 @@ impl Sema {
             }
             BinaryOp::Orelse => {
                 let lv = match self.eval_expr_flow(file, cid, frame, lhs_expr, None) {
-                    EvalFlow::Value(v) => v,
+                    EvalFlow::Value(v) => self.null_tested(v),
                     other => return other,
                 };
                 let inner_ty = match self.types.get(lv.ty) {
@@ -2765,9 +2802,13 @@ impl Sema {
         file: FileId,
         span: Span,
         op: BinaryOp,
-        mut lv: TypedComptime,
-        mut rv: TypedComptime,
+        lv: TypedComptime,
+        rv: TypedComptime,
     ) -> EvalFlow {
+        let (mut lv, mut rv) = match op {
+            BinaryOp::Eq | BinaryOp::Ne => (self.null_tested(lv), self.null_tested(rv)),
+            _ => (lv, rv),
+        };
         if matches!(lv.val, ComptimeVal::RuntimeValue)
             || matches!(rv.val, ComptimeVal::RuntimeValue)
         {
@@ -4617,12 +4658,15 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
-            EvalFlow::Value(v) => v,
+            EvalFlow::Value(v) => self.null_tested(v),
             other => return other,
         };
         if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
             return self.typeof_branches(file, cid, frame, cv.ty, &branches, target_ty);
+        }
+        if self.runtime_cond(file, cond, &cv) {
+            return EvalFlow::Err;
         }
         match self.types.get(cv.ty).clone() {
             // `null` holds no payload.
@@ -4777,9 +4821,12 @@ impl Sema {
                 return EvalFlow::Err;
             }
             let cv = match self.eval_expr_flow(file, cid, frame, cond, None) {
-                EvalFlow::Value(v) => v,
+                EvalFlow::Value(v) => self.null_tested(v),
                 other => return other,
             };
+            if self.runtime_cond(file, cond, &cv) {
+                return EvalFlow::Err;
+            }
             let (keep_going, cap_val, err_code) = match self.types.get(cv.ty).clone() {
                 TypeKind::Optional(inner_ty) => match cv.val {
                     ComptimeVal::Optional(Some(v)) => {

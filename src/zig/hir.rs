@@ -55,7 +55,29 @@ pub struct HirProgram {
 pub struct HirExportAlias {
     pub target: HirExportTarget,
     pub name: String,
-    pub is_weak: bool,
+    pub sym: HirSymbolOptions,
+}
+
+/// How a symbol binds and where its bytes go: the options of `@export`
+/// and `@extern`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HirSymbolOptions {
+    /// `.linkage = .weak`.
+    pub weak: bool,
+    pub visibility: HirVisibility,
+    /// The object section of a definition, in the target's spelling.
+    pub section: Option<String>,
+    /// `.is_dll_import`: references go through the import address slot.
+    pub dll_import: bool,
+}
+
+/// `std.builtin.SymbolVisibility`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HirVisibility {
+    #[default]
+    Default,
+    Hidden,
+    Protected,
 }
 
 /// The definition an `@export` names.
@@ -233,8 +255,7 @@ pub struct HirGlobal {
     /// The library an `extern` variable names, as `extern "c"` does.
     pub extern_lib: Option<String>,
     pub is_exported: bool,
-    /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
-    pub is_weak: bool,
+    pub sym: HirSymbolOptions,
     /// An anonymous constant: equal ones share one address, as Zig interns
     /// comptime values.
     pub is_anon: bool,
@@ -281,6 +302,7 @@ pub struct HirExternFn {
     pub name: String,
     pub link_name: String,
     pub extern_lib: Option<String>,
+    pub sym: HirSymbolOptions,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
     pub is_varargs: bool,
@@ -305,8 +327,7 @@ pub struct HirFn {
     pub name: String,
     pub link_name: String,
     pub is_exported: bool,
-    /// Exported with weak binding, by `@export` with `.weak` or `.link_once`.
-    pub is_weak: bool,
+    pub sym: HirSymbolOptions,
     /// An `align(N)` on the declaration: the alignment of its code.
     pub align: Option<u64>,
     /// Declared `noinline`: no call to it is inlined.

@@ -15,6 +15,7 @@ mod options;
 mod panic;
 mod reify;
 mod switch_cover;
+mod symbols;
 mod type_info;
 
 use alloc::boxed::Box;
@@ -309,6 +310,8 @@ pub struct Sema {
     pub hir_fns: Vec<HirFn>,
     pub hir_tests: Vec<HirTest>,
     pub extern_fn_by_link: BTreeMap<String, ExternFnId>,
+    /// The variables `@extern` names, by name, type, and thread-locality.
+    extern_globals: BTreeMap<(String, TypeId, bool), GlobalId>,
     pub const_slice_globals: BTreeMap<(TypeId, ComptimeKey), GlobalId>,
     /// The constant slot of each container-level constant whose address is taken.
     decl_const_slots: BTreeMap<(ContainerId, String), u32>,
@@ -461,6 +464,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         hir_fns: Vec::new(),
         hir_tests: Vec::new(),
         extern_fn_by_link: BTreeMap::new(),
+        extern_globals: BTreeMap::new(),
         const_slice_globals: BTreeMap::new(),
         decl_const_slots: BTreeMap::new(),
         diagnostics: Vec::new(),
@@ -2129,6 +2133,7 @@ impl Sema {
                             name: fname.clone(),
                             link_name: fname.clone(),
                             extern_lib: fdecl.proto.extern_lib.clone(),
+                            sym: Default::default(),
                             params,
                             ret,
                             is_varargs,
@@ -2177,7 +2182,7 @@ impl Sema {
                         is_extern: true,
                         extern_lib: vdecl.extern_lib.clone(),
                         is_exported: false,
-                        is_weak: false,
+                        sym: Default::default(),
                         is_anon: false,
                         align,
                         init: HirGlobalInit::Zero,
@@ -2263,6 +2268,8 @@ impl Sema {
                     let (bytes, relocs) = self.serialize_value(ty, &coerced.val, file, vdecl.span);
                     (ty, HirGlobalInit::Bytes { bytes, relocs })
                 };
+                let section = (vdecl.linksection)
+                    .and_then(|e| self.link_section((file, cid), &BTreeMap::new(), e, false));
                 let id = GlobalId(self.hir_globals.len() as u32);
                 let link_name = if vdecl.linkage == LinkageKind::Export {
                     vdecl.name.clone()
@@ -2279,7 +2286,10 @@ impl Sema {
                     is_extern: false,
                     extern_lib: None,
                     is_exported: vdecl.linkage == LinkageKind::Export,
-                    is_weak: false,
+                    sym: HirSymbolOptions {
+                        section,
+                        ..Default::default()
+                    },
                     is_anon: false,
                     align,
                     init,
@@ -2438,7 +2448,7 @@ impl Sema {
             name: name.clone(),
             link_name,
             is_exported: false,
-            is_weak: false,
+            sym: Default::default(),
             align: None,
             is_noinline: false,
             callconv: CallConvKind::Auto,
@@ -3238,6 +3248,9 @@ impl Sema {
 
         let fn_align = (proto.align)
             .and_then(|e| self.resolve_align(key.file, key.container, &const_env(&env), e));
+        let at = (key.file, key.container);
+        let section =
+            (proto.linksection).and_then(|e| self.link_section(at, &const_env(&env), e, true));
         let fn_id = FnId(self.hir_fns.len() as u32);
         let raw_name = proto
             .name
@@ -3274,7 +3287,10 @@ impl Sema {
             name: raw_name,
             link_name,
             is_exported,
-            is_weak: false,
+            sym: HirSymbolOptions {
+                section,
+                ..Default::default()
+            },
             align: fn_align,
             is_noinline: proto.is_noinline,
             callconv,
@@ -4727,7 +4743,7 @@ impl Sema {
             is_extern: false,
             extern_lib: None,
             is_exported: false,
-            is_weak: false,
+            sym: Default::default(),
             is_anon,
             align: self.heap.slot_align(slot),
             init: HirGlobalInit::Bytes { bytes, relocs },
@@ -4814,7 +4830,7 @@ impl Sema {
             is_extern: false,
             extern_lib: None,
             is_exported: false,
-            is_weak: false,
+            sym: Default::default(),
             is_anon: true,
             align: Some(align),
             init: HirGlobalInit::Bytes { bytes, relocs },

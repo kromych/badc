@@ -1,6 +1,6 @@
-//! The types a function of a C calling convention takes and returns, by
-//! Zig's `Type.validateExtern`, with the notes of its
-//! `explainWhyTypeIsNotExtern`.
+//! The types a function of a C calling convention takes and returns, and
+//! those `@extern` points to, by Zig's `Type.validateExtern`, with the
+//! notes of its `explainWhyTypeIsNotExtern`.
 
 use alloc::format;
 use alloc::string::String;
@@ -8,15 +8,19 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::zig::ast::{ContainerLayout, ExprKind, FnProto, ParamType, PtrSize};
+use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::Sema;
 
-/// Where a type appears in a signature.
+/// Where a type appears: in a signature, as an array's element, or as the
+/// pointee of `@extern`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExternPos {
     Ret,
     Param,
+    Element,
+    Other,
 }
 
 /// Whether a function of calling convention `cc` may take and return any
@@ -118,6 +122,39 @@ impl Sema {
         }
     }
 
+    /// Reports that `@extern`'s pointer type `ptr_ty`, to `child`, is not
+    /// one an extern symbol can have; true once reported.
+    pub(crate) fn report_extern_pointer(
+        &mut self,
+        (file, span): (FileId, Span),
+        ptr_ty: TypeId,
+        (child, is_const): (TypeId, bool),
+    ) -> bool {
+        let notes = match self.not_extern(child, ExternPos::Other) {
+            Some(n) => {
+                let name = self.types.type_name(child);
+                [
+                    vec![format!(
+                        "pointer element type `{name}` is not extern compatible"
+                    )],
+                    n,
+                ]
+                .concat()
+            }
+            None if matches!(self.types.get(child), TypeKind::Fn(_)) && !is_const => {
+                vec![String::from("pointer to extern function must be `const`")]
+            }
+            None => return false,
+        };
+        let msg = format!(
+            "extern symbol cannot have type `{}`",
+            self.types.type_name(ptr_ty)
+        );
+        let notes = notes.into_iter().map(|n| (span, n)).collect();
+        self.err_with_notes(file, span, &msg, notes);
+        true
+    }
+
     /// Why `ty` may not appear at `pos`: Zig's notes, none when it may.
     fn not_extern(&self, ty: TypeId, pos: ExternPos) -> Option<Vec<String>> {
         let t = &self.types;
@@ -136,11 +173,16 @@ impl Sema {
             | TypeKind::AnyError
             | TypeKind::ErrorSet(_)
             | TypeKind::ErrorUnion { .. } => Some(Vec::new()),
-            TypeKind::Void if pos == ExternPos::Param => note("`void` is a zero bit type"),
-            TypeKind::NoReturn if pos == ExternPos::Param => {
+            TypeKind::Void if matches!(pos, ExternPos::Param | ExternPos::Other) => {
+                note("`void` is a zero bit type")
+            }
+            TypeKind::NoReturn if pos != ExternPos::Ret => {
                 note("`noreturn` is only allowed as a return type")
             }
             TypeKind::Void | TypeKind::NoReturn | TypeKind::Bool | TypeKind::AnyOpaque => None,
+            TypeKind::Vector(_) if !matches!(pos, ExternPos::Param | ExternPos::Ret) => {
+                note("vectors have no guaranteed in-memory representation")
+            }
             TypeKind::Opaque { .. } | TypeKind::Vector(_) => None,
             TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
                 note("slices have no guaranteed in-memory representation")
@@ -172,6 +214,11 @@ impl Sema {
                 t.type_name(ty)
             )),
             TypeKind::Float { .. } => None,
+            TypeKind::Fn(f) if pos == ExternPos::Other => match f.callconv {
+                CallConvKind::Auto => note("extern function must specify calling convention"),
+                CallConvKind::Inline => note("inline function cannot be extern"),
+                _ => None,
+            },
             TypeKind::Fn(_) => Some(vec![
                 String::from("type has no guaranteed in-memory representation"),
                 String::from("use `*const ` to make a function pointer type"),
@@ -225,7 +272,10 @@ impl Sema {
             TypeKind::Array(_) if pos == ExternPos::Ret => {
                 note("arrays are not allowed as a return type")
             }
-            TypeKind::Array(_) => note("arrays are not allowed as a parameter type"),
+            TypeKind::Array(_) if pos == ExternPos::Param => {
+                note("arrays are not allowed as a parameter type")
+            }
+            TypeKind::Array(a) => self.not_extern(a.child, ExternPos::Element),
             TypeKind::Optional(c) => match t.get(*c) {
                 TypeKind::Pointer(p)
                     if matches!(p.size, PtrSize::One | PtrSize::Many) && !p.is_allowzero =>

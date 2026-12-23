@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use badc::m2::{
     CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram,
-    UnitKind, analyze_modules_with_external, is_stdlib_module, lower_to_program_named,
+    UnitKind, analyze_modules_for_target, is_stdlib_module, lower_to_program_named,
     parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
@@ -400,8 +400,6 @@ struct Loaded {
     defs: Vec<LoadedUnit>,
     impls: Vec<LoadedUnit>,
     main: Option<LoadedUnit>,
-    /// Modules whose implementation is compiled separately (`-c`).
-    external: BTreeSet<String>,
 }
 
 fn load_units(
@@ -414,7 +412,6 @@ fn load_units(
         defs: Vec::new(),
         impls: Vec::new(),
         main: None,
-        external: BTreeSet::new(),
     };
     let mut mains: Vec<LoadedUnit> = Vec::new();
     let mut import_queue: Vec<String> = Vec::new();
@@ -498,7 +495,6 @@ fn load_imported(
             && let Some(imp_path) = find_module_file(dirs, &mod_name, false)
         {
             if cli.compile_only {
-                loaded.external.insert(mod_name.clone());
                 continue;
             }
             let path_str = imp_path.to_string_lossy().into_owned();
@@ -534,13 +530,7 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    let analyzed = analyze_modules_with_external(
-        &def_refs,
-        &impl_refs,
-        main_unit,
-        &loaded.external,
-        cli.target,
-    );
+    let analyzed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, cli.target);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
         .chain(loaded.impls.iter())
         .chain(loaded.defs.iter())
@@ -990,6 +980,7 @@ fn emit_m2_object(
         }
     };
     obj.source = source_name.to_string();
+    obj.undefined_notes = program.undefined_notes();
     obj
 }
 

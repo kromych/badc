@@ -356,9 +356,14 @@ fn outranked_bindings(
         .collect()
 }
 
-fn undefined(name: &str) -> C5Error {
+/// The error for `program`'s reference to `name`, with its note.
+fn undefined(program: &Program, name: &str) -> C5Error {
+    let notes = program.undefined_notes();
+    let note = notes
+        .get(name)
+        .map_or_else(String::new, |n| format!(": {n}"));
     let name = crate::c5::mach_o_name::shown(name);
-    C5Error::Runtime(format!("undefined reference to `{name}`"))
+    C5Error::Runtime(format!("undefined reference to `{name}`{note}"))
 }
 
 /// The interpreter's object for a C library object the unit binds as data:
@@ -379,7 +384,7 @@ fn unreachable_object(unit: &VmUnit, name: &str) -> C5Error {
              reach host memory (use --jit or compile natively)"
         ));
     }
-    undefined(name)
+    undefined(&unit.program, name)
 }
 
 /// Join `units`, the program first; a reference nothing defines is refused
@@ -523,7 +528,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 let target = match code(name) {
                     Some(pc) => pc,
                     None if u.weak.contains(name) => usize::MAX,
-                    None => return Err(undefined(name)),
+                    None => return Err(undefined(&u.program, name)),
                 };
                 if let Inst::Call { target_pc, .. } = &mut f.insts[v as usize] {
                     *target_pc = target;
@@ -537,7 +542,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 f.insts[v as usize] = match code(name) {
                     Some(pc) => Inst::ImmCode(pc),
                     None if u.weak.contains(name) => Inst::Imm(0),
-                    None => return Err(undefined(name)),
+                    None => return Err(undefined(&u.program, name)),
                 };
                 named.insert(v);
             }
@@ -576,7 +581,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                             Some(name) => match code(name) {
                                 Some(at) => at,
                                 None if u.weak.contains(name.as_str()) => usize::MAX,
-                                None => return Err(undefined(name)),
+                                None => return Err(undefined(&u.program, name)),
                             },
                             None => *pc + b.pc,
                         };
@@ -641,7 +646,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                     None => match u.supplied_bindings.get(name.as_str()) {
                         Some(&idx) => ssa::tag_import_addr(target, thunk | b.binding(idx)) as u64,
                         None if u.weak.contains(name.as_str()) => 0,
-                        None => return Err(undefined(name)),
+                        None => return Err(undefined(&u.program, name)),
                     },
                 },
                 (None, None) => ssa::tag_code_addr(target, pc + b.pc) as u64,

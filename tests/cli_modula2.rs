@@ -9,6 +9,8 @@ mod byte_alignment;
 mod c_abi;
 #[path = "cli_modula2/const_sweep.rs"]
 mod const_sweep;
+#[path = "cli_modula2/def_binding.rs"]
+mod def_binding;
 #[path = "cli_modula2/opaque.rs"]
 mod opaque;
 #[path = "cli_modula2/ordinal_operands.rs"]
@@ -370,7 +372,7 @@ fn cli_modula2_mixed_c_object_and_archive_linking() {
     let def_path = dir.write(
         "CBridge.def",
         "
-DEFINITION MODULE CBridge;
+DEFINITION MODULE FOR \"C\" CBridge;
 PROCEDURE c_mul_add(a, b, c: INTEGER): INTEGER;
 PROCEDURE c_scale(x: LONGREAL; k: INTEGER): LONGREAL;
 END CBridge.
@@ -674,7 +676,7 @@ fn cli_modula2_c_units_definition_of_a_library_function_answers_another_c_unit()
     );
     let def = dir.write(
         "CParse.def",
-        "DEFINITION MODULE CParse;\nPROCEDURE parsed(): INTEGER;\nEND CParse.\n",
+        "DEFINITION MODULE FOR \"C\" CParse;\nPROCEDURE parsed(): INTEGER;\nEND CParse.\n",
     );
     let main = dir.write(
         "ParseMain.mod",
@@ -707,7 +709,7 @@ fn cli_modula2_mixed_c_jit_interp_and_c_owned_main() {
     let bridge_def = dir.write(
         "CBridge.def",
         "
-DEFINITION MODULE CBridge;
+DEFINITION MODULE FOR \"C\" CBridge;
 PROCEDURE add_scaled(a, b: INTEGER): INTEGER;
 END CBridge.
 ",
@@ -2262,7 +2264,7 @@ fn cli_modula2_coroutine_keeps_its_rounding_mode() {
     let dir = TempDir::new("coro-fenv");
     dir.write(
         "Fenv.def",
-        "DEFINITION MODULE Fenv;\nPROCEDURE set_upward;\nPROCEDURE is_upward(): INTEGER;\nEND Fenv.\n",
+        "DEFINITION MODULE FOR \"C\" Fenv;\nPROCEDURE set_upward;\nPROCEDURE is_upward(): INTEGER;\nEND Fenv.\n",
     );
     let c_src = dir.write(
         "fenv_c.c",
@@ -2528,7 +2530,7 @@ fn cli_modula2_coroutine_runs_on_the_stack_its_teb_describes() {
     let dir = TempDir::new("coro-teb");
     dir.write(
         "Teb.def",
-        "DEFINITION MODULE Teb;\nPROCEDURE in_teb_stack(): INTEGER;\nEND Teb.\n",
+        "DEFINITION MODULE FOR \"C\" Teb;\nPROCEDURE in_teb_stack(): INTEGER;\nEND Teb.\n",
     );
     let c_src = dir.write(
         "teb_c.c",

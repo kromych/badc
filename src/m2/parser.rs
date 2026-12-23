@@ -411,9 +411,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_definition_module(&mut self) -> Option<DefinitionModule> {
-        let start = if self.peek() == TokenKind::Ident
-            && self.current().span.text(self.source) == "FOREIGN"
-        {
+        let mut foreign =
+            self.peek() == TokenKind::Ident && self.current().span.text(self.source) == "FOREIGN";
+        let start = if foreign {
             self.advance().span
         } else {
             self.expect(TokenKind::Definition).ok()?.span
@@ -430,8 +430,9 @@ impl<'a> Parser<'a> {
         {
             self.advance();
             for_c = matches!(self.advance().span.text(self.source), "\"C\"" | "'C'");
+            foreign = true;
         } else {
-            self.eat_lang_tag();
+            foreign |= self.eat_lang_tag().is_some();
         }
         let name = self.expect_ident().ok()?;
         let _ = self.expect(TokenKind::Semicolon);
@@ -508,6 +509,7 @@ impl<'a> Parser<'a> {
         Some(DefinitionModule {
             name,
             for_c,
+            foreign,
             imports,
             export,
             decls,

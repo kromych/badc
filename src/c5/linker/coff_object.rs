@@ -2137,6 +2137,7 @@ pub fn parse_native_coff(
         sections: blobs.sections,
         discarded: blobs.discarded,
         exec_stack: false,
+        undefined_notes: Default::default(),
         machine,
         text: blobs.text,
         text_align: blobs.text_align,

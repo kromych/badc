@@ -196,6 +196,8 @@ struct ModuleIrGen<'a> {
     /// The variables, zero-filled storage whose bytes are never materialized.
     zero: crate::c5::layout::ZeroRegion,
     global_offsets: Vec<Option<i64>>,
+    /// The undefined symbol of each variable another unit defines.
+    global_externs: Vec<Option<u32>>,
     string_cache: BTreeMap<Vec<u8>, i64>,
     symbols: Vec<Symbol>,
     dwarf: M2DwarfBuilder,
@@ -231,6 +233,7 @@ impl<'a> ModuleIrGen<'a> {
             data_align_marks: Vec::new(),
             zero: Default::default(),
             global_offsets: alloc::vec![None; typed.globals.len()],
+            global_externs: alloc::vec![None; typed.globals.len()],
             string_cache: BTreeMap::new(),
             symbols: Vec::new(),
             dwarf,
@@ -286,6 +289,16 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// The note of an undefined reference to `name`.
+    fn undefined_note(&self, name: &str) -> Option<String> {
+        self.typed.defined_elsewhere.contains(name).then(|| {
+            String::from(
+                "it is declared by a definition module whose implementation module is not \
+                 linked; a C function needs DEFINITION MODULE FOR \"C\"",
+            )
+        })
+    }
+
     fn ensure_foreign_symbol(&mut self, name: &str, is_variadic: bool) -> usize {
         if let Some(&pc) = self.foreign_syms.get(name) {
             if is_variadic
@@ -305,6 +318,7 @@ impl<'a> ModuleIrGen<'a> {
             val: pc as i64,
             defined_here: false,
             linkage: Linkage::External,
+            undefined_note: self.undefined_note(name),
             ..Default::default()
         };
         sym.fn_type.params.variadic = is_variadic;
@@ -519,7 +533,21 @@ impl<'a> ModuleIrGen<'a> {
 
     fn layout_globals(&mut self) {
         for (i, g) in self.typed.globals.iter().enumerate() {
-            if g.address.is_some() {
+            if g.external && g.address.is_none() {
+                let undefined_note = self.undefined_note(&g.name);
+                self.global_externs[i] = Some(self.symbols.len() as u32);
+                self.symbols.push(Symbol {
+                    name: g.qualified_name.clone(),
+                    asm_name: Some(g.name.clone()),
+                    class: Token::Glo as i64,
+                    defined_here: false,
+                    is_extern_decl: true,
+                    linkage: Linkage::External,
+                    undefined_note,
+                    ..Default::default()
+                });
+            }
+            if g.address.is_some() || g.external {
                 continue;
             }
             let ty = self.typed.types.get(self.typed.types.resolve_opaque(g.ty));
@@ -2583,6 +2611,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let g = &self.module.typed.globals[gid.index()];
                 if let Some(hw_addr) = g.address {
                     self.b.imm(hw_addr as i64)
+                } else if let Some(sym) = self.module.global_externs[gid.index()] {
+                    self.b.imm_data_extern(sym)
                 } else {
                     let off = self.module.global_offsets[gid.index()].expect("global offset");
                     self.b.imm_data(off)

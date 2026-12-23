@@ -44,7 +44,7 @@ pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
 };
-pub use sema::{analyze_modules, analyze_modules_opt, analyze_modules_with_external, analyze_unit};
+pub use sema::{analyze_modules, analyze_modules_for_target, analyze_modules_opt, analyze_unit};
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     STDLIB_MODULE_NAMES, STDLIB_UNIT, is_stdlib_module, resolve_stdlib_modules,
@@ -184,9 +184,7 @@ pub fn compile_parsed_modules(
     for u in impl_units {
         impl_refs.push(u);
     }
-    let external = alloc::collections::BTreeSet::new();
-    let typed =
-        analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &external, options.target)?;
+    let typed = analyze_modules_for_target(&def_refs, &impl_refs, main_unit, options.target)?;
     let units: Vec<&CompilationUnit> = (def_refs.iter().chain(&impl_refs).copied())
         .chain(main_unit)
         .collect();

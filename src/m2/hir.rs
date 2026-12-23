@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -66,6 +67,8 @@ pub struct GlobalVar {
     pub qualified_name: String,
     pub ty: M2TypeId,
     pub exported: bool,
+    /// A variable another unit defines: a reference to `name`.
+    pub external: bool,
     pub address: Option<u64>,
     pub span: Span,
 }
@@ -118,6 +121,8 @@ pub struct TypedProgram {
     pub globals: Vec<GlobalVar>,
     pub procs: Vec<TypedProc>,
     pub init_procs: Vec<ProcId>,
+    /// The link names of plain definition modules' declarations defined elsewhere.
+    pub defined_elsewhere: BTreeSet<String>,
     pub finally_procs: Vec<ProcId>,
     pub main_proc: Option<ProcId>,
     pub uses_exceptions: bool,

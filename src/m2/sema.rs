@@ -206,6 +206,8 @@ struct ModuleExports {
     def_decls: BTreeMap<String, Sym>,
     /// A definition module's imports, which its implementation module sees.
     def_imports: Vec<Import>,
+    /// A definition module declared foreign: its procedures have C names.
+    foreign: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +234,10 @@ pub fn analyze_modules(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefBindingMode {
-    Local,
+    /// The implementation is compiled here; `c_names` keeps the C names.
+    Local {
+        c_names: bool,
+    },
     /// `c_escapes`: GNU Modula-2 reads the constant strings a `FOR "C"`
     /// module's procedures take with C's escape sequences.
     ForeignC {
@@ -241,21 +246,20 @@ enum DefBindingMode {
     ExternM2,
 }
 
-/// [`analyze_modules_with_external`] for the host target.
+/// [`analyze_modules_for_target`] for the host target.
 pub fn analyze_modules_opt(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
 ) -> Result<TypedProgram, Vec<ParseError>> {
-    analyze_modules_with_external(defs, impls, main, &BTreeSet::new(), Target::host())
+    analyze_modules_for_target(defs, impls, main, Target::host())
 }
 
 /// Analyze the units for `target`, whose registers an ASM statement names.
-pub fn analyze_modules_with_external(
+pub fn analyze_modules_for_target(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
-    external_m2_mods: &BTreeSet<String>,
     target: Target,
 ) -> Result<TypedProgram, Vec<ParseError>> {
     let mut sema = Sema::new(target);
@@ -311,16 +315,18 @@ pub fn analyze_modules_with_external(
     for idx in def_order {
         let (mid, u, dm) = def_mods[idx];
         sema.def_binding_mode = if impl_names.contains(dm.name.name.as_str()) {
-            DefBindingMode::Local
-        } else if external_m2_mods.contains(dm.name.name.as_str()) {
-            DefBindingMode::ExternM2
-        } else {
+            DefBindingMode::Local {
+                c_names: dm.foreign,
+            }
+        } else if dm.foreign {
             DefBindingMode::ForeignC {
                 c_escapes: dm.for_c && sema.dialect.gm2(),
             }
+        } else {
+            DefBindingMode::ExternM2
         };
         sema.check_definition_module(mid, u, dm);
-        sema.def_binding_mode = DefBindingMode::Local;
+        sema.def_binding_mode = DefBindingMode::Local { c_names: false };
     }
 
     let def_imports_by_name: BTreeMap<&str, Vec<&str>> = def_mods
@@ -367,6 +373,7 @@ pub fn analyze_modules_with_external(
             globals: sema.globals,
             procs: sema.procs,
             init_procs: sema.init_procs,
+            defined_elsewhere: sema.defined_elsewhere,
             finally_procs: sema.finally_procs,
             main_proc,
             uses_exceptions: sema.uses_exceptions,
@@ -388,6 +395,7 @@ struct Sema {
     globals: Vec<GlobalVar>,
     procs: Vec<TypedProc>,
     init_procs: Vec<ProcId>,
+    defined_elsewhere: BTreeSet<String>,
     finally_procs: Vec<ProcId>,
     modules: Vec<ModuleExports>,
     module_by_name: BTreeMap<String, usize>,
@@ -406,6 +414,8 @@ struct Sema {
     uses_termination: bool,
     current_module_priority: Option<i64>,
     def_binding_mode: DefBindingMode,
+    /// Checking the implementation module of a foreign definition module.
+    impl_of_foreign: bool,
     defer_inline_pointers: bool,
     deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
     layout_done: BTreeSet<M2TypeId>,
@@ -508,6 +518,7 @@ impl Sema {
             globals: Vec::new(),
             procs: Vec::new(),
             init_procs: Vec::new(),
+            defined_elsewhere: BTreeSet::new(),
             finally_procs: Vec::new(),
             def_import_names: BTreeSet::new(),
             modules: Vec::new(),
@@ -524,7 +535,8 @@ impl Sema {
             uses_protection: false,
             uses_termination: false,
             current_module_priority: None,
-            def_binding_mode: DefBindingMode::Local,
+            def_binding_mode: DefBindingMode::Local { c_names: false },
+            impl_of_foreign: false,
             defer_inline_pointers: false,
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
@@ -729,6 +741,7 @@ impl Sema {
             items: BTreeMap::new(),
             def_decls: BTreeMap::new(),
             def_imports: Vec::new(),
+            foreign: false,
         });
         self.module_by_name.insert(name, id);
         id
@@ -745,6 +758,43 @@ impl Sema {
         let id = GlobalId(self.globals.len() as u32);
         self.globals.push(g);
         id
+    }
+
+    /// The link name of a module-level `name`: bare when bound to C, else mangled.
+    fn link_name(&self, name: &str, c_tagged: bool) -> String {
+        if c_tagged
+            || matches!(
+                self.def_binding_mode,
+                DefBindingMode::ForeignC { .. } | DefBindingMode::Local { c_names: true }
+            )
+        {
+            String::from(name)
+        } else {
+            self.mangle(name)
+        }
+    }
+
+    /// A C caller passes no `HIGH`, so a foreign procedure takes no open array.
+    fn refuse_open_arrays_for_c(&mut self, pd: &ProcDecl) {
+        for sec in pd
+            .heading
+            .params
+            .iter()
+            .filter(|s| s.ty.open_array_dims > 0)
+        {
+            for n in &sec.names {
+                self.error(
+                    ErrorKind::Semantic,
+                    n.span,
+                    format!(
+                        "parameter '{}' of '{}' is an open array, which a procedure of a \
+                         foreign definition module written in Modula-2 cannot take: a C \
+                         caller passes no HIGH",
+                        n.name, pd.heading.name.name
+                    ),
+                );
+            }
+        }
     }
 
     fn mangle(&self, name: &str) -> String {
@@ -1039,6 +1089,7 @@ impl Sema {
         self.modules[mid].items = exports;
         self.modules[mid].def_decls = decls;
         self.modules[mid].def_imports = dm.imports.clone();
+        self.modules[mid].foreign = dm.foreign;
         self.prefix_stack.pop();
     }
 
@@ -1097,6 +1148,7 @@ impl Sema {
         let def_imports = self.modules[def_mid].def_imports.clone();
         self.prefix_stack.push(im.name.name.clone());
         self.types.opaque_view = Some(im.name.name.clone());
+        self.impl_of_foreign = self.modules[def_mid].foreign;
         self.push_scope();
         for (k, v) in &def_items {
             if let Some(top) = self.scopes.last_mut() {
@@ -1119,6 +1171,7 @@ impl Sema {
         self.current_module_priority = self.eval_module_priority(unit, im.priority);
         self.check_module_block(unit, &im.block, Some(&def_items), false);
         self.current_module_priority = saved_prio;
+        self.impl_of_foreign = false;
         self.pop_scope();
         self.prefix_stack.pop();
     }
@@ -2023,11 +2076,17 @@ impl Sema {
                     spec.span,
                 );
             } else {
+                let external = !matches!(self.def_binding_mode, DefBindingMode::Local { .. });
+                let name = self.link_name(&spec.name.name, false);
+                if self.def_binding_mode == DefBindingMode::ExternM2 {
+                    self.defined_elsewhere.insert(name.clone());
+                }
                 let gid = self.alloc_global(GlobalVar {
-                    name: self.mangle(&spec.name.name),
+                    name,
                     qualified_name: self.qualify(&spec.name.name),
                     ty,
                     exported,
+                    external,
                     address,
                     span: spec.span,
                 });
@@ -2067,13 +2126,13 @@ impl Sema {
             }
         }
 
-        // A `["C"]` procedure is named by its identifier, which is what a C
-        // caller or the platform binds to.
-        let symbol = if pd.heading.c_name {
-            pd.heading.name.name.clone()
-        } else {
-            self.mangle(&pd.heading.name.name)
-        };
+        let declared_foreign = self.impl_of_foreign
+            && self.proc_stack.is_empty()
+            && def_items.is_some_and(|d| d.contains_key(&pd.heading.name.name));
+        if declared_foreign {
+            self.refuse_open_arrays_for_c(pd);
+        }
+        let symbol = self.link_name(&pd.heading.name.name, pd.heading.c_name || declared_foreign);
         if pd.heading.c_name && !self.proc_stack.is_empty() {
             self.error(
                 ErrorKind::Semantic,
@@ -2181,13 +2240,12 @@ impl Sema {
                 ),
             );
         }
-        if is_def && self.def_binding_mode != DefBindingMode::Local {
-            let c_abi = matches!(self.def_binding_mode, DefBindingMode::ForeignC { .. });
-            let symbol = if c_abi {
-                pd.heading.name.name.clone()
-            } else {
-                self.mangle(&pd.heading.name.name)
-            };
+        if is_def && !matches!(self.def_binding_mode, DefBindingMode::Local { .. }) {
+            let c_abi = pd.heading.c_name
+                || matches!(self.def_binding_mode, DefBindingMode::ForeignC { .. });
+            if !c_abi {
+                self.defined_elsewhere.insert(symbol.clone());
+            }
             self.define(
                 pd.heading.name.name.clone(),
                 Sym::Foreign {

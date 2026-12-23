@@ -4162,9 +4162,12 @@ impl<'a> Link<'a> {
     fn undefined_error(&mut self, err: Option<C5Error>) -> Option<C5Error> {
         let mut names: Vec<_> = core::mem::take(&mut self.undefined).into_iter().collect();
         names.sort_by_key(|(_, (order, _))| *order);
+        let objs = self.objs;
         let mut diags: Vec<_> = (names.into_iter())
             .flat_map(|(name, (_, site))| {
-                let msg = format!("undefined reference to `{name}`{site}");
+                let note = objs.iter().find_map(|o| o.undefined_notes.get(&name));
+                let note = note.map_or_else(String::new, |n| format!(": {n}"));
+                let msg = format!("undefined reference to `{name}`{site}{note}");
                 link_err(Code::UNDEFINED_SYMBOL, MODULE, &msg).into_diagnostics()
             })
             .collect();
@@ -8950,6 +8953,7 @@ mod tests {
                 sections: alloc::vec::Vec::new(),
                 discarded: alloc::vec::Vec::new(),
                 exec_stack: false,
+                undefined_notes: Default::default(),
                 text_align: 16,
                 rodata: Vec::new(),
                 rodata_align: 8,

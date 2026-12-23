@@ -1489,6 +1489,7 @@ mod jit_impl {
             weak,
         } = unit;
         let internal = internal_names(&program);
+        let notes = program.undefined_notes();
         let remote = |name: &str| {
             let &(r, _) = table.get(name)?;
             (r.unit != index && !internal.contains(name)).then_some(r)
@@ -1510,7 +1511,7 @@ mod jit_impl {
             })
             .collect();
         let mut remote_refs = Vec::new();
-        route_jit_data_imports(&mut build, &weak, machine, spellings, &mut |r| {
+        route_jit_data_imports(&mut build, (&weak, &notes), machine, spellings, &mut |r| {
             let to = (remote(&r.symbol_name))
                 .filter(|_| r.direct_pcrel.is_none() && !imported.contains(r.symbol_name.as_str()));
             if let Some(to) = to {
@@ -1545,7 +1546,7 @@ mod jit_impl {
             } else if weak.contains(name) {
                 weak_undef::branch_to_nop(machine, &mut build.text, site.instr_offset)
             } else {
-                return Err(undefined_reference(name));
+                return Err(undefined_reference(name, &notes));
             };
             if !bound {
                 return Err(C5Error::internal(format!(
@@ -1557,7 +1558,7 @@ mod jit_impl {
         for fx in &build.got_fixups {
             if fx.is_data_load && got.slot_value(fx.import_index) == 0 {
                 let name = &build.imports.imports[fx.import_index].real_symbol;
-                return Err(undefined_reference(name));
+                return Err(undefined_reference(name, &notes));
             }
         }
         for (k, &(instr_offset, _)) in remote_refs.iter().enumerate() {
@@ -2393,11 +2394,14 @@ mod jit_impl {
         }
     }
 
-    /// Mirror the linker's undefined-symbol diagnostic wording.
-    fn undefined_reference(name: &str) -> C5Error {
+    /// The linker's undefined-symbol message, with the program's note for `name`.
+    fn undefined_reference(name: &str, notes: &BTreeMap<String, String>) -> C5Error {
+        let note = notes
+            .get(name)
+            .map_or_else(String::new, |n| format!(": {n}"));
         C5Error::hard(
             Code::UNDEFINED_SYMBOL,
-            format!("undefined reference to `{name}`"),
+            format!("undefined reference to `{name}`{note}"),
         )
     }
 
@@ -2429,7 +2433,7 @@ mod jit_impl {
     /// once the imports bind.
     fn route_jit_data_imports(
         build: &mut Build,
-        weak: &BTreeSet<String>,
+        (weak, notes): (&BTreeSet<String>, &BTreeMap<String, String>),
         machine: crate::c5::target::Machine,
         spellings: &Spellings,
         remote: &mut dyn FnMut(&super::super::UserExternDataRef) -> bool,
@@ -2442,7 +2446,7 @@ mod jit_impl {
             } else if remote(&r) {
             } else if !weak.contains(r.symbol_name.as_str()) {
                 if !slots.admit_flat(&r.symbol_name, spelled(spellings, &r.symbol_name)) {
-                    return Err(undefined_reference(&r.symbol_name));
+                    return Err(undefined_reference(&r.symbol_name, notes));
                 }
                 slots.route_ref(build, &r)?;
             } else if !weak_undef::address_to_zero(machine, &mut build.text, r.instr_offset) {
@@ -3434,7 +3438,9 @@ mod jit_impl {
                 AsmSectionTarget::Text(off) => {
                     (code_vmaddr + *off as u64).wrapping_add_signed(r.addend)
                 }
-                AsmSectionTarget::Symbol(name) => return Err(undefined_reference(name)),
+                AsmSectionTarget::Symbol(name) => {
+                    return Err(undefined_reference(name, &BTreeMap::new()));
+                }
                 other => {
                     return Err(internal(format!(
                         "JIT: asm operand relocation target {other:?} is not a data offset \

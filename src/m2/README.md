@@ -299,11 +299,17 @@ both `FROM Storage IMPORT ALLOCATE, DEALLOCATE` and custom allocators).
 
 ### Calling C from Modula-2
 
-A `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"` (`gm2` syntax),
-`DEFINITION MODULE [2]` / `["C"]` / `["StdCall"]` (XDS C-binding header syntax),
-or `FOREIGN MODULE` (MOCKA syntax) with no matching `IMPLEMENTATION MODULE`
-binds its declared procedures directly to external C-ABI symbols of the same
-unmangled name. Leading XDS language tags (`PROCEDURE ["C"]`,
+A `DEFINITION MODULE FOR "C"` (`gm2` syntax), `DEFINITION MODULE [2]` /
+`["C"]` / `["StdCall"]` (XDS C-binding header syntax), or `FOREIGN MODULE`
+(MOCKA syntax) binds its declared procedures and variables to external C-ABI
+symbols of the same unmangled name, and a Modula-2 implementation of such a
+module defines those names; its procedures take no open array, as a C caller
+passes no `HIGH`. A plain `DEFINITION MODULE` binds to the names its
+implementation module defines, `module__name`, with Modula-2's parameter
+passing, whether or not that module is compiled with the caller; when none is
+linked, the undefined-reference error says that a C function needs
+`DEFINITION MODULE FOR "C"`, except in a link of objects compiled apart,
+which prints the plain message. Leading XDS language tags (`PROCEDURE ["C"]`,
 `PROCEDURE [CALLBACK]`), trailing Stony Brook / ADW procedure attributes
 (`PROCEDURE WndProc(...): LRESULT [EXPORT, OSCall]`), XDS `VAR [NIL]` nullable
 `VAR` parameters, XDS read-only export/parameter markers (`VAR x-: T;`, `x-: T`),
@@ -851,9 +857,12 @@ time, so an expression gm2 folds in an unbounded type can be refused:
 CARDINAL.
 
 Each type constructor introduces a distinct type (PIM4 9.1, ISO 10514-1
-type identity), so two anonymous arrays of the same shape are not
-assignment compatible: `x := y` in `pim/pass/another.mod`, which gm2
-accepts, is refused.
+type identity), so two arrays of the same shape whose types are written
+apart are not compatible, in every dialect: neither two anonymous arrays,
+as `x := y` in `pim/pass/another.mod`, nor a variable of an anonymous array
+type and a declared `ARRAY` type, in an assignment or as the argument of a
+value or `VAR` parameter of that type. gm2 compares such arrays by
+structure and accepts all three.
 
 gm2 16 computes an operation on unhosted subranges in a 128-bit type and
 converts an unhosted value to another whole-number type without a check:
@@ -867,7 +876,10 @@ which gm2 holds, is refused as a constant and overflows at run time here;
 
 A `DEFINITION MODULE FOR "C"` procedure names the C function of its own
 name. Without `EXPORT UNQUALIFIED`, gm2 16 refers to `module_name` and badc
-to `name`; with it, both use `name`.
+to `name`; with it, both use `name`. A plain definition module's procedure
+is `module_name` in gm2 16, with a library's prefix such as `m2pim_` before
+it, and `module__name` in badc, so C written to gm2's names does not link
+with badc's.
 
 gm2 16 stores a tag for a variant part without a tag field when the part is
 nested in a variant arm, as if the field were declared; badc stores none, as

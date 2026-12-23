@@ -625,6 +625,14 @@ pub struct Program {
 }
 
 impl Program {
+    /// The notes of the references left undefined, by link name.
+    pub fn undefined_notes(&self) -> alloc::collections::BTreeMap<String, String> {
+        (self.symbols.iter())
+            .filter(|s| !s.defined_here)
+            .filter_map(|s| Some((s.link_name().into(), s.undefined_note.clone()?)))
+            .collect()
+    }
+
     /// The name of `source_files[i]`: `<source>` stands for `source_path`
     /// when the program has one, the file DWARF numbers 1.
     pub fn source_file_name(&self, i: usize) -> &str {

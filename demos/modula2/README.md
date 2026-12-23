@@ -60,10 +60,9 @@ compiler -- `$CXX`, else `c++`, `clang++` or `g++`; on Windows MSVC's cl,
 found as `demos/_win_kits.py` finds it -- with `libgm2/config.h` in place
 of configure's results, and links each run program with them and with a
 generated bridge (`python3 demos/modula2/libgm2.py --bridge`). badc binds a
-procedure of a definition module that has no implementation module under
-its bare name, where libgm2 defines `m2pim_<module>_<procedure>`; the bridge
-forwards the procedures the programs reach, typed from their definition
-modules.
+procedure of a plain definition module to `<module>__<procedure>`, where
+libgm2 defines `m2pim_<module>_<procedure>`; the bridge forwards the
+procedures the programs reach, typed from their definition modules.
 
 A run program is not run, and its key is not judged, when:
 

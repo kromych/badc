@@ -134,6 +134,8 @@ pub struct DefinitionModule {
     pub name: Ident,
     /// Declared `DEFINITION MODULE FOR "C"`.
     pub for_c: bool,
+    /// Bound to C by `FOR "C"`, a language tag, or `FOREIGN MODULE`.
+    pub foreign: bool,
     pub imports: Vec<Import>,
     pub export: Option<Export>,
     pub decls: Vec<DeclId>,

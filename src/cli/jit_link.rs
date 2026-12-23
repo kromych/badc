@@ -65,6 +65,7 @@ pub(crate) fn emit_object(cli: &Cli, program: &badc::Program, name: &str) -> Nat
         std::process::exit(1);
     });
     obj.source = name.to_string();
+    obj.undefined_notes = program.undefined_notes();
     obj
 }
 

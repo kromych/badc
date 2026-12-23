@@ -575,6 +575,8 @@ pub(crate) struct Symbol {
     /// (C99 6.2.1p4: the parameter is in scope from its own declarator
     /// on, the function is what the declarator describes).
     pub parked_param: bool,
+    /// The front end's note on a reference it leaves undefined.
+    pub undefined_note: Option<String>,
 }
 
 /// Declares [`ScopedBinding`] over the [`Symbol`] fields it lists, so that
@@ -1153,6 +1155,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             binding: _, // declaration site and uses, not an offset
             outer: _,   // scope-restore record; every scope is unwound before a `Program` exists
             parked_param: _,
+            undefined_note: _,
         } = self;
         if *class != crate::c5::token::Token::Glo as i64
             || !*defined_here

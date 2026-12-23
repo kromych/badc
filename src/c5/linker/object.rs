@@ -1123,6 +1123,8 @@ pub struct NativeObject {
     /// or `lib.a(member.o)` for an archive member. Set by the caller
     /// after parse; empty when unset.
     pub source: String,
+    /// The notes of the references the compiled program leaves undefined.
+    pub undefined_notes: alloc::collections::BTreeMap<String, String>,
     /// Family-classified input sections in placement order.
     pub sections: Vec<InputSection>,
     /// Sections the parser drops (`Discard` family content), as
@@ -1347,6 +1349,7 @@ impl NativeObject {
             sections: Vec::new(),
             discarded: Vec::new(),
             exec_stack: false,
+            undefined_notes: Default::default(),
             text_align: 16,
             rodata: Vec::new(),
             rodata_align: 8,
@@ -1638,6 +1641,7 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         sections,
         discarded: roles.discarded,
         exec_stack: roles.exec_stack,
+        undefined_notes: Default::default(),
         machine,
         text: blobs.text.0,
         text_align: blobs.text.1,

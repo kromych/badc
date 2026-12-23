@@ -1,0 +1,4 @@
+DEFINITION MODULE FOR "C" fc;
+VAR fccount: INTEGER;
+PROCEDURE fctwice (x: INTEGER) : INTEGER;
+END fc.

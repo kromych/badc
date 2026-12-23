@@ -19,7 +19,7 @@ use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
-use crate::c5::preprocessor::{Binding, DylibSpec};
+use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::program::{DataReloc, ExportedFunction, InitFunc, Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, Target};

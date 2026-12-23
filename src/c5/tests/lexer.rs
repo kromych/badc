@@ -266,7 +266,7 @@ fn binding_names_seed_their_binding_slot_when_dylibs_provided() {
     // the binding's flat index; a function declaration of the name makes
     // it the `Token::Sys` symbol a call lowers to `Inst::CallExt` with.
     use crate::c5::lexer::{Lexer, SymbolIndex, init_symbols};
-    use crate::c5::preprocessor::{Binding, DylibSpec};
+    use crate::c5::program::{Binding, DylibSpec};
 
     let dylibs = vec![DylibSpec {
         name: "libc".into(),

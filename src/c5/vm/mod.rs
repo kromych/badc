@@ -278,7 +278,7 @@ impl Linked {
 
 /// The name the interpreter runs a call through the binding `b` by: the export it binds, in
 /// its C spelling, as a call naming that export runs.
-fn bound_name(b: &super::preprocessor::Binding, format: crate::c5::target::BinaryFormat) -> String {
+fn bound_name(b: &crate::c5::program::Binding, format: crate::c5::target::BinaryFormat) -> String {
     match format {
         crate::c5::target::BinaryFormat::MachO => {
             super::mach_o_name::name(&b.real_symbol).into_owned()

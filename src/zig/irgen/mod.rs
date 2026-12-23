@@ -15,11 +15,11 @@ use alloc::vec::Vec;
 use crate::c5::CODE_BASE;
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
-use crate::c5::preprocessor::{Binding, DylibSpec};
 use crate::c5::program::{
     AliasBind, CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, FunctionAlias, Program,
     VariableInfo,
 };
+use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
 use crate::c5::token::{Token, Ty};

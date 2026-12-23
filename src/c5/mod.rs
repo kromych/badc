@@ -174,7 +174,7 @@ pub use linker::{read_archive_at, read_indexed_archive_at};
 pub use object::crt_defined::alias_program_definitions as alias_crt_definitions;
 pub use object::crt_defined::program_alias as crt_program_alias;
 #[cfg(feature = "linker")]
-pub use preprocessor::{Binding, DylibSpec};
+pub use program::{Binding, DylibSpec};
 #[cfg(feature = "linker")]
 pub use runtime::{
     CRT_INTERPOSERS, EntryShape, RUNTIME_ENTRY, RuntimeVariant, embedded_compiler_rt,

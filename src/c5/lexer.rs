@@ -3000,7 +3000,7 @@ pub fn predefined_symbols() -> Vec<PredefinedSymbol> {
 pub(crate) fn init_symbols(
     symbols: &mut Vec<Symbol>,
     index: &mut SymbolIndex,
-    dylibs: &[super::preprocessor::DylibSpec],
+    dylibs: &[crate::c5::program::DylibSpec],
 ) -> Vec<ShadowedBinding> {
     let mut shadowed = Vec::new();
     for (name, tok) in KEYWORDS {
@@ -3088,7 +3088,7 @@ pub(crate) struct ShadowedBinding {
 /// `init_symbols`, so the result names the dylib whose binding the
 /// symbol table actually retained.
 fn lookup_binding_dylib<'a>(
-    dylibs: &'a [super::preprocessor::DylibSpec],
+    dylibs: &'a [crate::c5::program::DylibSpec],
     local_name: &str,
 ) -> Option<&'a str> {
     for spec in dylibs {

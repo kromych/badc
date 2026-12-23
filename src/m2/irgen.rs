@@ -10,7 +10,7 @@ use crate::c5::ir::{
     ValueId,
 };
 use crate::c5::op::Intrinsic;
-use crate::c5::preprocessor::{Binding, DylibSpec};
+use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};

@@ -1022,7 +1022,7 @@ pub(crate) struct ResolvedImport {
     /// SysV `xor eax, eax`). Default `false` for bindings whose
     /// prototype the parser hasn't seen.
     pub is_variadic: bool,
-    /// [`crate::c5::preprocessor::Binding::prototyped`].
+    /// [`crate::c5::program::Binding::prototyped`].
     pub prototyped: bool,
     /// Number of fixed (non-variadic) parameters from the
     /// prototype -- the count *before* the trailing `...`.
@@ -1133,7 +1133,7 @@ pub(crate) struct DwarfDataReloc {
 }
 
 /// One resolved dylib the program needs at load time. Distinct from
-/// [`super::preprocessor::DylibSpec`] in that this only contains the
+/// [`crate::c5::program::DylibSpec`] in that this only contains the
 /// dylibs whose bindings the program *uses* -- declaring `<windows.h>`
 /// without calling any of its symbols won't pull in `kernel32.dll`.
 #[derive(Debug, Clone)]
@@ -1261,8 +1261,8 @@ impl ResolvedImports {
         }
         let mut found: Option<(
             i64,
-            &super::preprocessor::DylibSpec,
-            &super::preprocessor::Binding,
+            &crate::c5::program::DylibSpec,
+            &crate::c5::program::Binding,
         )> = None;
         let mut binding_idx: i64 = 0;
         'outer: for spec in &program.dylibs {
@@ -1555,10 +1555,7 @@ impl ResolvedImports {
 fn lookup_binding(
     program: &Program,
     binding_idx: i64,
-) -> Option<(
-    &super::preprocessor::DylibSpec,
-    &super::preprocessor::Binding,
-)> {
+) -> Option<(&crate::c5::program::DylibSpec, &crate::c5::program::Binding)> {
     if binding_idx < 0 {
         return None;
     }

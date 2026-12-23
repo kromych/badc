@@ -57,80 +57,6 @@ use super::diag::{Code, Diagnostic, Loc, Sink};
 use super::error::C5Error;
 use crate::c5::target::{BinaryFormat, CInt, CodeModel, Target};
 
-/// One declared dylib plus the bindings that target it. Created
-/// by `#pragma dylib(name, "path")`; populated by subsequent
-/// `#pragma binding(name::c4_fn, "real_symbol")` directives that
-/// reference this dylib through its `name`.
-#[derive(Debug, Clone)]
-pub struct DylibSpec {
-    /// c5-side identifier for this dylib (`libc`, `kernel32`), named by
-    /// each binding's `name::c4_fn` left-hand side.
-    pub name: String,
-    /// Path or loader-search name (`/usr/lib/libSystem.B.dylib`,
-    /// `libc.so.6`, `msvcrt.dll`), passed through to the IAT entry /
-    /// DT_NEEDED record verbatim.
-    ///
-    /// Read by tests; the codegen reads the same path through the
-    /// `ResolvedDylib` view built during import resolution.
-    #[allow(dead_code)]
-    pub path: String,
-    /// Bindings whose qualifier referenced `Self::name`.
-    pub bindings: Vec<Binding>,
-    /// The declaration came from a header the compiler ships, so it
-    /// states what that header's functions bind through rather than a
-    /// dependency of the program: `<math.h>` names libm whether or not
-    /// the unit calls one of its functions. Such a library reaches the
-    /// image only when an import routes to it. A declaration in the
-    /// unit's own source is a load-time dependency and is recorded
-    /// whether or not a symbol binds through it, which is how a program
-    /// pulls in a library it reaches only by runtime lookup.
-    pub own_header: bool,
-}
-
-/// One `#pragma binding(dylib::local_name, "real_symbol")` declaration.
-/// Owned by the [`DylibSpec`] whose `name` matched the qualifier.
-#[derive(Debug, Clone)]
-pub struct Binding {
-    // The prototype fields below are filled by the parser when it folds
-    // a Sys symbol's prototype onto the binding; the preprocessor sees
-    // no prototypes and leaves them at their defaults.
-    /// The prototype ended with `, ...)`, so the call site needs the
-    /// platform's variadic ABI (macOS arm64 stack packing, SysV
-    /// `xor eax, eax`).
-    pub is_variadic: bool,
-    /// The declaration has a parameter type list (C17 6.7.6.3), so a call
-    /// to a non-variadic one passes no System V vector-register count.
-    pub prototyped: bool,
-    /// Fixed (non-variadic) parameter count, meaningful only with
-    /// `is_variadic`: AAPCS64 passes those in registers and spills only
-    /// the variadic tail.
-    pub fixed_args: usize,
-    /// Return type, encoded as `Symbol::type_` is, or `None` before a
-    /// prototype. The codegen reads it to decide whether a libc return needs
-    /// sign- or zero-extension -- the Win64 ABI leaves the upper 32 bits of
-    /// RAX undefined for an `int` return, which a 64-bit comparison would
-    /// then read.
-    pub return_type_tag: Option<i64>,
-    /// Per-fixed-parameter type tags, encoded as `return_type_tag` is.
-    /// Carried into `ResolvedImport` so the DWARF emitter can type each
-    /// PLT trampoline's `DW_TAG_formal_parameter` children.
-    pub param_types: Vec<i64>,
-    /// c5-side name the source uses (e.g. `printf`).
-    pub local_name: String,
-    /// Symbol name exported by the dylib. Differs from `local_name` on
-    /// macOS (leading `_`) and for Windows aliases (`mprotect` ->
-    /// `VirtualProtect`).
-    ///
-    /// Read by tests; the codegen reads the same string through the
-    /// `ResolvedImport` view built during import resolution.
-    #[allow(dead_code)]
-    pub real_symbol: String,
-    /// The `#pragma binding(data <lib>::<name>, "...")` form: a data
-    /// object, which resolves to a COPY relocation binding the host's
-    /// symbol into the image rather than to a PLT/GOT call slot.
-    pub is_data: bool,
-}
-
 /// One function-like macro entry: parameter list + body. Object-like
 /// macros are stored separately in `macros` as plain strings.
 #[derive(Debug, Clone, PartialEq)]
@@ -3389,6 +3315,7 @@ mod text;
 mod tests;
 
 use crate::c5::ident::{self, Dollar};
+use crate::c5::program::DylibSpec;
 use crate::c5::target::Subsystem;
 use builtins::is_operator_name;
 use directive::{

@@ -16,7 +16,7 @@ use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
 use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
 use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
-use crate::c5::preprocessor::{Binding, DylibSpec};
+use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::program::{ExportedFunction, Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};

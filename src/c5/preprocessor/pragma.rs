@@ -2,12 +2,13 @@ use super::builtins;
 use super::directive::format_line_marker;
 use super::text::skip_literal;
 use super::{
-    Binding, DylibSpec, PRAGMA_POP_WITHOUT_PUSH, PRAGMA_SYNTAX, Preprocessor, SavedMacro, Site,
-    UNKNOWN_PRAGMA, UNKNOWN_WARNING_OPTION,
+    PRAGMA_POP_WITHOUT_PUSH, PRAGMA_SYNTAX, Preprocessor, SavedMacro, Site, UNKNOWN_PRAGMA,
+    UNKNOWN_WARNING_OPTION,
 };
 use crate::c5::diag::{Code, Control, Level, Selector, rows};
 use crate::c5::error::C5Error;
 use crate::c5::ident::{self, Dollar, is_ident};
+use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::target::Subsystem;
 use alloc::borrow::Cow;
 use alloc::format;

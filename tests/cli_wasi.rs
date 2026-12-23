@@ -595,6 +595,114 @@ fn wasi_ilogb_returns_fp_ilogb0_and_fp_ilogbnan() {
     }
 }
 
+/// C17 7.1.4p2: a program may declare a library function itself. Every
+/// function C17 7.12 names, declared without <math.h>, links for each WASI
+/// target, and those the header defines inline compute their values.
+#[test]
+fn wasi_math_functions_declared_without_the_header_link() {
+    use std::fmt::Write as _;
+    const SIGS: &[(&str, &str, &str)] = &[
+        ("acos", "T", "T"),
+        ("asin", "T", "T"),
+        ("atan", "T", "T"),
+        ("atan2", "T", "T, T"),
+        ("cos", "T", "T"),
+        ("sin", "T", "T"),
+        ("tan", "T", "T"),
+        ("acosh", "T", "T"),
+        ("asinh", "T", "T"),
+        ("atanh", "T", "T"),
+        ("cosh", "T", "T"),
+        ("sinh", "T", "T"),
+        ("tanh", "T", "T"),
+        ("exp", "T", "T"),
+        ("exp2", "T", "T"),
+        ("expm1", "T", "T"),
+        ("frexp", "T", "T, int *"),
+        ("ilogb", "int", "T"),
+        ("ldexp", "T", "T, int"),
+        ("log", "T", "T"),
+        ("log10", "T", "T"),
+        ("log1p", "T", "T"),
+        ("log2", "T", "T"),
+        ("logb", "T", "T"),
+        ("modf", "T", "T, T *"),
+        ("scalbn", "T", "T, int"),
+        ("scalbln", "T", "T, long"),
+        ("cbrt", "T", "T"),
+        ("fabs", "T", "T"),
+        ("hypot", "T", "T, T"),
+        ("pow", "T", "T, T"),
+        ("sqrt", "T", "T"),
+        ("erf", "T", "T"),
+        ("erfc", "T", "T"),
+        ("lgamma", "T", "T"),
+        ("tgamma", "T", "T"),
+        ("ceil", "T", "T"),
+        ("floor", "T", "T"),
+        ("nearbyint", "T", "T"),
+        ("rint", "T", "T"),
+        ("lrint", "long", "T"),
+        ("llrint", "long long", "T"),
+        ("round", "T", "T"),
+        ("lround", "long", "T"),
+        ("llround", "long long", "T"),
+        ("trunc", "T", "T"),
+        ("fmod", "T", "T, T"),
+        ("remainder", "T", "T, T"),
+        ("remquo", "T", "T, T, int *"),
+        ("copysign", "T", "T, T"),
+        ("nan", "T", "const char *"),
+        ("nextafter", "T", "T, T"),
+        ("nexttoward", "T", "T, long double"),
+        ("fdim", "T", "T, T"),
+        ("fmax", "T", "T, T"),
+        ("fmin", "T", "T, T"),
+        ("fma", "T", "T, T, T"),
+    ];
+    let mut src = String::from("int puts(const char *);\n");
+    let mut refs = Vec::new();
+    for (name, ret, args) in SIGS {
+        for (suffix, ty) in [("", "double"), ("f", "float"), ("l", "long double")] {
+            let (ret, args) = (ret.replace('T', ty), args.replace('T', ty));
+            writeln!(src, "{ret} {name}{suffix}({args});").unwrap();
+            refs.push(format!("(void (*)(void)){name}{suffix}"));
+        }
+    }
+    writeln!(src, "void (*const fns[])(void) = {{{}}};", refs.join(", ")).unwrap();
+    src.push_str(
+        r#"int main(void) {
+    volatile double a = 1.5, b = -2.0;
+    volatile float af = 1.5f, bf = -2.0f;
+    for (unsigned i = 0; i < sizeof fns / sizeof fns[0]; i++)
+        if (!fns[i]) puts("null");
+    if (copysign(a, b) != -1.5) puts("copysign");
+    if (copysignf(af, bf) != -1.5f) puts("copysignf");
+    if (fdim(a, b) != 3.5) puts("fdim");
+    if (fdimf(af, bf) != 3.5f) puts("fdimf");
+    if (scalbn(a, 3) != 12.0) puts("scalbn");
+    if (scalbnf(af, 3) != 12.0f) puts("scalbnf");
+    if (scalbln(a, -1L) != 0.75) puts("scalbln");
+    if (scalblnf(af, -1L) != 0.75f) puts("scalblnf");
+    return 0;
+}
+"#,
+    );
+    let dir = tempdir("math_no_header");
+    let file = write_src(&dir, "m.c", &src);
+    let file = file.to_str().expect("a UTF-8 path");
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &["-q", target, opt, file, "-o", "m.wasm"]);
+            if common::engine_runs(&dir.join("m.wasm")) {
+                let res = run_wasi(&dir.join("m.wasm"), &["m"], &[], &[], b"");
+                let got = (res.exit, res.stdout.as_str());
+                assert_eq!(got, (0, ""), "{target} {opt}: {}", res.stderr);
+            }
+        }
+    }
+}
+
 #[test]
 fn wasi_constructors_destructors_and_atexit_order() {
     let dir = tempdir("ctor_dtor");

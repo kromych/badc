@@ -475,6 +475,10 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         "wasi_math_trigl.c",
         include_str!("../../libc/lib/wasi_math_trigl.c"),
     ),
+    (
+        "wasi_math_invtrigl.c",
+        include_str!("../../libc/lib/wasi_math_invtrigl.c"),
+    ),
     ("wasi_stdio.c", include_str!("../../libc/lib/wasi_stdio.c")),
     ("wasi_time.c", include_str!("../../libc/lib/wasi_time.c")),
 ];

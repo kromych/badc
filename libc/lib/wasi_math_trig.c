@@ -1594,14 +1594,4 @@ float atan2f(float y, float x)
 	}
 }
 
-extern double __wasi_ldbl_to_f64(long double ld);
-extern long double __wasi_f64_to_ldbl(double d);
-
-long double asinl(long double x) { return __wasi_f64_to_ldbl(asin(__wasi_ldbl_to_f64(x))); }
-long double acosl(long double x) { return __wasi_f64_to_ldbl(acos(__wasi_ldbl_to_f64(x))); }
-long double atanl(long double x) { return __wasi_f64_to_ldbl(atan(__wasi_ldbl_to_f64(x))); }
-long double atan2l(long double x, long double y) {
-    return __wasi_f64_to_ldbl(atan2(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
-}
-
 #endif /* __wasi__ */

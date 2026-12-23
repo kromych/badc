@@ -2582,32 +2582,41 @@ fn u64_words(body: &[u8]) -> Vec<u64> {
         .collect()
 }
 
+/// Visit each vendor descriptor in a note section, skipping other vendors.
+pub(super) fn visit_badc_records(
+    body: &[u8],
+    mut visit: impl FnMut(u32, usize, usize) -> Result<(), C5Error>,
+) -> Result<(), C5Error> {
+    let mut cur = 0usize;
+    while cur + core::mem::size_of::<Elf64Nhdr>() <= body.len() {
+        let nhdr: Elf64Nhdr = read_struct(body, cur)?;
+        let namesz = nhdr.n_namesz as usize;
+        let descsz = nhdr.n_descsz as usize;
+        let ntype = nhdr.n_type;
+        cur += core::mem::size_of::<Elf64Nhdr>();
+        let name_end = cur.saturating_add(namesz);
+        if name_end > body.len() {
+            break;
+        }
+        let name = &body[cur..name_end];
+        let name_padded = (namesz + 3) & !3;
+        cur = cur.saturating_add(name_padded);
+        let desc_end = cur.saturating_add(descsz);
+        if desc_end > body.len() {
+            break;
+        }
+        if name == b"badc\0" {
+            visit(ntype, cur, desc_end)?;
+        }
+        cur = cur.saturating_add((descsz + 3) & !3);
+    }
+    Ok(())
+}
+
 impl BadcNote {
     fn parse(body: &[u8]) -> Result<BadcNote, C5Error> {
         let mut note = BadcNote::default();
-        let mut cur = 0usize;
-        while cur + core::mem::size_of::<Elf64Nhdr>() <= body.len() {
-            let nhdr: Elf64Nhdr = read_struct(body, cur)?;
-            let namesz = nhdr.n_namesz as usize;
-            let descsz = nhdr.n_descsz as usize;
-            let ntype = nhdr.n_type;
-            cur += core::mem::size_of::<Elf64Nhdr>();
-            let name_end = cur.saturating_add(namesz);
-            if name_end > body.len() {
-                break;
-            }
-            let name = &body[cur..name_end];
-            let name_padded = (namesz + 3) & !3;
-            cur = cur.saturating_add(name_padded);
-            let desc_end = cur.saturating_add(descsz);
-            if desc_end > body.len() {
-                break;
-            }
-            if name == b"badc\0" {
-                note.record(ntype, body, cur, desc_end)?;
-            }
-            cur = cur.saturating_add((descsz + 3) & !3);
-        }
+        visit_badc_records(body, |ty, start, end| note.record(ty, body, start, end))?;
         Ok(note)
     }
 

@@ -44,6 +44,8 @@ use super::lds::{
 };
 use super::link_err;
 
+mod notes;
+
 /// The tag this module's diagnostics carry.
 const MODULE: &str = "linker::relocatable";
 
@@ -759,6 +761,7 @@ fn link_relocatable_inner(
         build_output_sections(objs, script, &dropped, opts, exec_fill);
     push_side_sections(&mut outsecs, objs, machine, opts, &side, exec_fill)?;
     let placed = placement_lookup(&outsecs);
+    notes::rebase(objs, &mut outsecs, &placed)?;
     let globals = resolve_globals(objs, &dropped, &outsecs, opts.allow_multiple_definition)?;
     let symtab = build_symtab(objs, opts, &outsecs, &placed, &globals)?;
     let out_relocs = rewrite_relocs(objs, &outsecs, &placed, &symtab)?;

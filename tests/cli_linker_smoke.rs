@@ -16175,6 +16175,50 @@ fn arm64_pdata(image: &[u8]) -> Vec<(u32, Result<u32, Vec<u8>>)> {
         .collect()
 }
 
+/// Each `-r` link moves the unwind records with their code. The leaf and
+/// both callers start at offset zero in their own objects. Moving the
+/// callers into a shared named section also exercises the code carve.
+#[test]
+fn arm64_unwind_entries_survive_relocatable_links() {
+    for section in ["", "__attribute__((section(\".cold\"))) "] {
+        let dir = tempdir("arm64-relocatable-unwind");
+        let invoke = |args: &[&str]| {
+            run(
+                Command::new(badc()).args(args).current_dir(&dir),
+                &format!("{args:?}"),
+            );
+        };
+        write_source(&dir, "leaf.c", "int leaf(void) { return 40; }\n");
+        write_source(
+            &dir,
+            "mid.c",
+            &format!("int leaf(void); {section}int mid(void) {{ return leaf() + 1; }}\n"),
+        );
+        write_source(
+            &dir,
+            "main.c",
+            &format!("int mid(void); {section}int main(void) {{ return mid() - 41; }}\n"),
+        );
+        for unit in ["leaf", "mid", "main"] {
+            let src = format!("{unit}.c");
+            let obj = format!("{unit}.o");
+            invoke(&["--target=windows-arm64", "-O0", "-c", &src, "-o", &obj]);
+        }
+        let entries = |inputs: &[&str]| {
+            let mut args = vec!["--target=windows-arm64", "-o", "image.exe"];
+            args.extend_from_slice(inputs);
+            invoke(&args);
+            arm64_pdata(&std::fs::read(dir.join("image.exe")).unwrap())
+        };
+        let direct = entries(&["leaf.o", "mid.o", "main.o"]);
+        assert!(direct.iter().filter(|(_, data)| data.is_err()).count() >= 2);
+        invoke(&["--ld", "-r", "leaf.o", "mid.o", "-o", "pair.o"]);
+        assert_eq!(entries(&["pair.o", "main.o"]), direct, "{section}");
+        invoke(&["--ld", "-r", "pair.o", "main.o", "-o", "joined.o"]);
+        assert_eq!(entries(&["joined.o"]), direct, "{section}");
+    }
+}
+
 /// Each badc function of a windows-arm64 image takes an `.xdata` record whose
 /// codes describe its prologue up to where x29 is set (Microsoft, "ARM64
 /// exception handling"), in each frame shape and with a variadic area; packed

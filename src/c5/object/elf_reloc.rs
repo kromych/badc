@@ -92,27 +92,27 @@ const ELF_VERSION_CURRENT: u8 = 1;
 const NT_BADC_DYLIBS: u32 = 1;
 const NT_BADC_BINDING_MAP: u32 = 2;
 const NT_BADC_EXPORTS: u32 = 3;
-const NT_BADC_TLS_INDEX: u32 = 4;
+pub(crate) const NT_BADC_TLS_INDEX: u32 = 4;
 const NT_BADC_MACHO_TLV_DESC: u32 = 5;
 const NT_BADC_MACHO_TLV_FIXUP: u32 = 6;
 const NT_BADC_COPY_RELOC: u32 = 7;
 const NT_BADC_TLS_SYM: u32 = 8;
 const NT_BADC_MACHO_TLV_DESC_SYM: u32 = 9;
 const NT_BADC_ELF_TPOFF: u32 = 10;
-const NT_BADC_PROLOGUE_END: u32 = 11;
+pub(crate) const NT_BADC_PROLOGUE_END: u32 = 11;
 const NT_BADC_EXTERN_DATA: u32 = 12;
-const NT_BADC_EARLY_RETURN: u32 = 13;
+pub(crate) const NT_BADC_EARLY_RETURN: u32 = 13;
 /// `(function, begin, end, target, handler)` per `__try` scope-table row.
-const NT_BADC_SEH_SCOPE: u32 = 15;
+pub(crate) const NT_BADC_SEH_SCOPE: u32 = 15;
 /// `(u64 entry, record)` per function: its prologue's unwind steps
 /// (`UnwindSteps::encode`).
-const NT_BADC_UNWIND: u32 = 16;
+pub(crate) const NT_BADC_UNWIND: u32 = 16;
 /// `#pragma comment(linker, ...)` strings, NUL-separated.
 const NT_BADC_LINKER_DIRECTIVES: u32 = 17;
 /// `(u64 lo, u64 hi, u64 base, name NUL)` per code range carved into a named
 /// section: the other records' code offsets in `[lo, hi)` lie from `base` in
 /// that section, the rest at the same offset in `.text`.
-const NT_BADC_TEXT_CARVE: u32 = 18;
+pub(crate) const NT_BADC_TEXT_CARVE: u32 = 18;
 /// `(name NUL, record)` per asm function its `.seh_*` directives describe:
 /// the function the symbol names and its unwind steps.
 const NT_BADC_SYMBOL_UNWIND: u32 = 19;

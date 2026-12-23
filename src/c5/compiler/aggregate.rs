@@ -1324,7 +1324,8 @@ impl Compiler {
             .align
             .min(crate::c5::target::MAX_STATIC_ALIGN)
             .min(pack)
-            .max(self.anon_zero_bitfield_align(struct_id));
+            .max(self.anon_zero_bitfield_align(struct_id))
+            .max(self.pragma_bitfield_align(struct_id));
         // Pad the struct's tail up to its alignment so consecutive
         // elements of an array preserve every field's natural
         // alignment. A struct with no named member -- empty, or holding
@@ -1623,14 +1624,15 @@ impl Compiler {
     ) {
         let align = match packing {
             Packing::Attribute => {
-                self.structs[struct_id].align = max_explicit_align;
-                self.structs[struct_id].member_align = max_explicit_align;
+                let align = max_explicit_align.max(self.pragma_bitfield_align(struct_id));
+                self.structs[struct_id].align = align;
+                self.structs[struct_id].member_align = align;
                 self.structs[struct_id].explicit_align = if max_explicit_align > 1 {
                     max_explicit_align as u32
                 } else {
                     0
                 };
-                max_explicit_align
+                align
             }
             Packing::Pragma(_) => self.structs[struct_id].align.max(1),
         };
@@ -1798,6 +1800,38 @@ impl Compiler {
             })
             .max()
             .unwrap_or(1)
+    }
+
+    /// What the bit-fields declared in the aggregate's own body raise it to
+    /// under `#pragma pack(N)` outside the MS layout: gcc and clang take the
+    /// smaller of N and the declared type's alignment for each named one,
+    /// and for each unnamed one of non-zero width where the target aligns to
+    /// those, with or without `packed`. 1 when no pragma is in effect.
+    fn pragma_bitfield_align(&self, struct_id: usize) -> usize {
+        let Some(pack) = self.lex.pragma_pack().filter(|_| !self.target.ms_layout()) else {
+            return 1;
+        };
+        let s = &self.structs[struct_id];
+        let promoted = |i: usize| {
+            s.anon_members
+                .iter()
+                .any(|m| (m.first as usize..(m.first + m.count) as usize).contains(&i))
+        };
+        let named = s
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|&(i, f)| f.bit_width > 0 && !promoted(i));
+        let named = named.map(|(_, f)| match f.type_align {
+            0 => self.align_of_type(f.ty),
+            a => a as usize,
+        });
+        let unnamed = s
+            .anon_bitfields
+            .iter()
+            .filter(|a| a.width > 0 && self.target.align_anon_bitfield())
+            .map(|a| a.declared_align());
+        named.chain(unnamed).map(|a| a.min(pack)).max().unwrap_or(1)
     }
 
     /// Advance a packed layout's bit cursor over one unnamed bit-field: a

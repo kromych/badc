@@ -3075,6 +3075,84 @@ fn bitfield_attributes_follow_the_width_and_place_the_field() {
     layout_rows_hold("", MS, &[Target::WindowsX64, Target::WindowsAarch64]);
 }
 
+/// Under `#pragma pack(N)` a bit-field raises its aggregate to the smaller of
+/// N and its type's alignment, `packed` or not, while `packed` still places it
+/// at the next bit; an unnamed one does so where the target aligns to unnamed
+/// bit-fields. The rows are clang 21's for x86_64-linux-gnu, which Apple
+/// clang 21 and clang 21 give for arm64-apple-macos and wasm32-wasi too, for
+/// aarch64-linux-gnu, and for both windows-msvc triples.
+#[test]
+fn packed_bitfields_under_pragma_pack_align_their_aggregate_to_the_pack_value() {
+    use crate::Target;
+    const SYSV: &[&str] = &[
+        "2|struct { long long m : 42 __attribute__((packed)); char c[3]; }|10/2|m@0 c[0]@48 c[2]@64",
+        "2|struct __attribute__((packed)) { long long m : 42; char c; }|8/2|m@0 c@48",
+        "2|struct { long long m : 42; char c[3]; } __attribute__((packed))|10/2|m@0 c[0]@48 c[2]@64",
+        "2|struct { char x; long long m : 42 __attribute__((packed)); }|8/2|x@0 m@8",
+        "4|struct { long long m : 42 __attribute__((packed)); char c; }|8/4|m@0 c@48",
+        "4|struct { char x; int m : 20 __attribute__((packed)); char c; }|8/4|x@0 m@8 c@32",
+        "2|struct { short a : 12 __attribute__((packed)); long long b : 8 __attribute__((packed)); char c; }|4/2|a@0 b@12 c@24",
+        "1|struct { long long m : 42 __attribute__((packed)); char c; }|7/1|m@0 c@48",
+        "8|struct { char c; short m : 12 __attribute__((packed)); }|4/2|c@0 m@8",
+        "16|struct { char c; long long m : 42 __attribute__((packed)); }|8/8|c@0 m@8",
+        "2|union { long long m : 42 __attribute__((packed)); char c; }|6/2|m@0 c@0",
+        "2|union __attribute__((packed)) { long long m : 42; char c; }|6/2|m@0 c@0",
+        "2|struct { _Alignas(4) char x; long long m : 42 __attribute__((packed)); }|8/2|x@0 m@8",
+        "2|struct __attribute__((aligned(8))) { long long m : 42 __attribute__((packed)); char c; }|8/8|m@0 c@48",
+        "2|struct { long long m : 42 __attribute__((packed, aligned(4))); char c; }|8/2|m@0 c@48",
+        "2|struct { char c; struct { long long m : 42 __attribute__((packed)); char d; } n; }|10/2|c@0 n.m@16 n.d@64",
+        "|struct { char c; struct { long long m : 42 __attribute__((packed)); char d; } n; }|8/1|c@0 n.m@8 n.d@56",
+        "2|struct { long long m : 42 __attribute__((packed)); char c; } __attribute__((aligned(4)))|8/4|m@0 c@48",
+        "2|struct { char c; long long m : 42 __attribute__((packed)); long long e : 20; char d; }|10/2|c@0 m@8 e@50 d@72",
+    ];
+    const X64: &[&str] = &[
+        "2|struct { char c; long long m : 4 __attribute__((packed)); int : 0; char d; }|6/2|c@0 m@8 d@32",
+        "2|struct { char c; long long : 12 __attribute__((packed)); char d; }|4/1|c@0 d@24",
+        "2|struct __attribute__((packed)) { char c; long long : 12; char d; }|4/1|c@0 d@24",
+        "2|struct { char c; long long : 0; long long m : 4 __attribute__((packed)); char d; }|10/2|c@0 m@64 d@72",
+    ];
+    const AARCH64: &[&str] = &[
+        "2|struct { char c; long long m : 4 __attribute__((packed)); int : 0; char d; }|8/4|c@0 m@8 d@32",
+        "2|struct { char c; long long : 12 __attribute__((packed)); char d; }|4/2|c@0 d@24",
+        "2|struct __attribute__((packed)) { char c; long long : 12; char d; }|4/2|c@0 d@24",
+        "2|struct { char c; long long : 0; long long m : 4 __attribute__((packed)); char d; }|16/8|c@0 m@64 d@72",
+    ];
+    const MS: &[&str] = &[
+        "2|struct { long long m : 42 __attribute__((packed)); char c[3]; }|11/1|m@0 c[0]@64 c[2]@80",
+        "2|struct __attribute__((packed)) { long long m : 42; char c; }|9/1|m@0 c@64",
+        "2|struct { long long m : 42; char c[3]; } __attribute__((packed))|11/1|m@0 c[0]@64 c[2]@80",
+        "2|struct { char x; long long m : 42 __attribute__((packed)); }|9/1|x@0 m@8",
+        "4|struct { long long m : 42 __attribute__((packed)); char c; }|9/1|m@0 c@64",
+        "4|struct { char x; int m : 20 __attribute__((packed)); char c; }|6/1|x@0 m@8 c@40",
+        "2|struct { short a : 12 __attribute__((packed)); long long b : 8 __attribute__((packed)); char c; }|11/1|a@0 b@16 c@80",
+        "1|struct { long long m : 42 __attribute__((packed)); char c; }|9/1|m@0 c@64",
+        "8|struct { char c; short m : 12 __attribute__((packed)); }|3/1|c@0 m@8",
+        "16|struct { char c; long long m : 42 __attribute__((packed)); }|9/1|c@0 m@8",
+        "2|union { long long m : 42 __attribute__((packed)); char c; }|8/1|m@0 c@0",
+        "2|union __attribute__((packed)) { long long m : 42; char c; }|8/1|m@0 c@0",
+        "2|struct { char c; long long m : 4 __attribute__((packed)); int : 0; char d; }|12/2|c@0 m@8 d@80",
+        "2|struct { char c; long long : 12 __attribute__((packed)); char d; }|10/1|c@0 d@72",
+        "2|struct __attribute__((packed)) { char c; long long : 12; char d; }|10/1|c@0 d@72",
+        "2|struct { char c; long long : 0; long long m : 4 __attribute__((packed)); char d; }|10/1|c@0 m@8 d@72",
+        "2|struct { _Alignas(4) char x; long long m : 42 __attribute__((packed)); }|12/4|x@0 m@8",
+        "2|struct __attribute__((aligned(8))) { long long m : 42 __attribute__((packed)); char c; }|16/8|m@0 c@64",
+        "2|struct { long long m : 42 __attribute__((packed, aligned(4))); char c; }|12/4|m@0 c@64",
+        "2|struct { char c; struct { long long m : 42 __attribute__((packed)); char d; } n; }|10/1|c@0 n.m@8 n.d@72",
+        "|struct { char c; struct { long long m : 42 __attribute__((packed)); char d; } n; }|10/1|c@0 n.m@8 n.d@72",
+        "2|struct { long long m : 42 __attribute__((packed)); char c; } __attribute__((aligned(4)))|12/4|m@0 c@64",
+        "2|struct { char c; long long m : 42 __attribute__((packed)); long long e : 20; char d; }|10/1|c@0 m@8 e@50 d@72",
+    ];
+    let x64 = [Target::LinuxX64, Target::MacOSAarch64, Target::Wasm32Wasi];
+    layout_rows_hold(
+        "",
+        SYSV,
+        &[x64.as_slice(), &[Target::LinuxAarch64]].concat(),
+    );
+    layout_rows_hold("", X64, &x64);
+    layout_rows_hold("", AARCH64, &[Target::LinuxAarch64]);
+    layout_rows_hold("", MS, &[Target::WindowsX64, Target::WindowsAarch64]);
+}
+
 /// A bit-field takes its declared type's alignment, a typedef's included,
 /// raised or lowered in the GNU C layout and raised in the MS one. The rows
 /// are gcc 16's for Linux, Apple clang 21's for macOS, and on the PE targets

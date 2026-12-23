@@ -9273,6 +9273,16 @@ impl Analyzer {
         }
     }
 
+    fn fixed_sequence_len(&self, obj: &TypedExpr) -> Option<i128> {
+        if let Some(items) = untyped_list_items(obj) {
+            return Some(items.len() as i128);
+        }
+        self.types
+            .array_info(obj.ty)
+            .or_else(|| self.types.vector_info(obj.ty))
+            .map(|(_, len)| i128::from(len))
+    }
+
     fn check_field_typed(&mut self, mut obj: TypedExpr, name: &str, span: Span) -> TypedExpr {
         if name.starts_with('$')
             && let Some(ConstVal::Member {
@@ -9372,23 +9382,10 @@ impl Analyzer {
             }
         }
         if name == "len"
-            && let Some(items) = untyped_list_items(&obj)
+            && let Some(len) = self.fixed_sequence_len(&obj)
         {
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Int(items.len() as i128)),
-                ty: TypeId::ISZ,
-                span,
-            };
-        }
-        // Array / Vector `.len`
-        if let Some((_, len)) = self
-            .types
-            .array_info(oty)
-            .or_else(|| self.types.vector_info(oty))
-            && name == "len"
-        {
-            return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Int(i128::from(len))),
+                kind: TypedExprKind::Const(ConstVal::Int(len)),
                 ty: TypeId::ISZ,
                 span,
             };

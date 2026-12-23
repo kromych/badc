@@ -258,13 +258,13 @@ impl Compiler {
         }
         // A static local, or the pointee alignment a type-position attribute
         // carries, is placed like a file-scope object.
-        if req_align.max(type_align) > super::MAX_STATIC_ALIGN as i64 {
+        if req_align.max(type_align) > crate::c5::target::MAX_STATIC_ALIGN as i64 {
             return Err(self.compile_err(
                 Code::LIMIT,
                 format!(
                     "requested alignment {} exceeds the supported maximum of {}",
                     req_align.max(type_align),
-                    super::MAX_STATIC_ALIGN
+                    crate::c5::target::MAX_STATIC_ALIGN
                 ),
             ));
         }

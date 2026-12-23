@@ -2770,12 +2770,12 @@ impl Compiler {
                 format!("requested alignment {req_align} is not a power of two"),
             ));
         }
-        if req_align > super::MAX_STATIC_ALIGN as i64 {
+        if req_align > crate::c5::target::MAX_STATIC_ALIGN as i64 {
             return Err(self.compile_err(
                 Code::LIMIT,
                 format!(
                     "requested alignment {req_align} exceeds the supported maximum of {}",
-                    super::MAX_STATIC_ALIGN
+                    crate::c5::target::MAX_STATIC_ALIGN
                 ),
             ));
         }

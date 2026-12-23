@@ -69,16 +69,6 @@ pub(crate) use type_layout::{
 };
 pub(crate) mod types;
 
-/// Largest alignment (in bytes) honored on a static object via C11
-/// `_Alignas` / the GNU C `aligned` attribute, whether the request comes
-/// from the declarator or the object's type. Static objects (file-scope,
-/// block-scope static, and initialized or zero-init alike) are placed at
-/// this alignment in `.data` / `.bss`; automatic objects stay capped at
-/// `MAX_FRAME_ALIGN`. 64 KiB is the largest page size in common use and the
-/// granularity a PE image loads at; a Mach-O image keeps less
-/// (`BinaryFormat::max_object_align`).
-pub(crate) const MAX_STATIC_ALIGN: usize = 65536;
-
 /// Maximum alignment an automatic (stack) object may request. The prologue
 /// realigns sp down to the object's alignment (C11 6.7.5 `_Alignas` / GNU
 /// `aligned`); a larger request must use static storage. One page bounds the

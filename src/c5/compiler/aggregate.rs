@@ -158,12 +158,12 @@ impl Compiler {
                 format!("member alignment {m_align} is not a power of two"),
             ));
         }
-        if m_align > super::MAX_STATIC_ALIGN as i64 {
+        if m_align > crate::c5::target::MAX_STATIC_ALIGN as i64 {
             return Err(self.compile_err(
                 Code::LIMIT,
                 format!(
                     "member alignment {m_align} is not supported (at most {})",
-                    super::MAX_STATIC_ALIGN
+                    crate::c5::target::MAX_STATIC_ALIGN
                 ),
             ));
         }
@@ -646,7 +646,7 @@ impl Compiler {
         // keeps its boundary regardless.
         if self.target.align_anon_bitfield() {
             let cap = if width == 0 {
-                super::MAX_STATIC_ALIGN
+                crate::c5::target::MAX_STATIC_ALIGN
             } else if packed {
                 1
             } else {
@@ -1318,7 +1318,7 @@ impl Compiler {
         };
         let struct_align = layout
             .align
-            .min(super::MAX_STATIC_ALIGN)
+            .min(crate::c5::target::MAX_STATIC_ALIGN)
             .min(pack)
             .max(self.anon_zero_bitfield_align(struct_id));
         // Pad the struct's tail up to its alignment so consecutive
@@ -1332,7 +1332,8 @@ impl Compiler {
         self.structs[struct_id].size = total;
         self.structs[struct_id].align = struct_align;
         self.structs[struct_id].explicit_align = layout.explicit.min(struct_align) as u32;
-        self.structs[struct_id].natural_align = layout.natural.min(super::MAX_STATIC_ALIGN);
+        self.structs[struct_id].natural_align =
+            layout.natural.min(crate::c5::target::MAX_STATIC_ALIGN);
         self.structs[struct_id].member_align = struct_align;
         self.structs[struct_id].is_complete = true;
         if layout.windows_to_fit {
@@ -1762,7 +1763,7 @@ impl Compiler {
             }
             i += 1;
         }
-        let align = cur.align.min(super::MAX_STATIC_ALIGN);
+        let align = cur.align.min(crate::c5::target::MAX_STATIC_ALIGN);
         let sd = &mut self.structs[struct_id];
         sd.size = round_up(cur.size, cur.round.min(align));
         sd.align = align;
@@ -1789,7 +1790,7 @@ impl Compiler {
             .map(|a| {
                 a.declared_align()
                     .max(a.explicit_align as usize)
-                    .min(super::MAX_STATIC_ALIGN)
+                    .min(crate::c5::target::MAX_STATIC_ALIGN)
             })
             .max()
             .unwrap_or(1)

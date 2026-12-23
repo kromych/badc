@@ -90,9 +90,7 @@ impl BinaryFormat {
     pub fn max_object_align(self) -> usize {
         match self {
             BinaryFormat::MachO => crate::c5::layout::MACHO_PAGE_SIZE,
-            BinaryFormat::Elf | BinaryFormat::Pe | BinaryFormat::Wasm => {
-                crate::c5::compiler::MAX_STATIC_ALIGN
-            }
+            BinaryFormat::Elf | BinaryFormat::Pe | BinaryFormat::Wasm => MAX_STATIC_ALIGN,
         }
     }
 }
@@ -716,3 +714,13 @@ pub(crate) enum CallConv {
     /// 6.1.4).
     Sve,
 }
+
+/// Largest alignment (in bytes) honored on a static object via C11
+/// `_Alignas` / the GNU C `aligned` attribute, whether the request comes
+/// from the declarator or the object's type. Static objects (file-scope,
+/// block-scope static, and initialized or zero-init alike) are placed at
+/// this alignment in `.data` / `.bss`; automatic objects stay capped at
+/// `MAX_FRAME_ALIGN`. 64 KiB is the largest page size in common use and the
+/// granularity a PE image loads at; a Mach-O image keeps less
+/// (`BinaryFormat::max_object_align`).
+pub(crate) const MAX_STATIC_ALIGN: usize = 65536;

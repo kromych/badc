@@ -627,7 +627,7 @@ impl Compiler {
         let align = size.min(
             self.target
                 .vector_align_cap()
-                .unwrap_or(super::MAX_STATIC_ALIGN),
+                .unwrap_or(crate::c5::target::MAX_STATIC_ALIGN),
         );
         let field = StructField {
             name: alloc::string::String::new(),

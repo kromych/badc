@@ -16,7 +16,7 @@ use badc::hare::hir::SymKind;
 use badc::hare::lower::lower_unit;
 use badc::hare::parse::Parser;
 use badc::hare::{CheckOptions, parse_and_check};
-use badc::{NativeOptions, OutputKind, Target, emit_native_reporting};
+use badc::{NativeOptions, Target, emit_native_reporting};
 
 use super::diag::{eprint_diagnostic, eprint_diagnostics};
 use super::hare::WarningOptions;
@@ -79,6 +79,41 @@ struct ModuleCompileCfg<'a> {
     main_sym: Option<&'a str>,
     extra_src: Option<(&'a str, &'a str)>,
     defines: &'a [String],
+    /// See [`links_position_independent`].
+    pic_link: bool,
+}
+
+/// The emitter options for a Hare unit: the C driver's for a relocatable
+/// object, keeping every function's frame record, which the runtime's
+/// `debug` module walks, as harec's code keeps it.
+pub(crate) fn unit_options(
+    (optimize, debug_info): (bool, bool),
+    (verify_ssa, dump_ssa): (bool, bool),
+    pic_link: bool,
+    diag: &badc::diag::Config,
+) -> NativeOptions {
+    let codegen = super::args::Codegen {
+        emit_debug_info: debug_info,
+        verify_ssa,
+        dump_ssa,
+        omit_frame_pointer: Some(false),
+        ..Default::default()
+    };
+    codegen.relocatable_options(optimize, pic_link, diag)
+}
+
+/// Whether an object for `target` goes to a link that applies its
+/// relocations after mapping ([`NativeOptions::pic_link`]): this driver's
+/// link writes a position-independent executable unless `link_args` place
+/// it; a linker `script` links at fixed addresses.
+pub(crate) fn links_position_independent(
+    target: Target,
+    script: bool,
+    link_args: &[String],
+) -> bool {
+    let placed = target.binary_format() == badc::BinaryFormat::Elf
+        && super::args::link_args_exec_form(link_args).placed();
+    !script && !placed
 }
 
 struct CompiledModule {
@@ -924,14 +959,12 @@ fn compile_hare_module(
         .collect();
 
     let program = lower_unit(&hir, cli.target).map_err(|e| hare_error_text(&e, &refs))?;
-    let nopts = NativeOptions {
-        optimize: cli.optimize,
-        debug_info: cli.debug_info,
-        verify_ssa: cli.verify_ssa,
-        output_kind: OutputKind::Relocatable,
-        omit_frame_pointer: Some(false),
-        ..NativeOptions::default()
-    };
+    let nopts = unit_options(
+        (cli.optimize, cli.debug_info),
+        (cli.verify_ssa, false),
+        cfg.pic_link,
+        &cli.warnings.config,
+    );
     let emitted = emit_native_reporting(program, cli.target, nopts, None).map_err(|e| {
         format!(
             "codegen error in module '{}': {e}",
@@ -1162,6 +1195,7 @@ fn emit_rt_fallback(
     module_tds: &BTreeMap<String, String>,
     work_dir: &Path,
     missing: &[&str],
+    pic_link: bool,
 ) -> Result<PathBuf, String> {
     let rt_stub = badc::hare::runtime_fallback_source(cli.target, missing, true);
     let stub_o = work_dir.join("998_rt_fallback.o");
@@ -1178,6 +1212,7 @@ fn emit_rt_fallback(
             main_sym: None,
             extra_src: Some(("<badc_rt_fallback>", &rt_stub)),
             defines: &[],
+            pic_link,
         },
         &stub_o,
     )?;
@@ -1189,6 +1224,7 @@ fn emit_table_test_runner(
     module_tds: &BTreeMap<String, String>,
     work_dir: &Path,
     main_sym: Option<&str>,
+    pic_link: bool,
 ) -> Result<PathBuf, String> {
     let (start, end) = match cli.target {
         Target::MacOSAarch64 => (
@@ -1223,6 +1259,7 @@ export fn main() void = {{\n\
             main_sym,
             extra_src: Some(("<badc_test_runner>", &runner_src)),
             defines: &[],
+            pic_link,
         },
         &runner_o,
     )?;
@@ -1388,6 +1425,7 @@ fn build_and_maybe_run(
         .map_err(|e| format!("failed to locate current badc binary: {e}"))?;
     let is_test = cli.subcmd == SubCmd::Test;
     let emit_native_init = rt.platform.is_none();
+    let pic_link = links_position_independent(cli.target, rt.script.is_some(), &cli.link_args);
     let libc_main = (rt.platform)
         .is_some_and(|p| p.need_libc)
         .then_some(".main");
@@ -1440,6 +1478,7 @@ fn build_and_maybe_run(
                 main_sym: libc_main.filter(|_| is_root),
                 extra_src: extra_harness.as_deref().map(|s| ("<badc_test_harness>", s)),
                 defines: &mf.defines,
+                pic_link,
             },
             &obj_path,
         )?;
@@ -1461,7 +1500,13 @@ fn build_and_maybe_run(
         .filter(|n| !defined_rt.contains(n))
         .collect();
     if rt.platform.is_none() && !missing.is_empty() {
-        objs.push(emit_rt_fallback(cli, &module_tds, work_dir, &missing)?);
+        objs.push(emit_rt_fallback(
+            cli,
+            &module_tds,
+            work_dir,
+            &missing,
+            pic_link,
+        )?);
     }
 
     if is_test && rt.platform.is_some() && !rt.module_runner {
@@ -1470,6 +1515,7 @@ fn build_and_maybe_run(
             &module_tds,
             work_dir,
             libc_main,
+            pic_link,
         )?);
     }
 

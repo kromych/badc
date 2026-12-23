@@ -1593,3 +1593,97 @@ fn cli_hare_module_ini_libs_link_the_c_library() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A global array indexed in a loop, directly and through a slice, links on
+/// every target at -O0 and -O: an executable this driver links is position
+/// independent, and a `-c` object takes the form such a link needs. The
+/// checked accesses link the runtime fallback, so the separate link takes the
+/// unchecked form. Each host runs the programs built for it.
+#[test]
+fn cli_hare_indexed_globals_link_as_position_independent_code() {
+    let dir = temp_dir("pie_globals");
+    let decls = "@symbol(\"exit\") fn cexit(v: int) void;\n\
+                 let zeros: [256]int = [0...];\n\
+                 let ones: [256]int = [1...];\n\
+                 const twos: [256]int = [2...];\n\
+                 let k: int = 3;\n";
+    let checked = dir.join("checked.ha");
+    std::fs::write(
+        &checked,
+        format!(
+            "{decls}export fn main() void = {{\n\
+             \tconst sl: []int = ones[..];\n\
+             \tfor (let i = 0; i < 256; i += 1) {{ zeros[i] = i * k; sl[i] += twos[i]; }};\n\
+             \tcexit(zeros[k] - 9 + ones[k] - 3 + twos[k] - 2 + sl[k] - 3);\n}};\n"
+        ),
+    )
+    .unwrap();
+    let unchecked = dir.join("unchecked.ha");
+    std::fs::write(
+        &unchecked,
+        format!(
+            "{decls}export fn main() void = {{\n\
+             \tconst z = &zeros: *[*]int, o = &ones: *[*]int, t = &twos: *[*]int;\n\
+             \tfor (let i = 0; i < 256; i += 1) {{ z[i] = i * k; o[i] += t[i]; }};\n\
+             \tcexit(z[k] - 9 + o[k] - 3 + t[k] - 2);\n}};\n"
+        ),
+    )
+    .unwrap();
+    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-aarch64",
+        ("macos", "aarch64") => "macos-aarch64",
+        ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-aarch64",
+        _ => "",
+    };
+    let check = |cmd: &mut Command, what: &str| {
+        let out = cmd.output().expect("run badc");
+        assert!(
+            out.status.success(),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+    ] {
+        let ext = if target.starts_with("windows") {
+            ".exe"
+        } else {
+            ""
+        };
+        for opt in ["-O0", "-O"] {
+            let tf = format!("--target={target}");
+            let one = dir.join(format!("one_{target}{opt}{ext}"));
+            let obj = dir.join(format!("two_{target}{opt}.o"));
+            let two = dir.join(format!("two_{target}{opt}{ext}"));
+            let what = format!("{target} {opt}");
+            let mut c = Command::new(badc_bin());
+            check(
+                c.args(["--hare", opt, &tf, "-o"]).arg(&one).arg(&checked),
+                &what,
+            );
+            let mut c = Command::new(badc_bin());
+            check(
+                c.args(["--hare", opt, &tf, "-c", "-o"])
+                    .arg(&obj)
+                    .arg(&unchecked),
+                &what,
+            );
+            let mut c = Command::new(badc_bin());
+            check(c.args([&tf, "-o"]).arg(&two).arg(&obj), &what);
+            if target == host {
+                for exe in [&one, &two] {
+                    let st = Command::new(exe).status().expect("run the program");
+                    assert_eq!(st.code(), Some(0), "{what}: {}", exe.display());
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

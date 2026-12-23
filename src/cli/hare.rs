@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use badc::hare::{CheckOptions, compile, parse_and_check};
-use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting};
+use badc::{NativeOptions, Target, Vm, emit_native_reporting};
 
 use super::diag::{eprint_diagnostic, eprint_diagnostics, report_unimplemented_warnings};
 use super::hare_build;
@@ -372,26 +372,21 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
     // program without Hare's runtime: the startup code and the target's C
     // library, which the runtime fallback and `@symbol` declarations call.
     let links = matches!(cli.mode, HareMode::Executable);
-    let (output_kind, listing) = match cli.mode {
-        HareMode::Object => (OutputKind::Relocatable, false),
-        HareMode::Listing => (OutputKind::Relocatable, true),
-        HareMode::Executable => (OutputKind::Relocatable, false),
+    let listing = match cli.mode {
+        HareMode::Object | HareMode::Executable => false,
+        HareMode::Listing => true,
         _ => unreachable!(),
     };
-    // The runtime's `debug` module walks the call chain by the frame
-    // pointer, so every function keeps its frame record, as harec's code does.
-    let mut nopts = NativeOptions {
-        optimize: cli.optimize,
-        debug_info: cli.debug_info,
-        verify_ssa: cli.verify_ssa,
-        output_kind,
-        listing,
-        omit_frame_pointer: Some(false),
-        ..NativeOptions::default()
-    };
-    if cli.dump_ssa {
-        nopts = nopts.with_dump_ssa();
-    }
+    // An object's link is not known; this driver's own link is the usual one.
+    let pic_link =
+        !links || hare_build::links_position_independent(cli.target, false, &cli.link_args);
+    let mut nopts = hare_build::unit_options(
+        (cli.optimize, cli.debug_info),
+        (cli.verify_ssa, cli.dump_ssa),
+        pic_link,
+        &cli.warnings.config,
+    );
+    nopts.listing = listing;
     let emitted = emit_native_reporting(program, cli.target, nopts, None)
         .map_err(|e| format!("codegen error: {e}"))?;
     if !emitted.ssa_dump.is_empty() {

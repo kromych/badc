@@ -660,13 +660,7 @@ struct DepFlags {
 impl Cli {
     /// The form of the executable a link writes; see [`badc::ExecForm`].
     pub(crate) fn exec_form(&self) -> badc::ExecForm {
-        if self.freestanding {
-            badc::ExecForm::Freestanding
-        } else if self.link.pie == Some(false) {
-            badc::ExecForm::Placed
-        } else {
-            badc::ExecForm::Pie
-        }
+        self.link.exec_form(self.freestanding)
     }
 
     /// How the hosted link shapes the image it writes; `exec_stack` is
@@ -1063,6 +1057,31 @@ fn names_link_input(arg: &str) -> bool {
             ext,
             Some("o" | "obj" | "a" | "lib" | "so" | "dylib" | "tbd" | "dll")
         )
+}
+
+impl Link {
+    /// The form of the executable these options link; see [`badc::ExecForm`].
+    pub(crate) fn exec_form(&self, freestanding: bool) -> badc::ExecForm {
+        if freestanding {
+            badc::ExecForm::Freestanding
+        } else if self.pie == Some(false) {
+            badc::ExecForm::Placed
+        } else {
+            badc::ExecForm::Pie
+        }
+    }
+}
+
+/// The form of the executable this driver links from `args`, the link
+/// options the Hare driver passes through to it.
+#[cfg(feature = "hare")]
+pub(crate) fn link_args_exec_form(args: &[String]) -> badc::ExecForm {
+    let mut p = Parser::default();
+    let mut iter = args.iter().cloned();
+    while let Some(arg) = iter.next() {
+        let _ = p.link_option(&arg, &mut iter);
+    }
+    p.link.exec_form(false)
 }
 
 /// How many arguments, `arg` and operands from `rest`, the driver takes as

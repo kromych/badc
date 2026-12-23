@@ -6,7 +6,8 @@
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
 // frame clock and waits under both engines, the color-scheme menu, clearing
 // the saved data, the links that name a bundled example, saved projects the
-// page cannot open, and an example too large to save.
+// page cannot open, an example too large to save, and what an example's
+// downloaded data leaves to the next one.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -1807,6 +1808,7 @@ async function run(cdp, origin) {
   await unopenedProjects(cdp, origin);
   await largeExample(cdp, origin);
   await exampleData(cdp, origin);
+  await afterExampleData(cdp, origin);
   await manyFiles(cdp, origin);
 }
 
@@ -2000,11 +2002,11 @@ int main(void) {
   assert.equal(fetched, 1, "the second visit fetches nothing");
 
   await click("debug-btn");
-  await cdp.waitFor(`document.getElementById("debug-view").textContent.includes("only a WebAssembly run has")`, "the debugger's refusal");
-  assert.deepEqual(await bar(), links, "in the debugger's view");
+  await cdp.waitFor(`document.getElementById("run-error").textContent === "Not implemented for this program just yet. Check back later!"`, "the debugger's refusal");
+  assert.deepEqual(await bar(), links, "beside the refusal");
   await cdp.shot("data-debugger");
-  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
-  await ends("exit 0", "the run after the debugger");
+  await click("run-btn");
+  await ends("exit 0", "the run after the refusal");
   await loadProgram(cdp, source.replace("data run", "edited"));
   await click("share-btn");
   await cdp.waitFor(`document.getElementById("editor-notice").textContent.startsWith("Cannot share: a link to changed source")`, "the share refused");
@@ -2031,6 +2033,154 @@ int main(void) {
   await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   overlay.clear();
   cdp.ok("24. an example's links and data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
+}
+
+// 26. An example, a link, and a saved project opened after an example with
+// downloaded data, which the debugger refuses, are debugged, run, and saved
+// as on a fresh page. During a session each opens once a question is answered.
+async function afterExampleData(cdp, origin) {
+  const raw = randomBytes(1000);
+  const source = `#include <playground.h>
+int main(void) { /* reads data */
+    pg_init(64, 48, "data");
+    while (pg_frame()) {
+    }
+    return 9;
+}
+`;
+  const served = gzipSync(raw);
+  const example = {
+    id: "data", name: "Data", group: ["Cross-platform"], mode: "run", flags: "-O",
+    data: [{ path: "/data/blob.bin", url: "data/blob.bin.gz", label: "Blob", size: raw.length,
+      downloadSize: served.length, sha256: createHash("sha256").update(raw).digest("hex") }],
+    variants: { c: { files: [{ name: "main.c", content: source }] } },
+  };
+  let fetched = 0;
+  overlay.set("/data/blob.bin.gz", (res) => {
+    fetched++;
+    res.writeHead(200, { "content-type": "application/gzip" });
+    res.end(served);
+  });
+  const outputs = { "hello-fib": "fib(10) = 55", nqueens: " 8 queens: 92\n" };
+  const pill = `document.getElementById("status-pill").textContent`;
+  const refused = `["run-error", "dbg-error"].some((id) => {
+    const banner = document.getElementById(id);
+    return !banner.classList.contains("hidden") && banner.textContent === "Not implemented for this program just yet. Check back later!";
+  })`;
+  const question = `document.getElementById("dbg-confirm-dialog").open`;
+  const click = (id) => cdp.eval(`document.getElementById("${id}").click()`);
+  const store = () => cdp.eval(`localStorage.getItem("badc_playground_projects_v4")`);
+  const saved = async () => JSON.parse(await store()).projects;
+  const editor = () => cdp.eval(`document.getElementById("code-editor").value`);
+  const link = (id) => cdp.eval(`location.hash = "#ex=${id}&l=c"`);
+  const ran = async (text, what) => {
+    await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes(${q(text)}) && ${pill} === "exit 0" && !document.getElementById("run-btn").disabled`, what);
+  };
+  // The example with data runs, is stopped, and is refused by the debugger;
+  // the main button then runs it.
+  const refuse = async () => {
+    await cdp.waitFor(`${pill} === "running"`, "the example with data");
+    await click("stop-btn");
+    await cdp.waitFor(`${pill} === "exit 9" && !document.getElementById("debug-btn").disabled`, "its end");
+    await click("debug-btn");
+    await cdp.waitFor(refused, "the debugger's refusal");
+    await click("run-btn");
+    await cdp.waitFor(`${pill} === "running" && !${refused}`, "a run from the main button");
+    await click("stop-btn");
+    await cdp.waitFor(`${pill} === "exit 9" && !document.getElementById("debug-btn").disabled`, "the end of that run");
+    await click("debug-btn");
+    await cdp.waitFor(refused, "the debugger's second refusal");
+  };
+  // The debugger stops at the entry of the open program's main.
+  const paused = async (how) => {
+    assert.equal(await cdp.eval(refused), false, `${how}: the refusal is gone`);
+    await click("debug-btn");
+    await cdp.waitFor(`${pill} === "paused (entry)" || ${refused}`, `${how}: the debugger`);
+    assert.equal(await cdp.eval(refused), false, `${how}: the debugger starts`);
+    const main = (await editor()).split("\n").findIndex((line) => line.startsWith("int main(")) + 1;
+    const at = await cdp.eval(`document.getElementById("dbg-loc-text").textContent`);
+    const line = Number(/^main\(\) at main\.c:(\d+)/.exec(at)?.[1]);
+    assert.ok(main > 0 && line >= main && line <= main + 3, `${how}: paused at ${at}, main is on line ${main}`);
+  };
+  // A run of the open program asks for no data.
+  const runs = async (how, text) => {
+    await click("dbg-stop-btn");
+    await cdp.eval("caches.keys().then((names) => Promise.all(names.map((name) => caches.delete(name))))");
+    fetched = 0;
+    await cdp.eval(`document.getElementById("stdout-pre").textContent = ""`);
+    await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+    await click("run-btn");
+    await ran(text, `${how}: the run`);
+    assert.equal(fetched, 0, `${how}: the run asks for no data`);
+  };
+  // `open` asks during a session: Cancel keeps it, the other button opens.
+  const asks = async (how, open) => {
+    const [before, at] = [await editor(), await cdp.eval(pill)];
+    await open();
+    await cdp.waitFor(question, `${how}: the question`);
+    await click("dbg-confirm-cancel");
+    await cdp.waitFor(`!${question}`, `${how}: the question closed`);
+    assert.deepEqual([await editor(), await cdp.eval(pill)], [before, at], `${how}: Cancel keeps the session`);
+    if (how === "a link") await cdp.eval(`history.replaceState(null, "", location.pathname + location.search)`);
+    await open();
+    await cdp.waitFor(question, `${how}: the question again`);
+    await click("dbg-confirm-ok");
+    await cdp.waitFor(`!${question}`, `${how}: the question answered`);
+  };
+
+  await openWithExamples(cdp, origin, [example]);
+  await cdp.waitFor(`document.getElementById("run-btn")?.disabled === false`, "the first run to end");
+  await pickExample(cdp, "nqueens");
+  await ran(outputs.nqueens, "an example ahead of the one with data");
+  const before = await saved();
+  await pickExample(cdp, "data");
+  await refuse();
+
+  await pickExample(cdp, "hello-fib");
+  await ran(outputs["hello-fib"], "the example after the refusal");
+  await paused("the menu");
+  await asks("the menu", () => pickExample(cdp, "nqueens"));
+  await ran(outputs.nqueens, "the next example");
+  await paused("the menu again");
+  await runs("the menu again", outputs.nqueens);
+  const now = await saved();
+  assert.deepEqual([now.length, now[0].name], [before.length + 1, EXAMPLES.find((e) => e.id === "hello-fib").name],
+    "the examples chosen after the one with data are one project");
+  const kept = (projects) => projects.map((p) => [p.id, p.name, p.files]);
+  assert.deepEqual(kept(now.slice(1)), kept(before), "the project open before is kept");
+
+  const edited = "int main(void) { return 5; }\n";
+  await loadProgram(cdp, edited);
+  await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes("return 5;")`, "the edit saved");
+  await cdp.eval("window.__left = true");
+  await cdp.send("Page.reload");
+  await cdp.waitFor(`!window.__left && document.getElementById("run-btn")?.disabled === false`, "the page after a reload", 60000);
+  assert.equal(await editor(), edited);
+
+  await link("data");
+  await refuse();
+  await link("hello-fib");
+  await ran(outputs["hello-fib"], "the link after the refusal");
+  await paused("a link");
+  await asks("a link", () => link("nqueens"));
+  await ran(outputs.nqueens, "the next link");
+  await paused("the next link");
+  await runs("the next link", outputs.nqueens);
+
+  await link("data");
+  await refuse();
+  const project = () => cdp.eval(`(() => {
+    const select = document.getElementById("project-select");
+    select.value = ${q(before[0].id)};
+    select.dispatchEvent(new Event("change"));
+  })()`);
+  await project();
+  await ran(outputs.nqueens, "the saved project after the refusal");
+  await paused("a saved project");
+  await runs("a saved project", outputs.nqueens);
+  assert.ok(!(await store()).includes("reads data"), "the example with data is not saved");
+  overlay.clear();
+  cdp.ok("26. after an example with data that the debugger refused, the menu, a link, and a saved project: paused in the new program, run without the data, one saved project, an edit kept, a question during a session: ok");
 }
 
 // 25. An example of one module per file, 401 of them: it runs, the main file's

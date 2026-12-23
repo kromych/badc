@@ -2717,6 +2717,14 @@ function clearAllBreakpoints() {
 }
 
 function startDebugSession({ startAction = null } = {}) {
+  if (currentProject().data) {
+    // The page is left on Run, which the main button then does.
+    hideSharedRunGate();
+    selectMode("run", false);
+    debugState.error = NOT_IMPLEMENTED;
+    showAbortMessage("warn", "cannot debug", NOT_IMPLEMENTED);
+    return false;
+  }
   // Entering the mode shows the gate for shared code; starting the session
   // is the consent it asks for.
   if (activeMode !== "debug") {
@@ -2728,12 +2736,6 @@ function startDebugSession({ startAction = null } = {}) {
 
   if (!isCompilableLang()) {
     debugState.error = "Current project has no compilable source files for the SSA debugger.";
-    setStatus("warn", "cannot debug");
-    renderDebugUI();
-    return false;
-  }
-  if (proj.data) {
-    debugState.error = `${NEEDS_WASM}, and the debugger interprets the program. Use Run.`;
     setStatus("warn", "cannot debug");
     renderDebugUI();
     return false;
@@ -3047,9 +3049,9 @@ function showEngineNote(meta) {
   els.runNote.classList.toggle("hidden", !meta.ok);
 }
 
-// A program that reads downloaded data runs as WebAssembly alone: the
-// interpreter has no such files.
-const NEEDS_WASM = "This program reads downloaded data, which only a WebAssembly run has";
+// The debugger's answer to a program that reads downloaded data, which the
+// interpreter does not have.
+const NOT_IMPLEMENTED = "Not implemented for this program just yet. Check back later!";
 
 function showDownload(label, received, total) {
   const done = Math.min(received, total);
@@ -3126,7 +3128,7 @@ function execute(mode, opts = {}) {
 
   const data = mode === "run" ? proj.data : null;
   if (data && !canRunWasm) {
-    const error = `${NEEDS_WASM}, and this browser cannot suspend one: it has no WebAssembly.Suspending.`;
+    const error = "This program reads downloaded data, which only a WebAssembly run has, and this browser cannot suspend one: it has no WebAssembly.Suspending.";
     showAbortMessage("err", "cannot run", error);
     notifyRunWaiters({ ok: false, mode, target: els.targetSelect.value, binary_kind: els.binarySelect.value, error, diagnostics: [] });
     return;
@@ -3452,6 +3454,11 @@ function clearShareHash() {
   if (hasLinkHash(window.location.hash)) {
     history.replaceState(null, "", window.location.pathname + window.location.search);
   }
+}
+
+// A project shown beside the saved ones; `data` is what its example downloads.
+function makePreviewProject({ data, ...fields }) {
+  return { ...makeDefaultProject({ ...fields, id: "__shared__" }), data };
 }
 
 function leaveSharePreview() {
@@ -4022,7 +4029,7 @@ function openExample(ex, variant, target, autoRun) {
   const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
   // The example takes the place of one that is no saved project.
   if (loadedFromShare && isPreviewOnly(sharedPreviewProject)) {
-    Object.assign(sharedPreviewProject, { name: ex.name, files: nextFiles });
+    sharedPreviewProject = makePreviewProject({ name: ex.name, files: nextFiles });
   }
   markUserChange();
   const proj = currentProject();
@@ -4050,8 +4057,7 @@ function openExamplePreview(ex, variant, target, autoRun) {
   const files = variant.files.map((f) => ({ ...f }));
   loadedFromShare = true;
   previewExampleId = ex.id;
-  sharedPreviewProject = makeDefaultProject({ id: "__shared__", name: ex.name, files, target, binaryKind, mode, flags, lang });
-  sharedPreviewProject.data = ex.data;
+  sharedPreviewProject = makePreviewProject({ name: ex.name, files, target, binaryKind, mode, flags, lang, data: ex.data });
   history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
   setLoadedExample(ex.id, sharedPreviewProject, files);
@@ -4212,8 +4218,7 @@ async function applyShareFromHash(triggerRun) {
   const s = res.state;
   loadedFromShare = true;
   previewExampleId = s.exampleId ?? null;
-  sharedPreviewProject = makeDefaultProject({
-    id: "__shared__",
+  sharedPreviewProject = makePreviewProject({
     name: s.projectName || (s.files.length > 1 ? "Shared Project" : "Shared Snippet"),
     files: s.files,
     activeFile: s.activeFile,
@@ -4222,8 +4227,8 @@ async function applyShareFromHash(triggerRun) {
     mode: s.mode,
     flags: s.flags,
     lang: s.lang,
+    data: s.data,
   });
-  sharedPreviewProject.data = s.data;
   // A share preview, which is not saved, keeps a link's "debug" mode until the user runs it.
   if (s.mode === "debug") sharedPreviewProject.mode = "debug";
   // A bundled example runs as the example menu runs it; shared code waits.
@@ -5828,6 +5833,7 @@ function initAiAssistant() {
         flags: els.flagsInput.value,
         mode: activeMode,
         lang: activeLang,
+        data: proj.data,
       };
     },
 
@@ -5838,8 +5844,12 @@ function initAiAssistant() {
       if (isDebugActive()) {
         return { ok: false, error: "Stop the active debug session before undoing AI edits." };
       }
+      if (!loadedFromShare && isPreviewOnly(snap)) {
+        return { ok: false, error: "These edits were to an example that is not saved. Open it again instead." };
+      }
       const proj = currentProject();
       proj.files = snap.files.map((f) => ({ name: f.name, content: f.content }));
+      proj.data = snap.data;
       proj.activeFile = snap.activeFile;
       proj.target = snap.target;
       proj.binaryKind = snap.binaryKind;

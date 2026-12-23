@@ -22,7 +22,6 @@ says nothing, badc follows C17. It records:
   - [Translation and the library](#translation-and-the-library)
 - [Divergences](#divergences)
   - [Features not implemented](#features-not-implemented)
-  - [On WASI, `long double` goes through `double` in formatting and parsing](#on-wasi-long-double-goes-through-double-in-formatting-and-parsing)
   - [An inline definition serves the calls of its unit](#an-inline-definition-serves-the-calls-of-its-unit)
   - [gcc options badc does not implement are refused](#gcc-options-badc-does-not-implement-are-refused)
   - [ELF imports take their versions from a pinned manifest](#elf-imports-take-their-versions-from-a-pinned-manifest)
@@ -120,6 +119,12 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 round-trips. On Linux, `<math.h>` binds C99 7.12's `l` functions to libm's
 `l` entry points, which compute in the full format. The classification
 macros read the fields of the format.
+
+On `wasm32-wasi` and `wasm64-wasi`, the bundled C library formats the full
+113-bit significand for the `printf` family's `L` conversions. For example,
+`printf("%.30Lf", 1.0L / 3)` prints `0.333333333333333333333333333333`.
+`strtold` and `wcstold` round decimal and hexadecimal input directly to
+binary128, including subnormal values.
 
 ### Floating-point contraction
 
@@ -272,15 +277,6 @@ function ends control flow for the reachability analysis behind
 `-Wreturn-type` (B3003), which reports a non-`void` function other than `main`
 that can reach its end. That warning is off by default and enabled by `-Wall`;
 clang enables its counterpart by default.
-
-### On WASI, `long double` goes through `double` in formatting and parsing
-
-On `wasm32-wasi` and `wasm64-wasi`, `long double` is IEEE binary128, but the
-bundled C library converts it to `double` for the `printf` family's `L`
-conversions and converts a `double` result for `strtold`, so the value keeps
-53 significand bits: `printf("%.30Lf", 1.0L/3)` prints
-`0.333333333333333314829616256247`. C17 7.21.6.1p8 and 7.22.1.3 require the
-conversion of the `long double` value. TODO(#2997): format and parse binary128.
 
 ### An inline definition serves the calls of its unit
 

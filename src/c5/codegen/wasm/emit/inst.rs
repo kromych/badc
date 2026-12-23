@@ -480,7 +480,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             ));
         }
         if let Some(wasm_idx) = self.ctx.resolve_code_pc(ent_pc) {
-            self.emit_code_addr_from_wasm_idx(wasm_idx, dst_ty);
+            let sym = self.ctx.code_pc_symbol(ent_pc);
+            self.emit_code_addr_sym(wasm_idx, sym, dst_ty);
             return Ok(());
         }
         Err(C5Error::hard(

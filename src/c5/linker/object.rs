@@ -1001,6 +1001,19 @@ pub struct NativeSymbol {
 }
 
 impl NativeSymbol {
+    /// What a constructor-table entry `addend` past the symbol runs, or
+    /// `None` where that is no function.
+    pub fn init_target(&self, addend: i64) -> Option<InitTarget> {
+        let named = !self.name.is_empty() && addend == 0;
+        match (self.reference_section(), self.section) {
+            (NativeSymSection::Undef, _) if named => Some(InitTarget::Named(self.name.clone())),
+            (_, NativeSymSection::Text) => {
+                Some(InitTarget::Text(self.value.wrapping_add_signed(addend)))
+            }
+            _ => None,
+        }
+    }
+
     /// The section a relocation resolves through: an `STB_WEAK` definition
     /// yields to a strong one elsewhere, so it goes through the merged table.
     pub fn reference_section(&self) -> NativeSymSection {
@@ -1065,7 +1078,8 @@ pub struct NativeInitFunc {
 pub enum InitTarget {
     /// A byte offset within this unit's merged `.text`.
     Text(u64),
-    /// A function another unit defines, which the link resolves by name.
+    /// A function the link resolves by name: another unit's, or a weak one,
+    /// which another unit's replaces.
     Named(String),
 }
 
@@ -2429,21 +2443,13 @@ fn decode_init_arrays(
                         ),
                     )
                 })?;
-                let target = match sym.section {
-                    NativeSymSection::Text => {
-                        InitTarget::Text((sym.value as i64 + rela.r_addend) as u64)
-                    }
-                    NativeSymSection::Undef if !sym.name.is_empty() && rela.r_addend == 0 => {
-                        InitTarget::Named(sym.name.clone())
-                    }
-                    _ => {
-                        return Err(link_err(
-                            Code::MALFORMED_INPUT,
-                            MODULE,
-                            "init/fini array entry must name a function",
-                        ));
-                    }
-                };
+                let target = sym.init_target(rela.r_addend).ok_or_else(|| {
+                    link_err(
+                        Code::MALFORMED_INPUT,
+                        MODULE,
+                        "init/fini array entry must name a function",
+                    )
+                })?;
                 entries.push((rela.r_offset, target));
             }
         }

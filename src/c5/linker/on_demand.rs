@@ -142,6 +142,11 @@ impl OnDemandSources {
         self
     }
 
+    /// How many joined programs the link's order puts ahead of the run's own.
+    pub(crate) fn ahead(&self) -> usize {
+        self.programs_ahead
+    }
+
     /// `program`, then those joined to it, each name with one definition;
     /// `None` when none is.
     pub(crate) fn joined_units(&self, program: &Program) -> Result<Option<Vec<Program>>, C5Error> {

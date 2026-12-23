@@ -506,6 +506,7 @@ impl Compiler {
         self.apply_default_visibility();
         self.resolve_file_scope_asm_globl();
         self.resolve_file_scope_asm_weak();
+        self.unbind_aliases_of_weak_functions();
         self.reject_section_type_conflicts()?;
         self.warn_unused_static_functions();
         self.report_unresolved_intrinsic_pragmas();
@@ -3554,6 +3555,21 @@ impl Compiler {
             }
         }
         Ok(())
+    }
+
+    /// An alias denotes this unit's body of its target, though the link may
+    /// give the target's name another. A reference that bound to a weak
+    /// target's entry would carry that name, so it stays one to the alias.
+    fn unbind_aliases_of_weak_functions(&mut self) {
+        let weak: alloc::collections::BTreeSet<i64> = (self.symbols.iter())
+            .filter(|s| s.is_fun_entity() && s.is_weak_definition() && !s.is_alias)
+            .map(|s| s.val)
+            .collect();
+        for s in &mut self.symbols {
+            if s.is_alias && s.is_fun_entity() && s.defined_here && weak.contains(&s.val) {
+                s.defined_here = false;
+            }
+        }
     }
 
     /// Symbol index the alias target `name` resolves to: a defined symbol

@@ -1138,6 +1138,81 @@ fn pragma_weak_binds_a_definition_or_an_alias_weak() {
     }
 }
 
+/// What the program of `sources` prints at `opt`, linked from the sources,
+/// from an object each, and from the objects a `-r` link joined.
+fn printed_by_each_link(dir: &Path, opt: &str, sources: &[&str]) -> Vec<(String, String)> {
+    let link = |how: &str, args: &[String]| {
+        let name = format!("{how}{opt}-{}", sources.join("-"));
+        let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", opt]).args(args).arg("-o").arg(&exe);
+        run(cmd.current_dir(dir), &name);
+        let out = run(&mut Command::new(&exe), "run the program");
+        let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        (name, text)
+    };
+    let mut objects = Vec::new();
+    for source in sources {
+        let object = format!("{}{opt}.o", source.trim_end_matches(".c"));
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", opt, "-c", source, "-o", &object]);
+        run(cmd.current_dir(dir), "compile unit");
+        objects.push(object);
+    }
+    let joined = format!("joined{opt}-{}.o", sources.join("-"));
+    let mut cmd = Command::new(badc());
+    cmd.args(["--ld", "-r"])
+        .args(&objects)
+        .args(["-o", &joined]);
+    run(cmd.current_dir(dir), "link -r");
+    let sources: Vec<String> = sources.iter().map(|s| s.to_string()).collect();
+    vec![
+        link("sources", &sources),
+        link("objects", &objects),
+        link("relocatable", &[joined]),
+    ]
+}
+
+/// An alias denotes the body it was defined with: a call, a stored address,
+/// and a further alias of it reach that body where a strong definition of
+/// another unit has replaced the target, while the target's own name and a
+/// weak alias another unit defines take the replacement.
+#[test]
+fn an_alias_of_a_weak_function_keeps_the_body_a_strong_definition_replaces() {
+    let dir = tempdir("alias-of-weak");
+    for (name, body) in common::ALIASES_OF_WEAK {
+        write_source(&dir, name, body);
+    }
+    for opt in ["-O0", "-O"] {
+        for (sources, want) in [
+            (&["def.c", "over.c", "main.c"][..], "2113114521 21131145"),
+            (&["over.c", "def.c", "main.c"], "2113114521 21131145"),
+            (&["def.c", "main.c"], "1111114511 11111145"),
+        ] {
+            for (how, got) in printed_by_each_link(&dir, opt, sources) {
+                assert_eq!(got, want, "{how}");
+            }
+        }
+    }
+}
+
+/// The initializer entry of a weak constructor or destructor names the
+/// function, so the strong definition that replaces it runs in its place.
+#[test]
+fn a_strong_definition_runs_in_the_place_of_a_weak_constructor() {
+    let dir = tempdir("weak-constructor");
+    for (name, body) in common::WEAK_CONSTRUCTORS {
+        write_source(&dir, name, body);
+    }
+    for opt in ["-O0", "-O"] {
+        for sources in [["weak.c", "strong.c"], ["strong.c", "weak.c"]] {
+            for (how, got) in printed_by_each_link(&dir, opt, &sources) {
+                assert_eq!(got, "first\nctor\nown\nonly\nmain\ndtor\n", "{how}");
+            }
+        }
+    }
+}
+
 /// Compile each source with `-c` at `opt`, link the objects in order and
 /// return the image's exit status.
 fn link_units_and_run(dir: &Path, opt: &str, sources: &[&Path]) -> Option<i32> {

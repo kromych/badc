@@ -39,6 +39,8 @@ pub(super) struct VmUnit {
     dllimport: BTreeSet<i64>,
     /// Whether the unit is the program's own, not a library member.
     is_user: bool,
+    /// The unit's place in the link's order, which the constructors run in.
+    place: usize,
 }
 
 impl VmUnit {
@@ -104,6 +106,7 @@ impl VmUnit {
             supplied_bindings,
             dllimport,
             is_user,
+            place: 0,
         })
     }
 
@@ -250,8 +253,13 @@ pub(super) fn units(
     if let Some(sources) = sources {
         let joined = sources.joined_units(&program)?;
         let units = (joined.unwrap_or_else(|| alloc::vec![program]).into_iter())
-            .map(|p| VmUnit::lift(p, true, host_supplies))
-            .collect::<Result<_, _>>()?;
+            .enumerate()
+            .map(|(i, p)| {
+                let mut unit = VmUnit::lift(p, true, host_supplies)?;
+                unit.place = crate::c5::joined::link_position(i, sources.ahead());
+                Ok(unit)
+            })
+            .collect::<Result<_, C5Error>>()?;
         return pull_members(units, sources, host_supplies);
     }
     let _ = sources;
@@ -277,7 +285,8 @@ fn pull_members(
     }
     let members = sources.interp_members()?;
     crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
-        let unit = VmUnit::lift(m.program.clone(), false, host_supplies)?;
+        let mut unit = VmUnit::lift(m.program.clone(), false, host_supplies)?;
+        unit.place = units.len();
         let refs = unit.undefined(host_supplies).into_iter().collect();
         units.push(unit);
         Ok(refs)
@@ -491,7 +500,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
     let mut debug_info = collect_debug.then(super::debug::VmDebugInfo::default);
     let mut file_indices: BTreeMap<String, u32> = BTreeMap::new();
     let mut seen_ext_globals: BTreeSet<String> = BTreeSet::new();
-    let mut inits: Vec<(Option<u32>, bool, usize)> = Vec::new();
+    let mut inits: Vec<(Option<u32>, usize, bool, usize)> = Vec::new();
     for (k, mut u) in units.into_iter().enumerate() {
         let b = &bases[k];
         let internal: BTreeSet<String> = u.internal().into_iter().map(String::from).collect();
@@ -724,7 +733,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             );
         }
         for f in &program.init_funcs {
-            inits.push((f.priority, f.is_destructor, f.ent_pc + b.pc));
+            inits.push((f.priority, u.place, f.is_destructor, f.ent_pc + b.pc));
         }
         if let Some(dbg) = debug_info.as_mut() {
             let file_map = merge_source_files(dbg, &mut file_indices, &u.program, &mut funcs);
@@ -854,10 +863,10 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
         }
     }
     // Constructors / destructors, ordered as the native `.init_array`
-    // path runs them: prioritized ascending, then unprioritized (a
-    // stable sort keeps source order within a priority).
-    inits.sort_by_key(|&(p, ..)| (p.is_none(), p.unwrap_or(0)));
-    for (_, dtor, pc) in inits {
+    // path runs them: prioritized ascending, then unprioritized, by link
+    // order within a priority (a stable sort keeps a unit's source order).
+    inits.sort_by_key(|&(p, place, ..)| (p.is_none(), p.unwrap_or(0), place));
+    for (_, _, dtor, pc) in inits {
         if dtor {
             out.fini_pcs.push(pc);
         } else {

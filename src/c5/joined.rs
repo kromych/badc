@@ -23,6 +23,16 @@ pub(crate) fn replaces(held_is_program: bool, held_is_weak: bool, is_weak: bool)
     !held_is_program && held_is_weak && !is_weak
 }
 
+/// The place in the link's order of unit `i` of a run, whose own program is
+/// the first unit and is linked after the `ahead` units that follow it.
+pub(crate) fn link_position(i: usize, ahead: usize) -> usize {
+    match i {
+        0 => ahead,
+        i if i <= ahead => i - 1,
+        i => i,
+    }
+}
+
 /// Leave each external name of the program's units one definition, as a link
 /// of their objects does (System V gABI, Symbol Table): the strong one, else
 /// the first weak one. Every other unit refers to it by name. Two strong

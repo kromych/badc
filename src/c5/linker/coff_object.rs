@@ -1602,20 +1602,13 @@ fn translate_relocs(
                 }
             };
             if s.init.is_some() {
-                let named = target.section == NativeSymSection::Undef
-                    && !target.name.is_empty()
-                    && addend == 0;
-                if !matches!(rtype, R_X86_64_64 | R_AARCH64_ABS64)
-                    || (target.section != NativeSymSection::Text && !named)
-                {
-                    return Err(unsupported(&format!(
+                let entry = (target.init_target(addend))
+                    .filter(|_| matches!(rtype, R_X86_64_64 | R_AARCH64_ABS64));
+                entries.push(entry.ok_or_else(|| {
+                    unsupported(&format!(
                         "{site}: a constructor table entry must be the address of a function"
-                    )));
-                }
-                entries.push(match named {
-                    true => InitTarget::Named(target.name.clone()),
-                    false => InitTarget::Text((target.value as i64 + addend) as u64),
-                });
+                    ))
+                })?);
             }
             let reloc = NativeReloc {
                 offset,

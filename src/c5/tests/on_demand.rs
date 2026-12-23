@@ -399,6 +399,37 @@ fn a_joined_program_is_taken_whole_under_the_interpreter() {
     assert_eq!(rc, 42);
 }
 
+/// The constructors of the program and of the units joined to it run in the
+/// link's order within a priority, whatever place the program has in it.
+#[test]
+fn constructors_run_in_the_links_order_wherever_the_program_stands() {
+    let target = Target::host();
+    let unit = |digit: u32, head: &str| {
+        let src = alloc::format!(
+            "{head} __attribute__((constructor)) static void c(void) {{ seen = seen * 10 + {digit}; }}\n\
+             __attribute__((constructor(200))) static void p(void) {{ first = first * 10 + {digit}; }}\n"
+        );
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        (Compiler::with_options(src, target, opts).compile()).expect("compile")
+    };
+    for (ahead, want) in [(0, 312), (1, 132), (2, 123)] {
+        let program = unit(
+            3,
+            "int seen, first; int main(void) { return seen == first ? seen : -1; }\n",
+        );
+        let others = [1, 2].map(|d| unit(d, "extern int seen, first;"));
+        let sources = OnDemandSources::of(target, &[]).with_programs(others.to_vec(), ahead);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            let options = crate::NativeOptions::new();
+            let rc = crate::jit_run_with_sources(&program, &[], options, &sources, &mut |_| {});
+            assert_eq!(rc.expect("the JIT"), want, "{ahead}");
+        }
+        let rc = Vm::with_sources(program, StdHost::default(), &sources).run();
+        assert_eq!(rc.expect("the interpreter"), i64::from(want), "{ahead}");
+    }
+}
+
 type Names = alloc::collections::BTreeSet<String>;
 
 /// What `src` defines as its index reads it, as its program and as its

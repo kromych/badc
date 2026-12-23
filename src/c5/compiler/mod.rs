@@ -4333,9 +4333,11 @@ impl Compiler {
         // symbol's name instead of resolving in place.
         let extern_imports = {
             use crate::c5::symbol::Linkage;
+            let aliases: alloc::collections::BTreeSet<String> =
+                (self.function_aliases.iter().map(|a| a.name.clone())).collect();
             let undefined_by_name = |sym: &crate::c5::symbol::Symbol| match sym.linkage {
                 Linkage::External => true,
-                Linkage::Internal => !sym.is_alias,
+                Linkage::Internal => !sym.is_alias || aliases.contains(sym.link_name()),
                 _ => false,
             };
             let mut imports: alloc::vec::Vec<(usize, String)> = alloc::vec::Vec::new();

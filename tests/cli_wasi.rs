@@ -1129,3 +1129,36 @@ fn wasi_links_the_gnu_and_bsd_names_from_their_sources() {
         }
     }
 }
+
+/// An alias of a weak function keeps its body, called or by address, and the
+/// strong definition runs in the place of a weak constructor or destructor.
+#[test]
+fn wasi_a_strong_definition_replaces_a_weak_one_by_name() {
+    let dir = tempdir("weak");
+    for (name, body) in common::ALIASES_OF_WEAK
+        .iter()
+        .chain(&common::WEAK_CONSTRUCTORS)
+    {
+        write_src(&dir, name, body);
+    }
+    for opt in ["-O0", "-O"] {
+        for (sources, want) in [
+            (&["def.c", "over.c", "main.c"][..], "2113114521 21131145"),
+            (&["def.c", "main.c"], "1111114511 11111145"),
+            (
+                &["weak.c", "strong.c"],
+                "first\nctor\nown\nonly\nmain\ndtor\n",
+            ),
+        ] {
+            let mut args = vec!["-q", opt, "--target=wasm32-wasi", "-o", "out.wasm"];
+            args.extend(sources);
+            must_badc(&dir, &args);
+            let wasm = dir.join("out.wasm");
+            if common::engine_runs(&wasm) {
+                let out = run_wasi(&wasm, &[], &[], &[], b"");
+                assert_eq!(out.exit, 0, "{opt} {sources:?}: {}", out.stderr);
+                assert_eq!(out.stdout, want, "{opt} {sources:?}: {}", out.stderr);
+            }
+        }
+    }
+}

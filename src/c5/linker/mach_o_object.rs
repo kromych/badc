@@ -1560,7 +1560,7 @@ fn translate_relocs(
             pending_addend: None,
             pending_sub: None,
         };
-        let mut init_entries: Vec<(u32, u64)> = Vec::new();
+        let mut init_entries: Vec<(u32, InitTarget)> = Vec::new();
         for r in &relocs {
             if matches!(
                 r.rtype,
@@ -1583,16 +1583,14 @@ fn translate_relocs(
                         &format!("{site}: init entry names a symbol past the symbol table"),
                     )
                 })?;
-                if target.section != NativeSymSection::Text {
-                    return Err(link_err(
+                let entry = target.init_target(addend).ok_or_else(|| {
+                    link_err(
                         Code::MALFORMED_INPUT,
                         MODULE,
-                        &format!(
-                            "{site}: init / fini entry must reference a function defined in this object",
-                        ),
-                    ));
-                }
-                init_entries.push((r.address, (target.value as i64 + addend) as u64));
+                        &format!("{site}: init / fini entry must reference a function",),
+                    )
+                })?;
+                init_entries.push((r.address, entry));
                 continue;
             }
             let dest = match sect.family {
@@ -1637,9 +1635,9 @@ fn translate_relocs(
                 false => InitTable::Init(None),
             };
             out.init_funcs
-                .extend(init_entries.into_iter().map(|(_, offset)| NativeInitFunc {
+                .extend(init_entries.into_iter().map(|(_, target)| NativeInitFunc {
                     table: table.clone(),
-                    target: InitTarget::Text(offset),
+                    target,
                     comdat: None,
                 }));
         }

@@ -129,3 +129,73 @@ pub fn engine_runs(path: &std::path::Path) -> bool {
     }
     true
 }
+
+/// Aliases of weak, static, and strong definitions, a unit that replaces the
+/// weak ones, and one that prints what each name reaches.
+#[allow(dead_code)]
+pub const ALIASES_OF_WEAK: [(&str, &str); 3] = [
+    (
+        "def.c",
+        "__attribute__((weak)) int w(void) { return 1; }\n\
+         int strong(void) __attribute__((alias(\"w\")));\n\
+         static int local(void) __attribute__((alias(\"w\")));\n\
+         int weak(void) __attribute__((weak, alias(\"w\")));\n\
+         int chain(void) __attribute__((alias(\"strong\")));\n\
+         int early(void) __attribute__((alias(\"late\")));\n\
+         int before(void) { return early(); }\n\
+         __attribute__((weak)) int late(void) { return 1; }\n\
+         static int s(void) { return 4; }\n\
+         int of_static(void) __attribute__((alias(\"s\")));\n\
+         int g(void) { return 5; }\n\
+         int of_strong(void) __attribute__((alias(\"g\")));\n\
+         __attribute__((weak)) int v = 1;\n\
+         extern int of_object __attribute__((alias(\"v\")));\n\
+         int called(int i) {\n\
+           switch (i) {\n\
+           case 0: return w(); case 1: return strong(); case 2: return local();\n\
+           case 3: return weak(); case 4: return chain(); case 5: return before();\n\
+           case 6: return of_static(); case 7: return of_strong();\n\
+           case 8: return v; default: return of_object;\n\
+           }\n\
+         }\n\
+         int (*slots[])(void) = {w, strong, local, weak, chain, early, of_static, of_strong};\n",
+    ),
+    (
+        "over.c",
+        "int w(void) { return 2; }\nint weak(void) { return 3; }\n\
+         int late(void) { return 2; }\nint v = 2;\n",
+    ),
+    (
+        "main.c",
+        "#include <stdio.h>\nint called(int);\nextern int (*slots[])(void);\n\
+         int main(void) {\n\
+           for (int i = 0; i < 10; i++) printf(\"%d\", called(i));\n\
+           printf(\" \");\n\
+           for (int i = 0; i < 8; i++) printf(\"%d\", slots[i]());\n\
+           return 0;\n\
+         }\n",
+    ),
+];
+
+/// Weak constructors and a weak destructor, and the unit that replaces them.
+#[allow(dead_code)]
+pub const WEAK_CONSTRUCTORS: [(&str, &str); 2] = [
+    (
+        "weak.c",
+        "void say(const char *);\n\
+         __attribute__((weak, constructor(200))) void first(void) { say(\"weak first\"); }\n\
+         __attribute__((weak, constructor)) void ctor(void) { say(\"weak ctor\"); }\n\
+         __attribute__((constructor)) static void own(void) { say(\"own\"); }\n\
+         __attribute__((weak, constructor)) void only(void) { say(\"only\"); }\n\
+         __attribute__((weak, destructor)) void dtor(void) { say(\"weak dtor\"); }\n",
+    ),
+    (
+        "strong.c",
+        "#include <stdio.h>\n\
+         void say(const char *s) { puts(s); fflush(stdout); }\n\
+         void first(void) { say(\"first\"); }\n\
+         void ctor(void) { say(\"ctor\"); }\n\
+         void dtor(void) { say(\"dtor\"); }\n\
+         int main(void) { say(\"main\"); return 0; }\n",
+    ),
+];

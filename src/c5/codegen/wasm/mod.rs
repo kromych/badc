@@ -2366,9 +2366,7 @@ fn populate_reloc_state(
                 data_off: 0,
                 data_size: 0,
             });
-            if (flags & sym_flag::BINDING_LOCAL) == 0 {
-                ctx.reloc.fn_sym_by_name.insert(alias.name.clone(), sym_id);
-            }
+            ctx.reloc.fn_sym_by_name.insert(alias.name.clone(), sym_id);
         }
     }
 
@@ -2622,7 +2620,8 @@ fn collect_reloc_data_entries(
         };
         if let Some(idx) = wasm_idx {
             let _ = ctx.reloc.ensure_indirect_table_sym();
-            let sym_idx = ctx.reloc.fn_sym_by_wasm_idx[&idx];
+            let sym_idx = (ctx.code_pc_symbol(r.target_ent_pc as usize))
+                .unwrap_or_else(|| ctx.reloc.fn_sym_by_wasm_idx[&idx]);
             out.push(WasmReloc {
                 kind: table_kind,
                 offset: at as u32,

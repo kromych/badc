@@ -347,6 +347,14 @@ impl<'a> ModuleCtx<'a> {
         None
     }
 
+    /// The object's symbol for the function name the placeholder `ent_pc`
+    /// stands for, whose index alone would name an alias's target.
+    pub(crate) fn code_pc_symbol(&self, ent_pc: usize) -> Option<u32> {
+        let imports = &self.program.extern_function_imports;
+        let (_, name) = imports.iter().find(|(pc, _)| *pc == ent_pc)?;
+        self.reloc.fn_sym_by_name.get(name).copied()
+    }
+
     /// Resolve an `extern_imm_data_refs` / `extern_tls_refs` symbol index to a
     /// linear memory address when defined locally or in another lowered unit,
     /// or `0` for an unresolved weak reference; returns `Code::UNDEFINED_SYMBOL`

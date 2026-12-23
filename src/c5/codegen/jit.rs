@@ -1879,13 +1879,19 @@ mod jit_impl {
             }
         }
 
+        #[cfg(feature = "linker")]
+        let ahead = sources.map_or(0, |s| s.ahead());
+        #[cfg(not(feature = "linker"))]
+        let ahead = 0;
+        let place = |i: usize| crate::c5::joined::link_position(i, ahead);
         // Constructor / destructor addresses in `.init_array` layout
-        // order (prioritized ascending, then unprioritized). Resolved
+        // order (prioritized ascending, then unprioritized, by link order
+        // within a priority). Resolved
         // through `pc_to_native`; DCE keeps these functions (they are
         // roots), so a present entry is expected.
         let ordered_addrs = |dtor: bool| -> Vec<usize> {
-            let mut v: Vec<(Option<u32>, usize)> = Vec::new();
-            for (unit, at) in bound.iter().zip(&placed) {
+            let mut v: Vec<(Option<u32>, usize, usize)> = Vec::new();
+            for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
                 let funcs = unit
                     .program
                     .init_funcs
@@ -1895,20 +1901,20 @@ mod jit_impl {
                     if let Some(&off) = unit.build.pc_to_native.get(f.ent_pc)
                         && off != usize::MAX
                     {
-                        v.push((f.priority, at.code.as_ptr() as usize + off));
+                        v.push((f.priority, place(i), at.code.as_ptr() as usize + off));
                     }
                 }
             }
-            v.sort_by_key(|&(p, _)| (p.is_none(), p.unwrap_or(0)));
-            v.into_iter().map(|(_, addr)| addr).collect()
+            v.sort_by_key(|&(p, place, _)| (p.is_none(), p.unwrap_or(0), place));
+            v.into_iter().map(|(.., addr)| addr).collect()
         };
         // The C runtime's `.CRT$X*` tables, ordered as link.exe orders a
         // grouped section: by section name, then unit and slot. The
         // initializers and constructors run ahead of the constructors above,
         // the pre-terminators and terminators after the destructors, each
         // table forward as the MSVC runtime calls it.
-        let mut crt: Vec<(&str, usize)> = Vec::new();
-        for (unit, at) in bound.iter().zip(&placed) {
+        let mut crt: Vec<(&str, usize, usize)> = Vec::new();
+        for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
             let mut tables: Vec<_> = (unit.program.symbols.iter())
                 .filter(|s| s.class == crate::c5::token::Token::Glo as i64 && s.defined_here)
                 .filter_map(|s| Some((s.section_name.as_deref()?.strip_prefix(".CRT$X")?, s)))
@@ -1929,16 +1935,16 @@ mod jit_impl {
                     // SAFETY: the slot lies in the unit's mapped, patched data.
                     let f = unsafe { slot.read_unaligned() };
                     if f != 0 {
-                        crt.push((t, f));
+                        crt.push((t, place(i), f));
                     }
                 }
             }
         }
-        crt.sort_by_key(|&(t, _)| t);
+        crt.sort_by_key(|&(t, place, _)| (t, place));
         let table = |t: u8| {
             (crt.iter())
                 .filter(move |e| e.0.as_bytes()[0] == t)
-                .map(|e| e.1)
+                .map(|e| e.2)
         };
         let init_addrs: Vec<usize> = (table(b'I').chain(table(b'C')))
             .chain(ordered_addrs(false))

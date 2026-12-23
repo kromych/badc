@@ -32,6 +32,7 @@ use super::wide_int::*;
 mod atomic;
 mod lanes;
 mod soft_float;
+mod var_args;
 use super::{AbiSig, ModuleIrGen, compute_abi_sig, load_kind_for, store_kind_for};
 use lanes::BitAt;
 
@@ -77,14 +78,15 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let naked = f.callconv == CallConvKind::Naked;
     let conv = abi.conv;
-    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
+    let mut b = SsaBuilder::new(ent_pc, abi.params.len(), f.is_varargs);
     b.set_name(f.link_name.clone());
     b.set_param_widths(abi.widths);
     if !abi.extra_widths.is_empty() {
         b.set_extra_param_widths(abi.extra_widths.clone());
     }
+    let int_only = f.is_varargs && m.target.abi_for(conv).variadic_int_only;
     for (i, ap) in abi.params.iter().enumerate() {
-        if ap.is_fp {
+        if ap.is_fp && !int_only {
             b.mark_param_fp(i);
         }
     }
@@ -156,7 +158,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let plan = plan_param_regs_aggs(
         abi.params.len(),
-        &abi.fp_mask,
+        b.param_fp_mask(),
         m.target.abi_for(abi.conv),
         &arg_aggs_for_plan,
         abi.widths,
@@ -167,7 +169,12 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
             incoming.push(None);
             continue;
         }
-        let val = if m.target.is_wasm() {
+        let val = if f.is_varargs {
+            // The variadic prologue has already saved the incoming
+            // registers into the parameter slots.
+            let v = b.load_local(2 + i as i64, ap.load);
+            if ap.is_f32 { b.mark_f32(v) } else { v }
+        } else if m.target.is_wasm() {
             let v = b.param_ref(i as u32, ap.load);
             if ap.is_f32 { b.mark_f32(v) } else { v }
         } else {
@@ -1577,6 +1584,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Cast { kind, operand } => self.lower_cast(*kind, operand, ty),
             HirExprKind::OverflowOp { op, lhs, rhs } => self.lower_overflow_op(*op, lhs, rhs, ty),
             HirExprKind::Builtin { op, args } => self.lower_builtin(*op, args, ty),
+            HirExprKind::VaStart => self.lower_va_list(None, ty),
+            HirExprKind::VaCopy(ap) => self.lower_va_list(Some(ap), ty),
+            HirExprKind::VaArg(ap) => self.lower_va_arg(ap, ty),
+            HirExprKind::VaEnd(ap) => {
+                let v = self.lower_expr(ap);
+                let ptr = self.as_scalar(v, ap.ty);
+                self.b.intrinsic(Intrinsic::VaEnd as i64, vec![ptr]);
+                IrVal::Void
+            }
             HirExprKind::AtomicLoad { ptr } => self.lower_atomic_load(ptr, ty),
             HirExprKind::AtomicStore { ptr, val } => self.lower_atomic_store(ptr, val),
             HirExprKind::AtomicRmw { op, ptr, val } => self.lower_atomic_rmw(*op, ptr, val, ty),
@@ -4994,7 +5010,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         at: u32,
     ) -> IrVal {
         let target_pc = self.m.fn_ent_pcs[&callee];
-        let abi = self.m.fn_abis[&callee].clone();
+        let f = &self.m.hir.fns[callee.0 as usize];
+        let sig = &self.m.fn_abis[&callee];
+        let (abi, fixed) = if f.is_varargs {
+            let params: Vec<_> = f.params.iter().map(|&(_, ty)| ty).collect();
+            let abi = self.variadic_call_abi(&params, args, ret_ty, sig.conv);
+            let fixed = self.fixed_call_args(&params, &abi);
+            (abi, Some(fixed))
+        } else {
+            (sig.clone(), None)
+        };
         let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
         self.set_src_at(at);
         let n = call_args.len();
@@ -5006,6 +5031,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             abi.fp_mask.clone(),
             abi.conv,
         );
+        if let Some(n) = fixed {
+            self.b.set_call_variadic(call_v, n);
+        }
         self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
     }
 
@@ -5064,24 +5092,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             .chain(extra.iter().map(|a| a.ty))
             .collect();
         let mut abi = compute_abi_sig(self.types(), self.m.target, conv, &all, ret_ty);
+        abi.variadic(self.m.target);
         if self.m.target.is_wasm() {
-            let shift = usize::from(abi.ret_abi.is_out_ptr());
-            let mut pos = shift;
-            for (i, &ty) in all.iter().enumerate() {
+            // Keep by-reference aggregates as pointers. Only narrow scalar
+            // slots need widening in the variadic buffer.
+            let mut pos = self.fixed_call_args(params, &abi);
+            for arg in extra {
+                let ty = arg.ty;
                 if self.types().is_zero_sized(ty) {
                     continue;
                 }
-                if i >= params.len() {
-                    if self.types().is_aggregate(ty) {
-                        abi.param_agg_descs[pos] =
-                            Some(super::abi::build_agg_desc(self.types(), self.m.target, ty));
-                    } else if self.types().float_bits(ty).is_none() && self.types().size_of(ty) < 4
-                    {
-                        if pos < 64 {
-                            abi.widths.set(pos, 4);
-                        } else if let Some(slot) = abi.extra_widths.get_mut(pos - 64) {
-                            *slot = 4;
-                        }
+                if !self.types().is_aggregate(ty)
+                    && self.types().float_bits(ty).is_none()
+                    && self.types().size_of(ty) < 4
+                {
+                    if pos < 64 {
+                        abi.widths.set(pos, 4);
+                    } else if let Some(slot) = abi.extra_widths.get_mut(pos - 64) {
+                        *slot = 4;
                     }
                 }
                 pos += 1;

@@ -4,8 +4,7 @@ use alloc::vec::Vec;
 
 use crate::Target;
 use crate::c5::codegen::abi_classify::{
-    AggClass, FlatField, HomogeneousAggregate, RegClass, ScalarKind, arg_align, classify_aggregate,
-    register_slots,
+    AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate,
 };
 use crate::c5::ir::{AggDesc, LoadKind, StoreKind};
 use crate::c5::op::VaArgDesc;
@@ -509,85 +508,20 @@ pub(crate) fn classify_param_abi_variadic(
 /// the backend expects a 3rd stack-temporary argument (`HOMOGENEOUS` on AAPCS64
 /// or `EIGHTBYTES` on SysV x86-64). Mirrors `c5::compiler::expr::parse_va_arg_operands`.
 pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (VaArgDesc, bool) {
-    let mk = |size, kind, align| VaArgDesc {
-        size,
-        kind,
-        align,
-        by_ref: false,
-        elements: 0,
-        eightbytes: 0,
-    };
     if is_zero_sized(ts, ty) {
-        return (mk(0, VaArgDesc::NONE, 8), false);
+        return (VaArgDesc::new(0, VaArgDesc::NONE, 8), false);
     }
     if !is_aggregate(ts, ty) {
-        let is_fp = is_float(ts, ty);
-        let sz = if is_fp { 8 } else { ts.size_of(ty) as u32 };
-        let kind = if is_fp {
-            VaArgDesc::FLOAT
+        let (size, kind) = if is_float(ts, ty) {
+            (8, VaArgDesc::FLOAT)
         } else {
-            VaArgDesc::INT
+            (ts.size_of(ty) as u32, VaArgDesc::INT)
         };
-        return (mk(sz, kind, 8), false);
+        return (VaArgDesc::new(size, kind, 8), false);
     }
     let agg = build_agg_desc(ts, target, ty);
-    let abi_obj = target.abi();
-    let row = target.abi_row(CallConv::Target);
-    let by_ref = match row {
-        Target::LinuxAarch64 | Target::MacOSAarch64 => agg.size > 16 && agg.homogeneous.is_none(),
-        Target::WindowsAarch64 => agg.size > 16,
-        Target::WindowsX64 => !matches!(agg.size, 1 | 2 | 4 | 8),
-        Target::LinuxX64 => false,
-        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
-            wasm_single_leaf_desc(ts, target, ty).is_none()
-        }
-    };
-    let slot_align = arg_align(agg.align, agg.member_align, abi_obj).clamp(8, 16);
-    if by_ref {
-        let mut d = mk(agg.size, VaArgDesc::INT, 8);
-        d.by_ref = true;
-        return (d, false);
-    }
-    if abi_obj.aarch64_host_variadic()
-        && let Some(hfa) = agg.homogeneous
-    {
-        let mut d = mk(agg.size, VaArgDesc::HOMOGENEOUS, slot_align);
-        d.elements = hfa.count() as u8;
-        return (d, true);
-    }
-    if abi_obj.sysv_host_variadic() {
-        let AggClass::Regs(classes) = classify_aggregate(&agg, abi_obj, false) else {
-            return (mk(agg.size, VaArgDesc::MEMORY, slot_align), false);
-        };
-        return match classes.as_slice() {
-            [RegClass::Sse] => (mk(agg.size, VaArgDesc::FLOAT, slot_align), false),
-            [RegClass::Vector] => (mk(agg.size, VaArgDesc::VECTOR, slot_align), false),
-            [RegClass::Vector256] => (mk(agg.size, VaArgDesc::MEMORY, slot_align), false),
-            c if c.iter().all(|c| *c == RegClass::Integer)
-                && c.len() == agg.size.div_ceil(8) as usize =>
-            {
-                (mk(agg.size, VaArgDesc::INT, slot_align), false)
-            }
-            _ => {
-                let codes = register_slots(&classes).fold(0u8, |codes, (class, off)| {
-                    let k = 2 * (off / 8);
-                    codes
-                        | match class {
-                            RegClass::Integer => VaArgDesc::EB_INTEGER << k,
-                            RegClass::Sse => VaArgDesc::EB_SSE << k,
-                            RegClass::Vector => {
-                                (VaArgDesc::EB_SSE << k) | (VaArgDesc::EB_SSEUP << (k + 2))
-                            }
-                            _ => 0,
-                        }
-                });
-                let mut d = mk(agg.size, VaArgDesc::EIGHTBYTES, slot_align);
-                d.eightbytes = codes;
-                (d, true)
-            }
-        };
-    }
-    (mk(agg.size, VaArgDesc::INT, slot_align), false)
+    let wasm_by_ref = target.is_wasm() && wasm_single_leaf_desc(ts, target, ty).is_none();
+    VaArgDesc::aggregate(&agg, target, wasm_by_ref)
 }
 
 pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) -> ReturnAbi {

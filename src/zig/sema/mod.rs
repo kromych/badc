@@ -2452,6 +2452,7 @@ impl Sema {
             sym: Default::default(),
             align: None,
             is_noinline: false,
+            is_varargs: false,
             callconv: CallConvKind::Auto,
             stack_align: None,
             params: Vec::new(),
@@ -3216,6 +3217,7 @@ impl Sema {
             },
             align: fn_align,
             is_noinline: proto.is_noinline,
+            is_varargs: proto.is_varargs,
             callconv,
             stack_align,
             params: runtime_params

@@ -47,8 +47,10 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
 4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
    target's C calling convention for `export` and `extern` functions
    (`abi.rs`), the other x86-64 one (`x86_64_win` on Linux, `x86_64_sysv`
-   on Windows), and `naked` functions with no frame; another convention is
-   an error, as for a backend without it. Integer arithmetic past 64 bits
+   on Windows), and `naked` functions with no frame. Other calling
+   conventions are rejected. C variadic calls and definitions use the
+   target's `VaList` with `@cVaStart`, `@cVaArg`, `@cVaCopy`, and `@cVaEnd`.
+   Integer arithmetic past 64 bits
    (`wide_int.rs`), `@Vector` operations (`@splat`, `@shuffle`, `@select`,
    `@reduce`, lane arithmetic),
    saturating and `*WithOverflow` arithmetic, packed field access, optionals

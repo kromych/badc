@@ -25,196 +25,9 @@ Disassembly of section .text:
                	int3
                	int3
 
-<semaphores>:
+<messages>:
                	subq	$0xb0, %rsp
                	pushq	%rbx
-               	leaq	0x28(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movl	(%rcx), %r10d
-               	movl	%r10d, (%rax)
-               	xorl	%edi, %edi
-               	movl	$0x2, %esi
-               	movl	$0x380, %edx            # imm = 0x380
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	testl	%ebx, %ebx
-               	jge	<addr>
-               	movl	$0xa, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	leaq	0x30(%rsp), %rcx
-               	leaq	0x28(%rsp), %rax
-               	movq	%rax, 0x30(%rsp)
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	movl	$0x11, %edx
-               	movq	(%rcx), %rcx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0xb, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	leaq	0x30(%rsp), %rcx
-               	movl	$0x7, 0x30(%rsp)
-               	movq	%rbx, %rdi
-               	movl	$0x1, %esi
-               	movl	$0x10, %edx
-               	movq	(%rcx), %rcx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0xc, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	movl	$0xc, %edx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	cmpq	$0x3, %rax
-               	jne	<addr>
-               	movq	%rbx, %rdi
-               	movl	$0x1, %esi
-               	movl	$0xc, %edx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	cmpq	$0x7, %rax
-               	je	<addr>
-               	movl	$0xd, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	movabsq	$0x10000fffe0000, %rax  # imm = 0x10000FFFE0000
-               	movq	%rax, 0x38(%rsp)
-               	movl	$0x10000001, 0x40(%rsp) # imm = 0x10000001
-               	movq	%rbx, %rdi
-               	leaq	0x38(%rsp), %rsi
-               	movl	$0x2, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0xe, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	movw	$0xfffe, 0x3a(%rsp)     # imm = 0xFFFE
-               	movw	$0x800, 0x3c(%rsp)      # imm = 0x800
-               	movq	%rbx, %rdi
-               	leaq	0x38(%rsp), %rsi
-               	movl	$0x1, %edx
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	cmpq	$-0x1, %rax
-               	jne	<addr>
-               	callq	<addr>
-               	cmpl	$0xb, (%rax)
-               	je	<addr>
-               	movl	$0xf, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	leaq	0x28(%rsp), %rax
-               	movl	$0xffffffff, 0x28(%rsp) # imm = 0xFFFFFFFF
-               	leaq	0x30(%rsp), %rcx
-               	movq	%rax, 0x30(%rsp)
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	movl	$0xd, %edx
-               	movq	(%rcx), %rcx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	jne	<addr>
-               	cmpw	$0x1, 0x28(%rsp)
-               	jne	<addr>
-               	cmpw	$0x8, 0x2a(%rsp)
-               	je	<addr>
-               	movl	$0x10, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	movl	$0xb, %edx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	movq	%rax, %r10
-               	movq	%r10, 0x18(%rsp)
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	movq	%rax, %r10
-               	movq	0x18(%rsp), %rax
-               	cmpq	%r10, %rax
-               	je	<addr>
-               	movl	$0x11, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	leaq	0x30(%rsp), %rcx
-               	leaq	0x48(%rsp), %rax
-               	movq	%rax, 0x30(%rsp)
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	movl	$0x2, %edx
-               	movq	(%rcx), %rcx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0x12, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	cmpq	$0x2, 0x98(%rsp)
-               	jne	<addr>
-               	movl	0x5c(%rsp), %eax
-               	andl	$0x1ff, %eax            # imm = 0x1FF
-               	cmpl	$0x180, %eax            # imm = 0x180
-               	je	<addr>
-               	movl	$0x13, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	movq	%rbx, %rdi
-               	xorl	%esi, %esi
-               	xorl	%edx, %edx
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movslq	%eax, %rax
-               	testq	%rax, %rax
-               	je	<addr>
-               	movl	$0x14, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-               	xorl	%eax, %eax
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
-
-<main>:
-               	subq	$0xb0, %rsp
-               	pushq	%rbx
-               	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	popq	%rbx
-               	addq	$0xb0, %rsp
-               	retq
                	xorl	%edi, %edi
                	movl	$0x380, %esi            # imm = 0x380
                	callq	<addr>
@@ -239,7 +52,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x1f, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	leaq	0x20(%rsp), %rax
                	movq	$0x2, 0x20(%rsp)
                	leaq	0x8(%rax), %rdi
@@ -254,7 +69,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x20, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	movq	%rbx, %rdi
                	movl	$0x2, %esi
                	leaq	0x38(%rsp), %rdx
@@ -263,7 +80,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x21, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	cmpq	$0x2, 0x88(%rsp)
                	jne	<addr>
                	movslq	0x98(%rsp), %r10
@@ -279,7 +98,9 @@ Disassembly of section .text:
                	cmpl	$0x180, %eax            # imm = 0x180
                	je	<addr>
                	movl	$0x22, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	xorl	%r8d, %r8d
                	movq	%r8, 0x20(%rsp)
                	movq	%r8, 0x28(%rsp)
@@ -301,7 +122,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x23, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	movq	%rbx, %rdi
                	leaq	0x20(%rsp), %rsi
                	movl	$0x3, %edx
@@ -314,7 +137,9 @@ Disassembly of section .text:
                	cmpl	$0x7, (%rax)
                	je	<addr>
                	movl	$0x24, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	xorl	%ecx, %ecx
                	movq	%rcx, 0x20(%rsp)
                	movq	%rcx, 0x28(%rsp)
@@ -337,7 +162,9 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x25, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	movq	%rbx, %rdi
                	leaq	0x20(%rsp), %rsi
                	movl	$0x10, %edx
@@ -350,7 +177,9 @@ Disassembly of section .text:
                	cmpl	$0x2a, (%rax)
                	je	<addr>
                	movl	$0x26, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	movq	%rbx, %rdi
                	movl	$0x2, %esi
                	leaq	0x38(%rsp), %rdx
@@ -369,7 +198,9 @@ Disassembly of section .text:
                	cmpq	%r10, %rax
                	je	<addr>
                	movl	$0x27, %eax
-               	jmp	<addr>
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
                	movq	%rbx, %rdi
                	xorl	%esi, %esi
                	xorl	%edx, %edx
@@ -378,6 +209,167 @@ Disassembly of section .text:
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x28, %eax
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
+               	xorl	%eax, %eax
+               	popq	%rbx
+               	addq	$0xb0, %rsp
+               	retq
+
+<main>:
+               	subq	$0xa0, %rsp
+               	pushq	%rbx
+               	leaq	0x20(%rsp), %rax
+               	leaq	<rip>, %rcx
+               	movl	(%rcx), %r10d
+               	movl	%r10d, (%rax)
+               	xorl	%edi, %edi
+               	movl	$0x2, %esi
+               	movl	$0x380, %edx            # imm = 0x380
+               	callq	<addr>
+               	movq	%rax, %rbx
+               	testl	%ebx, %ebx
+               	jge	<addr>
+               	movl	$0xa, %eax
+               	testl	%eax, %eax
+               	je	<addr>
+               	popq	%rbx
+               	addq	$0xa0, %rsp
+               	retq
+               	callq	<addr>
+               	popq	%rbx
+               	addq	$0xa0, %rsp
+               	retq
+               	movq	%rbx, %rdi
+               	xorl	%esi, %esi
+               	movl	$0x11, %edx
+               	leaq	0x20(%rsp), %rcx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	testq	%rax, %rax
+               	je	<addr>
+               	movl	$0xb, %eax
+               	jmp	<addr>
+               	leaq	0x20(%rsp), %rax
+               	movabsq	$-0x100000000, %rcx     # imm = 0xFFFFFFFF00000000
+               	andq	%rax, %rcx
+               	orq	$0x7, %rcx
+               	movq	%rbx, %rdi
+               	movl	$0x1, %esi
+               	movl	$0x10, %edx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	testq	%rax, %rax
+               	je	<addr>
+               	movl	$0xc, %eax
+               	jmp	<addr>
+               	movq	%rbx, %rdi
+               	xorl	%esi, %esi
+               	movl	$0xc, %edx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	cmpq	$0x3, %rax
+               	jne	<addr>
+               	movq	%rbx, %rdi
+               	movl	$0x1, %esi
+               	movl	$0xc, %edx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	cmpq	$0x7, %rax
+               	je	<addr>
+               	movl	$0xd, %eax
+               	jmp	<addr>
+               	movabsq	$0x10000fffe0000, %rax  # imm = 0x10000FFFE0000
+               	movq	%rax, 0x28(%rsp)
+               	movl	$0x10000001, 0x30(%rsp) # imm = 0x10000001
+               	movq	%rbx, %rdi
+               	leaq	0x28(%rsp), %rsi
+               	movl	$0x2, %edx
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	testq	%rax, %rax
+               	je	<addr>
+               	movl	$0xe, %eax
+               	jmp	<addr>
+               	movw	$0xfffe, 0x2a(%rsp)     # imm = 0xFFFE
+               	movw	$0x800, 0x2c(%rsp)      # imm = 0x800
+               	movq	%rbx, %rdi
+               	leaq	0x28(%rsp), %rsi
+               	movl	$0x1, %edx
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	cmpq	$-0x1, %rax
+               	jne	<addr>
+               	callq	<addr>
+               	cmpl	$0xb, (%rax)
+               	je	<addr>
+               	movl	$0xf, %eax
+               	jmp	<addr>
+               	movl	$0xffffffff, 0x20(%rsp) # imm = 0xFFFFFFFF
+               	movq	%rbx, %rdi
+               	xorl	%esi, %esi
+               	movl	$0xd, %edx
+               	leaq	0x20(%rsp), %rcx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	testq	%rax, %rax
+               	jne	<addr>
+               	cmpw	$0x1, 0x20(%rsp)
+               	jne	<addr>
+               	cmpw	$0x8, 0x22(%rsp)
+               	je	<addr>
+               	movl	$0x10, %eax
+               	jmp	<addr>
+               	movq	%rbx, %rdi
+               	xorl	%esi, %esi
+               	movl	$0xb, %edx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	movq	%rax, %r10
+               	movq	%r10, 0x18(%rsp)
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	movq	%rax, %r10
+               	movq	0x18(%rsp), %rax
+               	cmpq	%r10, %rax
+               	je	<addr>
+               	movl	$0x11, %eax
+               	jmp	<addr>
+               	movq	%rbx, %rdi
+               	xorl	%esi, %esi
+               	movl	$0x2, %edx
+               	leaq	0x38(%rsp), %rcx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	testq	%rax, %rax
+               	je	<addr>
+               	movl	$0x12, %eax
+               	jmp	<addr>
+               	cmpq	$0x2, 0x88(%rsp)
+               	jne	<addr>
+               	movl	0x4c(%rsp), %eax
+               	andl	$0x1ff, %eax            # imm = 0x1FF
+               	cmpl	$0x180, %eax            # imm = 0x180
+               	je	<addr>
+               	movl	$0x13, %eax
+               	jmp	<addr>
+               	movq	%rbx, %rdi
+               	xorl	%esi, %esi
+               	xorl	%edx, %edx
+               	movb	$0x0, %al
+               	callq	<addr>
+               	movslq	%eax, %rax
+               	testq	%rax, %rax
+               	je	<addr>
+               	movl	$0x14, %eax
                	jmp	<addr>
                	xorl	%eax, %eax
                	jmp	<addr>

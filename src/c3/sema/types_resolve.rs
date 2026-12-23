@@ -263,22 +263,13 @@ impl Analyzer {
                 }
             }
             TypeExprKind::Typeof(e) => self.resolve_typeof_preserving_fn(e),
-            TypeExprKind::EvalType(e) => {
-                if let Some(ConstVal::String(bytes)) = self.eval_const_expr(e)
-                    && let Ok(name) = core::str::from_utf8(&bytes)
-                {
-                    return self.resolve_type_by_name(name.trim(), te.span);
-                }
-                self.err(te.span, "$evaltype requires a compile-time string");
-                TypeId::INT
-            }
             TypeExprKind::CtTypefrom(e) => {
                 match self.eval_const_expr(e) {
                     Some(ConstVal::Typeid(raw_id)) => {
                         if let Some(tid) = self.find_type_by_stable_id(raw_id) {
                             return tid;
                         }
-                        self.err(te.span, "$typefrom: unknown typeid");
+                        self.err(te.span, "$Typefrom: unknown typeid");
                         return TypeId::INT;
                     }
                     Some(ConstVal::String(bytes)) => {
@@ -290,7 +281,7 @@ impl Analyzer {
                 }
                 self.err(
                     te.span,
-                    "$typefrom requires a compile-time typeid or type name",
+                    "$Typefrom requires a compile-time typeid or type name",
                 );
                 TypeId::INT
             }
@@ -810,26 +801,13 @@ impl Analyzer {
         );
     }
 
-    pub(super) fn collect_tag_attrs(
-        &mut self,
-        attrs: &[crate::c3::ast::Attribute],
-    ) -> Vec<crate::c3::ast::Attribute> {
-        if attrs.is_empty() {
-            return Vec::new();
-        }
-        self.expand_attrs(attrs)
-            .into_iter()
-            .filter(|a| a.name == "tag")
-            .collect()
-    }
-
     fn layout_member_list(
         &mut self,
         parent_qname: &str,
         members: &[StructMember],
         is_union: bool,
         (list_attrs, list_span): (&[crate::c3::ast::Attribute], Span),
-        field_tags_out: &mut Vec<Vec<crate::c3::ast::Attribute>>,
+        field_tags_out: &mut Vec<super::Tags>,
         direct_out: &mut Vec<super::DirectMemberInfo>,
     ) -> (Vec<FieldLayout>, u64, u64) {
         let packed = has_attr(&self.expand_attrs(list_attrs), "packed");
@@ -1021,7 +999,7 @@ impl Analyzer {
                                     is_bigendian: is_be,
                                 }),
                             });
-                            field_tags_out.push(Vec::new());
+                            field_tags_out.push(super::Tags::default());
                         }
                     }
                 }
@@ -1427,6 +1405,9 @@ impl Analyzer {
             return expr;
         }
         let span = expr.span;
+        if let Some(items) = super::untyped_list::untyped_list_items(&expr) {
+            return self.untyped_list_as(items.to_vec(), target_ty, span);
+        }
 
         // Diverging expressions (`BAD~!`, `BAD~!!`, `unreachable()`, `$$trap()`, `@noreturn` calls)
         // coerce to any target type.
@@ -2189,7 +2170,7 @@ impl Analyzer {
     }
 
     fn can_implicitly_convert_rec(&self, from: TypeId, to: TypeId, depth: u32) -> bool {
-        if depth >= 32 {
+        if depth as usize >= self.types.len() {
             return false;
         }
         if from == to || self.types.is_inline_distinct_subtype(from, to) {
@@ -2427,7 +2408,7 @@ impl Analyzer {
     pub(crate) fn find_common_inline_distinct(&self, a: TypeId, b: TypeId) -> Option<TypeId> {
         let mut chain_a = Vec::new();
         let mut cur = a;
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             chain_a.push(cur);
             if let TypeKind::Distinct {
                 inner,
@@ -2441,7 +2422,7 @@ impl Analyzer {
             }
         }
         let mut cur_b = b;
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             if chain_a.contains(&cur_b) {
                 return Some(cur_b);
             }
@@ -2492,7 +2473,7 @@ impl Analyzer {
             } => sub.as_ref(),
             _ => e,
         };
-        if let ExprKind::TypeProp { ty, prop } = &inner.kind {
+        if let ExprKind::TypeAccess { ty, name: prop } = &inner.kind {
             let rty = self.resolve_type(ty);
             if let Some(il) = self.types.interface_layout(rty)
                 && let Some(m) = il.methods.iter().find(|m| m.name == *prop)
@@ -2522,50 +2503,8 @@ impl Analyzer {
             if let Some((fid, _)) = self.find_method_for_type(rty, prop) {
                 return self.wrap_fn_typeof_tid(fid);
             }
-            if inner.span != ty.span
-                && !matches!(
-                    prop.as_str(),
-                    "typeid"
-                        | "type"
-                        | "sizeof"
-                        | "size"
-                        | "alignof"
-                        | "alignment"
-                        | "kind"
-                        | "kindof"
-                        | "name"
-                        | "qname"
-                        | "cname"
-                        | "min"
-                        | "max"
-                        | "len"
-                        | "elements"
-                        | "values"
-                        | "names"
-                        | "inner"
-                        | "associated"
-                        | "members"
-                        | "params"
-                        | "returns"
-                        | "param_struct"
-                        | "tags"
-                        | "inf"
-                        | "nan"
-                )
-            {
-                let unw_rty = self.types.unwrap_distinct(rty);
-                let is_member = self.types.lookup_field(unw_rty, prop).is_some()
-                    || matches!(
-                        &self.types.get(unw_rty).kind,
-                        TypeKind::Bitstruct(bl) if bl.fields.iter().any(|f| f.0 == *prop)
-                    )
-                    || matches!(
-                        &self.types.get(unw_rty).kind,
-                        TypeKind::Enum(el) if el.assoc_fields.iter().any(|f| f.0 == *prop)
-                    );
-                if is_member {
-                    return TypeId::CT_MEMBER_REF;
-                }
+            if self.resolve_type_member_const(rty, prop).is_some() {
+                return TypeId::CT_MEMBER_REF;
             }
         }
         if let ExprKind::TypePropEval { ty, prop_expr } = &inner.kind
@@ -2597,9 +2536,9 @@ impl Analyzer {
                     span: base.span,
                 };
                 let synth = crate::c3::ast::Expr {
-                    kind: ExprKind::TypeProp {
+                    kind: ExprKind::TypeAccess {
                         ty: te,
-                        prop: name.clone(),
+                        name: name.clone(),
                     },
                     span: inner.span,
                 };
@@ -2770,7 +2709,7 @@ impl Analyzer {
                 offset: off,
                 is_nested: false,
                 is_anonymous: false,
-                tags: Vec::new(),
+                tags: super::Tags::default(),
             });
         }
         let size = align_up(cur_off, max_align);

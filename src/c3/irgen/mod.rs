@@ -830,7 +830,7 @@ impl<'a> ModuleIrGen<'a> {
             sym.is_used = f.is_nostrip;
             sym.is_noreturn = f.is_noreturn;
             sym.is_constructor = f.init_priority.is_some();
-            sym.is_destructor = f.is_finalizer;
+            sym.is_destructor = f.finalizer_priority.is_some();
             self.symbols.push(sym);
             if f.is_exported {
                 self.exports.push(ExportedFunction {
@@ -846,12 +846,12 @@ impl<'a> ModuleIrGen<'a> {
                     priority: prio,
                 });
             }
-            if f.is_finalizer {
+            if let Some(prio) = f.finalizer_priority {
                 self.init_funcs.push(InitFunc {
                     name: f.link_name.clone(),
                     ent_pc: pc,
                     is_destructor: true,
-                    priority: None,
+                    priority: prio,
                 });
             }
         }
@@ -1146,7 +1146,7 @@ impl<'a> ModuleIrGen<'a> {
                 is_test: false,
                 source_file: 0,
                 init_priority: None,
-                is_finalizer: false,
+                finalizer_priority: None,
                 body: Vec::new(),
                 span: super::span::Span::DUMMY,
             };
@@ -1314,7 +1314,7 @@ impl<'a> ModuleIrGen<'a> {
             is_test: false,
             source_file: 0,
             init_priority: None,
-            is_finalizer: false,
+            finalizer_priority: None,
             body: Vec::new(),
             span: super::span::Span::DUMMY,
         };

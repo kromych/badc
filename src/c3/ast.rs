@@ -433,6 +433,39 @@ pub struct TypeExpr {
     pub span: Span,
 }
 
+impl TypeExpr {
+    /// Calls `f` with the path of each named type this type is built from,
+    /// generic arguments included.
+    pub fn for_each_named(&self, f: &mut impl FnMut(&[String])) {
+        match &self.kind {
+            TypeExprKind::Named { path, generic_args } => {
+                f(path);
+                for ga in generic_args {
+                    if let GenericArg::Type(t) = ga {
+                        t.for_each_named(f);
+                    }
+                }
+            }
+            TypeExprKind::Ptr(i)
+            | TypeExprKind::Array(i, _)
+            | TypeExprKind::InferredArray(i)
+            | TypeExprKind::Slice(i)
+            | TypeExprKind::Vector(i, _)
+            | TypeExprKind::InferredVector(i)
+            | TypeExprKind::Optional(i)
+            | TypeExprKind::Simd(i)
+            | TypeExprKind::TypeAssoc { ty: i, .. } => i.for_each_named(f),
+            TypeExprKind::FnPtr { ret, params, .. } => {
+                ret.for_each_named(f);
+                for p in params {
+                    p.for_each_named(f);
+                }
+            }
+            TypeExprKind::Prim(_) | TypeExprKind::Typeof(_) | TypeExprKind::CtTypefrom(_) => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypeExprKind {
     Prim(PrimType),
@@ -455,7 +488,6 @@ pub enum TypeExprKind {
         variadic: bool,
     },
     Typeof(Box<Expr>),
-    EvalType(Box<Expr>),
     CtTypefrom(Box<Expr>),
     TypeAssoc {
         ty: Box<TypeExpr>,
@@ -716,11 +748,15 @@ pub enum Designator {
     Nested(Vec<Designator>),
 }
 
+/// The range of `...$vaarg[range]`: `start..end` with `end` included, or
+/// `start:len`; `^n` counts a bound from the end.
 #[derive(Debug, Clone)]
 pub struct VasplatRange {
-    pub lo: Option<Box<Expr>>,
-    pub hi: Option<Box<Expr>>,
-    pub single: bool,
+    pub start: Option<Box<Expr>>,
+    pub start_from_end: bool,
+    pub end: Option<Box<Expr>>,
+    pub end_from_end: bool,
+    pub is_len: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -825,9 +861,15 @@ pub enum ExprKind {
         body: Box<FnBody>,
     },
     Lengthof(Box<Expr>),
+    /// `Type::prop`: a type property.
     TypeProp {
         ty: TypeExpr,
         prop: String,
+    },
+    /// `Type.name`: an enum constant, a member, or a method of the type.
+    TypeAccess {
+        ty: TypeExpr,
+        name: String,
     },
     TypePropEval {
         ty: TypeExpr,
@@ -837,14 +879,10 @@ pub enum ExprKind {
         name: String,
         args: Vec<Expr>,
     },
-    CtSizeof(Box<Expr>),
-    CtAlignof(Box<Expr>),
     CtDefined(Vec<Expr>),
     /// `$stringify(#param)`; the parser turns any other operand into its
     /// source text.
     CtStringify(Box<Expr>),
-    CtNameof(Box<Expr>),
-    CtExtNameof(Box<Expr>),
     CtEval(Box<Expr>),
     CtFeature(Box<Expr>),
     CtEmbed(Box<Expr>),

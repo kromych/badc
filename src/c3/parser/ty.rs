@@ -47,7 +47,6 @@ impl Parser {
             TokenKind::TypeIdent(_)
             | TokenKind::CtTypeIdent(_)
             | TokenKind::CtTypeof
-            | TokenKind::CtEvalType
             | TokenKind::CtTypefrom => true,
             // Qualified type path `mod::sub::Type` or `untypedlist`
             TokenKind::Ident(s) => s == "untypedlist" || self.looks_like_qualified_type(),
@@ -93,15 +92,6 @@ impl Parser {
             let end = self.expect(&TokenKind::RParen, "`)`");
             return TypeExpr {
                 kind: TypeExprKind::Typeof(Box::new(e)),
-                span: start.merge(end),
-            };
-        }
-        if self.eat(&TokenKind::CtEvalType) {
-            self.expect(&TokenKind::LParen, "`(`");
-            let e = self.parse_expr();
-            let end = self.expect(&TokenKind::RParen, "`)`");
-            return TypeExpr {
-                kind: TypeExprKind::EvalType(Box::new(e)),
                 span: start.merge(end),
             };
         }
@@ -533,9 +523,7 @@ impl Parser {
                     }
                 }
             }
-            Some(TokenKind::CtTypeof)
-            | Some(TokenKind::CtEvalType)
-            | Some(TokenKind::CtTypefrom) => {
+            Some(TokenKind::CtTypeof) | Some(TokenKind::CtTypefrom) => {
                 idx += 1;
                 if matches!(
                     self.tokens.get(idx).map(|t| &t.kind),

@@ -161,7 +161,7 @@ impl Analyzer {
             return true;
         }
         let mut cur = tid;
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             match &self.types.get(cur).kind {
                 TypeKind::Distinct {
                     inner, is_inline, ..

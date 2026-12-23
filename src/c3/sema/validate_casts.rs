@@ -20,7 +20,7 @@ pub(crate) enum EvalNum {
 }
 
 pub(crate) fn unwrap_inline_numeric(types: &TypeTable, mut ty: TypeId) -> TypeId {
-    for _ in 0..16 {
+    for _ in 0..types.len() {
         match &types.get(ty).kind {
             TypeKind::Distinct {
                 inner,

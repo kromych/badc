@@ -328,7 +328,7 @@ impl Parser {
         let mut idx = 1usize;
         if matches!(
             self.peek_kind(),
-            TokenKind::CtTypeof | TokenKind::CtTypefrom | TokenKind::CtEvalType
+            TokenKind::CtTypeof | TokenKind::CtTypefrom
         ) && *self.peek_at(idx) == TokenKind::LParen
         {
             let mut d = 1usize;

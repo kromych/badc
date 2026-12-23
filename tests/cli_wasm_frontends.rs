@@ -698,7 +698,7 @@ fn int c3_free_entry(int x) @export("c3_free_entry") {
     int[] arr = { 1, 2, 3 };
     int sum = 0;
     foreach (v : arr) sum += v;
-    return a + b + sum + (int)usz.sizeof + (int)any.sizeof;
+    return a + b + sum + (int)usz::size + (int)any::size;
 }
 "#,
     );
@@ -775,7 +775,7 @@ fn int128 c3_add128(int128 a, int128 b) @export("c3_add128") {
 fn int main(String[] args) {
     Pair r = c_roundtrip({ 3 }, { 10, 4 }, (CLong)2);
     long v128 = c_sum128_low(37, 0);
-    int* hp = (int*)libc::malloc(int.sizeof);
+    int* hp = (int*)libc::malloc(int::size);
     *hp = r.a + r.b;
     int heap_val = *hp;
     libc::free(hp);
@@ -785,8 +785,8 @@ fn int main(String[] args) {
         r.b,
         heap_val,
         v128,
-        (int)void*.sizeof,
-        (int)CLong.sizeof,
+        (int)void*::size,
+        (int)CLong::size,
         env::WASI ? 1 : 0,
         (int)args.len,
         args.len > 1 ? args[1] : ""
@@ -1739,7 +1739,7 @@ fn int main() {
         || ((int)$$ARCH_TYPE == 48 && env::ARCH_64_BIT)) ? 1 : 0;
     io::printfn(
         "v1=%d tl=%d any=%d clk=%d cb=%d vec=%d file=%s many=%d arch=%d os=%d",
-        iface.add_it(8), tl_acc, (a.type == Bias.typeid) ? 1 : 0, (clk > 0) ? 1 : 0,
+        iface.add_it(8), tl_acc, (a.type == Bias::typeid) ? 1 : 0, (clk > 0) ? 1 : 0,
         (int)cb_r, v2.x, (String)buf[:n], many, arch_ok, (int)$$OS_TYPE
     );
     return 0;
@@ -1779,7 +1779,7 @@ fn int main() {
         &dir,
         "c3_ut.c3",
         "module c3ut;\nfn void t1() @test { assert(1 + 1 == 2); }\n\
-         fn void t2() @test { assert(usz.sizeof == 4); }\n",
+         fn void t2() @test { assert(usz::size == 4); }\n",
     );
     must_badc(
         &dir,

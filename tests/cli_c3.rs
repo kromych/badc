@@ -182,6 +182,62 @@ fn c3_jit_interp_and_stdin() {
     );
 }
 
+/// Initializers run in ascending priority and finalizers in descending
+/// priority, as GCC runs prioritized constructors and destructors; 65535 is
+/// the default, and finalizers of one priority run in reverse declaration
+/// order. The order holds natively, under `--jit`, and under `--interp`.
+#[test]
+fn c3_init_and_finalizer_priorities_order_the_calls() {
+    let dir = TempDir::new("badc-cli-c3-xtor-priority");
+    let src = dir.join("fin.c3");
+    std::fs::write(
+        &src,
+        r#"
+        module fin;
+        import std::io;
+        const PRIO = 30;
+        fn void lo() @finalizer(10) { io::printn("finalizer 10"); }
+        fn void hi() @finalizer(20) { io::printn("finalizer 20"); }
+        fn void dflt() @finalizer { io::printn("finalizer default"); }
+        fn void top() @finalizer(65535) { io::printn("finalizer 65535"); }
+        fn void named() @finalizer(PRIO) { io::printn("finalizer 30"); }
+        fn void late() @init(40) { io::printn("init 40"); }
+        fn void idflt() @init { io::printn("init default"); }
+        fn void early() @init(5) { io::printn("init 5"); }
+        fn int main() { io::printn("main"); return 0; }
+        "#,
+    )
+    .unwrap();
+    let want = "init 5\ninit 40\ninit default\nmain\nfinalizer 65535\nfinalizer default\n\
+                finalizer 30\nfinalizer 20\nfinalizer 10\n";
+    let exe = exe_path(&dir, "fin");
+    let build = badc().arg(&src).arg("-o").arg(&exe).output().unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let native = Command::new(&exe).output().unwrap();
+    for (how, out) in [
+        ("native", native),
+        ("jit", badc().arg("--jit").arg(&src).output().unwrap()),
+        ("interp", badc().arg("--interp").arg(&src).output().unwrap()),
+    ] {
+        assert!(
+            out.status.success(),
+            "{how}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert_eq!(
+            stdout,
+            want,
+            "{how}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 /// A `-D` naming no declared feature warns in a C3-only build; in a build
 /// that also preprocesses C sources it defines a C macro there, and does not.
 #[test]
@@ -1217,7 +1273,7 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
 
         Circle g_circle = { 4, 7 };
         fn Shape get_circle_shape() @export("get_circle_shape") => &g_circle;
-        fn typeid remote_circle_typeid() @export("remote_circle_typeid") => Circle.typeid;
+        fn typeid remote_circle_typeid() @export("remote_circle_typeid") => Circle::typeid;
         "#,
     )
     .unwrap();
@@ -1235,8 +1291,8 @@ fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
             if (v != 33) return 1;
 
             // Cross-TU `typeid` stability
-            if (s.type != Circle.typeid) return 2;
-            if (Circle.typeid != circle_impl::remote_circle_typeid()) return 3;
+            if (s.type != Circle::typeid) return 2;
+            if (Circle::typeid != circle_impl::remote_circle_typeid()) return 3;
 
             // Cross-TU `faultdef` equality
             int? bad = shape_api::check_dim(-5);

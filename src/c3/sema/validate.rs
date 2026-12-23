@@ -617,20 +617,21 @@ impl Analyzer {
                     }
                 }
                 "tag" => {
-                    if a.args.is_empty() || a.args.len() > 2 {
-                        self.err(a.span, "Usage is '@tag(name, value)'.");
+                    if a.args.len() != 2 {
+                        self.err(a.span, "'@tag' requires two arguments.");
                     } else {
                         if !matches!(self.eval_const_expr(&a.args[0]), Some(ConstVal::String(_))) {
-                            self.err(a.span, "Expected a constant string name in '@tag'.");
+                            self.err(
+                                a.args[0].span,
+                                "Expected a constant string here, usage is: '@tag(name, value)'.",
+                            );
                         }
-                        if a.args.len() == 2 {
-                            self.pending_tag_value_checks.push((
-                                self.cur_mod.clone(),
-                                self.cur_unit_idx,
-                                a.args[1].clone(),
-                                a.span,
-                            ));
-                        }
+                        self.pending_tag_value_checks.push((
+                            self.cur_mod.clone(),
+                            self.cur_unit_idx,
+                            a.args[1].clone(),
+                            a.args[1].span,
+                        ));
                     }
                 }
                 _ => {}
@@ -718,26 +719,18 @@ impl Analyzer {
                             "'@init' and '@finalizer' functions may only have signature `fn void()`.",
                         );
                     }
-                    if a.name == "init" {
-                        if a.args.len() > 1 {
-                            self.err(a.span, "Too many arguments for '@init'.");
-                        } else if let Some(arg0) = a.args.first() {
-                            match self.eval_const_expr(arg0) {
-                                Some(ConstVal::Int(v)) => {
-                                    if !(1..=65535).contains(&v) {
-                                        self.err(
-                                            arg0.span,
-                                            "The '@init' priority must be a value between 1 and 65535.",
-                                        );
-                                    }
-                                }
-                                _ => {
-                                    self.err(
-                                        arg0.span,
-                                        "Expected an integer compile time constant value for '@init'.",
-                                    );
-                                }
+                    if let Some(extra) = a.args.get(1) {
+                        self.err(extra.span, "Too many arguments for the attribute.");
+                    } else if let Some(arg0) = a.args.first() {
+                        match self.eval_const_expr(arg0) {
+                            Some(ConstVal::Int(1..=65535) | ConstVal::Uint(1..=65535)) => {}
+                            Some(ConstVal::Int(_) | ConstVal::Uint(_)) => {
+                                self.err(a.span, "The priority must be a value between 1 and 65535")
                             }
+                            _ => self.err(
+                                arg0.span,
+                                "Expected an integer compile time constant value.",
+                            ),
                         }
                     }
                 }
@@ -1194,7 +1187,7 @@ impl Analyzer {
         mut mod_name: &'a str,
         mut type_name: &'a str,
     ) -> (&'a str, &'a str) {
-        for _ in 0..16 {
+        for _ in 0..self.weak_type_aliases.len() {
             let key = (String::from(mod_name), String::from(type_name));
             if let Some((tm, tn)) = self.weak_type_aliases.get(&key) {
                 mod_name = tm.as_str();
@@ -1618,8 +1611,8 @@ impl Analyzer {
         self.type_requires_mustinit_rec(tid, 0)
     }
 
-    fn type_requires_mustinit_rec(&self, tid: TypeId, depth: u8) -> bool {
-        if depth > 16 {
+    fn type_requires_mustinit_rec(&self, tid: TypeId, depth: usize) -> bool {
+        if depth >= self.types.len() {
             return false;
         }
         if self.mustinit_types.contains(&tid) {

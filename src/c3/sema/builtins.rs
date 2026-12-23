@@ -299,7 +299,7 @@ impl Analyzer {
     }
 
     pub(crate) fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
-        // Expand variadic macro splats (`$vasplat` / `...$vaarg`) in builtin arguments.
+        // Expand variadic macro splats (`...$vaarg`) in builtin arguments.
         let expanded_buf: Vec<Expr>;
         let args: &[Expr] = if args
             .iter()

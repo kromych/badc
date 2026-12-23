@@ -55,7 +55,7 @@ impl ReachableSet {
             let is_root = !f.is_stdlib
                 || f.is_exported
                 || f.init_priority.is_some()
-                || f.is_finalizer
+                || f.finalizer_priority.is_some()
                 || (test_mode && f.is_test);
             if is_root {
                 ctx.enqueue_fn(f.id);

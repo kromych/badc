@@ -430,7 +430,7 @@ fn void FmtState.out_char(&self, any arg) @private {
 fn void FmtState.hex_buffer(&self, any arg) @private {
     typeid t = arg.type;
     bool bytes = t.kind == SLICE || t.kind == ARRAY;
-    if (bytes) bytes = t.inner == char.typeid || t.inner == ichar.typeid;
+    if (bytes) bytes = t.inner == char::typeid || t.inner == ichar::typeid;
     char[] out;
     if (bytes && t.kind == SLICE) {
         out = *(char[]*)arg.ptr;
@@ -501,7 +501,7 @@ fn bool FmtState.out_unknown(&self, String category, any arg) @private {
 
 fn bool FmtState.out_collection(&self, any arg, String open, String close) @private {
     typeid inner = arg.type.inner;
-    if (inner == void.typeid) inner = char.typeid;
+    if (inner == void::typeid) inner = char::typeid;
     long size = inner.size;
     char* data = arg.ptr;
     long alen = arg.type.len;
@@ -526,11 +526,11 @@ fn bool FmtState.out_collection(&self, any arg, String open, String close) @priv
 
 fn bool FmtState.out_str(&self, any arg) @private {
     typeid t = arg.type;
-    if (t == String.typeid) {
+    if (t == String::typeid) {
         self.substr(*(String*)arg.ptr);
         return true;
     }
-    if (t == ZString.typeid) {
+    if (t == ZString::typeid) {
         char* z = *(char**)arg.ptr;
         usz n = 0;
         if (z) {
@@ -539,7 +539,7 @@ fn bool FmtState.out_str(&self, any arg) @private {
         self.substr(z ? (String)z[:n] : "(null)");
         return true;
     }
-    if (t == DString.typeid) {
+    if (t == DString::typeid) {
         self.substr((*(DString*)arg.ptr).str_view());
         return true;
     }
@@ -853,7 +853,7 @@ macro @pool(void* alloc = null; @body) @builtin { @body(); }
 
 macro any.as(self, $Type) => *($Type*)self.ptr;
 macro any.to(self, $Type) {
-    if (self.type != $Type.typeid) return TYPE_MISMATCH~;
+    if (self.type != $Type::typeid) return TYPE_MISMATCH~;
     return *($Type*)self.ptr;
 }
 macro any any.retype_to(self, typeid t) => $$any_make(self.ptr, t);
@@ -1167,14 +1167,14 @@ fn void set(void* dst, char val, usz len) { memset(dst, (int)val, len); }
 fn void clear(void* dst, usz len) { memset(dst, 0, len); }
 fn bool equals(void* a, void* b, usz len) => memcmp(a, b, len) == 0;
 
-macro alloc($Type) => ($Type*)malloc($Type.sizeof);
-macro new($Type) => ($Type*)__c3_libc_calloc(1, $Type.sizeof);
-macro talloc($Type) => ($Type*)malloc($Type.sizeof);
-macro tnew($Type) => ($Type*)__c3_libc_calloc(1, $Type.sizeof);
-macro alloc_array($Type, usz n) => (($Type*)malloc($Type.sizeof * n))[0:n];
-macro new_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type.sizeof))[0:n];
-macro talloc_array($Type, usz n) => (($Type*)malloc($Type.sizeof * n))[0:n];
-macro tnew_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type.sizeof))[0:n];
+macro alloc($Type) => ($Type*)malloc($Type::size);
+macro new($Type) => ($Type*)__c3_libc_calloc(1, $Type::size);
+macro talloc($Type) => ($Type*)malloc($Type::size);
+macro tnew($Type) => ($Type*)__c3_libc_calloc(1, $Type::size);
+macro alloc_array($Type, usz n) => (($Type*)malloc($Type::size * n))[0:n];
+macro new_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type::size))[0:n];
+macro talloc_array($Type, usz n) => (($Type*)malloc($Type::size * n))[0:n];
+macro tnew_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type::size))[0:n];
 macro void* tmalloc(usz size, usz align = 0) => malloc(size);
 macro void* tcalloc(usz size, usz align = 0) => __c3_libc_calloc(1, size);
 macro @volatile_load(#x) => $$volatile_load(&#x);
@@ -1402,7 +1402,7 @@ struct List {
 fn void List.init_cap(&self, usz initial_cap = 8) {
     self.size = 0;
     self.capacity = initial_cap;
-    self.entries = (Type*)realloc(null, initial_cap * Type.sizeof);
+    self.entries = (Type*)realloc(null, initial_cap * Type::size);
 }
 
 macro void List.init(&self, arg = 8) {
@@ -1425,7 +1425,7 @@ fn void List.free(&self) {
 fn void List.push(&self, Type elem) {
     if (self.size >= self.capacity) {
         usz new_cap = self.capacity == 0 ? 8 : self.capacity * 2;
-        self.entries = (Type*)realloc(self.entries, new_cap * Type.sizeof);
+        self.entries = (Type*)realloc(self.entries, new_cap * Type::size);
         self.capacity = new_cap;
     }
     self.entries[self.size] = elem;
@@ -1578,7 +1578,7 @@ struct HashMap {
 }
 
 fn ulong hash_key(Key k) {
-    $if (Key.typeid == String.typeid):
+    $if (Key::typeid == String::typeid):
         ulong h = 14695981039346656037UL;
         for (usz i = 0; i < k.len; i++) {
             h ^= (ulong)k.ptr[i];
@@ -1588,7 +1588,7 @@ fn ulong hash_key(Key k) {
     $else
         char* p = (char*)&k;
         ulong h = 14695981039346656037UL;
-        for (usz i = 0; i < Key.sizeof; i++) {
+        for (usz i = 0; i < Key::size; i++) {
             h ^= (ulong)p[i];
             h *= 1099511628211UL;
         }
@@ -1597,17 +1597,17 @@ fn ulong hash_key(Key k) {
 }
 
 fn bool keys_equal(Key a, Key b) {
-    $if (Key.typeid == String.typeid):
+    $if (Key::typeid == String::typeid):
         return a == b;
     $else
-        return memcmp(&a, &b, Key.sizeof) == 0;
+        return memcmp(&a, &b, Key::size) == 0;
     $endif
 }
 
 fn void HashMap.init(&self, usz initial_cap = 16) {
     usz cap = 16;
     while (cap < initial_cap) { cap *= 2; }
-    self.table = (Entry*)calloc(cap, Entry.sizeof);
+    self.table = (Entry*)calloc(cap, Entry::size);
     self.count = 0;
     self.tombstones = 0;
     self.capacity = cap;
@@ -1626,7 +1626,7 @@ fn void HashMap.free(&self) {
 fn void HashMap.rehash(&self, usz new_cap) {
     Entry* old_table = self.table;
     usz old_cap = self.capacity;
-    self.table = (Entry*)calloc(new_cap, Entry.sizeof);
+    self.table = (Entry*)calloc(new_cap, Entry::size);
     self.capacity = new_cap;
     self.count = 0;
     self.tombstones = 0;

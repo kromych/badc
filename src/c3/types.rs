@@ -703,8 +703,10 @@ impl TypeTable {
         };
     }
 
+    /// Settles the size and alignment of each typedef and array from its
+    /// inner type; one pass settles at least one more link of each chain.
     pub fn refresh_distinct_layouts(&mut self) {
-        for _ in 0..8 {
+        for _ in 0..=self.entries.len() {
             let mut changed = false;
             for idx in 0..self.entries.len() {
                 match self.entries[idx].kind {
@@ -810,7 +812,7 @@ impl TypeTable {
         has_eq_overload: &F,
         depth: u32,
     ) -> bool {
-        if depth >= 32 || has_eq_overload(id) {
+        if depth as usize >= self.entries.len() || has_eq_overload(id) {
             return false;
         }
         match &self.entries[id.index()].kind {
@@ -910,7 +912,7 @@ impl TypeTable {
     /// True if `from` reaches `to` by following zero or more `inline` distinct typedef links
     /// (e.g. `PathPosix -> inline PathCommon -> inline String -> inline char[]`).
     pub fn is_inline_distinct_subtype(&self, mut from: TypeId, to: TypeId) -> bool {
-        for _ in 0..32 {
+        for _ in 0..self.entries.len() {
             if from == to {
                 return true;
             }
@@ -929,9 +931,7 @@ impl TypeTable {
     }
 
     pub fn unwrap_distinct(&self, mut id: TypeId) -> TypeId {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
+        for _ in 0..self.entries.len() {
             match self.get(id).kind {
                 TypeKind::Distinct { inner, .. } => id = inner,
                 _ => return id,
@@ -941,9 +941,7 @@ impl TypeTable {
     }
 
     pub fn unwrap_inline_distinct(&self, mut id: TypeId) -> TypeId {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
+        for _ in 0..self.entries.len() {
             match self.get(id).kind {
                 TypeKind::Distinct {
                     inner,
@@ -980,7 +978,7 @@ impl TypeTable {
         depth: u32,
         out: &mut Vec<(u64, TypeId)>,
     ) {
-        if depth >= 16 {
+        if depth as usize >= self.entries.len() {
             return;
         }
         let base = self.unwrap_distinct(id);
@@ -1030,9 +1028,7 @@ impl TypeTable {
     }
 
     pub fn underlying_repr(&self, mut id: TypeId) -> TypeId {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
+        for _ in 0..self.entries.len() {
             match self.get(id).kind {
                 TypeKind::Distinct { inner, .. } => id = inner,
                 TypeKind::Enum(ref e) => id = e.backing,
@@ -1198,7 +1194,7 @@ impl TypeTable {
         name: &str,
         depth: u32,
     ) -> Option<(u64, TypeId, Option<BitFieldInfo>)> {
-        if depth >= 32 {
+        if depth as usize >= self.entries.len() {
             return None;
         }
         let base = self.unwrap_distinct(id);

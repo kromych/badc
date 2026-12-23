@@ -780,9 +780,9 @@ impl Analyzer {
                         return Some((s.is_nodiscard, s.is_maydiscard, false));
                     }
                 }
-                ExprKind::TypeProp { ty, prop } => {
+                ExprKind::TypeAccess { ty, name } => {
                     let rty = self.resolve_type(ty);
-                    if let Some(flags) = self.lookup_method_discard_flags(rty, prop) {
+                    if let Some(flags) = self.lookup_method_discard_flags(rty, name) {
                         return Some(flags);
                     }
                 }
@@ -1273,9 +1273,7 @@ pub(crate) fn expr_contains_rethrow(expr: &Expr) -> bool {
         | ExprKind::OptionalFault(sub)
         | ExprKind::Cast { expr: sub, .. }
         | ExprKind::Field { base: sub, .. }
-        | ExprKind::Lengthof(sub)
-        | ExprKind::CtSizeof(sub)
-        | ExprKind::CtAlignof(sub) => expr_contains_rethrow(sub),
+        | ExprKind::Lengthof(sub) => expr_contains_rethrow(sub),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Elvis { lhs, rhs }
         | ExprKind::OptionalOr { lhs, rhs }
@@ -1307,7 +1305,7 @@ pub(crate) fn expr_contains_rethrow(expr: &Expr) -> bool {
 fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
     match &expr.kind {
         ExprKind::Ident(n) => n == target,
-        ExprKind::TypeProp { ty, .. } => matches!(
+        ExprKind::TypeProp { ty, .. } | ExprKind::TypeAccess { ty, .. } => matches!(
             &ty.kind,
             TypeExprKind::Named { path, .. } if path.len() == 1 && path[0] == target
         ),
@@ -1321,9 +1319,7 @@ fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
         | ExprKind::OptionalFault(sub)
         | ExprKind::Cast { expr: sub, .. }
         | ExprKind::Field { base: sub, .. }
-        | ExprKind::Lengthof(sub)
-        | ExprKind::CtSizeof(sub)
-        | ExprKind::CtAlignof(sub) => expr_mentions_ident(sub, target),
+        | ExprKind::Lengthof(sub) => expr_mentions_ident(sub, target),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Elvis { lhs, rhs }
         | ExprKind::OptionalOr { lhs, rhs }

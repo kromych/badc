@@ -1064,7 +1064,6 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
 
 fn ct_keyword_of(s: &str) -> Option<TokenKind> {
     Some(match s {
-        "alignof" => TokenKind::CtAlignof,
         "assert" => TokenKind::CtAssert,
         "case" => TokenKind::CtCase,
         "default" => TokenKind::CtDefault,
@@ -1078,22 +1077,15 @@ fn ct_keyword_of(s: &str) -> Option<TokenKind> {
         "endswitch" => TokenKind::CtEndswitch,
         "error" => TokenKind::CtError,
         "eval" => TokenKind::CtEval,
-        "evaltype" => TokenKind::CtEvalType,
-        "extnameof" => TokenKind::CtExtNameof,
         "feature" | "feat" => TokenKind::CtFeature,
         "for" => TokenKind::CtFor,
         "foreach" => TokenKind::CtForeach,
         "if" => TokenKind::CtIf,
-        "nameof" => TokenKind::CtNameof,
-        "qnameof" => TokenKind::CtQnameof,
-        "sizeof" => TokenKind::CtSizeof,
         "stringify" => TokenKind::CtStringify,
         "switch" => TokenKind::CtSwitch,
-        "typefrom" | "Typefrom" => TokenKind::CtTypefrom,
-        "typeof" | "Typeof" => TokenKind::CtTypeof,
+        "Typefrom" => TokenKind::CtTypefrom,
+        "Typeof" => TokenKind::CtTypeof,
         "vaarg" => TokenKind::CtVaarg,
-        "vacount" => TokenKind::CtVacount,
-        "vasplat" => TokenKind::CtVasplat,
         _ => return None,
     })
 }

@@ -29,7 +29,7 @@ impl Analyzer {
     }
 
     pub(crate) fn has_unresolved_typedef(&self, mut ty: TypeId) -> bool {
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             if self.unresolved_typedef_ids.contains(&ty) {
                 return true;
             }
@@ -410,7 +410,7 @@ impl Analyzer {
     }
 
     fn type_contains_fam_struct(&self, mut tid: TypeId) -> bool {
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             tid = self.types.unwrap_distinct(tid);
             if self.fam_struct_types.contains(&tid) {
                 return true;
@@ -440,7 +440,7 @@ impl Analyzer {
             }
         }
         if !self.fam_struct_types.is_empty() {
-            for _ in 0..8 {
+            for _ in 0..=self.all_resolved_structs.len() {
                 let mut changed = false;
                 for rec in &self.all_resolved_structs {
                     if rec.decl.is_union || self.fam_struct_types.contains(&rec.tid) {
@@ -1282,9 +1282,9 @@ fn expr_refs_type_self(e: &Expr, tname: &str) -> bool {
         ExprKind::Field { base, .. } | ExprKind::FieldEval { base, .. } => {
             expr_refs_type_self(base, tname)
         }
-        ExprKind::TypeProp { ty, .. } | ExprKind::TypePropEval { ty, .. } => {
-            type_expr_refs_self(ty, tname)
-        }
+        ExprKind::TypeProp { ty, .. }
+        | ExprKind::TypeAccess { ty, .. }
+        | ExprKind::TypePropEval { ty, .. } => type_expr_refs_self(ty, tname),
         ExprKind::Call { callee, args, .. } => {
             expr_refs_type_self(callee, tname)
                 || args.iter().any(|a| expr_refs_type_self(&a.value, tname))
@@ -1363,10 +1363,10 @@ fn collect_constset_variant_deps(
             }
             collect_constset_variant_deps(base, enum_name, name_to_idx, out);
         }
-        ExprKind::TypeProp { ty, prop } => {
+        ExprKind::TypeAccess { ty, name } => {
             if let TypeExprKind::Named { path, .. } = &ty.kind
                 && path.last().is_some_and(|s| s == enum_name)
-                && let Some(&i) = name_to_idx.get(prop.as_str())
+                && let Some(&i) = name_to_idx.get(name.as_str())
             {
                 out.push(i);
             }

@@ -384,22 +384,18 @@ impl Analyzer {
                 self.eval_const_for_type(expr, target)
             }
             ExprKind::Assign { .. } => self.eval_const_assign_expr(expr),
-            ExprKind::TypeProp { ty, prop } => {
+            ExprKind::TypeProp { ty, prop } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
                 let tid = self.resolve_type(ty);
                 self.eval_type_prop_const(tid, prop)
             }
+            ExprKind::TypeAccess { ty, name } => {
+                let tid = self.resolve_type(ty);
+                self.eval_type_access_const(tid, name)
+            }
             ExprKind::TypePropEval { ty, prop_expr } => {
                 let tid = self.resolve_type(ty);
-                let prop = self.eval_const_str_name(prop_expr)?;
-                self.eval_type_prop_const(tid, &prop)
-            }
-            ExprKind::CtSizeof(inner) => {
-                let tid = self.resolve_type_or_expr_type(inner);
-                Some(ConstVal::Int(i128::from(self.types.size_of(tid))))
-            }
-            ExprKind::CtAlignof(inner) => {
-                let tid = self.resolve_type_or_expr_type(inner);
-                Some(ConstVal::Int(i128::from(self.types.align_of(tid))))
+                let name = self.eval_const_str_name(prop_expr)?;
+                self.eval_type_access_const(tid, &name)
             }
             ExprKind::CtDefined(inner) => Some(ConstVal::Bool(
                 inner.iter().all(|e| self.eval_is_defined(e)),
@@ -407,14 +403,6 @@ impl Analyzer {
             ExprKind::CtStringify(inner) => self
                 .stringify_hash_param(inner)
                 .map(|t| ConstVal::String(t.into_bytes())),
-            ExprKind::CtNameof(inner) => {
-                let text = match &inner.kind {
-                    ExprKind::Ident(s) => s.clone(),
-                    ExprKind::Path { segments, .. } => segments.join("::"),
-                    _ => String::from("<expr>"),
-                };
-                Some(ConstVal::String(text.into_bytes()))
-            }
             ExprKind::CtFeature(feat_e) => Some(ConstVal::Bool(self.eval_feature_expr(feat_e))),
             ExprKind::CtEmbed(path_e) => {
                 if let Some(ConstVal::String(bytes)) = self.eval_const_expr(path_e)
@@ -978,18 +966,19 @@ impl Analyzer {
         span: crate::c3::span::Span,
     ) -> Option<ConstVal> {
         if let ExprKind::Field { base, name } = &callee.kind
-            && matches!(name.as_str(), "has_tag" | "tagof" | "get_tag")
+            && matches!(name.as_str(), "has_tag" | "get_tag")
             && args.len() == 1
-            && let Some(cv) = self.eval_expr_tag_query(base, name, &args[0].value)
+            && let Some(owner) = self.tag_owner_of_expr(base)
         {
-            return Some(cv);
+            return self.tag_query_const(&owner, name, &args[0].value);
         }
         if let ExprKind::TypeProp { ty, prop } = &callee.kind
-            && matches!(prop.as_str(), "has_tag" | "tagof" | "get_tag")
+            && matches!(prop.as_str(), "has_tag" | "get_tag")
             && args.len() == 1
         {
             let tid = self.resolve_type(ty);
-            return self.eval_type_tag_query(tid, prop, &args[0].value);
+            let owner = self.type_tag_owner(tid);
+            return self.tag_query_const(&owner, prop, &args[0].value);
         }
         if let ExprKind::Ident(ref name) = callee.kind
             && name == "$reflect"
@@ -2109,7 +2098,7 @@ impl Analyzer {
             if self.macro_va_frames.is_empty() && !self.in_defined_probe {
                 self.err(
                     base.span,
-                    "'$vaarg' can only be used inside of a macro with untyped varargs.",
+                    "'$vaarg.len' can only be used inside of a macro with untyped vaargs.",
                 );
             }
             let n = self
@@ -2149,20 +2138,7 @@ impl Analyzer {
                 ConstVal::Member {
                     owner_ty,
                     field_idx,
-                } => {
-                    if let Some(v) = self.eval_member_prop(owner_ty, field_idx, name) {
-                        return Some(v);
-                    }
-                    if let Some(ConstVal::Typeid(raw)) =
-                        self.eval_member_prop(owner_ty, field_idx, "type")
-                        && let Some(fty) = self.find_type_by_stable_id(raw)
-                    {
-                        return self
-                            .resolve_type_member_const(fty, name)
-                            .or_else(|| self.eval_type_prop_const(fty, name));
-                    }
-                    return None;
-                }
+                } => return self.eval_member_access(base, owner_ty, field_idx, name),
                 ConstVal::Fault(fid) if name == "description" => {
                     let q = if fid > 0 {
                         self.faults
@@ -2290,51 +2266,29 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn eval_attrs_tag_query(
+    /// Direct member paths such as `Foo.a.b` take only nested members.
+    /// Reflected members additionally expose their properties.
+    pub(crate) fn eval_member_access(
         &mut self,
-        attrs: &[crate::c3::ast::Attribute],
-        method_name: &str,
-        key_expr: &Expr,
+        base: &Expr,
+        owner_ty: TypeId,
+        field_idx: u32,
+        name: &str,
     ) -> Option<ConstVal> {
-        let key = self.eval_const_str_name(key_expr)?;
-        let expanded = self.expand_attrs(attrs);
-        for attr in &expanded {
-            if attr.name != "tag" {
-                continue;
-            }
-            let Some(kexpr) = attr.args.first() else {
-                continue;
-            };
-            if self.eval_const_str_name(kexpr).as_deref() == Some(key.as_str()) {
-                if method_name == "has_tag" {
-                    return Some(ConstVal::Bool(true));
-                }
-                return attr
-                    .args
-                    .get(1)
-                    .and_then(|v| self.eval_const_expr(v))
-                    .or(Some(ConstVal::Bool(true)));
-            }
+        let direct = is_member_path(base);
+        if !direct && let Some(value) = self.eval_member_prop(owner_ty, field_idx, name) {
+            return Some(value);
         }
-        if method_name == "has_tag" {
-            Some(ConstVal::Bool(false))
+        let Some(ConstVal::Typeid(raw)) = self.eval_member_prop(owner_ty, field_idx, "type") else {
+            return None;
+        };
+        let fty = self.find_type_by_stable_id(raw)?;
+        let member = self.resolve_type_member_const(fty, name);
+        if direct {
+            member.filter(|v| matches!(v, ConstVal::Member { .. }))
         } else {
-            None
+            member.or_else(|| self.eval_type_prop_const(fty, name))
         }
-    }
-
-    pub(crate) fn collect_tag_keys(&mut self, attrs: &[crate::c3::ast::Attribute]) -> ConstVal {
-        let expanded = self.expand_attrs(attrs);
-        let mut keys = Vec::new();
-        for attr in &expanded {
-            if attr.name == "tag"
-                && let Some(kexpr) = attr.args.first()
-                && let Some(s) = self.eval_const_str_name(kexpr)
-            {
-                keys.push(ConstVal::String(s.into_bytes()));
-            }
-        }
-        ConstVal::List(keys)
     }
 
     pub(crate) fn eval_member_prop(
@@ -2357,31 +2311,8 @@ impl Analyzer {
             return cv;
         }
         if prop == "tags" {
-            if let Some(&fid) = self.fn_type_origin.get(&owner_ty) {
-                let attrs = self
-                    .param_tags
-                    .get(&(fid, field_idx as usize))
-                    .cloned()
-                    .unwrap_or_default();
-                return Some(self.collect_tag_keys(&attrs));
-            }
-            if (field_idx & 0x8000_0000) == 0
-                && let Some(dm) = self
-                    .struct_direct_members
-                    .get(&unw)
-                    .and_then(|v| v.get(field_idx as usize))
-            {
-                let attrs = dm.tags.clone();
-                return Some(self.collect_tag_keys(&attrs));
-            }
-            let flat = (field_idx & 0x7FFF_FFFF) as usize;
-            let attrs = self
-                .field_tags
-                .get(&(unw, flat))
-                .or_else(|| self.field_tags.get(&(owner_ty, flat)))
-                .cloned()
-                .unwrap_or_default();
-            return Some(self.collect_tag_keys(&attrs));
+            let owner = self.field_tag_owner(owner_ty, field_idx);
+            return Some(self.tag_keys(&owner.tags));
         }
         let (fname, fty, offset, bit_info, is_nested, is_anonymous): (
             String,
@@ -2449,9 +2380,9 @@ impl Analyzer {
             _ => return None,
         };
         match prop {
-            "name" | "nameof" => Some(ConstVal::String(fname.into_bytes())),
+            "name" => Some(ConstVal::String(fname.into_bytes())),
             "type" | "typeid" => Some(ConstVal::Typeid(self.types.stable_typeid(fty))),
-            "offsetof" | "offset" => Some(ConstVal::Uint(u128::from(offset))),
+            "offset" => Some(ConstVal::Uint(u128::from(offset))),
             "bitoffset" => {
                 let (lo, _) = bit_info?;
                 Some(ConstVal::Int(i128::from(lo)))
@@ -2460,190 +2391,12 @@ impl Analyzer {
                 let (_, w) = bit_info?;
                 Some(ConstVal::Int(i128::from(w)))
             }
-            "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(fty)))),
-            "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(fty)))),
-            "kindof" | "kind" => self.eval_type_prop_const(fty, "kind"),
+            "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(fty)))),
+            "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(fty)))),
+            "kind" => self.eval_type_prop_const(fty, "kind"),
             "is_nested" => Some(ConstVal::Bool(is_nested)),
             "is_anonymous" => Some(ConstVal::Bool(is_anonymous)),
             "members" => self.eval_type_prop_const(fty, "members"),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn eval_field_tag_query(
-        &mut self,
-        owner_ty: TypeId,
-        field_idx: u32,
-        method_name: &str,
-        key_expr: &Expr,
-    ) -> Option<ConstVal> {
-        if let Some(&fid) = self.fn_type_origin.get(&owner_ty) {
-            let attrs = self
-                .param_tags
-                .get(&(fid, field_idx as usize))
-                .cloned()
-                .unwrap_or_default();
-            return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
-        }
-        let unw = self.types.unwrap_distinct(owner_ty);
-        if (field_idx & 0x8000_0000) == 0
-            && let Some(dm) = self
-                .struct_direct_members
-                .get(&unw)
-                .and_then(|v| v.get(field_idx as usize))
-        {
-            let attrs = dm.tags.clone();
-            return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
-        }
-        let flat = (field_idx & 0x7FFF_FFFF) as usize;
-        let attrs = self
-            .field_tags
-            .get(&(unw, flat))
-            .or_else(|| self.field_tags.get(&(owner_ty, flat)))
-            .cloned()
-            .unwrap_or_default();
-        self.eval_attrs_tag_query(&attrs, method_name, key_expr)
-    }
-
-    pub(crate) fn eval_type_tag_query(
-        &mut self,
-        tid: TypeId,
-        method_name: &str,
-        key_expr: &Expr,
-    ) -> Option<ConstVal> {
-        if self.in_top_level_ct_expand {
-            self.ct_expand_queried_types.insert(tid);
-        }
-        let attrs = self
-            .type_tags
-            .get(&tid)
-            .cloned()
-            .or_else(|| {
-                let fid = self.fn_type_origin.get(&tid)?;
-                self.fn_tags.get(fid).cloned()
-            })
-            .unwrap_or_default();
-        // A tag whose value queries its own type's tags has no value.
-        if !self.tag_queries.insert(tid) {
-            let name = self.types.type_name(tid);
-            self.err(key_expr.span, format!("Recursive definition of '{name}'."));
-            return None;
-        }
-        let res = self.eval_attrs_tag_query(&attrs, method_name, key_expr);
-        self.tag_queries.remove(&tid);
-        res
-    }
-
-    pub(crate) fn eval_fn_tag_query(
-        &mut self,
-        fid: crate::c3::hir::FnId,
-        method_name: &str,
-        key_expr: &Expr,
-    ) -> Option<ConstVal> {
-        let attrs = self.fn_tags.get(&fid).cloned().unwrap_or_default();
-        self.eval_attrs_tag_query(&attrs, method_name, key_expr)
-    }
-
-    pub(crate) fn eval_expr_tag_query(
-        &mut self,
-        base: &Expr,
-        method_name: &str,
-        key_expr: &Expr,
-    ) -> Option<ConstVal> {
-        if let ExprKind::Call { callee, args, .. } = &base.kind
-            && let ExprKind::Ident(ref cname) = callee.kind
-            && cname == "$reflect"
-            && args.len() == 1
-        {
-            return self.eval_expr_tag_query(&args[0].value, method_name, key_expr);
-        }
-        if let ExprKind::CtEval(inner) = &base.kind
-            && let Some(s) = self.eval_const_str_name(inner)
-        {
-            let synth = if s.contains("::") {
-                Expr {
-                    kind: ExprKind::Path {
-                        segments: s.split("::").map(String::from).collect(),
-                        generic_args: Vec::new(),
-                    },
-                    span: base.span,
-                }
-            } else {
-                Expr {
-                    kind: ExprKind::Ident(s),
-                    span: base.span,
-                }
-            };
-            return self.eval_expr_tag_query(&synth, method_name, key_expr);
-        }
-        let err_mark = self.errors.len();
-        let maybe_member = self.eval_const_expr(base);
-        self.errors.truncate(err_mark);
-        if let Some(ConstVal::Member {
-            owner_ty,
-            field_idx,
-        }) = maybe_member
-        {
-            return self.eval_field_tag_query(owner_ty, field_idx, method_name, key_expr);
-        }
-        if let Some(tid) = self.try_resolve_expr_as_type_id(base) {
-            return self.eval_type_tag_query(tid, method_name, key_expr);
-        }
-        if let ExprKind::Ident(n) = &base.kind
-            && n.starts_with('#')
-            && let Some(binding) = self
-                .macro_expr_frames
-                .last()
-                .and_then(|f| f.get(n))
-                .and_then(|o| o.as_ref())
-                .cloned()
-        {
-            return self.with_macro_binding_context(&binding, |this| {
-                this.eval_expr_tag_query(&binding.expr, method_name, key_expr)
-            });
-        }
-        match &base.kind {
-            ExprKind::Ident(n) => {
-                if let Some((super::ScopeBinding::Local(lid), _)) = self.lookup_scope(n) {
-                    let attrs = self.local_tags.get(&lid).cloned().unwrap_or_default();
-                    return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
-                }
-                if let Some(gid) = self.lookup_global_in_scope(n) {
-                    let attrs = self.global_tags.get(&gid).cloned().unwrap_or_default();
-                    return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
-                }
-                if let Some(fid) = self.lookup_fn_in_scope(n) {
-                    return self.eval_fn_tag_query(fid, method_name, key_expr);
-                }
-                if let Some((mmod, mdecl)) = self.resolve_macro_callee(base, base.span) {
-                    let saved = core::mem::replace(&mut self.cur_mod, mmod);
-                    let res = self.eval_attrs_tag_query(&mdecl.attrs, method_name, key_expr);
-                    self.cur_mod = saved;
-                    return res;
-                }
-                None
-            }
-            ExprKind::Path { segments, .. } if segments.len() >= 2 => {
-                let prefix = segments[..segments.len() - 1].join("::");
-                let leaf = segments.last()?;
-                if let Some((_, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
-                    let attrs = self.global_tags.get(&gid).cloned().unwrap_or_default();
-                    return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
-                }
-                if let Some((_, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
-                    return self.eval_fn_tag_query(fid, method_name, key_expr);
-                }
-                if let Some((mmod, mdecl)) = self.resolve_macro_callee(base, base.span) {
-                    let saved = core::mem::replace(&mut self.cur_mod, mmod);
-                    let res = self.eval_attrs_tag_query(&mdecl.attrs, method_name, key_expr);
-                    self.cur_mod = saved;
-                    return res;
-                }
-                None
-            }
-            ExprKind::Lambda { attrs, .. } => {
-                self.eval_attrs_tag_query(attrs, method_name, key_expr)
-            }
             _ => None,
         }
     }
@@ -2704,31 +2457,23 @@ impl Analyzer {
     pub(crate) fn eval_type_prop_const(&mut self, tid: TypeId, prop: &str) -> Option<ConstVal> {
         if tid == TypeId::CT_UNTYPED_LIST {
             return match prop {
-                "kind" | "kindof" => Some(ConstVal::Int(21)),
+                "kind" => Some(ConstVal::Int(21)),
                 "name" | "qname" => Some(ConstVal::String(b"untypedlist".to_vec())),
                 _ => None,
             };
         }
         let unw = self.types.unwrap_distinct(tid);
         match prop {
-            "sizeof" | "size" => Some(ConstVal::Int(i128::from(self.types.size_of(tid)))),
-            "alignof" | "alignment" => Some(ConstVal::Int(i128::from(self.types.align_of(tid)))),
+            "size" => Some(ConstVal::Int(i128::from(self.types.size_of(tid)))),
+            "alignment" => Some(ConstVal::Int(i128::from(self.types.align_of(tid)))),
             "typeid" | "type" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
             "param_struct" => {
                 let stid = self.get_or_build_param_struct_for_type(tid)?;
                 Some(ConstVal::Typeid(self.types.stable_typeid(stid)))
             }
             "tags" => {
-                let attrs = self
-                    .type_tags
-                    .get(&tid)
-                    .cloned()
-                    .or_else(|| {
-                        let fid = self.fn_type_origin.get(&tid)?;
-                        self.fn_tags.get(fid).cloned()
-                    })
-                    .unwrap_or_default();
-                Some(self.collect_tag_keys(&attrs))
+                let owner = self.type_tag_owner(tid);
+                Some(self.tag_keys(&owner.tags))
             }
             "params" => match &self.types.get(unw).kind {
                 TypeKind::FnPtr { params, .. } => Some(ConstVal::List(
@@ -2872,18 +2617,22 @@ impl Analyzer {
             "has_equals" => Some(ConstVal::Bool(self.type_has_equals(tid))),
             "min" => self.type_min_val(unw),
             "max" => self.type_max_val(unw),
-            _ => {
-                if let TypeKind::Enum(e) = &self.types.get(unw).kind {
-                    for (idx, v) in e.variants.iter().enumerate() {
-                        if v.name == prop {
-                            self.note_enum_member_read(unw, idx);
-                            return Some(v.const_value.clone().unwrap_or(ConstVal::Int(v.value)));
-                        }
-                    }
-                }
-                self.resolve_type_member_const(tid, prop)
-            }
+            _ => self.eval_type_access_const(tid, prop),
         }
+    }
+
+    /// `Type.name` as a constant: an enum constant or a member reference.
+    pub(crate) fn eval_type_access_const(&mut self, tid: TypeId, name: &str) -> Option<ConstVal> {
+        let unw = self.types.unwrap_distinct(tid);
+        if let TypeKind::Enum(e) = &self.types.get(unw).kind
+            && let Some(idx) = e.variants.iter().position(|v| v.name == name)
+        {
+            let v = &e.variants[idx];
+            let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
+            self.note_enum_member_read(unw, idx);
+            return Some(cv);
+        }
+        self.resolve_type_member_const(tid, name)
     }
 
     pub(crate) fn type_is_generic_of(&self, tid: TypeId, template_name: Option<&str>) -> bool {
@@ -2901,7 +2650,7 @@ impl Analyzer {
     }
 
     pub(crate) fn type_is_ordered(&self, mut tid: TypeId) -> bool {
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             match self.types.get(tid).kind {
                 TypeKind::Int { .. }
                 | TypeKind::Float { .. }
@@ -2945,7 +2694,7 @@ impl Analyzer {
     }
 
     pub(crate) fn type_has_equals(&self, mut tid: TypeId) -> bool {
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             match self.types.get(tid).kind {
                 TypeKind::Int { .. }
                 | TypeKind::Float { .. }
@@ -3103,7 +2852,7 @@ impl Analyzer {
         let Some(base) = self.find_type_by_stable_id(base_raw) else {
             return false;
         };
-        for _ in 0..32 {
+        for _ in 0..self.types.len() {
             if cur == base {
                 return true;
             }
@@ -3868,17 +3617,25 @@ impl Analyzer {
                 let cv = self.eval_const_for_type(expr, target)?;
                 Some((target, cv))
             }
-            ExprKind::TypeProp { ty, prop } => {
+            ExprKind::TypeAccess { ty, name } => {
+                let tid = self.resolve_type(ty);
+                let cv = self.eval_type_access_const(tid, name)?;
+                let rty = if matches!(self.types.get(tid).kind, TypeKind::Enum(_))
+                    && self.lookup_enum_variant_const(tid, name).is_some()
+                {
+                    tid
+                } else {
+                    self.const_default_type(&cv)
+                };
+                Some((rty, cv))
+            }
+            ExprKind::TypeProp { ty, prop } if TYPE_PROPERTIES.contains(&prop.as_str()) => {
                 let tid = self.resolve_type(ty);
                 let cv = self.eval_type_prop_const(tid, prop)?;
                 let rty = if prop == "kind" {
                     self.lookup_type_qualified_with_mod("std::core::types", "TypeKind")
                         .map(|(_, t)| t)
                         .unwrap_or(TypeId::INT)
-                } else if matches!(self.types.get(tid).kind, TypeKind::Enum(_))
-                    && self.lookup_enum_variant_const(tid, prop).is_some()
-                {
-                    tid
                 } else if prop == "values"
                     && let TypeKind::Enum(ref el) = self.types.get(tid).kind
                 {
@@ -3888,10 +3645,7 @@ impl Analyzer {
                         TypeKind::Enum(e) if !e.is_constset => e.backing,
                         _ => tid,
                     }
-                } else if matches!(
-                    prop.as_str(),
-                    "sizeof" | "size" | "alignof" | "alignment" | "len" | "elements"
-                ) {
+                } else if matches!(prop.as_str(), "size" | "alignment" | "len") {
                     TypeId::ISZ
                 } else {
                     self.const_default_type(&cv)
@@ -4498,7 +4252,7 @@ impl Analyzer {
                 return self.eval_type_prop_const(fty, prop);
             }
         }
-        if matches!(prop, "name" | "nameof" | "qname" | "cname")
+        if matches!(prop, "name" | "qname" | "cname")
             && let Some(sym_res) = self.eval_reflect_symbol_name(arg, prop)
         {
             return sym_res;
@@ -4510,7 +4264,7 @@ impl Analyzer {
                 self.errors.truncate(err_mark);
                 Some((base_ty, name.as_str()))
             }
-            ExprKind::TypeProp { ty, prop: fname } => {
+            ExprKind::TypeAccess { ty, name: fname } => {
                 let err_mark = self.errors.len();
                 let base_ty = self.resolve_type(ty);
                 self.errors.truncate(err_mark);
@@ -4523,15 +4277,15 @@ impl Analyzer {
             if let Some((offset, fty, _)) = self.types.lookup_field(owner, name) {
                 match prop {
                     "offset" => return Some(ConstVal::Uint(u128::from(offset))),
-                    "name" | "nameof" => return Some(ConstVal::String(name.as_bytes().to_vec())),
+                    "name" => return Some(ConstVal::String(name.as_bytes().to_vec())),
                     "qname" => {
                         let q = format!("{}.{}", self.canonical_type_qname(owner), name);
                         return Some(ConstVal::String(q.into_bytes()));
                     }
-                    "size" | "sizeof" => {
+                    "size" => {
                         return Some(ConstVal::Uint(u128::from(self.types.size_of(fty))));
                     }
-                    "alignment" | "alignof" => {
+                    "alignment" => {
                         return Some(ConstVal::Uint(u128::from(self.types.align_of(fty))));
                     }
                     "type" => return Some(ConstVal::Typeid(self.types.stable_typeid(fty))),
@@ -4578,7 +4332,7 @@ impl Analyzer {
                 };
                 if tid == TypeId::VOID
                     && self.try_resolve_expr_as_type_id(arg).is_none()
-                    && matches!(prop, "size" | "sizeof" | "alignment" | "alignof")
+                    && matches!(prop, "size" | "alignment")
                 {
                     self.errors.truncate(err_mark);
                     return None;
@@ -4621,7 +4375,7 @@ impl Analyzer {
                         super::ScopeBinding::Local(lid) => {
                             let lname = self.cur_locals[lid.0 as usize].name.clone();
                             match prop {
-                                "name" | "nameof" | "qname" => {
+                                "name" | "qname" => {
                                     Some(Some(ConstVal::String(lname.into_bytes())))
                                 }
                                 "cname" => Some(None),
@@ -4631,7 +4385,7 @@ impl Analyzer {
                         super::ScopeBinding::StaticGlobal(gid) => {
                             let g = &self.globals[gid.0 as usize];
                             match prop {
-                                "name" | "nameof" | "qname" => {
+                                "name" | "qname" => {
                                     Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
                                 }
                                 "cname" => {
@@ -4646,9 +4400,7 @@ impl Analyzer {
                     let g = &self.globals[gid.0 as usize];
                     let cname = reflected_cname(&gmod, &g.name, &g.link_name);
                     return match prop {
-                        "name" | "nameof" => {
-                            Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
-                        }
+                        "name" => Some(Some(ConstVal::String(g.name.as_bytes().to_vec()))),
                         "qname" => Some(Some(ConstVal::String(
                             format!("{gmod}::{}", g.name).into_bytes(),
                         ))),
@@ -4661,9 +4413,7 @@ impl Analyzer {
                     let short = sig.name.rsplit("::").next().unwrap_or(&sig.name);
                     let cname = reflected_cname(&fmod, short, &sig.link_name);
                     return match prop {
-                        "name" | "nameof" => {
-                            Some(Some(ConstVal::String(short.as_bytes().to_vec())))
-                        }
+                        "name" => Some(Some(ConstVal::String(short.as_bytes().to_vec()))),
                         "qname" => Some(Some(ConstVal::String(
                             format!("{fmod}::{short}").into_bytes(),
                         ))),
@@ -4683,9 +4433,7 @@ impl Analyzer {
                     let g = &self.globals[gid.0 as usize];
                     let cname = reflected_cname(&gmod, &g.name, &g.link_name);
                     return match prop {
-                        "name" | "nameof" => {
-                            Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
-                        }
+                        "name" => Some(Some(ConstVal::String(g.name.as_bytes().to_vec()))),
                         "qname" => Some(Some(ConstVal::String(
                             format!("{gmod}::{}", g.name).into_bytes(),
                         ))),
@@ -4698,9 +4446,7 @@ impl Analyzer {
                     let short = sig.name.rsplit("::").next().unwrap_or(&sig.name);
                     let cname = reflected_cname(&fmod, short, &sig.link_name);
                     return match prop {
-                        "name" | "nameof" => {
-                            Some(Some(ConstVal::String(short.as_bytes().to_vec())))
-                        }
+                        "name" => Some(Some(ConstVal::String(short.as_bytes().to_vec()))),
                         "qname" => Some(Some(ConstVal::String(
                             format!("{fmod}::{short}").into_bytes(),
                         ))),
@@ -5705,7 +5451,7 @@ impl Analyzer {
         states
     }
 
-    fn eval_const_slice_bounds(
+    pub(crate) fn eval_const_slice_bounds(
         &mut self,
         total: usize,
         start: Option<&Expr>,
@@ -5770,7 +5516,7 @@ impl Analyzer {
     }
 
     fn find_const_in_scope_rec(&self, name: &str, depth: u32) -> Option<(String, ConstId)> {
-        if depth >= 32 {
+        if depth as usize > self.path_aliases {
             return None;
         }
         let mut fallback: Option<(String, ConstId)> = None;
@@ -6465,6 +6211,60 @@ impl Analyzer {
             _ => None,
         }
     }
+}
+
+/// The properties `Type::prop` names, as c3c defines them.
+pub(crate) const TYPE_PROPERTIES: &[&str] = &[
+    "alignment",
+    "cname",
+    "from_ordinal",
+    "generic_args",
+    "generic_qname",
+    "get_tag",
+    "has_equals",
+    "has_tag",
+    "inf",
+    "inner",
+    "is_anonymous",
+    "is_generic",
+    "is_nested",
+    "is_ordered",
+    "is_substruct",
+    "kind",
+    "len",
+    "lookup_field",
+    "max",
+    "members",
+    "methods",
+    "min",
+    "name",
+    "names",
+    "nan",
+    "param_struct",
+    "params",
+    "parent",
+    "qname",
+    "returns",
+    "size",
+    "tags",
+    "typeid",
+    "values",
+];
+
+/// `Type.member` or a member of one: a member reference, which takes only
+/// the members of its type; reflection properties need `$reflect`.
+fn is_member_path(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::TypeAccess { .. } => true,
+        ExprKind::Field { base, .. } => is_member_path(base),
+        _ => false,
+    }
+}
+
+/// True for a name the lexer reads as a constant: upper case, digits, and `_`.
+pub(crate) fn is_const_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && (name.bytes()).all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn assign_op_to_bin(op: crate::c3::ast::AssignOp) -> BinaryOp {

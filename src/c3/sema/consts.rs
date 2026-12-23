@@ -14,7 +14,7 @@ use super::{
     MacroVaFrame, ModuleScope, ScopeBinding, has_attr, mangle_sym,
 };
 use crate::c3::ast::{
-    Attribute, ConstDecl, ContractClause, EnumDecl, Expr, ExprKind, ParamInOutMode, TypeExprKind,
+    ConstDecl, ContractClause, EnumDecl, Expr, ExprKind, ParamInOutMode, TypeExprKind,
 };
 use crate::c3::diag::C3Error;
 use crate::c3::hir::{
@@ -231,7 +231,7 @@ check_context! {
     switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
     lifted_opt_call_spans: BTreeSet<Span>,
     cur_locals: Vec<LocalInfo>,
-    local_tags: BTreeMap<LocalId, Vec<Attribute>>,
+    local_tags: BTreeMap<LocalId, super::Tags>,
     local_const_vals: BTreeMap<LocalId, ConstVal>,
     scopes: Vec<BTreeMap<String, ScopeBinding>>,
     unwrapped_opt_locals: BTreeMap<LocalId, TypeId>,

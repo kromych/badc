@@ -595,7 +595,7 @@ impl Analyzer {
             is_test: sig.is_test,
             source_file: self.cur_unit_idx as u32,
             init_priority: sig.init_priority,
-            is_finalizer: sig.is_finalizer,
+            finalizer_priority: sig.finalizer_priority,
             body,
             span: decl.span,
         });
@@ -883,6 +883,12 @@ impl Analyzer {
                     };
                 }
                 let checked = self.check_expr(e, None);
+                if super::untyped_list::untyped_list_items(&checked).is_some() {
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span,
+                    };
+                }
                 self.check_discarded_stmt_expr(e, &checked);
                 TypedStmt {
                     kind: TypedStmtKind::Expr(checked),
@@ -1341,8 +1347,7 @@ impl Analyzer {
                     let mut count = 0u64;
                     for el in elems {
                         if let crate::c3::ast::ExprKind::CtVasplat(ref range) = el.value.kind {
-                            count +=
-                                self.vasplat_range_indices(range.as_ref(), el.span).len() as u64;
+                            count += self.vaarg_range(range.as_ref()).map_or(0, |r| r.len()) as u64;
                         } else {
                             count += 1;
                         }
@@ -1820,11 +1825,7 @@ impl Analyzer {
             self.const_locals.insert(lid);
         }
         if !vd.attrs.is_empty() {
-            let ltags: Vec<crate::c3::ast::Attribute> = self
-                .expand_attrs(&vd.attrs)
-                .into_iter()
-                .filter(|a| a.name == "tag")
-                .collect();
+            let ltags = self.collect_tag_attrs(&vd.attrs);
             if !ltags.is_empty() {
                 self.local_tags.insert(lid, ltags);
             }
@@ -2156,7 +2157,7 @@ impl Analyzer {
                     self.check_return_fault_contract(&coerced, macro_opt_returns.as_deref(), span);
                     self.check_static_ensure_on_return(e, &coerced, &macro_ensures, span);
                     let existing_lid = self.macro_ret_stack.last().and_then(|t| t.result_local);
-                    let lid = if rty == TypeId::VOID {
+                    let lid = if rty == TypeId::VOID || rty == TypeId::CT_UNTYPED_LIST {
                         None
                     } else if let Some(l) = existing_lid {
                         if let Some(info) = self.cur_locals.get_mut(l.0 as usize)

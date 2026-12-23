@@ -20,7 +20,7 @@ fn lexer_comments_literals_and_ident_classes() {
             char[3] b64 = b64"YWJj";
             int v = 0x1a_2b + 0b1010 + 0o17;
             double f = 1.5e2 + 0x1.8p+1;
-            $typeof(v) $ct = 1;
+            $Typeof(v) $ct = 1;
             @my_macro(#expr, $$sqrt(4.0));
             return 0;
         }
@@ -1056,6 +1056,177 @@ fn a_struct_constant_holding_a_string_is_a_constant() {
     assert_eq!(run_all(src), 32);
 }
 
+/// A tag's value keeps the type of its expression, read at run time, in a
+/// constant, and in `$if`, for every kind of tag owner.
+#[cfg(feature = "std")]
+#[test]
+fn a_tag_value_keeps_its_type() {
+    let pre = "struct Vh { int value; int thing; }\nconst Vh VS = { 30, 2 };\n\
+               struct St @tag(\"k\", (Vh[*]){ { 30, 1 }, { 2, 3 } }) { int a; }\n\
+               struct Sh @tag(\"k\", (short[*]){ 300, 2 }) { int a; }\n\
+               enum En @tag(\"k\", (int[*]){ 7, 32 }) { A }\n\
+               fn void f() @tag(\"k\", (Vh){ 30, 2 }) {}\n\
+               struct Sm { int m @tag(\"k\", 32.5); }\n\
+               macro int mc() @tag(\"k\", VS) { return 1; }\n";
+    let uses = [
+        (
+            "St::get_tag(\"k\")[1].value + St::get_tag(\"k\")[0].thing",
+            3,
+        ),
+        ("En::get_tag(\"k\")[1]", 32),
+        ("Sh::get_tag(\"k\")[0] + Sh::get_tag(\"k\")[1]", 302),
+        ("f.get_tag(\"k\").value + f.get_tag(\"k\").thing", 32),
+        ("(int)$reflect(Sm.m).get_tag(\"k\")", 32),
+        ("mc.get_tag(\"k\").thing + mc.get_tag(\"k\").value", 32),
+    ];
+    for (e, n) in uses {
+        let run = format!("{pre}fn int main() {{ int r = {e}; return r == {n} ? 5 : 1; }}\n");
+        let cnst = format!("{pre}const int R = {e};\nfn int main() => R == {n} ? 5 : 1;\n");
+        let ct =
+            format!("{pre}fn int main() {{ $if {e} == {n}: return 5; $else return 1; $endif }}\n");
+        for src in [run, cnst, ct] {
+            assert_eq!(run_all(&src), 5, "{src}");
+        }
+    }
+}
+
+/// A tag value is evaluated in the declaring module, so it may name that
+/// module's private declarations.
+#[cfg(feature = "std")]
+#[test]
+fn a_tag_value_is_evaluated_in_its_module() {
+    let src = "module a;\nconst int HIDDEN @private = 32;\n\
+               struct Vh { int value; }\n\
+               struct Other @tag(\"k\", (Vh){ HIDDEN }) { int x; }\n\
+               module m;\nimport a;\n\
+               fn int main() => a::Other::get_tag(\"k\").value;\n";
+    assert_eq!(run_all(src), 32);
+}
+
+/// A later tag with the same key replaces the earlier one in place.
+#[cfg(feature = "std")]
+#[test]
+fn a_repeated_tag_key_takes_the_last_value() {
+    let src = "struct Sg @tag(\"a\", 1) @tag(\"b\", 5) @tag(\"a\", 2) { int x; }\n\
+               fn int main() => Sg::get_tag(\"a\") * 10 + Sg::get_tag(\"b\") + Sg::tags.len * 100;\n";
+    assert_eq!(run_all(src), 225);
+}
+
+/// `@tag` takes a constant string name and a constant value, and
+/// `get_tag` of a key the owner lacks is an error.
+#[test]
+fn malformed_tags_and_missing_tag_keys_are_refused() {
+    for (bad, msg) in [
+        (
+            "struct Sg @tag(\"a\") { int x; }",
+            "'@tag' requires two arguments.",
+        ),
+        (
+            "struct Sg @tag(1, 2) { int x; }",
+            "Expected a constant string here",
+        ),
+        (
+            "int g;\nstruct Sg @tag(\"a\", g) { int x; }",
+            "Expected a constant value here",
+        ),
+        (
+            "struct Sg { int x; }\nfn int f() => Sg::get_tag(\"a\");",
+            "The tag 'a' is not defined",
+        ),
+    ] {
+        let src = format!("{bad}\nfn int main() => 0;\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+/// A brace list with no type to take is an untyped list: indexed,
+/// sliced, and measured at compile time, from a macro, a tag, or a constant.
+#[cfg(feature = "std")]
+#[test]
+fn an_untyped_list_is_indexed_at_compile_time() {
+    let pre = "macro m() => { 1, 31 };\nmacro mb() { return { 1, 31 }; }\n\
+               macro mp($a) { return { $a, 31 }; }\nmacro mn() => { 1, { 2, 29 }, \"ab\" };\n\
+               macro me() => {};\nstruct Ow @tag(\"k\", { 1, 31 }) { int a; }\n\
+               enum En @tag(\"k\", { 1, 31 }) { A }\n\
+               fn void f() @tag(\"k\", { 1, 31 }) {}\n\
+               struct Sm { int m @tag(\"k\", { 1, 31 }); }\n\
+               macro int mc() @tag(\"k\", { 1, 31 }) => 1;\n";
+    for (e, n) in [
+        ("m()[0] + m()[1]", 32),
+        ("mb()[0] + mb()[1]", 32),
+        ("mp(1)[0] + mp(1)[1]", 32),
+        ("m()[^1] + 1", 32),
+        ("(int)m().len + 30", 32),
+        ("(int)me().len + 32", 32),
+        (
+            "mn()[1][1] + mn()[1][0] + mn()[0] + (int)mn()[2].len - 2",
+            32,
+        ),
+        ("Ow::get_tag(\"k\")[0] + Ow::get_tag(\"k\")[1]", 32),
+        ("En::get_tag(\"k\")[0] + En::get_tag(\"k\")[1]", 32),
+        ("f.get_tag(\"k\")[0] + f.get_tag(\"k\")[1]", 32),
+        (
+            "$reflect(Sm.m).get_tag(\"k\")[0] + $reflect(Sm.m).get_tag(\"k\")[1]",
+            32,
+        ),
+        ("mc.get_tag(\"k\")[0] + mc.get_tag(\"k\")[1]", 32),
+        ("mn()[1..1][0][1] + (int)mn()[1:2].len + 1", 32),
+        ("m()[^1..][0] + (int)m()[..0].len", 32),
+    ] {
+        let run = format!("{pre}fn int main() {{ int r = {e}; return r; }}\n");
+        let cnst = format!("{pre}const int R = {e};\nfn int main() => R;\n");
+        for src in [run, cnst] {
+            assert_eq!(run_all(&src), n, "{src}");
+        }
+    }
+    let typed = format!(
+        "{pre}fn int main() {{ int[2] a = m(); int[] s = mb(); int[*] t = m()[1..1]; \
+         return a[0] + s[1] + (int)t.len - 1; }}\n"
+    );
+    assert_eq!(run_all(&typed), 32);
+}
+
+/// An untyped list needs compile-time indices and slice bounds within it
+/// and constant elements, and two of them do not compare.
+#[test]
+fn untyped_list_misuse_is_refused() {
+    let pre = "macro m() => { 1, 31 };\nmacro mr(int a) { return { a, 31 }; }\n";
+    for (body, msg) in [
+        (
+            "int i = 1; return m()[i];",
+            "To subscript an untyped list a compile time integer index",
+        ),
+        ("return m()[2];", "An index of '2' is out of range"),
+        (
+            "return m() == m() ? 1 : 0;",
+            "Both sides are untyped and cannot be compared.",
+        ),
+        (
+            "return mr(1)[0];",
+            "An untyped list can only have constant elements",
+        ),
+        (
+            "int i = 1; return (int)m()[i..1].len;",
+            "You cannot slice 'untypedlist'.",
+        ),
+        (
+            "return (int)m()[1..2].len;",
+            "End index out of bounds, was 2, exceeding max index 1.",
+        ),
+    ] {
+        let src = format!("{pre}fn int main() {{ {body} }}\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
 /// A generic value parameter named in a constant's initializer has the
 /// parameter's type.
 #[cfg(feature = "std")]
@@ -1669,6 +1840,299 @@ fn constant_pointer_arithmetic_counts_elements() {
     .expect("constant pointer arithmetic");
 }
 
+/// Declarations that name later ones resolve at any chain length: aliases,
+/// global aliases, interface parents, and typedefs, whose size, implicit
+/// conversion, and use as a switch operand reach the end of the chain.
+#[cfg(feature = "std")]
+#[test]
+fn declaration_chains_resolve_at_any_length() {
+    let n = 40;
+    let chain = |decl: &dyn Fn(usize) -> String| (0..n).map(decl).collect::<Vec<_>>().join("\n");
+    let aliases = chain(&|i| format!("alias Ta{i} = Ta{};", i + 1));
+    let globals = chain(&|i| format!("alias g{i} = g{};", i + 1));
+    let ifaces = chain(&|i| format!("interface Ifc{i} : Ifc{} {{}}", i + 1));
+    let typedefs = chain(&|i| format!("typedef Td{i} = inline Td{};", i + 1));
+    let src = format!(
+        "{aliases}\nalias Ta{n} = int;\n{globals}\nint g{n} = 5;\n\
+         {ifaces}\ninterface Ifc{n} {{ fn int f(); }}\n\
+         struct Sx (Ifc0) {{ int v; }}\nfn int Sx.f(&self) @dynamic => self.v;\n\
+         {typedefs}\nstruct Big {{ long a; long b; long c; }}\ntypedef Td{n} = inline Big;\n\
+         typedef Te0 = inline Te1;\ntypedef Te1 = inline Te2;\n{}\ntypedef Te{n} = inline int;\n\
+         fn int main() {{\n  Ta0 a = 1; Sx s = {{ 2 }}; Ifc0 x = &s; Te0 e = (Te0)3; int ei = e;\n\
+         int sw; switch (e) {{ case (Te0)3: sw = 4; default: sw = 100; }}\n\
+         return a + x.f() + ei + sw + g0 + (int)Td0::size;\n}}\n",
+        (2..n)
+            .map(|i| format!("typedef Te{i} = inline Te{};", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert_eq!(run_all(&src), 1 + 2 + 3 + 4 + 5 + 24);
+}
+
+/// A declaration met again while it is being resolved is a recursive
+/// definition: alias, global alias, interface parent, and typedef cycles.
+#[test]
+fn declaration_cycles_are_recursive_definitions() {
+    for (bad, name) in [
+        ("alias Ta = Tb;\nalias Tb = Ta;", "Ta"),
+        ("alias Ta = Ta;", "Ta"),
+        ("alias Ta = Tb*;\nalias Tb = Ta*;", "Ta"),
+        ("alias Ta = Tc;\nalias Tb = Ta;\nalias Tc = Tb;", "Ta"),
+        ("alias fa = fb;\nalias fb = fa;", "fa"),
+        ("alias fa = fa;", "fa"),
+        ("interface Ia : Ib {}\ninterface Ib : Ia {}", "Ia"),
+        ("interface Ia : Ia {}", "Ia"),
+        ("typedef Td = Tb;\ntypedef Tb = Td;", "Td"),
+    ] {
+        let src = format!("{bad}\nfn int main() => 0;\n");
+        let errs = analyze(&src).expect_err(&src);
+        let msg = format!("Recursive definition of '{name}'.");
+        assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+    }
+}
+
+/// `Type::prop` names a type property and `Type.name` an enum constant, a
+/// member, or a method; a method named like a property is reached by `.`.
+#[cfg(feature = "std")]
+#[test]
+fn type_properties_and_type_members_take_their_own_separator() {
+    let src = r#"
+        struct Foo { int a; }
+        fn usz Foo.size(&self) => 99;
+        fn usz Foo.alignment(&self) => 15;
+        fn int Foo.get(&self) => self.a;
+        alias SizeFn = fn usz(Foo*);
+        enum En { A, B }
+        typedef Sl = inline int[];
+        macro int count(...) => $vaarg.len;
+        fn int main() {
+            Foo f = { 3 };
+            SizeFn m = &Foo.size;
+            SizeFn align_fn = &Foo.alignment;
+            if (align_fn(&f) != 15 || Foo::alignment != 4) return -1;
+            if (int[2]::inner.kind != int::kind) return -2;
+            int[2] a;
+            Sl s = (Sl)a[..];
+            $Typeof(f.a) t = 1;
+            $Typefrom("int") u = 1;
+            return (int)m(&f) + Foo.get(&f) + (int)Foo::size + En.B.ordinal
+                + En::from_ordinal(1).ordinal + (int)s.len + t + u + count(1, 2)
+                + (int)$Typeof(t)::size;
+        }
+    "#;
+    assert_eq!(run_all(src), 99 + 3 + 4 + 1 + 1 + 2 + 1 + 1 + 2 + 4);
+}
+
+/// A property through `.`, a member or method through `::`, and the
+/// compile-time builtins c3c no longer has are refused.
+#[test]
+fn misplaced_type_separators_and_removed_builtins_are_refused() {
+    let pre = "struct Foo { int a; }\nfn int Foo.get(&self) => self.a;\n\
+               struct Bar { int size; }\nenum En { A, B }\n\
+               typedef Sl = inline int[];\nfn usz Sl.len(self) => 7;\n";
+    for (body, msg) in [
+        (
+            "return (int)Foo.size;",
+            "No method or inner struct/union 'Foo.size' found.",
+        ),
+        (
+            "return int.max;",
+            "'int' does not have a member or method 'max'.",
+        ),
+        (
+            "return (int)Foo::nosuch;",
+            "'nosuch' is not a valid property for 'Foo'.",
+        ),
+        (
+            "return (int)Foo::sizeof;",
+            "'sizeof' is not a valid property for 'Foo'.",
+        ),
+        (
+            "Foo f; return Foo::get(&f);",
+            "'get' is not a valid property for 'Foo'.",
+        ),
+        (
+            "return En::B.ordinal;",
+            "A type property, like 'name' or 'size' was expected",
+        ),
+        (
+            "return Foo.typeid == Foo::typeid ? 1 : 0;",
+            "A type can't appear here.",
+        ),
+        (
+            "return En.from_ordinal(1).ordinal;",
+            "No method or inner struct/union 'En.from_ordinal'",
+        ),
+        (
+            "int[2] a; Sl s = (Sl)a[..]; return (int)s.len();",
+            "This value cannot be invoked",
+        ),
+        ("return En.C.ordinal;", "'En' has no enumeration value 'C'."),
+        (
+            "return (int)Foo.a.offsetof;",
+            "No member or property 'offsetof' was found.",
+        ),
+        (
+            "return (int)Foo.a.size;",
+            "No member or property 'size' was found.",
+        ),
+        (
+            "typeid t = $Typeof(Bar.size)::typeid; return 0;",
+            "Cannot get typeid of 'member_ref'",
+        ),
+        (
+            "int x; return (int)$sizeof(x);",
+            "'$sizeof' could not be found",
+        ),
+        (
+            "int x; return $nameof(x).len;",
+            "'$nameof' could not be found",
+        ),
+        (
+            "int x; return $qnameof(x).len;",
+            "'$qnameof' could not be found",
+        ),
+        (
+            "int x; return (int)$typeof(x);",
+            "'$typeof' could not be found",
+        ),
+        (
+            "return (int)$alignof(int);",
+            "'$alignof' could not be found",
+        ),
+    ] {
+        let src = format!("{pre}fn int main() {{ {body} }}\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errs:?}"
+        );
+    }
+    for (decl, msg) in [
+        ("macro int f(...) => $vaarg(1);", "Expected '['."),
+        (
+            "macro int f(...) => $vacount;",
+            "'$vacount' could not be found",
+        ),
+    ] {
+        let src = format!("{decl}\nfn int main() => f(1, 2);\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+/// `@init` and `@finalizer` take one constant priority from 1 to 65535.
+#[test]
+fn init_and_finalizer_priorities_are_checked() {
+    for (attr, msg) in [
+        (
+            "@init(0)",
+            "The priority must be a value between 1 and 65535",
+        ),
+        (
+            "@finalizer(70000)",
+            "The priority must be a value between 1 and 65535",
+        ),
+        ("@finalizer(1, 2)", "Too many arguments for the attribute."),
+        ("@init(1, 2)", "Too many arguments for the attribute."),
+        (
+            "@init(true)",
+            "Expected an integer compile time constant value.",
+        ),
+        (
+            "@finalizer(\"x\")",
+            "Expected an integer compile time constant value.",
+        ),
+    ] {
+        let src = format!("fn void a() {attr} {{}}\nfn int main() => 0;\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+    }
+}
+
+/// `...$vaarg[range]` splats the arguments in the range, its end included,
+/// into an initializer list, a call, and a macro call.
+#[cfg(feature = "std")]
+#[test]
+fn a_vaarg_range_includes_its_end() {
+    let digits = |s: &str| s.bytes().fold(9, |r, b| r * 10 + i64::from(b - b'0'));
+    for (range, args) in [
+        ("1..2", "23"),
+        ("1:2", "23"),
+        ("..1", "12"),
+        (":2", "12"),
+        ("^2..", "34"),
+        ("1..", "234"),
+        ("^3..^2", "23"),
+        ("0..^1", "1234"),
+        ("1..1", "2"),
+        ("1:1", "2"),
+        ("1:0", ""),
+        ("2..1", ""),
+        ("..", "1234"),
+        ("3..", "4"),
+        ("^0..", ""),
+    ] {
+        let src = format!(
+            "fn int digits(int... xs) {{ int r = 9; foreach (v : xs) r = r * 10 + v; return r; }}\n\
+             macro int @mdigits(...) => digits(...$vaarg);\n\
+             macro int @count(...) => $vaarg.len;\n\
+             macro int list(...) {{ int[*] a = {{ 9, ...$vaarg[{range}] }}; int r; \
+             foreach (v : a) r = r * 10 + v; return r; }}\n\
+             macro int call(...) => digits(...$vaarg[{range}]);\n\
+             macro int mcall(...) => @mdigits(...$vaarg[{range}]);\n\
+             macro int count(...) => @count(...$vaarg[{range}]);\n\
+             fn int main() {{\n\
+               if (count(1, 2, 3, 4) != {}) return -3;\n\
+               if (list(1, 2, 3, 4) != call(1, 2, 3, 4)) return -1;\n\
+               if (call(1, 2, 3, 4) != mcall(1, 2, 3, 4)) return -2;\n\
+               return call(1, 2, 3, 4);\n\
+             }}\n",
+            args.len()
+        );
+        assert_eq!(run_all(&src), digits(args), "{range}");
+    }
+}
+
+/// A `$vaarg` range is checked against the arguments and is taken only after
+/// `...`, which takes a range, not one argument.
+#[test]
+fn vaarg_ranges_outside_the_arguments_are_refused() {
+    for (range, msg) in [
+        ("1..5", "End index would exceed the number of parameters."),
+        ("1:5", "End index would exceed the number of parameters."),
+        ("5..", "Start index exceeds the number of parameters (4)."),
+        ("..^5", "End index exceeds the number of parameters (4)."),
+        ("3..1", "The end index is before the start index."),
+        ("1", "...$vaarg expected a range."),
+        ("^1", "...$vaarg expected a range."),
+    ] {
+        for call in ["g(...$vaarg[{}])", "(int)(int[*]){ ...$vaarg[{}] }.len"] {
+            let call = call.replace("{}", range);
+            let src = format!(
+                "fn int g(int... xs) => (int)xs.len;\nmacro int f(...) => {call};\n\
+                 fn int main() => f(1, 2, 3, 4);\n"
+            );
+            let errs = analyze(&src).expect_err(&src);
+            assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+        }
+    }
+    for body in ["g($vaarg[1..2])", "g($vaarg[1:2])"] {
+        let src = format!(
+            "fn int g(int... xs) => (int)xs.len;\nmacro int f(...) => {body};\n\
+             fn int main() => f(1, 2, 3, 4);\n"
+        );
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message == "Expected ']'."),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
 #[test]
 fn self_referencing_defaults_and_tags_are_refused() {
     // A default value whose check calls back into the same default, and a
@@ -1999,7 +2463,7 @@ fn macros_lambdas_distinct_and_compile_time() {
         fn int apply(IntOp op, int x, int y) => op(x, y);
 
         fn int main() {
-            $assert($sizeof(Meters) == 4);
+            $assert(Meters::size == 4);
             int a = 3;
             int b = 8;
             @swap(a, b);
@@ -2007,7 +2471,7 @@ fn macros_lambdas_distinct_and_compile_time() {
             IntOp add_fn = fn int(int x, int y) => x + y;
             int s = apply(add_fn, a, b); // 11
             int ct = 0;
-            $if ($sizeof(long) == 8):
+            $if (long::size == 8):
                 ct = 5;
             $else
                 ct = 99;
@@ -2229,7 +2693,7 @@ fn interfaces_and_dynamic_dispatch() {
             Shape s2 = &sq;
             Shape[2] arr = { s1, s2 };
             any a = s1;
-            int same_type = (a.type == Rect.typeid) ? 1 : 0;
+            int same_type = (a.type == Rect::typeid) ? 1 : 0;
             // sum_areas: (12 + 7) + (25 + 0) = 44
             // s1.scaled(2) = 24, s2.scaled(1) = 25
             return sum_areas(&arr) + s1.scaled(2) + s2.scaled(1) + same_type;
@@ -2452,9 +2916,9 @@ fn typed_varargs_and_splat() {
         fn int sum_any(any... items) {
             int total = 0;
             foreach (it : items) {
-                if (it.type == int.typeid) {
+                if (it.type == int::typeid) {
                     total += *(int*)it.ptr;
-                } else if (it.type == long.typeid) {
+                } else if (it.type == long::typeid) {
                     total += (int)(*(long*)it.ptr);
                 }
             }
@@ -2488,7 +2952,7 @@ fn ct_for_foreach_switch_and_eval() {
             C = 8,
         }
 
-        $switch ($sizeof(long)):
+        $switch (long::size):
             $case 4:
                 const int WORD_TAG = 100;
             $case 8:
@@ -2500,30 +2964,30 @@ fn ct_for_foreach_switch_and_eval() {
         fn int exported_helper() @export("my_ext_helper") => 1;
 
         fn int main() {
-            $evaltype("int") acc = 0;
+            $Typefrom("int") acc = 0;
             $for (var $i = 0; $i < 5; $i++):
                 acc += $i * $i; // 0+1+4+9+16 = 30
             $endfor
             $foreach ($idx, $val : { 3, 5, 7 }):
                 acc += $idx * $val; // 0 + 5 + 14 = 19 -> 49
             $endforeach
-            $foreach ($m : Mode.values):
+            $foreach ($m : Mode::values):
                 acc += $m; // + 2 + 5 + 8 = +15 -> 64
             $endforeach
-            $switch (int.typeid):
-                $case double.typeid:
+            $switch (int::typeid):
+                $case double::typeid:
                     acc += 1000;
-                $case int.typeid:
+                $case int::typeid:
                     acc += WORD_TAG; // +10 -> 74
             $endswitch
             $switch:
-                $case $sizeof(int) == 2:
+                $case int::size == 2:
                     acc += 500;
-                $case $sizeof(int) == 4:
+                $case int::size == 4:
                     acc += 6; // +6 -> 80
             $endswitch
             int via_eval = $eval("acc"); // 80
-            String ename = $extnameof(exported_helper);
+            String ename = $reflect(exported_helper).cname;
             int ext_ok = (ename.len == 13) ? 2 : 0; // "my_ext_helper"
             return via_eval + ext_ok; // 82
         }
@@ -3404,20 +3868,20 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
 
         macro int @sum_va(...) {
             int acc = 0;
-            $for (var $i = 0; $i < $vacount; $i++):
-                acc += $vaarg($i);
+            $for (var $i = 0; $i < $vaarg.len; $i++):
+                acc += $vaarg[$i];
             $endfor
             return acc;
         }
 
         fn int add3(int a, int b, int c) => a * 100 + b * 10 + c;
 
-        macro int @fwd_add3(...) => add3($vasplat);
+        macro int @fwd_add3(...) => add3(...$vaarg);
 
-        macro int @outer_fwd(...) => @fwd_add3($vasplat);
+        macro int @outer_fwd(...) => @fwd_add3(...$vaarg);
 
         macro int @mid_pair(...) {
-            int[*] arr = { $vasplat[1..3] };
+            int[*] arr = { ...$vaarg[1..3] };
             return arr[0] + arr[1];
         }
 
@@ -3441,7 +3905,7 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
         }
 
         fn int main() {
-            // 1. +++ / +++=, ???, &&&, |||, $feature, $typefrom, $embed
+            // 1. +++ / +++=, ???, &&&, |||, $feature, $Typefrom, $embed
             var $s = "ab";
             $s +++= "cd";
             String joined = "he" +++ "llo";
@@ -3454,13 +3918,13 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
             bool ct_or = $feature(MY_ENABLED_FEAT) ||| UNDEFINED_SYMBOL_NOT_CHECKED > 0;
             if (ct_and || !ct_or || $feature(MY_DISABLED_FEAT)) return 4;
 
-            $typefrom(Pair.typeid) tp = { 7, 8 };
+            $Typefrom(Pair::typeid) tp = { 7, 8 };
             if (tp.a + tp.b != 15) return 5;
 
             char[3] emb = $embed("asset.bin");
             if (emb[0] != 'C' || emb[1] != '3' || emb[2] != '!') return 6;
 
-            // 2. Variadic macros ($vacount, $vaarg, $vasplat, nested, slice)
+            // 2. Variadic macros ($vaarg.len, $vaarg, ...$vaarg, nested, slice)
             int x = 2;
             int y = 5;
             if (@sum_va(x, y, 10, 3) != 20) return 7;
@@ -3701,7 +4165,7 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
     // (18) bitstruct literal { .field = val } + const bitstruct init,
     // (21) macro param shadowing (@sub(100, a)), (22) list[i] += 5 via @operator([])/([]=),
     // (23) contracts with `::`, ternary `? :`, char lit `':'`, `fn void?` fallthrough,
-    // (25) null -> any/Interface, (27) $vasplat[idx] single index,
+    // (25) null -> any/Interface, (27) $vaarg[idx] single index,
     // (28) typedef & bitstruct used inside struct & const typeid declared after,
     // (32) symmetric `!=` from @operator_s(==) & distinct @operator(*) with int literal.
     let src = r#"
@@ -3712,7 +4176,7 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
 
         // (28): typedef & bitstruct referenced in struct & const typeid
         typedef Meters = int;
-        const typeid METERS_TID = Meters.typeid;
+        const typeid METERS_TID = Meters::typeid;
         bitstruct Small4 : char[4] {
             ushort a : 0..15;
             ushort b : 16..31;
@@ -3779,9 +4243,9 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
         }
         fn int add2(int a, int b) => a + b;
 
-        // (21) & (27): macro param shadowing & single-index $vasplat[idx]
+        // (21) & (27): macro param shadowing & single-index $vaarg[idx]
         macro int @sub_m(int a, int b) => a - b;
-        macro int @pick_second(...) => add2($vasplat[1], $vasplat[2]);
+        macro int @pick_second(...) => add2($vaarg[1], $vaarg[2]);
 
         // (23): contracts with `::`, ternary, char literal, and void? fallthrough
         fn int helper_pos(int v) => v;
@@ -3820,7 +4284,7 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
             // (3) & (25): explicit casts to any / Interface / T? and null -> any / Interface
             BoxVal bv = { 19 };
             any a1 = (any)&bv;
-            if (a1.type != BoxVal.typeid) return 4;
+            if (a1.type != BoxVal::typeid) return 4;
             Valuer iv = (Valuer)&bv;
             if (iv.val() != 19) return 5;
             int? o1 = 77;
@@ -3857,7 +4321,7 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
             if ((hm.get(999) ?? -1) != 42) return 14;
 
             // (8): FnPtr typeid distinction
-            if (FnOne.typeid == FnTwo.typeid) return 15;
+            if (FnOne::typeid == FnTwo::typeid) return 15;
 
             // (14): int128 -> bool checks upper 64 bits
             int128 hi_only = ((int128)1) << 64;
@@ -3880,7 +4344,7 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
             int? lc = add2(bump_and_ret(1), bad_arg);
             if (!catch(lc) || eval_order != 1) return 20;
 
-            // (21) & (27): macro param shadowing & single-index $vasplat[idx]
+            // (21) & (27): macro param shadowing & single-index $vaarg[idx]
             int a = 30;
             if (@sub_m(100, a) != 70) return 21;
             if (@pick_second(9, 12, 8, 99) != 20) return 22;
@@ -3897,8 +4361,8 @@ fn bitstructs_lifted_calls_casts_defers_upcasts_and_operator_lookup() {
             if (contract_complex(5) != 5) return 24;
             void_opt_contract()!!;
 
-            // (28) & (32): $typefrom(METERS_TID), Meters * 3, symmetric 5 != TagBox
-            $typefrom(METERS_TID) m1 = 4;
+            // (28) & (32): $Typefrom(METERS_TID), Meters * 3, symmetric 5 != TagBox
+            $Typefrom(METERS_TID) m1 = 4;
             Meters m2 = m1 * 3;
             if ((int)m2 != 12) return 25;
             TagBox tb = { 5 };
@@ -4146,10 +4610,10 @@ fn syntax_and_semantics_of_c3_0_8() {
         int? bad = may_fail(-1);
         int ok = (may_fail(4) ?? 0) + (catch(bad) == BAD_INPUT ? 1 : 0); // 9
 
-        // `$Typeof(...)::inner` and `int::max` / `int::sizeof`
+        // `$Typeof(...)::inner` and `int::max` / `int::size`
         int* ip = &tmp;
         $Typeof(ip)::inner deref_copy = *ip; // 7
-        int tprop = (int::sizeof == 4 && !!int::max) ? 1 : 0; // 1
+        int tprop = (int::size == 4 && !!int::max) ? 1 : 0; // 1
 
         return tmp + bits + nested + sum + dbl_not + cond_add + after_fe + ok + deref_copy + tprop + (int)Mode.SAFE;
         // 7 + 5 + 30 + 14 + 1 + 15 + 9 + 9 + 7 + 1 + 2 = 100
@@ -4491,7 +4955,7 @@ fn double_dollar_builtins_constants_and_ct_macros() {
         $$fence(5);
 
         // any_make, expect, volatile/unaligned load/store, math builtins
-        any a = $$any_make(&at, int.typeid);
+        any a = $$any_make(&at, int::typeid);
         if (a.type != int || *(int*)a.ptr != 99) return 30;
         if (!$$expect(true, true)) return 31;
         $$volatile_store(&at, 77);
@@ -4647,9 +5111,9 @@ fn constinit_reflect_expand_optional_methods_and_global_aliases() {
         lib::counter_alias += 5;
         if (lib::backing_counter != 15) return 5;
 
-        // 5. Type-qualified static method call (`Counter::add(&c, 7)`)
+        // 5. Type-qualified method call
         Counter c = { 20 };
-        if (Counter::add(&c, 7) != 27) return 6;
+        if (Counter.add(&c, 7) != 27) return 6;
 
         // 6. Optional method call lifting (`get_counter(&c, true).add(3)`)
         int? lifted_ok = get_counter(&c, true).add(3);
@@ -5751,7 +6215,7 @@ fn malformed_literals_and_declarations_are_refused() {
     int g_mut = 5;
     <* @pure *>
     fn int pure_typeof() {
-        $typeof(g_mut) local_v = 12;
+        $Typeof(g_mut) local_v = 12;
         return local_v;
     }
 
@@ -5786,7 +6250,7 @@ fn malformed_literals_and_declarations_are_refused() {
         bool ok2 = $defined(NonExistentType);
         if (!ok1 || ok2 || mutable_after_probe != 20) return 5;
 
-        // 6. Unevaluated `$typeof` in `@pure` function
+        // 6. Unevaluated `$Typeof` in `@pure` function
         if (pure_typeof() != 12) return 6;
 
         // 7. `$switch` on `uint128` full range
@@ -6331,7 +6795,7 @@ fn enum_vectors_convert_to_and_from_ordinals() {
 #[test]
 #[cfg(feature = "std")]
 fn a_grouped_generic_call_takes_the_instance_parameters() {
-    let src = "struct Box <Type> { Type v; }\nfn int width(int x) <Type> => x + (int)Type.sizeof;\n\
+    let src = "struct Box <Type> { Type v; }\nfn int width(int x) <Type> => x + (int)Type::size;\n\
                fn int Box.get(&self) => width(1);\n\
                fn int main() { Box{long} b; Box{short} s; return b.get() * 10 + s.get(); }\n";
     assert_eq!(run_all(src), 93);

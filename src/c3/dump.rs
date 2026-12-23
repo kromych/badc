@@ -216,9 +216,8 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::InferredVector(inner) => format!("{}[<*>]", fmt_type(inner)),
         TypeExprKind::Optional(inner) => format!("{}?", fmt_type(inner)),
         TypeExprKind::FnPtr { ret, .. } => format!("fn {}(...)", fmt_type(ret)),
-        TypeExprKind::Typeof(_) => String::from("$typeof(...)"),
-        TypeExprKind::EvalType(_) => String::from("$evaltype(...)"),
-        TypeExprKind::CtTypefrom(_) => String::from("$typefrom(...)"),
+        TypeExprKind::Typeof(_) => String::from("$Typeof(...)"),
+        TypeExprKind::CtTypefrom(_) => String::from("$Typefrom(...)"),
         TypeExprKind::TypeAssoc { ty, prop } => format!("{}::{prop}", fmt_type(ty)),
         TypeExprKind::Simd(inner) => format!("{} @simd", fmt_type(inner)),
     }

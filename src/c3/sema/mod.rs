@@ -2,6 +2,7 @@
 
 mod builtins;
 mod consts;
+mod decl_cycles;
 mod eval;
 mod expr;
 mod extname;
@@ -10,7 +11,9 @@ mod fold;
 pub use featdef::is_builtin_feature;
 mod safety;
 mod stmt;
+mod tags;
 mod types_resolve;
+mod untyped_list;
 mod validate;
 mod validate_casts;
 mod validate_contracts;
@@ -40,6 +43,7 @@ use super::types::{
     ConstVal, InterfaceLayout, InterfaceMethodSig, TypeId, TypeTable, fnv1a_64_nonzero,
 };
 use consts::{ConstId, ProvisionalEnum, enum_has_values};
+pub(crate) use tags::Tags;
 
 /// A named input module unit fed to semantic analysis.
 #[derive(Debug, Clone)]
@@ -75,8 +79,9 @@ pub(crate) struct FnSig {
     pub is_nodiscard: bool,
     pub is_maydiscard: bool,
     pub is_test: bool,
+    /// `@init` and `@finalizer`: the priority, None for the default.
     pub init_priority: Option<Option<u32>>,
-    pub is_finalizer: bool,
+    pub finalizer_priority: Option<Option<u32>>,
     pub opt_returns: Option<Vec<FaultId>>,
     pub requires: Vec<ContractClause>,
 }
@@ -394,9 +399,9 @@ pub(crate) struct Analyzer {
     /// Full parameter metadata (names, defaults, varargs) for interface methods.
     pub(crate) iface_method_params: BTreeMap<(TypeId, String), (String, Vec<FnParamSig>)>,
     /// `@tag("key", val)` attributes attached to functions and lambdas.
-    pub(crate) fn_tags: CowBox<BTreeMap<FnId, Vec<Attribute>>>,
+    pub(crate) fn_tags: CowBox<BTreeMap<FnId, Tags>>,
     /// Expanded `@tag("key", val)` attributes attached to struct/bitstruct fields.
-    pub(crate) field_tags: BTreeMap<(TypeId, usize), Vec<Attribute>>,
+    pub(crate) field_tags: BTreeMap<(TypeId, usize), Tags>,
     /// Concrete method declarations indexed by method name during Pass 3 (before Pass 4 registers
     /// all methods), so `$defined(T.copy)` in module-level consts sees declared methods on `T`.
     #[allow(clippy::type_complexity)]
@@ -433,10 +438,10 @@ pub(crate) struct Analyzer {
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_ct_echos: Vec<(String, usize, super::ast::Expr, Span)>,
     pub(crate) pending_ct_expands: Vec<PendingCtExpand>,
-    pub(crate) global_tags: BTreeMap<GlobalId, Vec<Attribute>>,
-    pub(crate) local_tags: BTreeMap<super::hir::LocalId, Vec<Attribute>>,
-    pub(crate) type_tags: BTreeMap<TypeId, Vec<Attribute>>,
-    pub(crate) param_tags: BTreeMap<(FnId, usize), Vec<Attribute>>,
+    pub(crate) global_tags: BTreeMap<GlobalId, Tags>,
+    pub(crate) local_tags: BTreeMap<super::hir::LocalId, Tags>,
+    pub(crate) type_tags: BTreeMap<TypeId, Tags>,
+    pub(crate) param_tags: BTreeMap<(FnId, usize), Tags>,
     pub(crate) fn_typeof_cache: BTreeMap<FnId, TypeId>,
     pub(crate) fn_type_origin: BTreeMap<TypeId, FnId>,
     pub(crate) iface_method_typeof_cache: BTreeMap<(TypeId, String), TypeId>,
@@ -524,11 +529,13 @@ pub(crate) struct Analyzer {
     pub(crate) generic_limit_exceeded: bool,
     pub(crate) generic_infer_mod: Option<String>,
     pub(crate) last_ct_ret_ty: Option<TypeId>,
+    /// The path aliases installed, which bounds a chain of them.
+    pub(crate) path_aliases: usize,
     /// Hygienic `#expr` macro parameter frames.
     pub(crate) macro_expr_frames: Vec<BTreeMap<String, Option<MacroExprBinding>>>,
     /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
     pub(crate) macro_body_frames: Vec<MacroBodyFrame>,
-    /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`).
+    /// Variadic macro extra arguments (`$vaarg.len`, `$vaarg[i]`, `...$vaarg`).
     pub(crate) macro_va_frames: Vec<MacroVaFrame>,
     /// Active macro return targets so `return` anywhere inside a macro returns from the macro.
     pub(crate) macro_ret_stack: Vec<MacroReturnTarget>,
@@ -818,6 +825,7 @@ impl Analyzer {
             generic_limit_exceeded: false,
             generic_infer_mod: None,
             last_ct_ret_ty: None,
+            path_aliases: 0,
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),
             macro_va_frames: Vec::new(),
@@ -1392,7 +1400,7 @@ impl Analyzer {
     }
 
     pub(crate) fn generic_inst_mod_of_type(&self, mut ty: TypeId) -> Option<String> {
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             ty = self.types.unwrap_optional(ty);
             let name_opt = match &self.types.get(ty).kind {
                 super::types::TypeKind::Struct(s) => Some(s.name.as_str()),
@@ -2032,7 +2040,7 @@ impl Analyzer {
         };
         let mut target_tys = alloc::vec![tid];
         let mut cur = tid;
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
                 if !target_tys.contains(&inner) {
                     target_tys.push(inner);
@@ -2670,7 +2678,7 @@ impl Analyzer {
 
     fn resolve_pending_interfaces(&mut self) {
         let ifaces = core::mem::take(&mut self.pending_interfaces);
-        let mut iface_parents: Vec<(String, usize, TypeId, Vec<TypeExpr>)> = Vec::new();
+        let mut iface_parents = Vec::new();
         for (mname, uidx, tid, idecl) in ifaces {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
@@ -2722,72 +2730,17 @@ impl Analyzer {
                 },
             );
             if !idecl.parents.is_empty() {
-                iface_parents.push((mname, uidx, tid, idecl.parents));
+                iface_parents.push(decl_cycles::PendingParents {
+                    mname,
+                    uidx,
+                    tid,
+                    name: idecl.name,
+                    span: idecl.span,
+                    parents: idecl.parents,
+                });
             }
         }
-        for _ in 0..8 {
-            let mut changed = false;
-            for (mname, uidx, tid, parents) in &iface_parents {
-                self.cur_mod = mname.clone();
-                self.cur_unit_idx = *uidx;
-                let mut parent_ids = Vec::new();
-                let mut parent_methods = Vec::new();
-                for pte in parents {
-                    let ptid = self.resolve_type(pte);
-                    let up = self.types.underlying_repr(ptid);
-                    parent_ids.push(up);
-                    if let Some(pl) = self.types.interface_layout(up) {
-                        for &anc in &pl.parents {
-                            if !parent_ids.contains(&anc) {
-                                parent_ids.push(anc);
-                            }
-                        }
-                        for pm in &pl.methods {
-                            parent_methods.push((up, pm.clone()));
-                        }
-                    }
-                }
-                if let Some(il) = self.types.interface_layout(*tid).cloned() {
-                    let mut combined_parents = il.parents;
-                    let mut local_changed = false;
-                    for pid in parent_ids {
-                        if !combined_parents.contains(&pid) {
-                            combined_parents.push(pid);
-                            local_changed = true;
-                        }
-                    }
-                    let mut combined = il.methods;
-                    for (ptid, pm) in parent_methods {
-                        if !combined.iter().any(|m| m.name == pm.name) {
-                            if let Some(pinfo) = self
-                                .iface_method_params
-                                .get(&(ptid, pm.name.clone()))
-                                .cloned()
-                            {
-                                self.iface_method_params
-                                    .insert((*tid, pm.name.clone()), pinfo);
-                            }
-                            combined.push(pm);
-                            local_changed = true;
-                        }
-                    }
-                    if local_changed {
-                        self.types.finish_interface(
-                            *tid,
-                            InterfaceLayout {
-                                name: il.name,
-                                parents: combined_parents,
-                                methods: combined,
-                            },
-                        );
-                        changed = true;
-                    }
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        self.inherit_interface_parents(&iface_parents);
     }
 
     pub(crate) fn resolve_pending_types_and_consts(&mut self) {
@@ -2811,10 +2764,16 @@ impl Analyzer {
         // forward-referenced consts) resolve in dependency order.
         let aliases = core::mem::take(&mut self.pending_aliases);
         let mut rem_aliases = Vec::new();
+        let mut path_decls = Vec::new();
         for (mname, uidx, al) in aliases {
+            if matches!(al.target, super::ast::AliasTarget::Path { .. }) {
+                path_decls.push((mname.clone(), uidx, al.clone()));
+            }
             match al.target {
                 super::ast::AliasTarget::Path { path, generic_args } => {
+                    self.path_aliases += 1;
                     if has_attr(&al.attrs, "builtin") {
+                        self.path_aliases += 1;
                         let qpath = if path.len() == 1 {
                             let mut segs: Vec<String> =
                                 mname.split("::").map(String::from).collect();
@@ -2852,7 +2811,8 @@ impl Analyzer {
                 _ => rem_aliases.push((mname, uidx, al)),
             }
         }
-        for _ in 0..10 {
+        self.alias_cycles(&path_decls);
+        loop {
             let mut progressed = false;
             let mut next_aliases = Vec::new();
             for (mname, uidx, al) in rem_aliases {
@@ -2931,6 +2891,7 @@ impl Analyzer {
                 break;
             }
         }
+        self.report_alias_cycles(&mut rem_aliases);
         // Partition remaining aliases: defer `$Typeof(...)` aliases until after interfaces finish
         // (e.g. `alias WriteFn = $Typeof(OutStream.write);`) and finalize all other aliases now.
         let mut typeof_aliases = Vec::new();
@@ -3087,7 +3048,7 @@ impl Analyzer {
                 continue;
             }
             if self.type_has_value_cycle(tid) {
-                self.err(span, format!("cyclic typedef `{name}`"));
+                self.err(span, format!("Recursive definition of '{name}'."));
                 self.types.finish_distinct(
                     tid,
                     TypeId::INT,
@@ -3231,7 +3192,7 @@ impl Analyzer {
         (out, ok)
     }
 
-    /// Type-check an unevaluated expression (`$typeof`, `$sizeof`, `$alignof`), keeping legitimate
+    /// Type-check an unevaluated expression (`$Typeof`), keeping legitimate
     /// type errors and resolved generic instantiations while rolling back runtime locals.
     pub(crate) fn with_unevaluated_expr<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let loc_mark = self.cur_locals.len();
@@ -3488,11 +3449,7 @@ impl Analyzer {
                         artificial: false,
                         const_init: None,
                     });
-                    let gtags: Vec<Attribute> = gv_attrs
-                        .iter()
-                        .filter(|a| a.name == "tag")
-                        .cloned()
-                        .collect();
+                    let gtags = self.tags_in(mname, &gv_attrs);
                     if !gtags.is_empty() {
                         self.global_tags.insert(gid, gtags);
                     }
@@ -3628,6 +3585,16 @@ impl Analyzer {
         self.register_fn_sig(mname, synth, sec_attrs);
     }
 
+    /// The priority of the `@init` or `@finalizer` attribute `name`; None for
+    /// 65535, the default, which an unprioritized constructor also has.
+    fn xtor_priority(&mut self, attrs: &[Attribute], name: &str) -> Option<Option<u32>> {
+        has_attr(attrs, name).then_some(())?;
+        let prio = self
+            .eval_attr_int(attrs, name)
+            .and_then(|v| u32::try_from(v).ok());
+        Some(prio.filter(|&p| p != 65535))
+    }
+
     fn register_fn_sig(&mut self, mname: &str, f: FnDecl, sec_attrs: &[Attribute]) {
         let ret = self.resolve_type(&f.ret);
         let receiver = f.receiver_type.as_ref().map(|r| self.resolve_type(r));
@@ -3694,12 +3661,14 @@ impl Analyzer {
                 && !has_attr(&f_attrs, "local")
                 && (ret == TypeId::VOID || self.types.unwrap_optional(ret) == TypeId::VOID)))
             && !ext_only;
-        let init_priority = if has_attr(&f_attrs, "init") && !ext_only {
-            Some(attr_int(&f_attrs, "init").map(|v| v as u32))
+        let (init_priority, finalizer_priority) = if ext_only {
+            (None, None)
         } else {
-            None
+            (
+                self.xtor_priority(&f_attrs, "init"),
+                self.xtor_priority(&f_attrs, "finalizer"),
+            )
         };
-        let is_finalizer = has_attr(&f_attrs, "finalizer") && !ext_only;
         let is_main = receiver.is_none() && f.name == "main" && !is_extern_effective && !ext_only;
 
         let link_name = self
@@ -3772,7 +3741,7 @@ impl Analyzer {
             is_maydiscard,
             is_test,
             init_priority,
-            is_finalizer,
+            finalizer_priority,
             opt_returns,
             requires,
         };
@@ -3781,17 +3750,13 @@ impl Analyzer {
             self.check_receiver_method_and_operator_rules(recv, &f.name, &f_attrs, f.span);
         }
         self.check_fn_decl_validation(mname, &f, &f_attrs, sec_attrs, receiver, ret, &params, fid);
-        let tags: Vec<Attribute> = f_attrs
-            .iter()
-            .filter(|a| a.name == "tag")
-            .cloned()
-            .collect();
+        let tags = self.tags_in(mname, &f_attrs);
         if !tags.is_empty() {
             self.fn_tags.insert(fid, tags);
         }
         for (pi, p) in f.params.iter().enumerate() {
             if !p.attrs.is_empty() {
-                let ptags = self.collect_tag_attrs(&p.attrs);
+                let ptags = self.tags_in(mname, &p.attrs);
                 if !ptags.is_empty() {
                     self.param_tags.insert((fid, pi), ptags);
                 }
@@ -5297,16 +5262,6 @@ pub(crate) fn attr_string(attrs: &[Attribute], name: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn attr_int(attrs: &[Attribute], name: &str) -> Option<i128> {
-    let a = attrs.iter().find(|a| a.name == name)?;
-    if let Some(arg) = a.args.first()
-        && let super::ast::ExprKind::IntLit(v, _) = &arg.kind
-    {
-        return Some(*v as i128);
-    }
-    None
-}
-
 pub(crate) fn mangle_sym(module: &str, name: &str) -> String {
     let clean = module.replace("::", "_");
     format!("__c3_{clean}_{name}")
@@ -5372,7 +5327,7 @@ pub(crate) struct DirectMemberInfo {
     pub offset: u64,
     pub is_nested: bool,
     pub is_anonymous: bool,
-    pub tags: Vec<Attribute>,
+    pub tags: Tags,
 }
 
 struct BoundGenericArgs {
@@ -5486,12 +5441,8 @@ fn expr_may_depend_on_layout(expr: &super::ast::Expr) -> bool {
     use super::ast::ExprKind;
     match &expr.kind {
         ExprKind::TypeProp { prop, .. } => {
-            matches!(
-                prop.as_str(),
-                "size" | "alignment" | "membersof" | "sizeof" | "alignof"
-            )
+            matches!(prop.as_str(), "size" | "alignment" | "members")
         }
-        ExprKind::CtSizeof(_) | ExprKind::CtAlignof(_) => true,
         ExprKind::Unary { expr: sub, .. }
         | ExprKind::Cast { expr: sub, .. }
         | ExprKind::Field { base: sub, .. }

@@ -196,8 +196,9 @@ pub struct TypedFn {
     pub is_noreturn: bool,
     pub is_test: bool,
     pub source_file: u32,
+    /// `@init` and `@finalizer`: the priority, None for the default.
     pub init_priority: Option<Option<u32>>,
-    pub is_finalizer: bool,
+    pub finalizer_priority: Option<Option<u32>>,
     pub body: Vec<TypedStmt>,
     pub span: Span,
 }

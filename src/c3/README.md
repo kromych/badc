@@ -36,9 +36,9 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    `try`, `catch`, `if (try x = opt)`, `if (catch err = opt)`), slicing
    (`a[lo..hi]`, `a[lo:len]`, `a[^1]`), typed varargs (`T...`, `any...`,
    `...splat`), named/default arguments, lambdas, SIMD vectors (`T[<N>]`) and
-   swizzles, inline `asm`, and compile-time `$if` / `$for` / `$foreach` /
-   `$switch` / `$assert` / `$sizeof` / `$alignof` / `$defined` / `$eval` /
-   `$evaltype` / `$extnameof`.
+   swizzles, inline `asm`, compile-time `$if` / `$for` / `$foreach` /
+   `$switch` / `$assert` / `$defined` / `$eval` / `$Typeof` / `$Typefrom` /
+   `$vaarg`, and type properties (`Type::size`, `Type::kind`).
 3. **Semantic analyzer (`types.rs`, `hir.rs`, `sema/`)**: Multi-module symbol
    resolution with `@private`/`@local` visibility enforcement, interface
    conformance checking and dynamic dispatch, `@operator` overloading,

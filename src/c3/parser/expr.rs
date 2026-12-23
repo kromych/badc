@@ -7,7 +7,8 @@ use alloc::vec::Vec;
 
 use super::Parser;
 use crate::c3::ast::{
-    AssignOp, BinaryOp, CallArg, Designator, Expr, ExprKind, FnBody, InitElem, TypeExpr, UnaryOp,
+    AssignOp, BinaryOp, CallArg, Designator, Expr, ExprKind, FnBody, InitElem, TypeExpr,
+    TypeExprKind, UnaryOp,
 };
 use crate::c3::span::Span;
 use crate::c3::token::TokenKind;
@@ -481,7 +482,7 @@ impl Parser {
         let mut idx = self.pos + 1;
         match self.tokens.get(idx).map(|t| &t.kind) {
             Some(k) if k.is_primitive_type() => idx += 1,
-            Some(TokenKind::CtTypeof | TokenKind::CtTypefrom | TokenKind::CtEvalType) => {
+            Some(TokenKind::CtTypeof | TokenKind::CtTypefrom) => {
                 idx += 1;
                 if matches!(
                     self.tokens.get(idx).map(|t| &t.kind),
@@ -629,13 +630,14 @@ impl Parser {
                     | TokenKind::PlusPlus
                     | TokenKind::MinusMinus
                     | TokenKind::Lengthof
-                    | TokenKind::CtSizeof
-                    | TokenKind::CtAlignof
                     | TokenKind::CtVaarg
-                    | TokenKind::CtVacount
-                    | TokenKind::CtVasplat
                     | TokenKind::CtEval
                     | TokenKind::CtFeature
+                    | TokenKind::CtDefined
+                    | TokenKind::CtStringify
+                    | TokenKind::CtEmbed
+                    | TokenKind::CtTypeof
+                    | TokenKind::CtTypefrom
                     | TokenKind::Try
                     | TokenKind::Catch
             )
@@ -992,7 +994,13 @@ impl Parser {
                 None
             };
             let is_splat = self.eat(&TokenKind::Ellipsis);
-            let (value, text) = self.parse_expr_with_text();
+            let (value, text) = if is_splat {
+                let lo = self.peek().span.start;
+                let e = self.parse_splat_operand();
+                (e, self.source_text(lo, self.prev_span().end))
+            } else {
+                self.parse_expr_with_text()
+            };
             let aend = value.span;
             args.push(CallArg {
                 name,
@@ -1149,24 +1157,13 @@ impl Parser {
                     span: tok.span.merge(close),
                 }
             }
-            TokenKind::Lengthof
-            | TokenKind::CtSizeof
-            | TokenKind::CtAlignof
-            | TokenKind::CtNameof
-            | TokenKind::CtQnameof
-            | TokenKind::CtExtNameof
-            | TokenKind::CtEval
-            | TokenKind::CtEmbed => {
+            TokenKind::Lengthof | TokenKind::CtEval | TokenKind::CtEmbed => {
                 let kw = self.bump().kind;
                 self.expect(&TokenKind::LParen, "`(`");
                 let e = Box::new(self.parse_expr());
                 let end = self.expect(&TokenKind::RParen, "`)`");
                 let kind = match kw {
                     TokenKind::Lengthof => ExprKind::Lengthof(e),
-                    TokenKind::CtSizeof => ExprKind::CtSizeof(e),
-                    TokenKind::CtAlignof => ExprKind::CtAlignof(e),
-                    TokenKind::CtNameof | TokenKind::CtQnameof => ExprKind::CtNameof(e),
-                    TokenKind::CtExtNameof => ExprKind::CtExtNameof(e),
                     TokenKind::CtEval => ExprKind::CtEval(e),
                     TokenKind::CtEmbed => ExprKind::CtEmbed(e),
                     _ => unreachable!(),
@@ -1248,55 +1245,18 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
-            TokenKind::CtVacount => {
-                self.bump();
-                Expr {
-                    kind: ExprKind::CtVacount,
-                    span: tok.span,
-                }
-            }
             TokenKind::CtVaarg => self.parse_ct_vaarg_expr(tok.span),
-            TokenKind::CtVasplat => {
-                self.bump();
-                if self.eat(&TokenKind::LBracket) {
-                    let lo = if *self.peek_kind() == TokenKind::DotDot {
-                        None
-                    } else {
-                        Some(Box::new(self.parse_expr()))
-                    };
-                    let (hi, single) = if self.eat(&TokenKind::DotDot) {
-                        if *self.peek_kind() == TokenKind::RBracket {
-                            (None, false)
-                        } else {
-                            (Some(Box::new(self.parse_expr())), false)
-                        }
-                    } else {
-                        (None, true)
-                    };
-                    let end = self.expect(&TokenKind::RBracket, "`]`");
-                    Expr {
-                        kind: ExprKind::CtVasplat(Some(crate::c3::ast::VasplatRange {
-                            lo,
-                            hi,
-                            single,
-                        })),
-                        span: tok.span.merge(end),
-                    }
-                } else {
-                    Expr {
-                        kind: ExprKind::CtVasplat(None),
-                        span: tok.span,
-                    }
-                }
-            }
             TokenKind::BuiltinIdent(name) => {
                 self.bump();
                 let mut args = Vec::new();
                 let mut end = tok.span;
                 if name != "FUNCTION" && self.eat(&TokenKind::LParen) {
                     while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                        let _is_splat = self.eat(&TokenKind::Ellipsis);
-                        args.push(self.parse_expr());
+                        if self.eat(&TokenKind::Ellipsis) {
+                            args.push(self.parse_splat_operand());
+                        } else {
+                            args.push(self.parse_expr());
+                        }
                         if !self.eat(&TokenKind::Comma) {
                             break;
                         }
@@ -1308,7 +1268,7 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
-            // Primitive and compile-time type properties: `int::max`, `int.sizeof`, `$Typeof(x)::kind`
+            // Primitive and compile-time type properties: `int::max`, `$Typeof(x)::kind`.
             ref k if k.is_primitive_type() => {
                 let ty = self.parse_type();
                 self.parse_type_prop_or_typed_init(ty)
@@ -1316,8 +1276,7 @@ impl Parser {
             TokenKind::TypeIdent(_)
             | TokenKind::CtTypeIdent(_)
             | TokenKind::CtTypeof
-            | TokenKind::CtTypefrom
-            | TokenKind::CtEvalType => {
+            | TokenKind::CtTypefrom => {
                 let ty = self.parse_type();
                 self.parse_type_prop_or_typed_init(ty)
             }
@@ -1343,7 +1302,9 @@ impl Parser {
 
     fn parse_ct_vaarg_expr(&mut self, span: Span) -> Expr {
         self.bump();
-        if self.eat(&TokenKind::LParen) {
+        if *self.peek_kind() == TokenKind::LParen {
+            self.err(self.peek().span, "Expected '['.");
+            self.bump();
             let e = self.parse_expr();
             let end = self.expect(&TokenKind::RParen, "`)`");
             return Expr {
@@ -1357,120 +1318,95 @@ impl Parser {
                 span,
             };
         }
-        if self.eat(&TokenKind::DotDot) || self.eat(&TokenKind::Colon) {
-            let is_len = self.tokens[self.pos - 1].kind == TokenKind::Colon;
-            let hi = if *self.peek_kind() == TokenKind::RBracket {
-                None
-            } else {
-                let _from_end = self.eat(&TokenKind::Caret);
-                let h = self.parse_expr();
-                Some(Box::new(if is_len {
-                    Expr {
-                        kind: ExprKind::Binary {
-                            op: BinaryOp::Sub,
-                            lhs: Box::new(h),
-                            rhs: Box::new(Expr {
-                                kind: ExprKind::IntLit(1, crate::c3::token::IntSuffix::None),
-                                span,
-                            }),
-                        },
-                        span,
-                    }
-                } else {
-                    h
-                }))
-            };
-            let end = self.expect(&TokenKind::RBracket, "`]`");
+        let e = self.parse_vaarg_subscript(span);
+        if matches!(e.kind, ExprKind::CtVasplat(_)) {
+            self.err(e.span, "Expected ']'.");
+        }
+        e
+    }
+
+    /// The operand after `...`: `$vaarg`, optionally with a range of its
+    /// arguments, or an expression.
+    fn parse_splat_operand(&mut self) -> Expr {
+        if *self.peek_kind() != TokenKind::CtVaarg {
+            return self.parse_expr();
+        }
+        let span = self.bump().span;
+        if !self.eat(&TokenKind::LBracket) {
             return Expr {
-                kind: ExprKind::CtVasplat(Some(crate::c3::ast::VasplatRange {
-                    lo: None,
-                    hi,
-                    single: false,
-                })),
-                span: span.merge(end),
+                kind: ExprKind::CtVasplat(None),
+                span,
             };
         }
-        let lo_from_end = self.eat(&TokenKind::Caret);
-        let lo = self.parse_expr();
-        let lo = if lo_from_end {
-            Expr {
-                kind: ExprKind::Binary {
-                    op: BinaryOp::Sub,
-                    lhs: Box::new(Expr {
-                        kind: ExprKind::CtVacount,
-                        span: lo.span,
-                    }),
-                    rhs: Box::new(lo),
-                },
-                span,
-            }
-        } else {
-            lo
-        };
-        if self.eat(&TokenKind::DotDot) || self.eat(&TokenKind::Colon) {
-            let is_len = self.tokens[self.pos - 1].kind == TokenKind::Colon;
-            let hi = if *self.peek_kind() == TokenKind::RBracket {
-                None
+        let e = self.parse_vaarg_subscript(span);
+        if matches!(e.kind, ExprKind::CtVaarg(_)) {
+            self.err(e.span, "...$vaarg expected a range.");
+        }
+        e
+    }
+
+    /// The subscript of `$vaarg[...]` after `[`: an index, giving that
+    /// argument, or a range, giving the arguments in it.
+    fn parse_vaarg_subscript(&mut self, span: Span) -> Expr {
+        let start_from_end = self.eat(&TokenKind::Caret);
+        let start = (!matches!(self.peek_kind(), TokenKind::DotDot | TokenKind::Colon))
+            .then(|| Box::new(self.parse_expr()));
+        let is_len = *self.peek_kind() == TokenKind::Colon;
+        if !(self.eat(&TokenKind::DotDot) || self.eat(&TokenKind::Colon)) {
+            let close = self.expect(&TokenKind::RBracket, "`]`");
+            let index = *start.expect("an index precedes a non-range subscript");
+            let index = if start_from_end {
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: BinaryOp::Sub,
+                        lhs: Box::new(Expr {
+                            kind: ExprKind::CtVacount,
+                            span: index.span,
+                        }),
+                        rhs: Box::new(index),
+                    },
+                    span,
+                }
             } else {
-                let hi_from_end = self.eat(&TokenKind::Caret);
-                let h = self.parse_expr();
-                let h = if hi_from_end {
-                    Expr {
-                        kind: ExprKind::Binary {
-                            op: BinaryOp::Sub,
-                            lhs: Box::new(Expr {
-                                kind: ExprKind::CtVacount,
-                                span: h.span,
-                            }),
-                            rhs: Box::new(h),
-                        },
-                        span,
-                    }
-                } else if is_len {
-                    Expr {
-                        kind: ExprKind::Binary {
-                            op: BinaryOp::Sub,
-                            lhs: Box::new(Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinaryOp::Add,
-                                    lhs: Box::new(lo.clone()),
-                                    rhs: Box::new(h),
-                                },
-                                span,
-                            }),
-                            rhs: Box::new(Expr {
-                                kind: ExprKind::IntLit(1, crate::c3::token::IntSuffix::None),
-                                span,
-                            }),
-                        },
-                        span,
-                    }
-                } else {
-                    h
-                };
-                Some(Box::new(h))
+                index
             };
-            let end = self.expect(&TokenKind::RBracket, "`]`");
-            Expr {
-                kind: ExprKind::CtVasplat(Some(crate::c3::ast::VasplatRange {
-                    lo: Some(Box::new(lo)),
-                    hi,
-                    single: false,
-                })),
-                span: span.merge(end),
-            }
-        } else {
-            let end = self.expect(&TokenKind::RBracket, "`]`");
-            Expr {
-                kind: ExprKind::CtVaarg(Box::new(lo)),
-                span: span.merge(end),
-            }
+            return Expr {
+                kind: ExprKind::CtVaarg(Box::new(index)),
+                span: span.merge(close),
+            };
+        }
+        let end_from_end = self.eat(&TokenKind::Caret);
+        let end = (*self.peek_kind() != TokenKind::RBracket).then(|| Box::new(self.parse_expr()));
+        let close = self.expect(&TokenKind::RBracket, "`]`");
+        Expr {
+            kind: ExprKind::CtVasplat(Some(crate::c3::ast::VasplatRange {
+                start,
+                start_from_end,
+                end,
+                end_from_end,
+                is_len,
+            })),
+            span: span.merge(close),
         }
     }
 
     fn parse_type_prop_or_typed_init(&mut self, ty: TypeExpr) -> Expr {
+        // A property such as `T::inner` yields a typeid value. Its `.kind`
+        // is an ordinary postfix field access on that value.
+        if *self.peek_kind() == TokenKind::Dot
+            && let TypeExprKind::TypeAssoc { ty: base, prop } = ty.kind
+        {
+            return Expr {
+                kind: ExprKind::TypeProp { ty: *base, prop },
+                span: ty.span,
+            };
+        }
         if matches!(self.peek_kind(), TokenKind::Dot | TokenKind::Scope) {
-            self.bump();
+            let is_access = self.bump().kind == TokenKind::Dot;
+            if !is_access && *self.peek_kind() == TokenKind::CtEval {
+                let msg = "A type property, like 'name' or 'size' was expected after '::'";
+                self.err(self.peek().span, msg);
+            }
             if self.eat(&TokenKind::CtEval) {
                 self.expect(&TokenKind::LParen, "`(`");
                 let prop_expr = self.parse_expr();
@@ -1484,10 +1420,32 @@ impl Parser {
                     span,
                 };
             }
-            let (prop, pspan) = if self.eat(&TokenKind::Typeid) {
-                (String::from("typeid"), self.prev_span())
-            } else {
-                self.expect_any_ident("type property")
+            let next = self.peek().clone();
+            if is_access {
+                if next.kind == TokenKind::Typeid {
+                    self.err(next.span, "A type can't appear here.");
+                }
+                let (name, nspan) = self.expect_any_ident("member or method name");
+                let span = ty.span.merge(nspan);
+                return Expr {
+                    kind: ExprKind::TypeAccess { ty, name },
+                    span,
+                };
+            }
+            let (prop, pspan) = match next.kind {
+                TokenKind::Typeid => {
+                    self.bump();
+                    (String::from("typeid"), next.span)
+                }
+                TokenKind::Ident(prop) => {
+                    self.bump();
+                    (prop, next.span)
+                }
+                _ => {
+                    let msg = "A type property, like 'name' or 'size' was expected after '::'";
+                    self.err(next.span, msg);
+                    self.expect_any_ident("type property")
+                }
             };
             let span = ty.span.merge(pspan);
             return Expr {
@@ -1495,7 +1453,7 @@ impl Parser {
                 span,
             };
         }
-        // `Type.typeid` shorthand when bare type passed where typeid expected
+        // A bare type where a typeid is expected stands for `Type::typeid`.
         let span = ty.span;
         Expr {
             kind: ExprKind::TypeProp {
@@ -1696,6 +1654,8 @@ impl Parser {
                             },
                         )
                     }
+                } else if is_splat {
+                    (None, self.parse_splat_operand())
                 } else {
                     (None, self.parse_expr())
                 };

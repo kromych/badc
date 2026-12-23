@@ -836,6 +836,7 @@ def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = Non
     # chain reaches it, and the last announcement names the step that failed.
     parts = [
         f"cd /d {remote_path}",
+        'set "RUSTFLAGS=-D warnings"',
         r"python scripts\lane_guard.py hold",
         # Parenthesized: a `for` takes the rest of the line as its body.
         f'(for /d %d in ({WINDOWS_NODE}) do @set "PATH=%d;%PATH%")',
@@ -1195,7 +1196,9 @@ def self_test() -> int:
     debug_cli = f"step {frontend_debug_cli('python3')}"
     assert debug_cli in posix_steps(boxes[2], False, False, False, 1)
     assert debug_cli not in posix_steps(boxes[0], False, False, False, 1)
-    assert "--target-dir target/frontends" in windows_inner(boxes[1], True, DEMO_JOBS)
+    win = windows_inner(boxes[1], True, DEMO_JOBS)
+    assert "--target-dir target/frontends" in win
+    assert win.index('set "RUSTFLAGS=-D warnings"') < win.index("cargo build")
     # `run_demos.py --lane KIND` schedules this roster, `--openssl` one
     # configuration of it.
     for kind, keep in (("linux", "both"), ("linux", "asm"), ("linux", "c"), ("windows", "both"),

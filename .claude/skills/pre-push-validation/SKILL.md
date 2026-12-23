@@ -20,6 +20,9 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
+  * on both Windows lanes, `RUSTFLAGS=-D warnings` applies to the builds
+    and tests, including the frontend CLI tests. This matches CI and catches
+    warnings in code compiled only for Windows.
   * on the Linux lanes, `cargo fmt --check` over the crate and
     `playground/wasm`, `cargo clippy` with `--features full`,
     `cargo doc --document-private-items` with warnings denied (every

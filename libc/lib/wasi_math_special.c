@@ -1001,7 +1001,6 @@ float tgammaf(float x)
 extern double __wasi_ldbl_to_f64(long double ld);
 extern long double __wasi_f64_to_ldbl(double d);
 
-long double lgammal(long double x) { return __wasi_f64_to_ldbl(lgamma(__wasi_ldbl_to_f64(x))); }
 long double tgammal(long double x) { return __wasi_f64_to_ldbl(tgamma(__wasi_ldbl_to_f64(x))); }
 
 #endif /* __wasi__ */

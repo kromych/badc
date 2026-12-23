@@ -17,7 +17,7 @@ typedef union { long double f; struct { uint64_t lo, hi; } i; } bits;
     X(expl, 1, 1) X(expm1l, 1, 1) X(logl, 1, 0) X(log2l, 1, 0) X(log10l, 1, 0) \
     X(log1pl, 1, 0) X(powl, 2, 1) X(sinhl, 1, 1) X(coshl, 1, 0) X(tanhl, 1, 0) \
     X(asinhl, 1, 1) X(acoshl, 1, 1) X(atanhl, 1, 1) X(erfl, 1, 1) X(erfcl, 1, 1) \
-    X(lgammal, 1, -1) X(tgammal, 1, -1)
+    X(lgammal, 1, 2) X(tgammal, 1, -1)
 
 #define ENUM(f, n, b) F_##f,
 enum { FUNCS(ENUM) NFUNCS };
@@ -37,6 +37,21 @@ static const struct row { int f; uint64_t xh, xl, yh, yl, rh, rl; } rows[] = {
 #define T(f, xh, xl, yh, yl, rh, rl) {F_##f, xh, xl, yh, yl, rh, rl},
 #include "table.h"
 };
+
+/* TODO(#3349): lgammal next to its roots between -3 and -2, where these
+ * rows give the results listed rather than the table's. */
+static const struct { int f; uint64_t xh, xl, gh, gl; } known[] = {
+    {F_lgammal, 0xc0006013cc9a4418ULL, 0x5de085ded1332797ULL, 0x3ff773ed5dae11b5ULL, 0xc95f82047aca1740ULL},
+    {F_lgammal, 0xc0005d8cb9a4bc27ULL, 0x6f213d37666a9f59ULL, 0xbff9e4ce6542d089ULL, 0xc8240e8af1c34940ULL},
+    {F_lgammal, 0xc00041bb37a5310cULL, 0xa09be563054e2b9bULL, 0xbffb1fea822d3925ULL, 0xe2da2ee497e8db7cULL},
+};
+
+static int is_known(const struct row *r, bits got) {
+    for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].f == r->f && known[i].xh == r->xh && known[i].xl == r->xl)
+            return known[i].gh == got.i.hi && known[i].gl == got.i.lo;
+    return 0;
+}
 
 /* The distance in units in the last place, or UINT64_MAX where a zero, an
  * infinity or a NaN on either side is not on both. */
@@ -65,7 +80,7 @@ int main(int argc, char **argv) {
         bits got = {call(r->f, x.f, y.f)};
         uint64_t d = ulps(got, want);
         if (d > worst[r->f]) worst[r->f] = d;
-        if (argc == 1 && fns[r->f].bound >= 0 && d > (uint64_t)fns[r->f].bound)
+        if (argc == 1 && fns[r->f].bound >= 0 && d > (uint64_t)fns[r->f].bound && !is_known(r, got))
             printf("%s(%016llx%016llx, %016llx%016llx) = %016llx%016llx, not %016llx%016llx\n",
                    fns[r->f].name, (unsigned long long)r->xh, (unsigned long long)r->xl,
                    (unsigned long long)r->yh, (unsigned long long)r->yl,

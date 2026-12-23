@@ -78,7 +78,7 @@ S12 =  0.64038150078671872796678569586315881020659912139412e-25;
 #define SIN_POLY(z) (S2+z*(S3+z*(S4+z*(S5+z*(S6+z*(S7+z*(S8+ \
 	z*(S9+z*(S10+z*(S11+z*S12))))))))))
 
-static long double __sinl(long double x, long double y, int iy)
+long double __sinl(long double x, long double y, int iy)
 {
 	long double z,r,v;
 
@@ -106,7 +106,7 @@ C11 =  0.1601061435794535138244346256065192782581e-23;
 #define COS_POLY(z) (z*(C1+z*(C2+z*(C3+z*(C4+z*(C5+z*(C6+z*(C7+ \
 	z*(C8+z*(C9+z*(C10+z*C11)))))))))))
 
-static long double __cosl(long double x, long double y)
+long double __cosl(long double x, long double y)
 {
 	long double hz,z,r,w;
 

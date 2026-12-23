@@ -5,18 +5,20 @@
 //! member list and lays it out: nothing outside this module reads the
 //! layout state, so the bit-packing rules stay in one place.
 
+use crate::c5::token::is_decl_modifier;
 use alloc::format;
 use alloc::vec::Vec;
 
 use super::super::diag::Code;
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::decl_base;
+use crate::c5::types::Ty;
 use crate::c5::types::{AnonBitfield, AnonMember, StructField};
 use crate::c5::types::{
-    as_long_double, is_decl_modifier, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up,
-    struct_id_of, struct_ty_for,
+    as_long_double, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up, struct_id_of,
+    struct_ty_for,
 };
 
 /// The running layout of one aggregate body: the next offset, the alignment

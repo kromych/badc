@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
 use crate::c5::program::{TypedefLayout, VariableInfo};
-use crate::c5::token::Ty;
+use crate::c5::types::Ty;
 use crate::c5::types::{EnumDef, StructDef, StructField};
 use crate::c5::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 

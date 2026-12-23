@@ -19,8 +19,9 @@ use crate::c5::ast::{
 use crate::c5::ir::BinOp;
 use crate::c5::op::Intrinsic;
 use crate::c5::program::VariableInfo;
-use crate::c5::token::{Token, Ty};
+use crate::c5::token::Token;
 use crate::c5::types as ct;
+use crate::c5::types::Ty;
 use crate::c5::types::{integer_promote, level_qualifiers};
 
 type R<T> = Result<T, ()>;

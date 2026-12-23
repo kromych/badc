@@ -13,9 +13,10 @@ use super::super::diag::Code;
 use alloc::format;
 
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::initializer::{DataStore, DesignatorRule, InitTarget};
+use crate::c5::types::Ty;
 use crate::c5::types::{
     apply_qual_bits, is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty,
     is_struct_value_ty, is_vector_ty, remove_ptr_level, struct_id_of,
@@ -3721,7 +3722,7 @@ impl OperandScan {
     fn advance(&mut self, tk: super::super::token::Tok, typedef_name: bool) {
         if self.unclassified {
             if let Some(last) = self.parens.last_mut() {
-                *last = crate::c5::types::is_type_start_token(tk) || typedef_name;
+                *last = crate::c5::token::is_type_start_token(tk) || typedef_name;
             }
             self.unclassified = false;
         }

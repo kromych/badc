@@ -8,6 +8,7 @@
 //! family reach for these via `self.size_of_type(...)` etc.
 
 use super::super::diag::Code;
+use crate::c5::token::is_type_start_token;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
@@ -16,15 +17,15 @@ use super::super::codegen::abi_classify::{
 };
 use super::super::error::C5Error;
 use super::super::ir::AggDesc;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use crate::c5::target::Target;
+use crate::c5::types::Ty;
 use crate::c5::types::{StructDef, StructField};
 use crate::c5::types::{
     add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty, strip_unsigned,
-    struct_id_of, struct_ptr_depth, struct_ty_for, unsigned_ty, usual_arith_common_ty,
-    with_signedness_of,
+    is_struct_value_ty, pointee_size_no_struct, pointee_ty, strip_unsigned, struct_id_of,
+    struct_ptr_depth, struct_ty_for, unsigned_ty, usual_arith_common_ty, with_signedness_of,
 };
 
 impl Compiler {

@@ -7,11 +7,12 @@
 use super::super::ast::Spelling;
 use super::super::diag::Code;
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::expr::TypeName;
 use super::{Compiler, Extent, ObjectRef};
 use crate::c5::ir::object_size_fallback;
 use crate::c5::types::StructField;
+use crate::c5::types::Ty;
 use crate::c5::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
 
 impl Compiler {

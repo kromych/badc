@@ -13,12 +13,13 @@ use alloc::vec::Vec;
 
 use super::super::diag::Code;
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::decl_base;
 use super::initializer::DataStore;
 use super::redeclaration::{DeclaredType, Definition, LinkClaim, Params, Spelled};
 use crate::c5::diag::Site;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, remove_ptr_level, strip_unsigned,
     struct_id_of, struct_ptr_depth,

@@ -12,7 +12,7 @@ use crate::c5::error::C5Error;
 use crate::c5::ir::{FunctionSsa, Inst, Terminator};
 use crate::c5::program::Program;
 use crate::c5::symbol::Linkage;
-use crate::c5::token::Token;
+use crate::c5::symbol::SymbolClass;
 
 /// A definition's place in its unit: an `ent_pc`, a data or a TLS offset.
 #[derive(Clone, Copy)]
@@ -92,7 +92,7 @@ impl VmUnit {
         );
         let dllimport = (program.symbols.iter())
             .filter(|s| s.dllimport && !s.defined_here)
-            .filter_map(|s| match s.class == Token::Sys as i64 {
+            .filter_map(|s| match s.class == SymbolClass::Sys as i64 {
                 true => Some(s.val),
                 false => supplied_bindings.get(s.link_name()).copied(),
             })
@@ -140,9 +140,9 @@ impl VmUnit {
             }
             let def = if s.is_fun_entity() && !s.is_alias {
                 Def::Code(super::host_index(s.val))
-            } else if s.class == Token::Glo as i64 && s.is_thread_local {
+            } else if s.class == SymbolClass::Glo as i64 && s.is_thread_local {
                 Def::Tls(s.val.max(0) as u64)
-            } else if s.class == Token::Glo as i64 {
+            } else if s.class == SymbolClass::Glo as i64 {
                 Def::Data(s.val.max(0) as u64)
             } else {
                 continue;
@@ -776,7 +776,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             if u.is_user {
                 let mut seen_unit_globals: BTreeSet<(Option<u64>, String)> = BTreeSet::new();
                 for sym in &u.program.symbols {
-                    if sym.class != Token::Glo as i64
+                    if sym.class != SymbolClass::Glo as i64
                         || !sym.defined_here
                         || sym.name.is_empty()
                         || sym.is_alias
@@ -943,7 +943,7 @@ fn spelled_typedefs(program: &Program) -> BTreeMap<u32, (String, i64)> {
         let Some(sym) = program.symbols.get(i as usize) else {
             continue;
         };
-        if sym.class == Token::Typedef as i64
+        if sym.class == SymbolClass::Typedef as i64
             && !sym.name.is_empty()
             && sym.array_size == 0
             && sym.fn_ptr_indirection == 0

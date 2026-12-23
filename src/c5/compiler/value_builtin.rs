@@ -11,9 +11,10 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::ir::BinOp;
 use super::super::softfloat::{F128, Format};
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::{ConstVal, float_format};
+use crate::c5::types::Ty;
 use crate::c5::types::{
     add_ptr_level, is_floating_scalar, is_long_double_ty, is_pointer_ty, is_struct_ty,
     long_double_ty, plain_char_ty, pointer_to_const, strip_unsigned, unsigned_ty, void_ptr_ty,

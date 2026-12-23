@@ -1174,7 +1174,7 @@ impl AddrFacts {
 }
 
 pub(crate) fn addr_facts(program: &crate::c5::program::Program) -> AddrFacts {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let mut facts = AddrFacts {
         nonnull_syms: BTreeSet::new(),
         nonnull_code_pcs: BTreeSet::new(),
@@ -1187,10 +1187,10 @@ pub(crate) fn addr_facts(program: &crate::c5::program::Program) -> AddrFacts {
         }
         if !s.is_weak {
             facts.nonnull_syms.insert(i as u32);
-            if s.class == Token::Fun as i64 {
+            if s.class == SymbolClass::Fun as i64 {
                 facts.nonnull_code_pcs.insert(s.val as usize);
             }
-        } else if s.class == Token::Glo as i64 && s.reserved_data_bytes > 0 {
+        } else if s.class == SymbolClass::Glo as i64 && s.reserved_data_bytes > 0 {
             let range = (s.val, s.val + s.reserved_data_bytes);
             if s.is_thread_local {
                 facts.weak_tls.push(range);

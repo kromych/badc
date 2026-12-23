@@ -11,10 +11,11 @@
 use super::super::diag::Code;
 
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::initializer::{InitElemReloc, InitLeaf};
+use crate::c5::types::Ty;
 use crate::c5::types::{is_pointer_ty, strip_unsigned};
 
 /// A value's type and the function type it leads to, with its depth.

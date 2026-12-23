@@ -1,10 +1,4 @@
-//! Type-system helpers for the c5 compiler.
-//!
-//! Pulled out of `compiler/mod.rs` because they're all pure functions
-//! over the `i64` type-tag encoding -- no `Compiler` access, no
-//! mutable state -- and the parser, codegen lowering, and constant
-//! folder all reach for them. Keeping the helpers in their own file
-//! makes the parser entry points easier to scan; nothing else changed.
+//! Shared type tags and layouts.
 //!
 //! ## Type-tag encoding
 //!
@@ -35,10 +29,24 @@
 use crate::c5::ir::LoadKind;
 pub(super) use crate::c5::layout::round_up;
 use crate::c5::simd::SveElem;
-use crate::c5::token::{Tok, Token, Ty};
 use crate::c5::types;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+
+/// Base values of the scalar type bands and the pointer stride.
+#[repr(i64)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ty {
+    Char = 0,
+    Int = 1,
+    Ptr = 2,
+    Float = 100,
+    Double = 200,
+    Long = 300,
+    Short = 400,
+    LongLong = 500,
+    Bool = 600,
+}
 
 /// Base of the struct-tag namespace. Every primitive (including
 /// the long band at 300) sits below this.
@@ -2020,54 +2028,6 @@ pub(super) fn fp_result_ty(lhs: i64, rhs: i64) -> i64 {
     }
 }
 
-/// True for any token that may be freely consumed at a declaration
-/// prefix as a no-op: type qualifiers (`const`/`volatile`/`restrict`),
-/// integer-type modifiers (`signed`/`unsigned`/`short`/`long`/`_Bool`),
-/// and function specifiers (`inline`/`register`/`auto`). The
-/// `signed`, `unsigned`, and `long` modifiers carry semantic weight
-/// (`signed` affects `char`'s signedness; `unsigned` flips the
-/// type-tag bit that routes compares through unsigned ops; `long`
-/// selects the 64-bit `Ty::Long` storage class), but at the
-/// *modifier-loop* level they're still consumed by
-/// `parse_decl_base_type` -- they drive flag bits rather than
-/// producing a separate token stream.
-pub(super) fn is_decl_modifier(tk: Tok) -> bool {
-    tk == Token::TypeQual
-        || tk == Token::IntMod
-        || tk == Token::Signed
-        || tk == Token::Unsigned
-        || tk == Token::Long
-        || tk == Token::Short
-        || tk == Token::FuncSpec
-        || tk == Token::Inline
-        || tk == Token::ForceInline
-        || tk == Token::Noreturn
-        || tk == Token::Atomic
-        || tk == Token::Attribute
-}
-
-/// True for any token that may start a c5 declaration -- a base-type
-/// keyword, a struct prefix, a storage-class prefix, or any of the
-/// no-op modifiers above. Used by the parser to decide whether the
-/// next statement at block/file scope is a declaration or an
-/// expression / control-flow statement.
-pub(super) fn is_type_start_token(tk: Tok) -> bool {
-    tk == Token::Int
-        || tk == Token::Char
-        || tk == Token::Void
-        || tk == Token::Float
-        || tk == Token::Double
-        || tk == Token::Struct
-        || tk == Token::Union
-        || tk == Token::Enum
-        || tk == Token::Extern
-        || tk == Token::Static
-        || tk == Token::Constexpr
-        || tk == Token::Typeof
-        || tk == Token::AutoType
-        || is_decl_modifier(tk)
-}
-
 /// Pick the right load op for the given `ty`, factoring in the
 /// target's data model (LP64 vs LLP64 picks for `long`).
 ///   * `Ty::Char` (scalar)   -> `LoadKind::U8` / `LoadKind::I8` (1-byte)
@@ -2169,11 +2129,11 @@ impl EnumDef {
     /// type is never `long`.
     pub fn byte_size(&self) -> u8 {
         let t = types::signed_ty(self.underlying_ty);
-        if t == super::token::Ty::Char as i64 {
+        if t == Ty::Char as i64 {
             1
-        } else if t == super::token::Ty::Short as i64 {
+        } else if t == Ty::Short as i64 {
             2
-        } else if t == super::token::Ty::Int as i64 {
+        } else if t == Ty::Int as i64 {
             4
         } else {
             8

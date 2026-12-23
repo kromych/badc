@@ -13,12 +13,13 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::ir::{LoadKind, MemOrder};
 use super::super::symbol::FnType;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::CODE_BASE;
 use super::Compiler;
 use super::declarator::Derivation;
 use super::diag::{Category, Operand};
 use crate::c5::diag::Site;
+use crate::c5::types::Ty;
 
 /// Largest byte count `__builtin_memcpy` is expanded inline for. The copy
 /// rides `Inst::Mcpy`, which streams, so the bound is on bytes rather than
@@ -6007,7 +6008,7 @@ impl Compiler {
                     let scale_lit = self.ast.push_expr(
                         super::super::ast::Expr::IntLit {
                             val: scale,
-                            ty: super::super::token::Ty::Int as i64,
+                            ty: super::super::types::Ty::Int as i64,
                         },
                         pos,
                     );

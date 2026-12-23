@@ -1164,7 +1164,9 @@ mod jit_impl {
     fn dllimport_names(program: &Program) -> BTreeSet<&str> {
         (program.symbols.iter())
             .filter(|s| {
-                s.dllimport && !s.defined_here && s.class != crate::c5::token::Token::Sys as i64
+                s.dllimport
+                    && !s.defined_here
+                    && s.class != crate::c5::symbol::SymbolClass::Sys as i64
             })
             .map(|s| s.link_name())
             .collect()
@@ -1916,7 +1918,7 @@ mod jit_impl {
         let mut crt: Vec<(&str, usize, usize)> = Vec::new();
         for (i, (unit, at)) in bound.iter().zip(&placed).enumerate() {
             let mut tables: Vec<_> = (unit.program.symbols.iter())
-                .filter(|s| s.class == crate::c5::token::Token::Glo as i64 && s.defined_here)
+                .filter(|s| s.class == crate::c5::symbol::SymbolClass::Glo as i64 && s.defined_here)
                 .filter_map(|s| Some((s.section_name.as_deref()?.strip_prefix(".CRT$X")?, s)))
                 .collect();
             if let Some((t, _)) = tables.iter().find(|(t, _)| t.starts_with('L')) {

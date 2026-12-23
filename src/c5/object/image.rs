@@ -345,7 +345,10 @@ fn unit_dwarf_at(
         super::dwarf_reloc::emit(program, build, &program.source_path, machine, target, &[]);
     let mut objects: alloc::collections::BTreeMap<&str, u64> = alloc::collections::BTreeMap::new();
     for s in &program.symbols {
-        if s.class == crate::c5::token::Token::Glo as i64 && s.defined_here && !s.name.is_empty() {
+        if s.class == crate::c5::symbol::SymbolClass::Glo as i64
+            && s.defined_here
+            && !s.name.is_empty()
+        {
             objects.entry(s.link_name()).or_insert(s.val as u64);
         }
     }

@@ -505,7 +505,7 @@ pub struct Program {
     /// them, by link name, for their `DW_AT_name`.
     pub debug_names: BTreeMap<String, String>,
     /// Per-function local + formal-parameter records, captured at
-    /// function-body close (just before the c5 `Token::Loc`
+    /// function-body close (just before the c5 `SymbolClass::Loc`
     /// shadowing is unwound). Indexed by lookup -- consumers
     /// (DWARF emitter) filter by `function_bc_pc` to gather
     /// the variables that belong to each subprogram.
@@ -727,7 +727,7 @@ impl Program {
     /// Each file-scope enumeration constant and its value.
     pub fn enumerators(&self) -> impl Iterator<Item = (&str, i64)> {
         (self.symbols.iter())
-            .filter(|s| s.class == crate::c5::token::Token::Num as i64 && !s.name.is_empty())
+            .filter(|s| s.class == crate::c5::symbol::SymbolClass::Num as i64 && !s.name.is_empty())
             .map(|s| (s.name.as_str(), s.val))
     }
 
@@ -746,7 +746,7 @@ impl Program {
     /// which functions the object keeps, and their templates, are the codegen's.
     pub(crate) fn external_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         use crate::c5::symbol::Linkage;
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let (mut strong, mut weak) = (BTreeSet::new(), BTreeSet::new());
         let mut add = |name: &str, is_weak: bool| {
             if is_weak {
@@ -759,7 +759,7 @@ impl Program {
         let asm_global = |n: &str| self.asm_global_names.iter().any(|g| g == n);
         let mut defined: BTreeSet<&str> = BTreeSet::new();
         for s in &self.symbols {
-            let object = s.class == Token::Glo as i64
+            let object = s.class == SymbolClass::Glo as i64
                 && matches!(s.linkage, Linkage::External | Linkage::Internal);
             if !s.defined_here || s.name.is_empty() || !(s.is_fun_entity() || object) {
                 continue;
@@ -890,7 +890,7 @@ pub struct VariableInfo {
     /// Slots `0..2` are the saved-x29 / saved-x30 area and don't
     /// hold user-visible variables.
     pub fp_slot: i64,
-    /// True for arguments (`Token::Loc` symbols introduced by the
+    /// True for arguments (`SymbolClass::Loc` symbols introduced by the
     /// parameter list) so the DWARF emitter picks
     /// `DW_TAG_formal_parameter`; locals get `DW_TAG_variable`.
     pub is_parameter: bool,
@@ -1376,7 +1376,7 @@ mod data_offset_tests {
             addend: 0,
         }];
         let mut sym = crate::c5::symbol::Symbol {
-            class: crate::c5::token::Token::Glo as i64,
+            class: crate::c5::symbol::SymbolClass::Glo as i64,
             val: 80,
             defined_here: true,
             ..Default::default()
@@ -1488,7 +1488,7 @@ mod data_offset_tests {
         let mut p = seeded();
         p.symbols[0].is_thread_local = true;
         let mut fun = crate::c5::symbol::Symbol {
-            class: crate::c5::token::Token::Fun as i64,
+            class: crate::c5::symbol::SymbolClass::Fun as i64,
             val: 90,
             defined_here: true,
             ..Default::default()

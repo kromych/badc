@@ -7,8 +7,9 @@ use alloc::vec::Vec;
 use super::error::C5Error;
 use super::ident::{self, Dollar};
 use super::symbol::Symbol;
-use super::token::{Tok, Token, Ty};
+use super::token::{Tok, Token};
 use crate::c5::line_marker::parse_line_marker;
+use crate::c5::types::Ty;
 
 /// Member-alignment cap when no `#pragma pack(N)` is active: none.
 /// A member's alignment is then whatever its type or an explicit

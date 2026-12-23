@@ -301,7 +301,7 @@ impl Compiler {
         // Compare against 0.
         self.emit_binop_with_imm(plain_op, 0);
         if let ((Some(lhs), Some(rhs)), Some(id), Some(_)) = (operands, self.ast_acc, &self.zig) {
-            let ty = super::super::token::Ty::Int as i64;
+            let ty = super::super::types::Ty::Int as i64;
             let op = plain_op;
             (self.ast.source_forms)
                 .insert(id, super::super::ast::Expr::Binary { op, lhs, rhs, ty });

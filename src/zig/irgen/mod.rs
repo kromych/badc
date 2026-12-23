@@ -20,9 +20,10 @@ use crate::c5::program::{
     SymVisibility, VariableInfo,
 };
 use crate::c5::program::{Binding, DylibSpec};
+use crate::c5::symbol::SymbolClass;
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
-use crate::c5::token::{Token, Ty};
+use crate::c5::types::Ty;
 use crate::c5::types::{UNSIGNED_BIT, void_ty};
 
 use crate::zig::diag::ZigError;
@@ -327,14 +328,15 @@ impl<'a> ModuleIrGen<'a> {
         if !self.target.is_wasm() {
             self.ensure_c_data_binding(name);
         }
-        let found = (self.symbols.iter())
-            .position(|s| !s.defined_here && s.class == Token::Glo as i64 && s.link_name() == name);
+        let found = (self.symbols.iter()).position(|s| {
+            !s.defined_here && s.class == SymbolClass::Glo as i64 && s.link_name() == name
+        });
         if let Some(i) = found {
             return i as u32;
         }
         let psz = self.ptr_size() as i64;
-        let mut sym = make_symbol(String::from(name), Token::Id as i64);
-        sym.class = Token::Glo as i64;
+        let mut sym = Symbol::named(String::from(name));
+        sym.class = SymbolClass::Glo as i64;
         sym.data_byte_size = psz;
         sym.data_align = psz;
         sym.defined_here = false;
@@ -583,8 +585,8 @@ impl<'a> ModuleIrGen<'a> {
 
     fn register_typedefs(&mut self) {
         for (tid, name, ty) in self.dwarf.typedefs_to_declare(&self.hir.types) {
-            let mut sym = make_symbol(name, Token::Id as i64);
-            sym.class = Token::Typedef as i64;
+            let mut sym = Symbol::named(name);
+            sym.class = SymbolClass::Typedef as i64;
             ty.apply_to_symbol(&mut sym);
             self.dwarf.bind_typedef(tid, self.symbols.len() as u32);
             self.symbols.push(sym);
@@ -605,8 +607,8 @@ impl<'a> ModuleIrGen<'a> {
             if f.name != f.link_name {
                 self.debug_names.insert(f.link_name.clone(), f.name.clone());
             }
-            let mut sym = make_symbol(f.link_name.clone(), Token::Id as i64);
-            sym.class = Token::Fun as i64;
+            let mut sym = Symbol::named(f.link_name.clone());
+            sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
             sym.type_ = self.dwarf.object_type(&self.hir.types, f.ret).tag;
@@ -656,7 +658,7 @@ impl<'a> ModuleIrGen<'a> {
                 let pc = self.extern_import_pc(&ef.link_name, ret);
                 self.extern_fn_pcs.insert(ef.id, pc);
             }
-            let fun = Token::Fun as i64;
+            let fun = SymbolClass::Fun as i64;
             let import = (self.symbols.iter_mut())
                 .find(|s| !s.defined_here && s.class == fun && s.link_name() == ef.link_name);
             if let Some(s) = import.filter(|_| ef.sym != HirSymbolOptions::default()) {
@@ -672,8 +674,8 @@ impl<'a> ModuleIrGen<'a> {
             return pc;
         }
         let pc = self.alloc_ent_pc();
-        let mut sym = make_symbol(String::from(name), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from(name));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = false;
         sym.linkage = Linkage::External;
@@ -696,8 +698,8 @@ impl<'a> ModuleIrGen<'a> {
         }
         let pc = self.alloc_ent_pc();
         let abi = compute_abi_sig(&self.hir.types, self.target, CallConv::Target, params, ret);
-        let mut sym = make_symbol(String::from(name), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from(name));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = false;
         sym.linkage = Linkage::External;
@@ -860,8 +862,8 @@ impl<'a> ModuleIrGen<'a> {
             let (sz, al) = self.global_size_align(g);
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
-                let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Glo as i64;
+                let mut sym = Symbol::named(g.link_name.clone());
+                sym.class = SymbolClass::Glo as i64;
                 sym.data_byte_size = sz as i64;
                 sym.data_align = al as i64;
                 sym.defined_here = false;
@@ -906,9 +908,9 @@ impl<'a> ModuleIrGen<'a> {
                 .is_some_and(|(path, _)| path.starts_with('<'));
             let is_artificial = g.name.starts_with("__") || is_synthetic_file;
             let mut sym = if is_artificial {
-                make_symbol(g.link_name.clone(), Token::Id as i64)
+                Symbol::named(g.link_name.clone())
             } else {
-                let mut s = make_symbol(g.name.clone(), Token::Id as i64);
+                let mut s = Symbol::named(g.name.clone());
                 s.asm_name = Some(g.link_name.clone());
                 s
             };
@@ -917,7 +919,7 @@ impl<'a> ModuleIrGen<'a> {
             if let Some(lm) = self.line_maps.get(g.file.0 as usize) {
                 sym.binding.decl_line = lm.line_col(g.span.start).line as usize;
             }
-            sym.class = Token::Glo as i64;
+            sym.class = SymbolClass::Glo as i64;
             sym.val = off;
             self.dwarf
                 .object_type(&self.hir.types, g.ty)
@@ -952,8 +954,8 @@ impl<'a> ModuleIrGen<'a> {
             let (mut sym, target) = match a.target {
                 HirExportTarget::Fn(fid) => {
                     let pc = self.fn_ent_pcs[&fid];
-                    let mut sym = make_symbol(a.name.clone(), Token::Id as i64);
-                    sym.class = Token::Fun as i64;
+                    let mut sym = Symbol::named(a.name.clone());
+                    sym.class = SymbolClass::Fun as i64;
                     sym.val = pc as i64;
                     sym.defined_here = true;
                     let name = a.name.clone();
@@ -1025,8 +1027,8 @@ impl<'a> ModuleIrGen<'a> {
 
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from("main"));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
         sym.linkage = Linkage::External;
@@ -1121,8 +1123,8 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_test_runner(&mut self) {
         let wrapper_pc = self.alloc_ent_pc();
         self.entry_pc = wrapper_pc;
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from("main"));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = wrapper_pc as i64;
         sym.defined_here = true;
         sym.linkage = Linkage::External;
@@ -1389,14 +1391,6 @@ fn apply_symbol_options(sym: &mut Symbol, o: &HirSymbolOptions) {
     sym.visibility_stated = sym.visibility.is_some();
     sym.section_name = o.section.clone();
     sym.dllimport = o.dll_import;
-}
-
-pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {
-    Symbol {
-        name,
-        token,
-        ..Symbol::default()
-    }
 }
 
 /// The code generator's convention for `cc`: an x86-64 convention other

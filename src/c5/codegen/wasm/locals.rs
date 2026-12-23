@@ -19,7 +19,7 @@ use crate::c5::ir::{
 };
 use crate::c5::op::Intrinsic;
 use crate::c5::target::Target;
-use crate::c5::token::Ty;
+use crate::c5::types::Ty;
 use crate::c5::types::{is_void_ty, strip_unsigned};
 
 /// How an SSA argument cell (`off >= 2`, i.e. parameter index `pos = off - 2`)

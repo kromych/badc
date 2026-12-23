@@ -3070,9 +3070,9 @@ fn function_loc(
     program: &super::super::program::Program,
     ent_pc: usize,
 ) -> Option<crate::c5::diag::Loc> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let sym = program.symbols.iter().find(|s| {
-        s.class == Token::Fun as i64
+        s.class == SymbolClass::Fun as i64
             && s.defined_here
             && s.val as usize == ent_pc
             && s.binding.decl_line > 0
@@ -3765,7 +3765,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     st.text_align = st.text_align.max(fn_align);
     // `aligned(N)` on a function raises its own entry's boundary.
     let code_aligns: alloc::collections::BTreeMap<&str, usize> = (program.symbols.iter())
-        .filter(|s| s.code_align > 1 && s.class == crate::c5::token::Token::Fun as i64)
+        .filter(|s| s.code_align > 1 && s.class == crate::c5::symbol::SymbolClass::Fun as i64)
         .map(|s| (s.def_link_name(), s.code_align as usize))
         .collect();
     let marked = call_diagnostic_functions(program);

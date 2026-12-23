@@ -33,8 +33,8 @@ use super::diag::Code;
 use super::error::C5Error;
 use super::program::Program;
 use crate::c5::symbol::Symbol;
+use crate::c5::symbol::SymbolClass;
 use crate::c5::target::{Arch, BinaryFormat, CallConv, CodeModel, Target};
-use crate::c5::token::Token;
 // Re-bind the c5-level modules the arch submodules reach through `super::super`;
 // moving the large emit/encode files one level deeper changed that path's base.
 use crate::c5::{error, ir, op, program};
@@ -888,8 +888,8 @@ pub(crate) fn plan_param_regs_aggs(
 /// LP64 (Linux / macOS) -- 8 bytes, no extension; LLP64 (Windows)
 /// -- 4 bytes, extend per the unsigned bit.
 pub(crate) fn return_extension(return_type_tag: i64, target: Target) -> ReturnExt {
-    use crate::c5::token::Ty;
     use crate::c5::types as ty_helpers;
+    use crate::c5::types::Ty;
     // `void` shares `unsigned char`'s band; the call leaves no value.
     if ty_helpers::is_void_ty(return_type_tag) {
         return ReturnExt::None;
@@ -969,8 +969,8 @@ pub(crate) enum BranchPadding {
 /// and the types narrower than `int` on every target. A caller reading such
 /// a result above the type's width extends it itself.
 pub(crate) fn return_rides_low_word(return_type_tag: i64, target: Target) -> bool {
-    use crate::c5::token::Ty;
     use crate::c5::types as ty_helpers;
+    use crate::c5::types::Ty;
     if ty_helpers::is_void_ty(return_type_tag) {
         return false;
     }
@@ -1453,7 +1453,7 @@ impl ResolvedImports {
         // A binding naming a dllimport object is one too: a PE import
         // table does not tell data from functions.
         let dllimport_objects: alloc::collections::BTreeSet<&str> = (program.symbols.iter())
-            .filter(|s| s.dllimport && s.class == crate::c5::token::Token::Glo as i64)
+            .filter(|s| s.dllimport && s.class == crate::c5::symbol::SymbolClass::Glo as i64)
             .map(|s| s.name.as_str())
             .collect();
         let mut data_bindings: Vec<(String, String, usize)> = Vec::new();
@@ -1513,7 +1513,7 @@ impl ResolvedImports {
 
 /// Find the binding at flat-index `binding_idx` across all dylibs
 /// in declaration order: the `binding_slot` the lexer seeded each
-/// binding's local_name with, a `Token::Sys` symbol's `val`.
+/// binding's local_name with, a `SymbolClass::Sys` symbol's `val`.
 fn lookup_binding(
     program: &Program,
     binding_idx: i64,
@@ -3785,14 +3785,14 @@ pub(crate) fn read_import_slots(
     call_sites: &mut Vec<RelocCallSite>,
     data_refs: &mut Vec<UserExternDataRef>,
 ) {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let imported = |s: &&crate::c5::symbol::Symbol| s.dllimport && !s.defined_here;
     let named: alloc::collections::BTreeSet<&str> = (program.symbols.iter())
-        .filter(|s| imported(s) && s.class != Token::Sys as i64)
+        .filter(|s| imported(s) && s.class != SymbolClass::Sys as i64)
         .map(|s| s.link_name())
         .collect();
     let bound: alloc::collections::BTreeSet<i64> = (program.symbols.iter())
-        .filter(|s| imported(s) && s.class == Token::Sys as i64)
+        .filter(|s| imported(s) && s.class == SymbolClass::Sys as i64)
         .map(|s| s.val)
         .collect();
     for r in data_refs.iter_mut() {
@@ -3878,10 +3878,10 @@ pub(crate) fn unit_names<'a>(
     funcs: impl IntoIterator<Item = (&'a str, usize)>,
 ) -> alloc::collections::BTreeMap<&'a str, UnitName> {
     use crate::c5::symbol::Linkage;
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let mut defs = alloc::collections::BTreeMap::new();
     for s in &program.symbols {
-        if s.class == Token::Glo as i64
+        if s.class == SymbolClass::Glo as i64
             && s.defined_here
             && !s.is_alias
             && !s.is_thread_local
@@ -3898,7 +3898,8 @@ pub(crate) fn unit_names<'a>(
     }
     // An alias is its target, perhaps through another alias.
     for s in &program.symbols {
-        if s.is_alias && s.class == Token::Glo as i64 && s.defined_here && !s.name.is_empty() {
+        if s.is_alias && s.class == SymbolClass::Glo as i64 && s.defined_here && !s.name.is_empty()
+        {
             (defs.entry(s.link_name())).or_insert(UnitName::Data(s.val.max(0) as u64));
         }
     }
@@ -3959,12 +3960,13 @@ pub(crate) fn is_c_identifier(name: &str) -> bool {
 /// link bounds, which its own image defines as a link does: the lowering
 /// groups a section's functions and the layout its objects.
 pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, UnitDef)> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     fn named(s: &crate::c5::symbol::Symbol, target: Target) -> Option<&str> {
         (s.section_name.as_deref()).filter(|n| section_bound_names(n, target).is_some())
     }
-    let functions =
-        || (program.symbols.iter()).filter(|s| s.class == Token::Fun as i64 && s.defined_here);
+    let functions = || {
+        (program.symbols.iter()).filter(|s| s.class == SymbolClass::Fun as i64 && s.defined_here)
+    };
     let section_of: alloc::collections::BTreeMap<&str, Option<&str>> = functions()
         .map(|s| (s.def_link_name(), named(s, program.target)))
         .collect();
@@ -3983,7 +3985,7 @@ pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, U
     }
     let mut data: alloc::collections::BTreeMap<&str, (u64, u64)> = Default::default();
     for s in &program.symbols {
-        if s.class == Token::Glo as i64
+        if s.class == SymbolClass::Glo as i64
             && s.defined_here
             && !s.is_thread_local
             && let Some(sec) = named(s, program.target).filter(|sec| !text.contains_key(sec))
@@ -5811,7 +5813,7 @@ pub(crate) fn reloc_callee_ctx(
     pc_to_native: &[usize],
     output_kind: OutputKind,
 ) -> RelocCalleeCtx {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let empty = RelocCalleeCtx {
         starts: alloc::vec::Vec::new(),
         by_pc: alloc::collections::BTreeMap::new(),
@@ -5826,7 +5828,7 @@ pub(crate) fn reloc_callee_ctx(
         program
             .symbols
             .iter()
-            .filter(|s| s.class == Token::Fun as i64 && s.defined_here)
+            .filter(|s| s.class == SymbolClass::Fun as i64 && s.defined_here)
     };
     let section_of: alloc::collections::BTreeMap<&str, &str> = defined_funcs()
         .filter(|s| s.section_name.is_some())
@@ -5938,7 +5940,7 @@ pub(crate) fn bind_named_slots(
     weak_is_zero: bool,
     import: &mut dyn FnMut(&mut Build, &program::ExternDataReloc) -> Result<bool, C5Error>,
 ) -> Result<(), C5Error> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let weak = |name: &str, function: bool| {
         (program.symbols.iter()).any(|s| {
             s.is_weak
@@ -5946,7 +5948,7 @@ pub(crate) fn bind_named_slots(
                 && if function {
                     s.is_fun_entity()
                 } else {
-                    s.class == Token::Glo as i64
+                    s.class == SymbolClass::Glo as i64
                 }
         })
     };
@@ -6442,7 +6444,7 @@ impl NamedRefs {
     pub(crate) fn calls_through_got(self, s: &Symbol) -> bool {
         use crate::c5::program::SymVisibility;
         self.got_calls
-            && (s.class == Token::Sys as i64 || (s.is_fun_entity() && !s.defined_here))
+            && (s.class == SymbolClass::Sys as i64 || (s.is_fun_entity() && !s.defined_here))
             && !matches!(
                 s.visibility,
                 Some(SymVisibility::Hidden | SymVisibility::Internal)

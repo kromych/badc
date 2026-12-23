@@ -5,7 +5,7 @@ use crate::c5::codegen::ssa::build::CCallee;
 use crate::c5::debug_info::VOID_PTR;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
 use crate::c5::target::CallConv;
-use crate::c5::token::Ty;
+use crate::c5::types::Ty;
 
 use super::super::ModuleIrGen;
 use super::io::{emit_ftell_i64, ensure_io_write_bytes, ensure_rec_reserve};

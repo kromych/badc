@@ -636,7 +636,7 @@ impl Compiler {
 mod tests {
     use super::super::Compiler;
     use crate::c5::ast::{Expr, LocalInit, RuntimeInitElement, RuntimeInitValue};
-    use crate::c5::token::Ty;
+    use crate::c5::types::Ty;
 
     /// A file-scope initializer's elements are kept for its translation
     /// only where they give the bytes the object's own parse wrote.

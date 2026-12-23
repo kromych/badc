@@ -17,12 +17,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         binding_idx: Option<i64>,
     ) -> Option<SjLjKind> {
         if let Some(bi) = binding_idx {
-            let sym = self
-                .ctx
-                .program
-                .symbols
-                .iter()
-                .find(|s| s.class == crate::c5::token::Token::Sys as i64 && s.val == bi)?;
+            let sym =
+                self.ctx.program.symbols.iter().find(|s| {
+                    s.class == crate::c5::symbol::SymbolClass::Sys as i64 && s.val == bi
+                })?;
             let name = sym.link_name();
             if self.ctx.func_by_name.contains_key(name) {
                 return None;
@@ -163,12 +161,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         {
             return Some(entry.clone());
         }
-        let sym = self
-            .ctx
-            .program
-            .symbols
-            .iter()
-            .find(|s| s.class == crate::c5::token::Token::Sys as i64 && s.val == binding_idx)?;
+        let sym = self.ctx.program.symbols.iter().find(|s| {
+            s.class == crate::c5::symbol::SymbolClass::Sys as i64 && s.val == binding_idx
+        })?;
         let name = sym.link_name();
         if let Some((idx, abi)) = self.ctx.func_by_name.get(name) {
             return Some((*idx, abi.sig.clone()));

@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use super::{Build, Target};
 use crate::c5::layout::pad_to_align as pad_to_alignment;
 use crate::c5::program::Program;
-use crate::c5::token::Ty;
 use crate::c5::types;
+use crate::c5::types::Ty;
 
 // DWARF spec constants ----  Names mirror the DWARF 4 standard's
 // `DW_*` identifiers so a reader cross-referencing the spec or another

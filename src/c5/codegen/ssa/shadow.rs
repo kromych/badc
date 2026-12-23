@@ -172,7 +172,7 @@ pub(crate) fn dropped_live_functions<'p>(
 pub(crate) fn alias_import_bindings(
     program: &Program,
 ) -> alloc::collections::BTreeMap<usize, usize> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let mut out = alloc::collections::BTreeMap::new();
     if program.function_aliases.is_empty() {
         return out;
@@ -180,7 +180,7 @@ pub(crate) fn alias_import_bindings(
     let defined: alloc::collections::BTreeMap<&str, usize> = program
         .symbols
         .iter()
-        .filter(|s| s.class == Token::Fun as i64 && s.defined_here && !s.name.is_empty())
+        .filter(|s| s.class == SymbolClass::Fun as i64 && s.defined_here && !s.name.is_empty())
         .map(|s| (s.link_name(), s.val as usize))
         .collect();
     for (pc, name) in &program.extern_function_imports {
@@ -235,11 +235,13 @@ pub(crate) fn bind_alias_imports(program: &Program, funcs: &mut [FunctionSsa]) {
 /// branches at a fixed relative distance, so only cross-section
 /// references need relocations.
 fn order_by_section(mut funcs: Vec<FunctionSsa>, program: &Program) -> Vec<FunctionSsa> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let section_of: alloc::collections::BTreeMap<&str, &str> = program
         .symbols
         .iter()
-        .filter(|s| s.class == Token::Fun as i64 && s.defined_here && s.section_name.is_some())
+        .filter(|s| {
+            s.class == SymbolClass::Fun as i64 && s.defined_here && s.section_name.is_some()
+        })
         .map(|s| (s.link_name(), s.section_name.as_deref().unwrap_or("")))
         .collect();
     if section_of.is_empty() {
@@ -291,7 +293,7 @@ pub(crate) enum Node {
 /// start, and every named-global offset. The single boundary model for
 /// both the liveness walk and the compaction that applies its result.
 pub(crate) fn data_object_starts(program: &Program) -> Vec<i64> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let data_len = program.image_len() as i64;
     let mut start_set: alloc::collections::BTreeSet<i64> = alloc::collections::BTreeSet::new();
     start_set.insert(0);
@@ -306,7 +308,7 @@ pub(crate) fn data_object_starts(program: &Program) -> Vec<i64> {
     // real object.
     let mut extents: Vec<(i64, i64)> = (program.symbols.iter())
         .filter(|sym| {
-            sym.class == Token::Glo as i64
+            sym.class == SymbolClass::Glo as i64
                 && sym.defined_here
                 && !sym.is_thread_local
                 && (0..data_len).contains(&sym.val)
@@ -361,7 +363,7 @@ impl<'p> ReachGraph<'p> {
     pub(crate) fn new(program: &'p Program, target: Target) -> Self {
         use crate::c5::codegen::UnitName;
         use crate::c5::symbol::Linkage;
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let starts = data_object_starts(program);
         let n = starts.len();
         let mut graph = ReachGraph {
@@ -379,7 +381,7 @@ impl<'p> ReachGraph<'p> {
         };
         for s in &program.symbols {
             let keeps = (matches!(s.linkage, Linkage::External) && !s.discardable) || s.is_used;
-            if s.class == Token::Glo as i64
+            if s.class == SymbolClass::Glo as i64
                 && s.defined_here
                 && !s.is_thread_local
                 && let Some(i) = graph.interval(s.val)
@@ -392,7 +394,7 @@ impl<'p> ReachGraph<'p> {
                 }
             }
             // A section attribute selects placement and keeps nothing.
-            if s.class == Token::Fun as i64 && (keeps || s.is_alias) {
+            if s.class == SymbolClass::Fun as i64 && (keeps || s.is_alias) {
                 graph.symbol_funcs.push(s.val as usize);
             }
         }
@@ -1089,9 +1091,9 @@ pub(crate) fn apply_data_liveness(
     // one has to stay out of the zero-fill region and pay its file bytes.
     let mut is_readonly = alloc::vec![false; n];
     {
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         for sym in &out.symbols {
-            if sym.class == Token::Glo as i64
+            if sym.class == SymbolClass::Glo as i64
                 && sym.defined_here
                 && sym.storage_is_const
                 && !sym.is_thread_local
@@ -1149,10 +1151,10 @@ pub(crate) fn apply_data_liveness(
         .map(|i| (obj_end(i) - starts[i], obj_align[i]))
         .unzip();
     if image {
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         for sym in &out.symbols {
             let name = sym.section_name.as_deref();
-            if sym.class == Token::Glo as i64
+            if sym.class == SymbolClass::Glo as i64
                 && sym.defined_here
                 && !sym.is_thread_local
                 && (0..data_len).contains(&sym.val)
@@ -1170,7 +1172,7 @@ pub(crate) fn apply_data_liveness(
     let mut initialized = alloc::vec![false; n];
     if zero_fill == ZeroFill::Uninitialized {
         for sym in &out.symbols {
-            if sym.class == crate::c5::token::Token::Glo as i64
+            if sym.class == crate::c5::symbol::SymbolClass::Glo as i64
                 && sym.defined_here
                 && sym.has_initializer
                 && !sym.implicit_zero
@@ -1664,12 +1666,12 @@ mod tests {
 
     /// Offsets of the defined `.data` objects, keyed by name.
     fn data_syms(program: &Program) -> alloc::vec::Vec<(&str, i64, i64)> {
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         program
             .symbols
             .iter()
             .filter(|s| {
-                s.class == Token::Glo as i64
+                s.class == SymbolClass::Glo as i64
                     && s.defined_here
                     && !s.is_thread_local
                     && !s.name.is_empty()

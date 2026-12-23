@@ -12,9 +12,10 @@ use crate::c5::ir::{
 use crate::c5::op::Intrinsic;
 use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::program::{Program, VariableInfo};
+use crate::c5::symbol::SymbolClass;
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
-use crate::c5::token::{Token, Ty};
+use crate::c5::types::Ty;
 use crate::c5::types::UNSIGNED_BIT;
 
 use super::abi::AbiTypes;
@@ -314,7 +315,7 @@ impl<'a> ModuleIrGen<'a> {
         let pc = self.typed.procs.len() + 2 + self.extern_function_imports.len();
         let mut sym = Symbol {
             name: String::from(name),
-            class: Token::Fun as i64,
+            class: SymbolClass::Fun as i64,
             val: pc as i64,
             defined_here: false,
             linkage: Linkage::External,
@@ -463,12 +464,12 @@ impl<'a> ModuleIrGen<'a> {
                         .insert(String::from(name), CCallee::Binding(idx));
                 }
                 let found = (self.symbols.iter()).position(|s| {
-                    !s.defined_here && s.class == Token::Glo as i64 && s.name == name
+                    !s.defined_here && s.class == SymbolClass::Glo as i64 && s.name == name
                 });
                 let sym = found.unwrap_or_else(|| {
                     self.symbols.push(Symbol {
                         name: String::from(name),
-                        class: Token::Glo as i64,
+                        class: SymbolClass::Glo as i64,
                         type_: (Ty::Char as i64) + (Ty::Ptr as i64),
                         defined_here: false,
                         is_extern_decl: true,
@@ -539,7 +540,7 @@ impl<'a> ModuleIrGen<'a> {
                 self.symbols.push(Symbol {
                     name: g.qualified_name.clone(),
                     asm_name: Some(g.name.clone()),
-                    class: Token::Glo as i64,
+                    class: SymbolClass::Glo as i64,
                     defined_here: false,
                     is_extern_decl: true,
                     linkage: Linkage::External,
@@ -558,7 +559,7 @@ impl<'a> ModuleIrGen<'a> {
             let mut sym = Symbol {
                 name: g.qualified_name.clone(),
                 asm_name: Some(g.name.clone()),
-                class: Token::Glo as i64,
+                class: SymbolClass::Glo as i64,
                 val: off,
                 defined_here: true,
                 data_byte_size: size as i64,
@@ -642,7 +643,7 @@ impl<'a> ModuleIrGen<'a> {
             let ent_pc = Self::ent_pc_of(p.id);
             let sym = Symbol {
                 name: p.name.clone(),
-                class: Token::Fun as i64,
+                class: SymbolClass::Fun as i64,
                 val: ent_pc as i64,
                 defined_here: true,
                 linkage: if p.exported || p.is_main {

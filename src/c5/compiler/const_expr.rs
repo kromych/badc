@@ -32,10 +32,11 @@ use alloc::format;
 
 use super::super::error::C5Error;
 use super::super::softfloat::{F128, Format};
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
+use crate::c5::types::Ty;
 use crate::c5::types::{
     add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty, is_long_double_ty,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty, long_double_ty,

@@ -1576,11 +1576,11 @@ pub(crate) fn ctfe_mutable_objects(
     image_end: usize,
     size_of: impl Fn(&crate::c5::symbol::Symbol) -> usize,
 ) -> Vec<(usize, usize)> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     symbols
         .iter()
         .filter(|s| {
-            s.class == Token::Glo as i64
+            s.class == SymbolClass::Glo as i64
                 && s.defined_here
                 && !s.is_thread_local
                 && !s.is_alias

@@ -4,9 +4,10 @@
 use alloc::vec::Vec;
 
 use super::super::preprocessor::builtins::library_prototype;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use crate::c5::symbol::FnParams;
+use crate::c5::types::Ty;
 use crate::c5::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
 use crate::c5::types::{
     is_struct_value_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,

@@ -10,8 +10,9 @@ use super::super::ast::{Expr, ExprId, MemTransferOp, UnOp};
 use super::super::diag::{Code, Diagnostic};
 use super::super::error::C5Error;
 use super::super::lexer::LexerSnapshot;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     add_ptr_level, argument_promotion, is_pointer_ty, is_struct_ty, is_vector_ty,
     unqualified_version_ty, unsigned_ty, void_ptr_ty,

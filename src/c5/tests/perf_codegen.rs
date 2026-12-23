@@ -1756,7 +1756,7 @@ fn void_binding_asks_for_no_extension() {
 #[test]
 fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
     use crate::c5::codegen::{ReturnExt, return_extension};
-    use crate::c5::token::Ty;
+    use crate::c5::types::Ty;
     let program = crate::Compiler::with_target(
         "#pragma dylib(libc, \"libc.so.6\")\n\
          #pragma binding(libc::ext_schar, \"ext_schar\")\n\
@@ -1790,7 +1790,7 @@ fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
 #[test]
 fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     use crate::c5::codegen::return_rides_low_word;
-    use crate::c5::token::Ty;
+    use crate::c5::types::Ty;
     use crate::c5::types::{unsigned_ty, void_ty};
     let targets = [
         Target::LinuxX64,

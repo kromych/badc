@@ -756,7 +756,7 @@ fn push_attr(out: &mut Vec<u8>, name: u8, form: u8) {
     write_uleb128(out, form as u64);
 }
 
-/// What a subprogram DIE needs from the function's `Token::Fun` symbol,
+/// What a subprogram DIE needs from the function's `SymbolClass::Fun` symbol,
 /// resolved before the type catalog is laid out.
 #[derive(Clone, Copy)]
 struct FnFacts {
@@ -893,7 +893,7 @@ impl RelocInfoUnit<'_> {
         let mut functions: alloc::collections::BTreeMap<&str, &crate::c5::symbol::Symbol> =
             alloc::collections::BTreeMap::new();
         for s in &program.symbols {
-            if s.class == super::super::token::Token::Fun as i64 {
+            if s.class == super::super::symbol::SymbolClass::Fun as i64 {
                 functions.entry(s.link_name()).or_insert(s);
             }
         }
@@ -1163,11 +1163,11 @@ impl RelocInfoUnit<'_> {
 /// this unit defines, in declaration order.
 fn static_storage_objects(program: &Program) -> Vec<usize> {
     use crate::c5::symbol::Linkage;
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let mut seen: alloc::collections::BTreeSet<&str> = alloc::collections::BTreeSet::new();
     let mut out = Vec::new();
     for (i, sym) in program.symbols.iter().enumerate() {
-        if sym.class != Token::Glo as i64
+        if sym.class != SymbolClass::Glo as i64
             || !sym.defined_here
             || sym.name.is_empty()
             || sym.is_alias
@@ -1752,7 +1752,7 @@ impl<'a> TypeCatalog<'a> {
         }
     }
 
-    /// The return type of a function definition, from the `Token::Fun`
+    /// The return type of a function definition, from the `SymbolClass::Fun`
     /// symbol's `type_`.
     fn of_return(&mut self, tag: i64, spelling: DeclSpelling) -> Option<TypeId> {
         match decompose_pointer_chain(tag) {
@@ -2301,7 +2301,7 @@ mod str_pool {
 #[cfg(test)]
 mod address_width {
     use super::*;
-    use crate::c5::token::Ty;
+    use crate::c5::types::Ty;
 
     /// The `DW_AT_byte_size` a pointer DIE for `int *` carries, and the one
     /// the `long` base type carries, for an object of `class`.

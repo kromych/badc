@@ -29,6 +29,19 @@ pub struct DeclSpelling {
     pub addr_space_level: u8,
 }
 
+/// Symbol table classes. The C lexer uses the same values for names
+/// whose declarations change how the parser reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub(crate) enum SymbolClass {
+    Num = 128,
+    Fun,
+    Sys,
+    Glo,
+    Loc,
+    Typedef = 194,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Symbol {
     pub name: String,
@@ -64,15 +77,15 @@ pub(crate) struct Symbol {
 
     // ---- Function-only metadata ----
     /// The function type this symbol names, or the one a function-pointer
-    /// object or typedef leads to: the parameters (for `Token::Fun` and
-    /// `Token::Sys` symbols the declared ones in source order), the calling
+    /// object or typedef leads to: the parameters (for `SymbolClass::Fun` and
+    /// `SymbolClass::Sys` symbols the declared ones in source order), the calling
     /// convention and the function type a call's result points to. The
     /// `i64` tag holds only the return type.
     pub fn_type: FnType,
 
     /// The flat index of the `#pragma binding` that names this identifier.
     /// A binding declares nothing: a file-scope function declaration of the
-    /// name makes it a `Token::Sys` symbol that calls through the binding.
+    /// name makes it a `SymbolClass::Sys` symbol that calls through the binding.
     pub binding_slot: Option<i64>,
 
     /// True for a function declared `_Noreturn` / `noreturn` (C11
@@ -87,7 +100,7 @@ pub(crate) struct Symbol {
     /// marks the caller as a call to `setjmp` does.
     pub is_returns_twice: bool,
 
-    /// Set on a `Token::Glo` symbol declared with the
+    /// Set on a `SymbolClass::Glo` symbol declared with the
     /// `_Thread_local` storage class (C11). Drives the TLS
     /// lowering paths in the per-target writers: ELF .tdata /
     /// .tbss + GOT slot, PE TLS directory + _tls_index, Mach-O
@@ -217,7 +230,7 @@ pub(crate) struct Symbol {
     /// for the bare form.
     pub init_priority: Option<u32>,
 
-    /// Placement alignment of a `Token::Glo` object with storage: the
+    /// Placement alignment of a `SymbolClass::Glo` object with storage: the
     /// widest of the declarator's `aligned(N)` / `_Alignas` request, the
     /// type's natural alignment, and a typedef's `aligned(N)` type
     /// attribute. Zero when the object never went through storage
@@ -322,7 +335,7 @@ pub(crate) struct Symbol {
     /// null comparison of such a member false.
     pub storage_is_const: bool,
 
-    /// True once a `Token::Glo` symbol has been seen with an
+    /// True once a `SymbolClass::Glo` symbol has been seen with an
     /// explicit initializer (`= ...`). Tentative-definition
     /// merges (C11 6.9.2): a forward `static T x;` (or the same
     /// translation unit's `extern T x;`) is allowed to be
@@ -379,7 +392,7 @@ pub(crate) struct Symbol {
     /// `F *p` over a function pointer is a pointer to one.
     pub is_function_type: bool,
 
-    /// Set on a `Token::Fun` symbol whose declared return type was bare
+    /// Set on a `SymbolClass::Fun` symbol whose declared return type was bare
     /// `void`. Consumed by the `return` statement, which accepts a bare
     /// `return;` and diagnoses an operand of non-void type (C99 6.8.6.4p1),
     /// and by the fall-off diagnostic, which such a function never takes.
@@ -389,7 +402,7 @@ pub(crate) struct Symbol {
     /// prototype before it, whose type then has none (C99 6.9.1p7).
     pub unprototyped_def: bool,
 
-    /// Set on a `Token::Typedef` symbol whose alias chain ends
+    /// Set on a `SymbolClass::Typedef` symbol whose alias chain ends
     /// at the bare `void` keyword. Because `void` and
     /// `unsigned char` share the same type encoding, the
     /// function-parameter parser consults this flag to
@@ -426,8 +439,8 @@ pub(crate) struct Symbol {
     /// informational only.
     pub linkage: Linkage,
 
-    /// True for a `Token::Fun` whose body has been emitted into
-    /// `Compiler::text`, or a `Token::Glo` whose storage has been
+    /// True for a `SymbolClass::Fun` whose body has been emitted into
+    /// `Compiler::text`, or a `SymbolClass::Glo` whose storage has been
     /// allocated in `Compiler::data` / `Compiler::tls_data`.
     /// False for forward prototypes (`int foo();`) and for
     /// `extern T x;` declarations whose definition lives in
@@ -435,7 +448,7 @@ pub(crate) struct Symbol {
     /// references in the link-unit symbol table.
     pub defined_here: bool,
 
-    /// True for a `Token::Glo` this unit defined whose storage data
+    /// True for a `SymbolClass::Glo` this unit defined whose storage data
     /// compaction dropped because no live code reached it. The record
     /// stays so the AST's symbol indices hold; `defined_here` is
     /// cleared so no writer places it. The parse-time facts about the
@@ -939,6 +952,14 @@ pub fn inline_definition(sym: &Symbol, model: InlineModel) -> bool {
 }
 
 impl Symbol {
+    #[cfg(any(feature = "c3", feature = "fortran", feature = "zig"))]
+    pub(crate) fn named(name: String) -> Self {
+        Self {
+            name,
+            ..Self::default()
+        }
+    }
+
     /// The declared parameter types of the function type this symbol names
     /// or points to.
     pub(crate) fn params(&self) -> &[i64] {
@@ -1021,17 +1042,17 @@ impl Symbol {
             && !self.is_alias
             && !self.is_thread_local
             && !self.name.is_empty()
-            && (self.is_fun_entity() || self.class == crate::c5::token::Token::Glo as i64)
+            && (self.is_fun_entity() || self.class == crate::c5::symbol::SymbolClass::Glo as i64)
     }
 
-    /// Whether the slot denotes a function entity: a live `Token::Fun`
+    /// Whether the slot denotes a function entity: a live `SymbolClass::Fun`
     /// binding, or a scoped function declaration whose name binding was
     /// unwound at scope exit (`class` back to 0) while `val`, the
     /// prototype and the linkage stayed on the slot. Consumers reading
     /// the entity (call lowering, import scans) use this; name lookup
     /// keys on `class` alone.
     pub fn is_fun_entity(&self) -> bool {
-        self.class == crate::c5::token::Token::Fun as i64
+        self.class == crate::c5::symbol::SymbolClass::Fun as i64
             || (self.class == 0 && self.scoped_fn_decl)
     }
 
@@ -1041,7 +1062,7 @@ impl Symbol {
     /// C99 6.9.2: an object with external linkage declared only `extern`,
     /// with no initializer, is defined by another unit.
     pub fn declares_no_storage(&self) -> bool {
-        self.class == crate::c5::token::Token::Glo as i64
+        self.class == crate::c5::symbol::SymbolClass::Glo as i64
             && self.linkage == Linkage::External
             && self.is_extern_decl
             && !self.has_initializer
@@ -1049,7 +1070,7 @@ impl Symbol {
 
     pub fn is_link_entity(&self) -> bool {
         self.is_fun_entity()
-            || self.class == crate::c5::token::Token::Glo as i64
+            || self.class == crate::c5::symbol::SymbolClass::Glo as i64
             || self.scoped_obj_decl
     }
 }
@@ -1157,7 +1178,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             parked_param: _,
             undefined_note: _,
         } = self;
-        if *class != crate::c5::token::Token::Glo as i64
+        if *class != crate::c5::symbol::SymbolClass::Glo as i64
             || !*defined_here
             || *is_thread_local
             || !r.in_data(*val)

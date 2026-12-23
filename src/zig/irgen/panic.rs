@@ -6,12 +6,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{ModuleIrGen, make_symbol};
+use super::ModuleIrGen;
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
 use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::symbol::Linkage;
-use crate::c5::token::Token;
+use crate::c5::symbol::Symbol;
+use crate::c5::symbol::SymbolClass;
 use crate::zig::diag::{Phase, ZigError, ZigNote};
 use crate::zig::hir::{FnId, HirReloc};
 use crate::zig::sema::comptime_val::tag_value;
@@ -140,8 +141,8 @@ impl ModuleIrGen<'_> {
             return;
         };
         let name = String::from("__zig_panic");
-        let mut sym = make_symbol(name.clone(), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(name.clone());
+        sym.class = SymbolClass::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = true;
         sym.type_ = crate::c5::types::void_ty();

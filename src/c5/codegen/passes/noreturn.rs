@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, Terminator};
 use crate::c5::program::Program;
-use crate::c5::token::Token;
+use crate::c5::symbol::SymbolClass;
 
 /// Seal every call to a function that does not return, in `funcs`, and
 /// with `infer` the calls to the functions of `funcs` found not to.
@@ -55,7 +55,7 @@ impl Known {
                 .collect(),
             bindings: symbols
                 .iter()
-                .filter(|s| s.is_noreturn && s.class == Token::Sys as i64)
+                .filter(|s| s.is_noreturn && s.class == SymbolClass::Sys as i64)
                 .map(|s| s.val)
                 .collect(),
             entries: symbols

@@ -6695,7 +6695,7 @@ mod tests {
             ..Default::default()
         };
         assert!(is_inline_candidate(&two_return(false, None), 32, abi, None));
-        let double = Some(crate::c5::token::Ty::Double as i64);
+        let double = Some(crate::c5::types::Ty::Double as i64);
         assert!(is_inline_candidate(
             &two_return(true, double),
             32,

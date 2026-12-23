@@ -15,7 +15,7 @@ use super::super::error::C5Error;
 use super::super::ir::BinOp;
 use super::super::ir::imm_safe_binop;
 use super::super::irgen::fold_const_int_binop;
-use super::super::token::Ty;
+use super::super::types::Ty;
 use super::Compiler;
 use crate::c5::diag::Site;
 use crate::c5::symbol::Disuse;

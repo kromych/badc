@@ -12,7 +12,7 @@
 //!
 //! Type tags on each `Expr` keep the same `i64` encoding the
 //! single-pass parser already computes into `self.ty` (see
-//! `c5::token::Ty` for the band scheme: pointers add to the base,
+//! `c5::types::Ty` for the band scheme: pointers add to the base,
 //! `Ty::Long` is a target-width tag, `Ty::LongLong` is always
 //! 64-bit, etc.). Symbol references are resolved at parse time and
 //! stored as a symbol-table index, so the walker never re-runs name
@@ -1480,7 +1480,7 @@ impl Ast {
     /// statement-expression parser to type `({ ...; expr; })` from
     /// its last expression-statement.
     pub(crate) fn expr_value_ty(&self, id: ExprId) -> i64 {
-        expr_ty(self.expr(id)).unwrap_or(crate::c5::token::Ty::Int as i64)
+        expr_ty(self.expr(id)).unwrap_or(crate::c5::types::Ty::Int as i64)
     }
 
     pub(crate) fn stmt(&self, id: StmtId) -> &Stmt {
@@ -1759,7 +1759,7 @@ pub(crate) fn expr_ty(e: &Expr) -> Option<i64> {
         plain_ty_expr!(ty) => Some(*ty),
         Expr::Cast { to_ty, .. } => Some(*to_ty),
         // `sizeof <vla>` is a runtime `size_t`; c5 types it as `int`.
-        Expr::VlaSizeof { .. } => Some(crate::c5::token::Ty::Int as i64),
+        Expr::VlaSizeof { .. } => Some(crate::c5::types::Ty::Int as i64),
         Expr::CompoundLiteral { ty, .. } => Some(*ty),
         // GNU C types `&&label` as `void *`.
         Expr::LabelAddr(_) => Some(crate::c5::types::void_ptr_ty()),

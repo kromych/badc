@@ -23,9 +23,10 @@ use super::super::diag::Code;
 use alloc::vec::Vec;
 
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::decl_base::ImplicitInt;
+use crate::c5::types::Ty;
 
 /// Bundle returned from `parse_function_params` -- keeps the per-param
 /// symbol indices (needed by the function-body binding step) together

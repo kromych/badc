@@ -2026,7 +2026,7 @@ fn windows_backspace_and_inquire_size_import_msvcrt_ftell() {
                 if b.local_name == "ftell" {
                     assert_eq!(d.path, "msvcrt.dll");
                     assert_eq!(b.real_symbol, "ftell");
-                    assert_eq!(b.return_type_tag, Some(crate::c5::token::Ty::Int as i64));
+                    assert_eq!(b.return_type_tag, Some(crate::c5::types::Ty::Int as i64));
                     saw_ftell = true;
                 }
             }

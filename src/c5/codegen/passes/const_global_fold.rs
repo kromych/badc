@@ -27,7 +27,7 @@ use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
 use crate::c5::program::Program;
 use crate::c5::symbol::Linkage;
-use crate::c5::token::Token;
+use crate::c5::symbol::SymbolClass;
 
 /// An address constant a relocated slot receives at link time, in the
 /// form the IR materializes it.
@@ -114,7 +114,7 @@ impl<'a> ConstData<'a> {
             .symbols
             .iter()
             .filter(|s| {
-                s.class == Token::Glo as i64
+                s.class == SymbolClass::Glo as i64
                     && s.storage_is_const
                     && s.has_initializer
                     && s.defined_here
@@ -142,7 +142,7 @@ impl<'a> ConstData<'a> {
         // reference: this unit's definition, else the extern declaration.
         let mut by_name: BTreeMap<&str, AddrConst> = BTreeMap::new();
         for (i, s) in program.symbols.iter().enumerate() {
-            if s.class != Token::Glo as i64 || s.is_thread_local {
+            if s.class != SymbolClass::Glo as i64 || s.is_thread_local {
                 continue;
             }
             if s.defined_here && !s.is_weak && (0..data_len).contains(&s.val) {
@@ -204,7 +204,7 @@ impl<'a> ConstData<'a> {
         relocs.sort_unstable_by_key(|&(off, _)| off);
         let mut objects: Vec<(i64, i64)> = (program.symbols.iter())
             .filter(|s| {
-                s.class == Token::Glo as i64
+                s.class == SymbolClass::Glo as i64
                     && s.defined_here
                     && !s.is_weak
                     && !s.is_thread_local
@@ -216,7 +216,7 @@ impl<'a> ConstData<'a> {
         objects.sort_unstable();
         let strlen = (
             (program.symbols.iter())
-                .find(|s| s.name == "strlen" && s.class == Token::Sys as i64)
+                .find(|s| s.name == "strlen" && s.class == SymbolClass::Sys as i64)
                 .map(|s| s.val),
             (program.extern_function_imports.iter())
                 .find(|(_, name)| name == "strlen")
@@ -1208,7 +1208,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
         .symbols
         .iter()
         .filter(|s| {
-            s.class == Token::Glo as i64
+            s.class == SymbolClass::Glo as i64
                 && s.storage_is_const
                 && s.has_initializer
                 && s.defined_here

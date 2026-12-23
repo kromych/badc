@@ -20,8 +20,9 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::ir::LoadKind;
 use super::super::symbol::{ScopedBinding, Symbol};
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     is_bool_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, load_op_for,
     unsigned_ty,
@@ -2128,7 +2129,7 @@ impl Compiler {
         let ty = if crate::c5::ir::is_comparison_op(op)
             && !crate::c5::types::is_vector_ty(&self.structs, self.ty)
         {
-            super::super::token::Ty::Int as i64
+            super::super::types::Ty::Int as i64
         } else {
             self.ty
         };

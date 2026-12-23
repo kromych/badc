@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::softfloat::Format;
-use super::super::token::Ty;
+use super::super::types::Ty;
 use super::Compiler;
 use super::const_expr::{ConstAddr, ConstRoot, ConstVal, float_format};
 use crate::c5::types::{

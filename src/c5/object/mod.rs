@@ -905,7 +905,7 @@ pub(crate) fn single_tu_image_for_test(
             regions,
         ));
     }
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let (compacted, bss_size, mut build) = compact_and_lower(program.clone(), target, options)?;
     crate::c5::codegen::emit_ssa_dump(&mut build);
     let program = &compacted;
@@ -922,7 +922,7 @@ pub(crate) fn single_tu_image_for_test(
         sym_offsets: program
             .symbols
             .iter()
-            .filter(|s| s.class == Token::Glo as i64 && s.defined_here && !s.is_alias)
+            .filter(|s| s.class == SymbolClass::Glo as i64 && s.defined_here && !s.is_alias)
             .map(|s| (s.name.clone(), s.val as u64))
             .collect(),
     };

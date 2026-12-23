@@ -1449,12 +1449,14 @@ impl<'a> RelocWriter<'a> {
     /// TODO: `.debug_info` / `.debug_line` still describe carved
     /// functions at their pre-carve `.text` offsets.
     fn plan_text_carve(&mut self) -> Result<(), C5Error> {
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let (program, build) = (self.program, self.build);
         let fn_section: BTreeMap<&str, &str> = program
             .symbols
             .iter()
-            .filter(|s| s.class == Token::Fun as i64 && s.defined_here && s.section_name.is_some())
+            .filter(|s| {
+                s.class == SymbolClass::Fun as i64 && s.defined_here && s.section_name.is_some()
+            })
             .map(|s| (s.link_name(), s.section_name.as_deref().unwrap_or("")))
             .collect();
         // The emitted code ends at the last recorded native offset; the
@@ -1577,13 +1579,13 @@ impl<'a> RelocWriter<'a> {
     /// the emission order a toolchain assembler produces.
     fn plan_named_data(&mut self) -> Result<Vec<NamedDataObj>, C5Error> {
         use crate::c5::symbol::Linkage;
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let (program, build) = (self.program, self.build);
         let reloc_slots = relocated_data_offsets(program, &build.label_relocs);
         let data_file_len = build.data.len() as u64;
         let mut named_objs: Vec<NamedDataObj> = Vec::new();
         for sym in &program.symbols {
-            if sym.class != Token::Glo as i64
+            if sym.class != SymbolClass::Glo as i64
                 || !sym.defined_here
                 || sym.is_alias
                 || sym.is_thread_local
@@ -1668,7 +1670,7 @@ impl<'a> RelocWriter<'a> {
                         .symbols
                         .iter()
                         .filter(|s| {
-                            s.class == Token::Glo as i64
+                            s.class == SymbolClass::Glo as i64
                                 && s.val as u64 == off
                                 && s.defined_here
                                 && !s.is_alias
@@ -2008,19 +2010,19 @@ impl<'a> RelocWriter<'a> {
     /// symbol to precede every GLOBAL one.
     fn classify_functions(&mut self) {
         use crate::c5::asm::AsmSymBind;
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let (program, build) = (self.program, self.build);
         let names = &mut self.names;
         let func_linkage_by_pc: BTreeMap<usize, crate::c5::symbol::Linkage> = program
             .symbols
             .iter()
-            .filter(|s| s.class == Token::Fun as i64 && s.defined_here && !s.is_alias)
+            .filter(|s| s.class == SymbolClass::Fun as i64 && s.defined_here && !s.is_alias)
             .map(|s| (s.val as usize, s.linkage))
             .collect();
         let weak_library_fns: BTreeSet<&str> = program
             .symbols
             .iter()
-            .filter(|s| s.is_weak && s.class == Token::Sys as i64)
+            .filter(|s| s.is_weak && s.class == SymbolClass::Sys as i64)
             .map(|s| s.name.as_str())
             .collect();
         names.weak_names = program
@@ -2171,7 +2173,7 @@ impl<'a> RelocWriter<'a> {
     /// the aliases whose chain ends undefined.
     fn collect_defined_names(&mut self) {
         use crate::c5::symbol::Linkage;
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let (program, build) = (self.program, self.build);
         let asm_sections = self.asm_sections;
         let names = &mut self.names;
@@ -2229,7 +2231,7 @@ impl<'a> RelocWriter<'a> {
             .symbols
             .iter()
             .filter(|s| {
-                s.class == Token::Glo as i64
+                s.class == SymbolClass::Glo as i64
                     && s.defined_here
                     && !s.name.is_empty()
                     && matches!(s.linkage, Linkage::External | Linkage::Internal)
@@ -2279,7 +2281,7 @@ impl<'a> RelocWriter<'a> {
         // thread-local's value is a TLS-block offset, not a `.data` offset,
         // so it keeps its own list.
         for sym in &program.symbols {
-            if sym.class != Token::Glo as i64 || !sym.defined_here || sym.name.is_empty() {
+            if sym.class != SymbolClass::Glo as i64 || !sym.defined_here || sym.name.is_empty() {
                 continue;
             }
             let size = crate::c5::layout::data_object_byte_size(sym);

@@ -35,8 +35,8 @@ use crate::c5::error::C5Error;
 use crate::c5::ir::{FunctionSsa, Inst};
 use crate::c5::program::{AliasBind, Program};
 use crate::c5::symbol::Linkage;
+use crate::c5::symbol::SymbolClass;
 use crate::c5::target::Target;
-use crate::c5::token::Token;
 use abi::{FuncAbi, WasmFuncType, call_abi, func_abi, scalar_tag_valtype};
 use cfg::StructuredCfg;
 use debug::{WasmDebugVar, WasmFuncDebug, WasmLineRow, WasmRawDwarf, WasmUnitDebug, WasmVarLoc};
@@ -176,7 +176,7 @@ impl<'a> UnitSymIndex<'a> {
         let mut fun_or_sys_by_name = BTreeMap::new();
         for (i, s) in program.symbols.iter().enumerate() {
             let is_fun = s.is_fun_entity();
-            let is_sys = s.class == Token::Sys as i64;
+            let is_sys = s.class == SymbolClass::Sys as i64;
             if is_fun {
                 let ln = s.link_name();
                 fun_by_name.entry(ln).or_insert(i);
@@ -494,7 +494,7 @@ pub(crate) fn lower_unit(
     // Index all external data definitions across all units.
     for u in &units {
         for sym in &u.program.symbols {
-            if sym.defined_here && !sym.is_extern_decl && sym.class == Token::Glo as i64 {
+            if sym.defined_here && !sym.is_extern_decl && sym.class == SymbolClass::Glo as i64 {
                 let base = if sym.is_thread_local {
                     u.tls_base
                 } else {
@@ -888,7 +888,7 @@ fn collect_unit_undefined(
         .symbols
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.class == Token::Sys as i64)
+        .filter(|(_, s)| s.class == SymbolClass::Sys as i64)
         .map(|(i, s)| (s.val, i))
         .collect();
 
@@ -1056,7 +1056,7 @@ fn split_setjmp_blocks(
         .symbols
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.class == Token::Sys as i64)
+        .filter(|(_, s)| s.class == SymbolClass::Sys as i64)
         .map(|(i, s)| (s.val, i))
         .collect();
 
@@ -1223,7 +1223,7 @@ fn collect_imports(
             .symbols
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.class == Token::Sys as i64)
+            .filter(|(_, s)| s.class == SymbolClass::Sys as i64)
             .map(|(i, s)| (s.val, i))
             .collect();
 
@@ -2001,7 +2001,10 @@ fn resolve_named_data_or_code(
     tls_base: u32,
 ) -> Result<u32, C5Error> {
     if let Some(def) = program.symbols.iter().find(|s| {
-        s.defined_here && !s.is_extern_decl && s.class == Token::Glo as i64 && s.link_name() == name
+        s.defined_here
+            && !s.is_extern_decl
+            && s.class == SymbolClass::Glo as i64
+            && s.link_name() == name
     }) {
         let base = if def.is_thread_local {
             tls_base
@@ -2118,7 +2121,7 @@ fn effective_program_aligns(program: &Program) -> (u32, u32) {
     for sym in &program.symbols {
         if sym.defined_here
             && !sym.is_extern_decl
-            && sym.class == Token::Glo as i64
+            && sym.class == SymbolClass::Glo as i64
             && sym.data_align > 1
         {
             let a = (sym.data_align as u32).next_power_of_two();
@@ -2376,7 +2379,7 @@ fn populate_reloc_state(
         if !sym.defined_here
             || sym.is_extern_decl
             || (sym.artificial && sym.linkage == Linkage::Internal)
-            || sym.class != Token::Glo as i64
+            || sym.class != SymbolClass::Glo as i64
         {
             continue;
         }

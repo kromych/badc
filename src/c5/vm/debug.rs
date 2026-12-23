@@ -18,8 +18,8 @@ use crate::c5::program::Program;
 use crate::c5::simd::SveElem;
 use crate::c5::softfp;
 use crate::c5::target::{LongDoubleKind, Target};
-use crate::c5::token::Ty;
 use crate::c5::types;
+use crate::c5::types::Ty;
 use crate::c5::types::{EnumDef, StructDef, StructField, SveType};
 
 const MAX_DISPLAY_ELEMS: usize = 64;

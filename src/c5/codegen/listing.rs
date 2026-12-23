@@ -585,7 +585,7 @@ mod rows {
     /// of every row, the prologue, takes the function's first row, as the
     /// DWARF line program places them; directives and padding take none.
     pub(crate) fn render(listing: &Listing, program: &Program, build: &Build) -> Rendered {
-        use crate::c5::token::Token;
+        use crate::c5::symbol::SymbolClass;
         let bytes = listing.text.as_deref().unwrap_or(&build.text);
         let entries: BTreeMap<usize, &str> = (build.func_ent_pcs.iter().zip(&build.func_names))
             .filter_map(|(&pc, name)| {
@@ -604,7 +604,7 @@ mod rows {
         }
         let data: BTreeMap<u64, (&str, u64)> = (program.symbols.iter())
             .filter(|s| {
-                s.class == Token::Glo as i64
+                s.class == SymbolClass::Glo as i64
                     && s.defined_here
                     && !s.is_alias
                     && !s.is_thread_local

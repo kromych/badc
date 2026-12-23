@@ -365,7 +365,7 @@ impl<'a> ModuleCtx<'a> {
         if let Some(def) = self.program.symbols.iter().find(|s| {
             s.defined_here
                 && !s.is_extern_decl
-                && s.class == crate::c5::token::Token::Glo as i64
+                && s.class == crate::c5::symbol::SymbolClass::Glo as i64
                 && s.is_thread_local == is_tls
                 && s.link_name() == name
         }) {

@@ -18,10 +18,12 @@ use crate::c5::debug_info::{VOID_PTR, VOID_TAG};
 use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::symbol::Linkage;
+use crate::c5::symbol::SymbolClass;
 use crate::c5::target::CallConv;
-use crate::c5::token::{Token, Ty};
+use crate::c5::types::Ty;
 
-use super::{ModuleIrGen, NEWUNIT_BASE, NEWUNIT_SLOTS, USER_UNIT_SLOTS, make_symbol};
+use super::{ModuleIrGen, NEWUNIT_BASE, NEWUNIT_SLOTS, USER_UNIT_SLOTS};
+use crate::c5::symbol::Symbol;
 
 pub(crate) use self::direct::{
     ensure_io_direct_flush, ensure_io_direct_read, ensure_io_direct_seek,
@@ -150,8 +152,8 @@ pub(super) fn finish_helper(
     func.end_pc = ent_pc + 1;
     m.ssa_funcs.push(func);
 
-    let mut sym = make_symbol(String::from(name), Token::Id as i64);
-    sym.class = Token::Fun as i64;
+    let mut sym = Symbol::named(String::from(name));
+    sym.class = SymbolClass::Fun as i64;
     sym.val = ent_pc as i64;
     sym.defined_here = true;
     sym.type_ = if ret_tag == 0 { VOID_TAG } else { ret_tag };

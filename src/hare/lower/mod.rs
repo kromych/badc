@@ -824,7 +824,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
     pub(crate) fn emit_rt_malloc(&mut self, bytes: ValueId) -> ValueId {
         let pw = self.target.ptr_width_bytes() as u32;
-        let ptr_tag = (crate::c5::token::Ty::Int as i64) + (crate::c5::token::Ty::Ptr as i64);
+        let ptr_tag = (crate::c5::types::Ty::Int as i64) + (crate::c5::types::Ty::Ptr as i64);
         self.call_rt("rt.malloc", vec![bytes], &[pw], ptr_tag)
     }
 
@@ -840,7 +840,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.ensure",
             vec![slice_ptr, sz],
             &[pw, pw],
-            crate::c5::token::Ty::Bool as i64,
+            crate::c5::types::Ty::Bool as i64,
         );
         self.b.binop_imm(SsaBinOp::And, v, 0xFF)
     }
@@ -884,7 +884,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.strcmp",
             vec![a_arg, b_arg],
             &[pw, pw],
-            crate::c5::token::Ty::Bool as i64,
+            crate::c5::types::Ty::Bool as i64,
         );
         if a_agg.is_some() || b_agg.is_some() {
             self.b.set_call_arg_aggs(call, vec![a_agg, b_agg]);

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::symbol::FnType;
-use super::super::token::Ty;
+use super::super::types::Ty;
 use super::Compiler;
 use super::function::{ParamForm, ParsedParams};
 use crate::c5::target::CallConv;

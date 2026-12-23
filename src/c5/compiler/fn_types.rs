@@ -9,9 +9,10 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::ir::BinOp;
 use super::super::symbol::{FnParams, FnType};
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use crate::c5::target::CallConv;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_void_ty, level_qual_bits,
     pointee_ty, ptr_depth_of, strip_unsigned, struct_id_of, struct_ptr_depth, unqualified_at_level,

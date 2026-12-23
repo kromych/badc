@@ -9,7 +9,7 @@ use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::token::Ty;
+use crate::c5::types::Ty;
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;

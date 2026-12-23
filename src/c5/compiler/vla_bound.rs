@@ -51,7 +51,7 @@ impl Compiler {
         if !is_integer_scalar_ty(ty) {
             return None;
         }
-        if strip_unsigned(ty) == crate::c5::token::Ty::Bool as i64 {
+        if strip_unsigned(ty) == crate::c5::types::Ty::Bool as i64 {
             return Some((0, 1));
         }
         let bits = 8 * self.size_of_type(ty) as u32;

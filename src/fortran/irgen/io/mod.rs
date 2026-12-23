@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::target::CallConv;
-use crate::c5::token::Ty;
+use crate::c5::types::Ty;
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;

@@ -28,10 +28,11 @@ use super::super::asm;
 use super::super::attr::Attr;
 use super::super::diag::{Code, Site};
 use super::super::error::C5Error;
-use super::super::token::{Tok, Token, Ty};
+use super::super::token::{Tok, Token};
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::diag::Category;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
     narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,

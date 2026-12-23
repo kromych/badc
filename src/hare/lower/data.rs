@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 
 use crate::Target;
 use crate::c5::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Program};
+use crate::c5::symbol::SymbolClass;
 use crate::c5::symbol::{Linkage, Symbol as C5Symbol};
-use crate::c5::token::Token as C5Token;
 
 use super::super::ast::{PrimType, Variadism};
 use super::super::error::{ErrorKind, HareError, Loc};
@@ -106,7 +106,7 @@ impl<'a> DataBuilder<'a> {
         for (tid, name, ty) in self.dwarf.typedefs_to_declare(&self.unit.types) {
             let mut c5s = C5Symbol {
                 name,
-                class: C5Token::Typedef as i64,
+                class: SymbolClass::Typedef as i64,
                 ..C5Symbol::default()
             };
             ty.apply_to_symbol(&mut c5s);
@@ -149,7 +149,7 @@ impl<'a> DataBuilder<'a> {
                 };
                 let mut c5s = C5Symbol {
                     name: sym.link_name.clone(),
-                    class: C5Token::Fun as i64,
+                    class: SymbolClass::Fun as i64,
                     val: ent_pc as i64,
                     defined_here: true,
                     linkage: if sym.exported || is_main {
@@ -198,7 +198,7 @@ impl<'a> DataBuilder<'a> {
         self.next_extern_pc += 1;
         let mut c5s = C5Symbol {
             name: object_symbol(self.program.target, link_name),
-            class: C5Token::Fun as i64,
+            class: SymbolClass::Fun as i64,
             val: pc as i64,
             defined_here: false,
             linkage: Linkage::External,
@@ -218,13 +218,13 @@ impl<'a> DataBuilder<'a> {
                     if desc.fields.len() == 1 {
                         match desc.fields[0].kind {
                             crate::c5::codegen::abi_classify::ScalarKind::F32 => {
-                                crate::c5::token::Ty::Float as i64
+                                crate::c5::types::Ty::Float as i64
                             }
                             crate::c5::codegen::abi_classify::ScalarKind::F64 => {
-                                crate::c5::token::Ty::Double as i64
+                                crate::c5::types::Ty::Double as i64
                             }
-                            _ if desc.size <= 4 => crate::c5::token::Ty::Int as i64,
-                            _ => crate::c5::token::Ty::LongLong as i64,
+                            _ if desc.size <= 4 => crate::c5::types::Ty::Int as i64,
+                            _ => crate::c5::types::Ty::LongLong as i64,
                         }
                     } else {
                         crate::c5::types::void_ty()
@@ -235,7 +235,7 @@ impl<'a> DataBuilder<'a> {
             let mut param_tys = Vec::new();
             if matches!(ret_abi, abi::ReturnAbi::AggOutPtr { .. }) {
                 param_tys
-                    .push((crate::c5::token::Ty::Int as i64) + (crate::c5::token::Ty::Ptr as i64));
+                    .push((crate::c5::types::Ty::Int as i64) + (crate::c5::types::Ty::Ptr as i64));
             }
             for p in &sig.params {
                 match abi::classify_param_abi(&self.unit.types, self.program.target, p.ty) {
@@ -245,26 +245,26 @@ impl<'a> DataBuilder<'a> {
                     }
                     abi::ParamAbi::AggByRef { .. } => {
                         param_tys.push(
-                            (crate::c5::token::Ty::Int as i64) + (crate::c5::token::Ty::Ptr as i64),
+                            (crate::c5::types::Ty::Int as i64) + (crate::c5::types::Ty::Ptr as i64),
                         );
                     }
                     abi::ParamAbi::AggInRegs(ref desc) => {
                         if desc.fields.len() == 1 {
                             let t = match desc.fields[0].kind {
                                 crate::c5::codegen::abi_classify::ScalarKind::F32 => {
-                                    crate::c5::token::Ty::Float as i64
+                                    crate::c5::types::Ty::Float as i64
                                 }
                                 crate::c5::codegen::abi_classify::ScalarKind::F64 => {
-                                    crate::c5::token::Ty::Double as i64
+                                    crate::c5::types::Ty::Double as i64
                                 }
-                                _ if desc.size <= 4 => crate::c5::token::Ty::Int as i64,
-                                _ => crate::c5::token::Ty::LongLong as i64,
+                                _ if desc.size <= 4 => crate::c5::types::Ty::Int as i64,
+                                _ => crate::c5::types::Ty::LongLong as i64,
                             };
                             param_tys.push(t);
                         } else {
                             param_tys.push(
-                                (crate::c5::token::Ty::Int as i64)
-                                    + (crate::c5::token::Ty::Ptr as i64),
+                                (crate::c5::types::Ty::Int as i64)
+                                    + (crate::c5::types::Ty::Ptr as i64),
                             );
                         }
                     }
@@ -323,7 +323,7 @@ impl<'a> DataBuilder<'a> {
             if !defined_here {
                 let c5s = C5Symbol {
                     name: object_symbol(self.program.target, &sym.link_name),
-                    class: C5Token::Glo as i64,
+                    class: SymbolClass::Glo as i64,
                     val: 0,
                     defined_here: false,
                     linkage: Linkage::External,
@@ -396,7 +396,7 @@ impl<'a> DataBuilder<'a> {
         let mut c5s = C5Symbol {
             name: sym.ident.unparse(),
             asm_name: Some(sym.link_name.clone()),
-            class: C5Token::Glo as i64,
+            class: SymbolClass::Glo as i64,
             val: offset as i64,
             defined_here: true,
             linkage: if exported {
@@ -479,7 +479,7 @@ impl<'a> DataBuilder<'a> {
             });
             let c5s = C5Symbol {
                 name: format!("{prefix}.{i}"),
-                class: C5Token::Glo as i64,
+                class: SymbolClass::Glo as i64,
                 val: off as i64,
                 defined_here: true,
                 linkage: Linkage::Internal,
@@ -542,7 +542,7 @@ impl<'a> DataBuilder<'a> {
                 });
                 let c5s = C5Symbol {
                     name: format!(".hare_test.{i}"),
-                    class: C5Token::Glo as i64,
+                    class: SymbolClass::Glo as i64,
                     val: off as i64,
                     defined_here: true,
                     linkage: Linkage::Internal,

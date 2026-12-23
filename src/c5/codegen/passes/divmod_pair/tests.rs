@@ -229,7 +229,7 @@ fn returned(func: &FunctionSsa) -> ValueId {
 /// one only where nothing does, and otherwise keeps the subtract.
 #[test]
 fn a_remainder_of_a_narrow_division_stays_narrow() {
-    use crate::c5::token::Ty;
+    use crate::c5::types::Ty;
     let unsigned = build_narrow(None, |b, a, d| b.binop(BinOp::Modu, a, d));
     let v = returned(&unsigned);
     assert!(matches!(

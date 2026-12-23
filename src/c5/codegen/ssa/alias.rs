@@ -1066,11 +1066,11 @@ pub(crate) enum SweepRel {
 /// The `[start, end)` data image spans of the unit's defined file-scope
 /// objects, sorted: each lies whole in one section of every output.
 pub(crate) fn data_objects(program: &crate::c5::program::Program) -> Vec<(i64, i64)> {
-    use crate::c5::token::Token;
+    use crate::c5::symbol::SymbolClass;
     let len = program.image_len() as i64;
     let mut out: Vec<(i64, i64)> = (program.symbols.iter())
         .filter(|s| {
-            s.class == Token::Glo as i64
+            s.class == SymbolClass::Glo as i64
                 && s.defined_here
                 && !s.is_thread_local
                 && (0..len).contains(&s.val)

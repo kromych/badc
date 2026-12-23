@@ -10,7 +10,7 @@ use super::super::error::C5Error;
 use super::super::ir::BinOp;
 use super::super::ms_intrinsic::{self, Op, Param, Scalar};
 use super::super::op::Intrinsic;
-use super::super::token::Ty;
+use super::super::types::Ty;
 use super::Compiler;
 use crate::c5::types::{
     CONST_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,

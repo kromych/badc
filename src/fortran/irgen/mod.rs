@@ -20,9 +20,10 @@ use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, i
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::program::{ExportedFunction, Program, VariableInfo};
+use crate::c5::symbol::SymbolClass;
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
-use crate::c5::token::{Token, Ty};
+use crate::c5::types::Ty;
 use crate::c5::types::struct_ty_for;
 use crate::c5::types::{StructDef, StructField};
 
@@ -621,8 +622,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = thunk_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(thunk_name, Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(thunk_name);
+        sym.class = SymbolClass::Fun as i64;
         sym.val = thunk_pc as i64;
         sym.defined_here = true;
         sym.type_ = ret_tag_for_abi(&orig_abi.ret, self.target);
@@ -637,8 +638,8 @@ impl<'a> ModuleIrGen<'a> {
         let buf = alloc::vec![0u8; size.max(8)];
         let off = self.alloc_data(&buf, 8, false);
         let sym_idx = self.symbols.len() as u32;
-        let mut sym = make_symbol(String::from(name), Token::Id as i64);
-        sym.class = Token::Glo as i64;
+        let mut sym = Symbol::named(String::from(name));
+        sym.class = SymbolClass::Glo as i64;
         sym.val = off;
         sym.data_byte_size = buf.len() as i64;
         sym.data_align = 8;
@@ -761,8 +762,8 @@ impl<'a> ModuleIrGen<'a> {
 
             let sym_idx = self.symbols.len() as u32;
             let is_internal_eqv = cb.link_name.starts_with("__eqv_");
-            let mut sym = make_symbol(cb.link_name.clone(), Token::Id as i64);
-            sym.class = Token::Glo as i64;
+            let mut sym = Symbol::named(cb.link_name.clone());
+            sym.class = SymbolClass::Glo as i64;
             sym.val = off;
             sym.data_byte_size = sz as i64;
             sym.data_align = al as i64;
@@ -808,8 +809,8 @@ impl<'a> ModuleIrGen<'a> {
             }
             if g.is_external_only {
                 let sym_idx = self.symbols.len() as u32;
-                let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Glo as i64;
+                let mut sym = Symbol::named(g.link_name.clone());
+                sym.class = SymbolClass::Glo as i64;
                 sym.type_ = Ty::LongLong as i64;
                 sym.linkage = Linkage::External;
                 sym.is_extern_decl = true;
@@ -848,12 +849,12 @@ impl<'a> ModuleIrGen<'a> {
             self.global_offsets[i] = Some(off);
 
             let sym_idx = self.symbols.len() as u32;
-            let mut sym = make_symbol(g.name.clone(), Token::Id as i64);
+            let mut sym = Symbol::named(g.name.clone());
             if g.name != g.link_name {
                 sym.asm_name = Some(g.link_name.clone());
             }
             sym.artificial = g.name.starts_with("__");
-            sym.class = Token::Glo as i64;
+            sym.class = SymbolClass::Glo as i64;
             sym.val = off;
             sym.data_byte_size = sz as i64;
             sym.data_align = al as i64;
@@ -887,8 +888,8 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_proc_abi(self, p);
             self.proc_abis.insert(p.id, abi);
 
-            let mut sym = make_symbol(p.link_name.clone(), Token::Id as i64);
-            sym.class = Token::Fun as i64;
+            let mut sym = Symbol::named(p.link_name.clone());
+            sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
             sym.type_ = if self.hir.main_proc == Some(p.id) {
@@ -924,8 +925,8 @@ impl<'a> ModuleIrGen<'a> {
                 ep.ret_is_pointer,
                 ep.ret_is_allocatable,
             );
-            let mut sym = make_symbol(ep.link_name.clone(), Token::Id as i64);
-            sym.class = Token::Fun as i64;
+            let mut sym = Symbol::named(ep.link_name.clone());
+            sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = false;
             sym.linkage = Linkage::External;
@@ -1017,8 +1018,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from("main"));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
         sym.type_ = Ty::Int as i64;
@@ -1066,8 +1067,8 @@ impl<'a> ModuleIrGen<'a> {
                     self.bindings.push(((export.dylib, export.path), binding));
                 }
                 let s = self.symbols.len() as u32;
-                let mut sym = make_symbol(String::from(name), Token::Id as i64);
-                sym.class = Token::Glo as i64;
+                let mut sym = Symbol::named(String::from(name));
+                sym.class = SymbolClass::Glo as i64;
                 sym.type_ = VOID_PTR;
                 sym.linkage = Linkage::External;
                 sym.is_extern_decl = true;
@@ -1142,8 +1143,8 @@ impl<'a> ModuleIrGen<'a> {
 
     fn push_extern_c_fn(&mut self, name: &str) -> usize {
         let pc = self.alloc_ent_pc();
-        let mut sym = make_symbol(String::from(name), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from(name));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = false;
         sym.linkage = Linkage::External;
@@ -1336,14 +1337,6 @@ impl<'a> ModuleIrGen<'a> {
             init_funcs: Vec::new(),
             function_aliases: Vec::new(),
         }
-    }
-}
-
-pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {
-    Symbol {
-        name,
-        token,
-        ..Symbol::default()
     }
 }
 

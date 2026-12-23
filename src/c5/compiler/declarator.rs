@@ -31,7 +31,7 @@ use alloc::format;
 use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
-use crate::c5::types::is_decl_modifier;
+use crate::c5::token::is_decl_modifier;
 
 /// One derivation an abstract declarator spells (C99 6.7.6).
 pub(super) enum Derivation {

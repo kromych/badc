@@ -12,7 +12,7 @@ use crate::c5::codegen::abi_classify::ScalarKind;
 use crate::c5::ir::{AggDesc, CallOperands, FunctionSsa};
 use crate::c5::op::VaArgDesc;
 use crate::c5::target::Target;
-use crate::c5::token::Ty;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     is_long_double_scalar, is_pointer_ty, is_struct_value_ty, is_void_ty, strip_unsigned,
 };

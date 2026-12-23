@@ -6,7 +6,7 @@
 //! instruction, so a consumer that wants an operation can ask a target
 //! for a row by its semantics.
 
-use super::token::Ty;
+use super::types::Ty;
 
 /// The first op id of the AArch64 rows; the x86 rows number from 0, so one
 /// id names a row of either table.

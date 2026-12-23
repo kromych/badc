@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::program::VariableInfo;
 use super::symbol::{FnParams, Symbol};
-use super::token::Ty;
+use super::types::Ty;
 use crate::c5::types::StructField;
 use crate::c5::types::{MAX_PTR_LEVELS, UNSIGNED_BIT, VOID_BIT, ptr_depth_of};
 

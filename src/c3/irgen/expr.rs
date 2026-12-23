@@ -1946,7 +1946,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.set_call_arg_widths(call, widths);
         self.b.set_call_ret_type_tag(
             call,
-            Some((crate::c5::token::Ty::Char as i64) | crate::c5::types::UNSIGNED_BIT),
+            Some((crate::c5::types::Ty::Char as i64) | crate::c5::types::UNSIGNED_BIT),
         );
         if low_word_mask != 0 {
             self.b.set_call_low_word_args(call, low_word_mask);

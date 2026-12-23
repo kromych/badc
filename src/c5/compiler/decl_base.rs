@@ -16,20 +16,22 @@
 //! (cast, `sizeof`, `_Generic`, member, parameter) passes none, and
 //! there a storage-class keyword ends the specifier run.
 
+use crate::c5::token::is_decl_modifier;
 use alloc::format;
 use alloc::string::ToString;
 
 use super::super::diag::Code;
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::stmt::StmtAttrs;
 use crate::c5::symbol::Disuse;
 use crate::c5::target::CallConv;
 use crate::c5::types;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
-    is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
+    long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`

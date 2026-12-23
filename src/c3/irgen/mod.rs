@@ -21,9 +21,10 @@ use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, St
 use crate::c5::op::Intrinsic;
 use crate::c5::program::{Binding, DylibSpec};
 use crate::c5::program::{DataReloc, ExportedFunction, InitFunc, Program, VariableInfo};
+use crate::c5::symbol::SymbolClass;
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, Target};
-use crate::c5::token::{Token, Ty};
+use crate::c5::types::Ty;
 use crate::c5::types::{UNSIGNED_BIT, void_ty};
 
 use self::abi::{C3ReturnAbi, c3_param_agg_desc, c3_return_abi};
@@ -116,14 +117,6 @@ pub fn lower_to_program(typed: &TypedProgram, target: Target, opts: LowerOptions
     ctx.emit_iface_init_fn();
     ctx.emit_entry_wrapper();
     ctx.finish()
-}
-
-fn make_symbol(name: String, token: i64) -> Symbol {
-    Symbol {
-        name,
-        token,
-        ..Symbol::default()
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -291,8 +284,8 @@ impl<'a> ModuleIrGen<'a> {
         }
         let placeholder_pc = self.alloc_ent_pc();
         let abi = compute_abi_sig(&self.typed.types, self.target, params, ret);
-        let mut sym = make_symbol(String::from(name), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from(name));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = placeholder_pc as i64;
         sym.defined_here = false;
         sym.linkage = Linkage::External;
@@ -427,8 +420,8 @@ impl<'a> ModuleIrGen<'a> {
         let psz = self.ptr_size();
         let head_off = self.alloc_data(&alloc::vec![0u8; psz], psz, false);
         let sym_idx = self.symbols.len() as u32;
-        let mut sym = make_symbol(String::from("__c3_iface_head"), Token::Id as i64);
-        sym.class = Token::Glo as i64;
+        let mut sym = Symbol::named(String::from("__c3_iface_head"));
+        sym.class = SymbolClass::Glo as i64;
         sym.type_ = (Ty::Char as i64) + (Ty::Ptr as i64);
         sym.val = head_off;
         sym.data_byte_size = psz as i64;
@@ -570,14 +563,14 @@ impl<'a> ModuleIrGen<'a> {
         let g = &self.typed.globals[g_idx];
         let sym_idx = self.symbols.len() as u32;
         let mut sym = if g.artificial {
-            make_symbol(g.link_name.clone(), Token::Id as i64)
+            Symbol::named(g.link_name.clone())
         } else {
-            let mut sym = make_symbol(g.qualified_name.clone(), Token::Id as i64);
+            let mut sym = Symbol::named(g.qualified_name.clone());
             sym.asm_name = Some(g.link_name.clone());
             sym
         };
         sym.artificial = g.artificial;
-        sym.class = Token::Glo as i64;
+        sym.class = SymbolClass::Glo as i64;
         let types = &self.typed.types;
         self.dwarf
             .object_type(types, g.ty)
@@ -626,8 +619,8 @@ impl<'a> ModuleIrGen<'a> {
             let i = g.id.0 as usize;
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
-                let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Glo as i64;
+                let mut sym = Symbol::named(g.link_name.clone());
+                sym.class = SymbolClass::Glo as i64;
                 sym.type_ = c5_type_tag(&self.typed.types, g.ty).unwrap_or(Ty::LongLong as i64);
                 sym.linkage = Linkage::External;
                 sym.is_extern_decl = true;
@@ -817,8 +810,8 @@ impl<'a> ModuleIrGen<'a> {
             let abi = compute_abi_sig(&self.typed.types, self.target, &params, f.ret);
             self.fn_abis.insert(f.id, abi);
 
-            let mut sym = make_symbol(f.link_name.clone(), Token::Id as i64);
-            sym.class = Token::Fun as i64;
+            let mut sym = Symbol::named(f.link_name.clone());
+            sym.class = SymbolClass::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
             sym.type_ = self.dwarf.object_type(&self.typed.types, f.ret).tag;
@@ -892,8 +885,8 @@ impl<'a> ModuleIrGen<'a> {
     /// The typedef symbols naming the program's types for the debug info.
     fn register_typedefs(&mut self) {
         for (tid, name, ty) in self.dwarf.typedefs_to_declare(&self.typed.types) {
-            let mut sym = make_symbol(name, Token::Id as i64);
-            sym.class = Token::Typedef as i64;
+            let mut sym = Symbol::named(name);
+            sym.class = SymbolClass::Typedef as i64;
             ty.apply_to_symbol(&mut sym);
             self.dwarf.bind_typedef(tid, self.symbols.len() as u32);
             self.symbols.push(sym);
@@ -1181,8 +1174,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(name.clone(), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(name.clone());
+        sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
         sym.type_ = void_ty();
@@ -1250,8 +1243,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(name.clone(), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(name.clone());
+        sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
         sym.type_ = void_ty();
@@ -1358,8 +1351,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(tramp_name, Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(tramp_name);
+        sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
         sym.type_ = if f.ret == TypeId::VOID || abi.ret_abi.is_out_ptr() {
@@ -1692,8 +1685,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from("main"));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
         sym.type_ = Ty::Int as i64;
@@ -1962,8 +1955,8 @@ impl<'a> ModuleIrGen<'a> {
         func.end_pc = ent_pc + 1;
         self.ssa_funcs.push(func);
 
-        let mut sym = make_symbol(String::from("main"), Token::Id as i64);
-        sym.class = Token::Fun as i64;
+        let mut sym = Symbol::named(String::from("main"));
+        sym.class = SymbolClass::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
         sym.type_ = Ty::Int as i64;

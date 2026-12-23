@@ -179,7 +179,7 @@ impl<'a> Walker<'a> {
             widths.set(3, pw);
             widths.set(4, 4);
             widths.set(5, 4);
-            b.set_call_ret_type_tag(call, Some(crate::c5::token::Ty::Bool as i64));
+            b.set_call_ret_type_tag(call, Some(crate::c5::types::Ty::Bool as i64));
         } else if name == "__atomic_exchange" {
             widths.set(3, pw);
             widths.set(4, 4);

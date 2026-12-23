@@ -150,7 +150,7 @@ pub(crate) fn data_object_aligns(
         }
     };
     for sym in &program.symbols {
-        if sym.class == crate::c5::token::Token::Glo as i64
+        if sym.class == crate::c5::symbol::SymbolClass::Glo as i64
             && sym.defined_here
             && !sym.is_thread_local
         {
@@ -173,7 +173,7 @@ pub(crate) fn data_start_aligns(
 ) -> alloc::vec::Vec<(i64, i64)> {
     use crate::c5::symbol::Linkage;
     let syms = program.symbols.iter().filter(|s| {
-        s.class == crate::c5::token::Token::Glo as i64
+        s.class == crate::c5::symbol::SymbolClass::Glo as i64
             && s.defined_here
             && !s.is_alias
             && !s.is_thread_local
@@ -226,7 +226,7 @@ pub(crate) fn data_offset_align(starts: &[(i64, i64)], off: i64) -> i64 {
 /// recorded size is a real zero rather than an absent record, so it is
 /// answered before the fallback runs.
 pub(crate) fn data_object_byte_size(sym: &crate::c5::symbol::Symbol) -> u64 {
-    use crate::c5::token::Ty;
+    use crate::c5::types::Ty;
     use crate::c5::types::{is_pointer_ty, strip_unsigned};
     if sym.data_byte_size > 0 {
         return sym.data_byte_size as u64;
@@ -510,7 +510,7 @@ mod tests {
     #[cfg(feature = "native-emit")]
     fn zero_length_array_reserves_no_storage() {
         let mut sym = crate::c5::symbol::Symbol {
-            type_: crate::c5::token::Ty::Int as i64,
+            type_: crate::c5::types::Ty::Int as i64,
             is_zero_len_array: true,
             ..Default::default()
         };

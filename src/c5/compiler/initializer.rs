@@ -19,10 +19,11 @@ use alloc::vec::Vec;
 use super::super::error::C5Error;
 use super::super::lexer::{InitEntry, LexerSnapshot};
 use super::super::softfloat::F128;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use crate::c5::types::AnonMember;
+use crate::c5::types::Ty;
 use crate::c5::types::{
     add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,

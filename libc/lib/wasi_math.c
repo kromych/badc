@@ -48,6 +48,22 @@
  * ====================================================
  */
 
+/*
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ * Copyright (c) 2009-2011, Bruce D. Evans, Steven G. Kargl, David Schultz.
+ *
+ * Developed at SunPro, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ *
+ * The argument reduction and testing for exceptional cases was
+ * written by Steven G. Kargl with input from Bruce D. Evans
+ * and David A. Schultz.
+ */
+
 #ifdef __wasi__
 
 #include <float.h>
@@ -1707,9 +1723,121 @@ float cbrtf(float x)
 	return T;
 }
 
-long double cbrtl(long double x) { return __wasi_f64_to_ldbl(cbrt(__wasi_ldbl_to_f64(x))); }
-long double hypotl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(hypot(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+/* src/math/cbrtl.c */
+long double cbrtl(long double x)
+{
+	union ldshape u = {x}, v;
+	union {float f; uint32_t i;} uft;
+	long double r, s, t, w;
+	double_t dr, dt, dx;
+	float_t ft;
+	int e = u.i.se & 0x7fff;
+	int sign = u.i.se & 0x8000;
+
+	if (e == 0x7fff)
+		return x + x;
+	if (e == 0) {
+		u.f *= 0x1p120;
+		e = u.i.se & 0x7fff;
+		if (e == 0)
+			return x;
+		e -= 120;
+	}
+	e -= 0x3fff;
+	u.i.se = 0x3fff;
+	x = u.f;
+	switch (e % 3) {
+	case 1:
+	case -2:
+		x *= 2;
+		e--;
+		break;
+	case 2:
+	case -1:
+		x *= 4;
+		e -= 2;
+		break;
+	}
+	v.f = 1.0;
+	v.i.se = sign | (0x3fff + e/3);
+
+	uft.f = x;
+	uft.i = (uft.i & 0x7fffffff)/3 + B1f;
+	ft = uft.f;
+
+	dx = x;
+	dt = ft;
+	dr = dt * dt * dt;
+	dt = dt * (dx + dx + dr) / (dx + dr + dr);
+
+	dr = dt * dt * dt;
+	dt = dt * (dx + dx + dr) / (dx + dr + dr);
+
+	t = dt + 0x2.0p-46 + 0x1.0p60L - 0x1.0p60;
+
+	s = t*t;
+	r = x/s;
+	w = t+t;
+	r = (r-t)/(w+r);
+	t = t+t*r;
+
+	t *= v.f;
+	return t;
+}
+
+/* src/math/hypotl.c */
+#define SPLITL (0x1p57L+1)
+
+static void sq_l(long double *hi, long double *lo, long double x)
+{
+	long double xh, xl, xc;
+	xc = x*SPLITL;
+	xh = x - xc + xc;
+	xl = x - xh;
+	*hi = x*x;
+	*lo = xh*xh - *hi + 2*xh*xl + xl*xl;
+}
+
+long double hypotl(long double x, long double y)
+{
+	union ldshape ux = {x}, uy = {y};
+	int ex, ey;
+	long double hx, lx, hy, ly, z;
+
+	ux.i.se &= 0x7fff;
+	uy.i.se &= 0x7fff;
+	if (ux.i.se < uy.i.se) {
+		ex = uy.i.se;
+		ey = ux.i.se;
+		x = uy.f;
+		y = ux.f;
+	} else {
+		ex = ux.i.se;
+		ey = uy.i.se;
+		x = ux.f;
+		y = uy.f;
+	}
+
+	if (ex == 0x7fff && isinf(y))
+		return y;
+	if (ex == 0x7fff || y == 0)
+		return x;
+	if (ex - ey > LDBL_MANT_DIG)
+		return x + y;
+
+	z = 1;
+	if (ex > 0x3fff+8000) {
+		z = 0x1p10000L;
+		x *= 0x1p-10000L;
+		y *= 0x1p-10000L;
+	} else if (ey < 0x3fff-8000) {
+		z = 0x1p-10000L;
+		x *= 0x1p10000L;
+		y *= 0x1p10000L;
+	}
+	sq_l(&hx, &lx, x);
+	sq_l(&hy, &ly, y);
+	return z*sqrtl(ly+lx+hy+hx);
 }
 long double nanl(const char *tagp) { return __wasi_f64_to_ldbl(nan(tagp)); }
 

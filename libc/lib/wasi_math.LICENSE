@@ -21,7 +21,8 @@ holds the functions of the musl files listed beside it:
                        llroundl.c, modfl.c, frexpl.c, scalbnl.c,
                        scalblnl.c, ldexpl.c, ilogbl.c, logbl.c,
                        nextafterl.c, nexttowardl.c, fmaxl.c, fminl.c,
-                       fdiml.c, remquol.c, remainderl.c
+                       fdiml.c, remquol.c, remainderl.c, and cbrtl.c and
+                       hypotl.c as far as they hold binary128
   wasi_math_exp.c      expm1.c, __expo2.c, sinh.c, cosh.c, tanh.c, expm1f.c,
                        __expo2f.c, sinhf.c, coshf.c, tanhf.c
   wasi_math_exp2l.c    exp2l.c, as far as it holds binary128
@@ -43,15 +44,15 @@ That distribution omits sin.c, cos.c, tan.c, sinf.c, cosf.c and tanf.c;
 they are reconstructed from musl's and checked against the libm crate
 0.2.16's transliteration of them. The ports drop the comments other than
 the notices, make the internal functions static unless another of the
-files calls them, and rename a static name two files share. <math.h>
-defines scalbn and scalbnf inline through ldexp and ldexpf, which take the
-bodies of scalbn.c and scalbnf.c. rint and rintf round in the direction
-fesetround last set, which the files keep as software state, and lrint
-takes musl's generic form, which calls rint; nexttoward and nexttowardf
-compare y through its binary128 encoding. cbrtl, hypotl, and the `long
-double` functions of wasi_math_exp.c, wasi_math_log.c and
-wasi_math_special.c round their argument to double and call the double
-function.
+files calls them, rename a static name two files share, and keep one copy
+of a constant two files define alike. <math.h> defines scalbn and scalbnf
+inline through ldexp and ldexpf, which take the bodies of scalbn.c and
+scalbnf.c. rint and rintf round in the direction fesetround last set,
+which the files keep as software state, and lrint takes musl's generic
+form, which calls rint; nexttoward and nexttowardf compare y through its
+binary128 encoding. The `long double` functions of wasi_math_exp.c,
+wasi_math_log.c and wasi_math_special.c round their argument to double and
+call the double function.
 
 The functions whose results the interpreter computes from src/math come
 from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds

@@ -13,7 +13,7 @@ typedef union { long double f; struct { uint64_t lo, hi; } i; } bits;
  * nothing. */
 #define FUNCS(X) \
     X(sinl, 1, 1) X(cosl, 1, 1) X(tanl, 1, 1) X(asinl, 1, 1) X(acosl, 1, 1) \
-    X(atanl, 1, 1) X(atan2l, 2, 1) X(exp2l, 1, 0) X(cbrtl, 1, -1) X(hypotl, 2, -1) \
+    X(atanl, 1, 1) X(atan2l, 2, 1) X(exp2l, 1, 0) X(cbrtl, 1, 1) X(hypotl, 2, 1) \
     X(expl, 1, -1) X(expm1l, 1, -1) X(logl, 1, -1) X(log2l, 1, -1) X(log10l, 1, -1) \
     X(log1pl, 1, -1) X(powl, 2, -1) X(sinhl, 1, -1) X(coshl, 1, -1) X(tanhl, 1, -1) \
     X(asinhl, 1, -1) X(acoshl, 1, -1) X(atanhl, 1, -1) X(erfl, 1, -1) X(erfcl, 1, -1) \

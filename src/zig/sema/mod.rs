@@ -581,7 +581,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
             "found compile log statement\n\nCompile Log Output:\n{}",
             out.join("\n")
         );
-        sema.diagnostics.truncate(31);
+        sema.diagnostics.truncate(sema.diagnostic_limit() - 1);
         sema.err(file, span, msg);
     }
     if !sema.diagnostics.is_empty() {
@@ -866,6 +866,16 @@ impl Sema {
         }
     }
 
+    // Each independent test can fail. Keep its diagnostic even when an
+    // earlier file has already exhausted a single program's allowance.
+    fn diagnostic_limit(&self) -> usize {
+        if self.config.test_mode {
+            usize::MAX
+        } else {
+            32
+        }
+    }
+
     pub fn err(&mut self, file: FileId, span: Span, msg: impl Into<String>) {
         self.reports += 1;
         match self.unit_failed {
@@ -873,7 +883,7 @@ impl Sema {
             Some(false) => self.unit_failed = Some(true),
             None => {}
         }
-        if self.diagnostics.len() < 32 {
+        if self.diagnostics.len() < self.diagnostic_limit() {
             let mut e = ZigError::new(Phase::Sema, span, msg);
             if let Some(f) = self.files.get(file.0 as usize) {
                 e = e.with_file(f.path.clone());
@@ -911,7 +921,7 @@ impl Sema {
     /// takes back as the file is analyzed once.
     fn err_astgen(&mut self, file: FileId, e: ZigError) {
         self.reports += 1;
-        if self.diagnostics.len() < 32 {
+        if self.diagnostics.len() < self.diagnostic_limit() {
             let path = self.files[file.0 as usize].path.clone();
             let mut e = e.with_file(path.clone());
             for n in &mut e.notes {
@@ -1320,15 +1330,11 @@ impl Sema {
         }))
     }
 
-    /// The pointee of a single-item pointer as an array, as Zig's
-    /// `typeIsArrayLike`: a tuple's length and the type all its fields share,
-    /// with `noreturn` for the empty tuple, whose pointer joins any element.
-    fn tuple_array_like(&mut self, p: &PtrTypeInfo) -> Option<(u64, TypeId)> {
-        if p.size != PtrSize::One {
-            return None;
-        }
-        self.ensure_fields(p.child);
-        let TypeKind::Struct(s) = self.types.get(p.child) else {
+    /// The length and common element of a homogeneous tuple, as Zig's
+    /// `typeIsArrayLike`. The empty tuple can coerce to any element type.
+    fn tuple_array_like(&mut self, ty: TypeId) -> Option<(u64, TypeId)> {
+        self.ensure_fields(ty);
+        let TypeKind::Struct(s) = self.types.get(ty) else {
             return None;
         };
         let first = match s.fields.first() {
@@ -1344,7 +1350,11 @@ impl Sema {
     /// array of a shared length, else a slice, or a many-item pointer with
     /// one.
     fn peer_tuple_ptr(&mut self, pa: &PtrTypeInfo, pb: &PtrTypeInfo) -> Option<TypeId> {
-        let (ta, tb) = (self.tuple_array_like(pa), self.tuple_array_like(pb));
+        let mut tuple = |p: &PtrTypeInfo| match p.size {
+            PtrSize::One => self.tuple_array_like(p.child),
+            _ => None,
+        };
+        let (ta, tb) = (tuple(pa), tuple(pb));
         if ta.is_none() && tb.is_none() {
             return None;
         }
@@ -3461,14 +3471,10 @@ impl Sema {
     }
 
     /// Compute Zig peer type resolution over two types.
-    /// Reports `ty` unless it is a float, `comptime_float` or a vector of
-    /// floats, the operand `@intFromFloat` takes.
+    /// `@intFromFloat` accepts a comptime number or a floating-point operand.
     pub fn check_float_operand(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
-        let float = |k: &TypeKind| matches!(k, TypeKind::Float { .. } | TypeKind::ComptimeFloat);
-        let ok = match self.types.get(ty) {
-            TypeKind::Vector(v) => float(self.types.get(v.child)),
-            k => float(k),
-        };
+        let scalar = self.types.scalar_type(ty);
+        let ok = self.types.is_float(scalar) || scalar == TypeId::COMPTIME_INT;
         if !ok {
             let msg = format!("expected float type, found `{}`", self.types.type_name(ty));
             self.err(file, span, msg);
@@ -3705,6 +3711,25 @@ impl Sema {
                 return (bits - u16::from(signed) <= significand).then_some(f);
             }
         }
+        for (ptr, other) in [(a, b), (b, a)] {
+            if let TypeKind::Pointer(p) = self.types.get(ptr).clone() {
+                if p.size == PtrSize::C
+                    && (other == TypeId::COMPTIME_INT
+                        || self.types.int_info(other).is_some_and(|(_, bits)| {
+                            usize::from(bits) <= 8 * self.types.target.ptr_width_bytes()
+                        }))
+                {
+                    return Some(ptr);
+                }
+                if p.size == PtrSize::One
+                    && p.is_const
+                    && matches!(self.types.get(other), TypeKind::Fn(_))
+                    && self.in_memory(p.child, other, false)
+                {
+                    return Some(ptr);
+                }
+            }
+        }
         // `*const [N:0]u8` + `*const [M:0]u8` or `[]const u8` -> `[]const u8`
         if let (TypeKind::Pointer(pa), TypeKind::Pointer(pb)) =
             (self.types.get(a).clone(), self.types.get(b).clone())
@@ -3715,9 +3740,11 @@ impl Sema {
             if let Some(t) = self.peer_c_ptr(&pa, &pb) {
                 return Some(t);
             }
-            // Two single pointers to arrays of same element type (e.g. string literals of different lengths).
+            // Equal array types keep the length when only the pointers'
+            // qualifiers or alignments differ.
             if pa.size == PtrSize::One
                 && pb.size == PtrSize::One
+                && pa.child != pb.child
                 && let (TypeKind::Array(aa), TypeKind::Array(ab)) = (
                     self.types.get(pa.child).clone(),
                     self.types.get(pb.child).clone(),
@@ -3783,15 +3810,28 @@ impl Sema {
                     ..pa
                 }));
             }
+            // Nested pointers can have different types with compatible
+            // representations, including an explicit ABI alignment.
+            if self.in_memory(a, b, false) {
+                return Some(a);
+            }
+            if self.in_memory(b, a, false) {
+                return Some(b);
+            }
         }
-        // Arrays of one length and element type keep a sentinel they share.
-        if let (TypeKind::Array(aa), TypeKind::Array(ab)) = (self.types.get(a), self.types.get(b))
+        if let (TypeKind::Array(aa), TypeKind::Array(ab)) =
+            (self.types.get(a).clone(), self.types.get(b).clone())
             && aa.len == ab.len
-            && aa.child == ab.child
         {
-            let (len, child) = (aa.len, aa.child);
+            let child = if self.in_memory(aa.child, ab.child, false) {
+                aa.child
+            } else if self.in_memory(ab.child, aa.child, false) {
+                ab.child
+            } else {
+                return None;
+            };
             let sentinel = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
-            return Some(self.types.intern_array(len, child, sentinel));
+            return Some(self.types.intern_array(aa.len, child, sentinel));
         }
         // A vector and a vector or array of its length: a vector of the
         // elements' peer type.
@@ -3808,6 +3848,16 @@ impl Sema {
         {
             let child = self.peer_join(ca, cb)?;
             return Some(self.types.intern_vector(len, child));
+        }
+        // A tuple supplies the length. Coercion checks each of its elements.
+        for (seq, tuple) in [(a, b), (b, a)] {
+            if let Some((_, len, _)) = len_child(self.types.get(seq))
+                && matches!(self.types.get(tuple), TypeKind::Struct(s) if s.is_tuple)
+                && let Some((n, _)) = self.tuple_array_like(tuple)
+                && len == n
+            {
+                return Some(seq);
+            }
         }
         // Tuples of as many fields, field by field.
         if let Some((sa, sb)) = self.tuple_pair(a, b) {
@@ -4091,6 +4141,16 @@ impl Sema {
         src: TypedComptime,
         dst_ty: TypeId,
     ) -> TypedComptime {
+        if self.types.is_array_ptr(dst_ty)
+            && let ComptimeVal::Slice { ptr, len } = &src.val
+            && let Some(ty) = self.types.slice_array_ptr(src.ty, *len)
+        {
+            if !self.coercion_ok(ty, dst_ty, true) {
+                self.err_coercion(file, span, src.ty, dst_ty);
+                return TypedComptime::new(dst_ty, ComptimeVal::Undef);
+            }
+            return TypedComptime::new(dst_ty, ComptimeVal::Ptr(ptr.clone()));
+        }
         self.note_error_flow(src.ty, dst_ty);
         if src.ty == dst_ty {
             return src;

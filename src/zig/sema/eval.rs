@@ -686,7 +686,7 @@ impl Sema {
                     }),
                     None => None,
                 };
-                if align.is_some() {
+                if packed.is_some() {
                     self.ensure_type_laid_out(child);
                 }
                 self.types.intern_ptr(PtrTypeInfo {
@@ -1436,6 +1436,12 @@ impl Sema {
             TypeKind::Pointer(p) => p.child,
             _ => base_val.ty,
         };
+        if self.typeof_operand
+            && matches!(self.types.get(base_val.ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::One | PtrSize::C))
+            && !self.comptime_only(child_ty)
+        {
+            return EvalFlow::Value(TypedComptime::new(child_ty, ComptimeVal::RuntimeValue));
+        }
         if matches!(base_val.val, ComptimeVal::RuntimeValue) || base_val.val.targets_global() {
             return EvalFlow::Value(TypedComptime::new(child_ty, ComptimeVal::RuntimeValue));
         }
@@ -2180,6 +2186,7 @@ impl Sema {
         }
         let child = match self.types.get(p.child) {
             TypeKind::Array(a) if p.size == PtrSize::One => a.child,
+            TypeKind::Vector(v) if p.size == PtrSize::One => v.child,
             _ => p.child,
         };
         path.push(ComptimePathStep::Index(offset.checked_add(idx)?));
@@ -2407,7 +2414,7 @@ impl Sema {
                 let child = match self.types.get(v.ty).clone() {
                     TypeKind::Pointer(p) if p.size == PtrSize::Slice => match &v.val {
                         ComptimeVal::Slice { len, .. } => {
-                            self.types.intern_array(*len as u64, p.child, None)
+                            self.types.intern_array(*len as u64, p.child, p.sentinel)
                         }
                         _ => return None,
                     },
@@ -2674,14 +2681,14 @@ impl Sema {
     }
 
     /// Reports a shift Zig rejects at comptime: a negative amount, or an
-    /// amount at or above the width of a sized operand.
+    /// nonzero amount at or above the width of a sized operand.
     fn check_shift(&mut self, file: FileId, span: Span, y: i128, ty: TypeId) -> bool {
         if y < 0 {
             self.err(file, span, format!("shift by negative amount `{y}`"));
             return false;
         }
         match self.types.int_info(ty) {
-            Some((_, bits)) if y >= i128::from(bits) => {
+            Some((_, bits)) if y >= i128::from(bits.max(1)) => {
                 self.shift_too_large(file, span, &y, ty);
                 false
             }
@@ -2811,11 +2818,6 @@ impl Sema {
             (_, ComptimeVal::RuntimeValue) => (lv, rv.ty, true),
             _ => return None,
         };
-        if !self.types.is_int(c.ty) {
-            return None;
-        }
-        let (signed, bits) = self.types.int_info(other_ty)?;
-        let c = int_value(&self.types, &c.val, c.ty)?;
         let holds: fn(Ordering) -> bool = match op {
             BinaryOp::Eq => |o| o.is_eq(),
             BinaryOp::Ne => |o| o.is_ne(),
@@ -2825,7 +2827,7 @@ impl Sema {
             BinaryOp::Ge => |o| o.is_ge(),
             _ => return None,
         };
-        cmp_known_over_type(&c, c_left, signed, bits, holds)
+        known_number_comparison(&self.types, c, c_left, other_ty, op == BinaryOp::Ne, holds)
     }
 
     /// `lv op rv` over comptime values, for every operator but the
@@ -3024,6 +3026,11 @@ impl Sema {
             op,
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
         ) {
+            // NaN is unordered. All four ordered comparisons are false.
+            let is_nan = |v: &TypedComptime| matches!(v.val, ComptimeVal::Float(x) if x.is_nan());
+            if is_nan(&lv) || is_nan(&rv) {
+                return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(false)));
+            }
             if let Some(ord) = cmp_comptime(&self.types, &lv.val, lv.ty, &rv.val, rv.ty) {
                 let res = match op {
                     BinaryOp::Lt => ord == Ordering::Less,
@@ -3243,6 +3250,14 @@ impl Sema {
     /// The type of `@abs` of an operand of type `ty`: the unsigned integer of
     /// a signed one's width, element by element for a vector.
     pub(crate) fn abs_type(&mut self, ty: TypeId) -> TypeId {
+        match ty {
+            TypeId::ISIZE => return TypeId::USIZE,
+            TypeId::C_SHORT => return TypeId::C_USHORT,
+            TypeId::C_INT => return TypeId::C_UINT,
+            TypeId::C_LONG => return TypeId::C_ULONG,
+            TypeId::C_LONGLONG => return TypeId::C_ULONGLONG,
+            _ => {}
+        }
         match self.types.get(ty) {
             TypeKind::Vector(vt) => {
                 let (len, child) = (vt.len, vt.child);
@@ -3333,6 +3348,32 @@ impl Sema {
     }
 
     pub fn comptime_eq(&self, a: &TypedComptime, b: &TypedComptime) -> bool {
+        // A packed value compares by its backing integer, even when the
+        // active fields of two unions differ.
+        if a.ty == b.ty && self.types.is_packed(a.ty) {
+            let image = |v: &TypedComptime| {
+                let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
+                serialize_comptime(
+                    &self.types,
+                    &self.heap,
+                    v.ty,
+                    &v.val,
+                    &mut bytes,
+                    &mut relocs,
+                );
+                let n = self.types.bit_size_of(v.ty) as usize;
+                bytes.truncate(n.div_ceil(8));
+                if !n.is_multiple_of(8)
+                    && let Some(last) = bytes.last_mut()
+                {
+                    *last &= (1 << (n % 8)) - 1;
+                }
+                relocs.is_empty().then_some(bytes)
+            };
+            if let (Some(x), Some(y)) = (image(a), image(b)) {
+                return x == y;
+            }
+        }
         match (&a.val, &b.val) {
             (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
             | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
@@ -3679,12 +3720,14 @@ impl Sema {
         if base.val.targets_global() {
             base.val = ComptimeVal::RuntimeValue;
         }
-        // A single-item pointer to a tuple indexes the tuple.
+        // A single-item pointer to a tuple or a vector indexes its pointee.
         if let TypeKind::Pointer(p) = self.types.get(base.ty).clone()
             && p.size == PtrSize::One
         {
             self.ensure_type_laid_out(p.child);
-            if matches!(self.types.get(p.child), TypeKind::Struct(s) if s.is_tuple) {
+            if matches!(self.types.get(p.child), TypeKind::Struct(s) if s.is_tuple)
+                || matches!(self.types.get(p.child), TypeKind::Vector(_))
+            {
                 let val = match base.val {
                     ComptimeVal::RuntimeValue => ComptimeVal::RuntimeValue,
                     ref v => match self.read_comptime_ptr(v, p.child) {
@@ -3692,8 +3735,8 @@ impl Sema {
                         None => return EvalFlow::Err,
                     },
                 };
-                let tuple = TypedComptime::new(p.child, val);
-                return self.eval_comptime_index(file, span, tuple, idx);
+                let pointee = TypedComptime::new(p.child, val);
+                return self.eval_comptime_index(file, span, pointee, idx);
             }
         }
         let elem_ty = match self.types.get(base.ty) {
@@ -3987,12 +4030,24 @@ impl Sema {
                     _ => base_val.ty,
                 };
                 if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
-                    && let Some(key) = self
-                        .resolve_container_decl(tcid, &name)
-                        .and_then(|b| b.fn_template().cloned())
+                    && let Some(binding) = self.resolve_container_decl(tcid, &name)
+                    && (binding.fn_template().is_some()
+                        || self.typeof_operand && binding.extern_fn().is_some())
                 {
-                    // Determine if first param expects pointer to self.
-                    let needs_ptr = self.first_param_is_ptr(&key);
+                    let key = binding.fn_template();
+                    let sig = binding
+                        .extern_fn()
+                        .and_then(|(_, ty)| match self.types.get(ty) {
+                            TypeKind::Fn(sig) => Some(sig.clone()),
+                            _ => None,
+                        });
+                    let needs_ptr = match key {
+                        Some(k) => self.first_param_is_ptr(k),
+                        None => sig
+                            .as_ref()
+                            .and_then(|f| f.params.first())
+                            .is_some_and(|&ty| matches!(self.types.get(ty), TypeKind::Pointer(_))),
+                    };
                     let self_arg = if needs_ptr
                         && !matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {
@@ -4040,18 +4095,26 @@ impl Sema {
                     } else {
                         base_val
                     };
+                    let Some(key) = key else {
+                        let Some(mut sig) = sig.filter(|f| !f.params.is_empty()) else {
+                            self.err(file, span, "method requires a receiver parameter");
+                            return EvalFlow::Err;
+                        };
+                        self.coerce_comptime(file, ce.span, self_arg, sig.params.remove(0));
+                        return self.eval_call_type(file, cid, frame, span, &sig, arg_exprs);
+                    };
                     let vals = match self.eval_call_args(
                         file,
                         cid,
                         frame,
-                        Some(&key),
+                        Some(key),
                         vec![self_arg],
                         arg_exprs,
                     ) {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_comptime_fn(&key, &vals, call) {
+                    return match self.call_comptime_fn(key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -4067,6 +4130,18 @@ impl Sema {
             ComptimeVal::FnTemplate(ref key) => Some(key.clone()),
             _ => None,
         };
+        if self.typeof_operand && key.is_none() {
+            let ty = match self.types.get(callee_val.ty) {
+                TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
+                _ => callee_val.ty,
+            };
+            if let TypeKind::Fn(sig) = self.types.get(ty).clone()
+                && !sig.is_generic()
+                && !self.comptime_only(sig.ret)
+            {
+                return self.eval_call_type(file, cid, frame, span, &sig, arg_exprs);
+            }
+        }
         let vals = match self.eval_call_args(file, cid, frame, key.as_ref(), vec![], arg_exprs) {
             Ok(vals) => vals,
             Err(flow) => return flow,
@@ -4093,6 +4168,41 @@ impl Sema {
                 EvalFlow::Err
             }
         }
+    }
+
+    /// A call through an extern declaration or a function pointer in
+    /// `@TypeOf` has a signature but need not have a body to evaluate.
+    fn eval_call_type(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        span: Span,
+        sig: &FnTypeInfo,
+        args: &[ExprId],
+    ) -> EvalFlow {
+        let n = sig.params.len();
+        if args.len() < n || !sig.is_varargs && args.len() != n {
+            let min = if sig.is_varargs { "at least " } else { "" };
+            self.err(
+                file,
+                span,
+                format!("expected {min}{n} argument(s), found {}", args.len()),
+            );
+            return EvalFlow::Err;
+        }
+        for (i, &arg) in args.iter().enumerate() {
+            let target = sig.params.get(i).copied();
+            let val = match self.eval_expr_flow(file, cid, frame, arg, target) {
+                EvalFlow::Value(v) => v,
+                flow => return flow,
+            };
+            if let Some(ty) = target {
+                let at = self.files[file.0 as usize].ast.expr(arg).span;
+                self.coerce_comptime(file, at, val, ty);
+            }
+        }
+        EvalFlow::Value(TypedComptime::new(sig.ret, ComptimeVal::RuntimeValue))
     }
 
     /// Appends the values of `arg_exprs` to `vals`, each evaluated with its

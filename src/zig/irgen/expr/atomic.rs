@@ -5,7 +5,10 @@
 use super::{FnIrGen, IrVal};
 use crate::c5::ir::{AtomicRmwOp, BinOp, LoadKind, MemOrder, StoreKind, ValueId};
 use crate::zig::hir::{HirAtomicRmwOp, HirBinOp, HirBuiltinOp, HirExpr};
-use crate::zig::irgen::wide_int::normalize_int;
+use crate::zig::irgen::wide_int::{
+    add_limbs, bitwise_limbs, cmp_limbs, load_limbs, normalize_int, normalize_limbs, store_limbs,
+    sub_limbs,
+};
 use crate::zig::irgen::{load_kind_for, store_kind_for};
 use crate::zig::types::TypeId;
 
@@ -61,6 +64,18 @@ impl FnIrGen<'_, '_> {
     pub(super) fn lower_atomic_load(&mut self, ptr: &HirExpr, ty: TypeId) -> IrVal {
         let pv = self.lower_expr(ptr);
         let addr = self.as_scalar(pv, ptr.ty);
+        if self.types().is_zero_sized(ty) {
+            return IrVal::Void;
+        }
+        if self.types().size_of(ty) == 16 {
+            let prior = self.alloc_temp_addr(ty);
+            let desired = self.alloc_temp_addr(ty);
+            let zero = self.b.imm(0);
+            store_limbs(&mut self.b, prior, &[zero, zero]);
+            store_limbs(&mut self.b, desired, &[zero, zero]);
+            self.b.atomic_cas16(addr, prior, desired, MemOrder::SeqCst);
+            return IrVal::Addr(prior);
+        }
         let raw = self
             .b
             .atomic_load(addr, self.atomic_width(ty), MemOrder::SeqCst);
@@ -71,6 +86,13 @@ impl FnIrGen<'_, '_> {
         let pv = self.lower_expr(ptr);
         let vv = self.lower_expr(val);
         let addr = self.as_scalar(pv, ptr.ty);
+        if self.types().is_zero_sized(val.ty) {
+            return IrVal::Void;
+        }
+        if self.types().size_of(val.ty) == 16 {
+            self.atomic_retry16(addr, HirAtomicRmwOp::Xchg, vv, val.ty);
+            return IrVal::Void;
+        }
         let bits = self.atomic_bits(vv, val.ty);
         let w = self.atomic_width(val.ty);
         self.b.atomic_store(addr, bits, w, MemOrder::SeqCst);
@@ -89,6 +111,12 @@ impl FnIrGen<'_, '_> {
         let pv = self.lower_expr(ptr);
         let vv = self.lower_expr(val);
         let addr = self.as_scalar(pv, ptr.ty);
+        if self.types().is_zero_sized(ty) {
+            return IrVal::Void;
+        }
+        if self.types().size_of(ty) == 16 {
+            return self.atomic_retry16(addr, op, vv, ty);
+        }
         let w = self.atomic_width(ty);
         // An integer narrower than its bytes wraps at its own width.
         let fills = (self.types().int_info(ty)).is_none_or(|(_, bits)| bits == 8 * u16::from(w));
@@ -113,6 +141,75 @@ impl FnIrGen<'_, '_> {
             }
         };
         self.atomic_value(raw, ty)
+    }
+
+    /// A failed 16-byte compare-exchange replaces the comparand with the
+    /// actual contents. The operand is evaluated once, outside the loop.
+    fn atomic_retry16(&mut self, addr: ValueId, op: HirAtomicRmwOp, v: IrVal, ty: TypeId) -> IrVal {
+        use HirAtomicRmwOp::*;
+        let operand = self.as_addr(v, ty);
+        let prior = self.alloc_temp_addr(ty);
+        let first = load_limbs(&mut self.b, addr, 2);
+        store_limbs(&mut self.b, prior, &first);
+        let (retry, done) = (self.b.new_block(), self.b.new_block());
+        self.b.jmp(retry);
+        self.b.switch_to(retry);
+        let desired = if op == Xchg {
+            operand
+        } else if self.types().is_float(ty) {
+            let (a, b) = (IrVal::Addr(prior), IrVal::Addr(operand));
+            let next = match op {
+                Min => self.soft_builtin(HirBuiltinOp::Min, &[a, b], ty),
+                Max => self.soft_builtin(HirBuiltinOp::Max, &[a, b], ty),
+                _ => {
+                    let op = if op == Add {
+                        HirBinOp::Add
+                    } else {
+                        HirBinOp::Sub
+                    };
+                    self.binary_val(op, a, ty, b, ty, ty)
+                }
+            };
+            self.as_addr(next, ty)
+        } else {
+            let a = self.load_int_limbs(prior, ty);
+            let b = self.load_int_limbs(operand, ty);
+            let (signed, bits) = self
+                .int_bits(ty)
+                .unwrap_or((false, self.types().bit_size_of(ty) as u16));
+            let next = match op {
+                Add => add_limbs(&mut self.b, &a, &b),
+                Sub => sub_limbs(&mut self.b, &a, &b),
+                And | Nand => {
+                    let mut v = bitwise_limbs(&mut self.b, BinOp::And, &a, &b);
+                    if op == Nand {
+                        for x in &mut v {
+                            *x = self.b.binop_imm(BinOp::Xor, *x, -1);
+                        }
+                    }
+                    v
+                }
+                Or => bitwise_limbs(&mut self.b, BinOp::Or, &a, &b),
+                Xor => bitwise_limbs(&mut self.b, BinOp::Xor, &a, &b),
+                Min | Max => {
+                    let lt = cmp_limbs(&mut self.b, BinOp::Lt, &a, &b, signed);
+                    if op == Min {
+                        self.select_limbs(lt, &a, &b)
+                    } else {
+                        self.select_limbs(lt, &b, &a)
+                    }
+                }
+                Xchg => b,
+            };
+            let next = normalize_limbs(&mut self.b, &next, signed, bits);
+            let desired = self.alloc_temp_addr(ty);
+            store_limbs(&mut self.b, desired, &next);
+            desired
+        };
+        let ok = self.b.atomic_cas16(addr, prior, desired, MemOrder::SeqCst);
+        self.b.branch_zero(ok, retry, done);
+        self.b.switch_to(done);
+        IrVal::Addr(prior)
     }
 
     /// `op` as a loop: read the object, compute the new value from it, and
@@ -182,6 +279,25 @@ impl FnIrGen<'_, '_> {
         let (pv, ev, dv) = (v[0], v[1], v[2]);
         let addr = self.as_scalar(pv, ptr.ty);
         let child = expected.ty;
+        if self.types().is_zero_sized(child) {
+            let dst = self.alloc_temp_addr(ty);
+            let zero = self.b.imm(0);
+            self.b.store(dst, zero, StoreKind::I8);
+            return IrVal::Addr(dst);
+        }
+        if self.types().size_of(child) == 16 {
+            let dst = self.alloc_temp_addr(ty);
+            let exp = self.as_addr(ev, child);
+            let words = load_limbs(&mut self.b, exp, 2);
+            store_limbs(&mut self.b, dst, &words);
+            let des = self.as_addr(dv, child);
+            let ok = self.b.atomic_cas16(addr, dst, des, MemOrder::SeqCst);
+            let failed = self.b.binop_imm(BinOp::Xor, ok, 1);
+            let foff = self.types().optional_flag_offset(child) as i64;
+            let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
+            self.b.store(faddr, failed, StoreKind::I8);
+            return IrVal::Addr(dst);
+        }
         let w = self.atomic_width(child);
         let exp = self.atomic_bits(ev, child);
         let exp = match w {

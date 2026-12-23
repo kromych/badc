@@ -1165,6 +1165,41 @@ pub fn unnamed_enum_ranges(types: &TypeTable, ty: TypeId) -> Option<Vec<(BigInt,
     Some(ranges)
 }
 
+/// A comparison fixed by one number and the other operand's type.
+pub(super) fn known_number_comparison(
+    types: &TypeTable,
+    c: &TypedComptime,
+    c_left: bool,
+    other: TypeId,
+    unequal: bool,
+    holds: impl Fn(Ordering) -> bool,
+) -> Option<bool> {
+    if let ComptimeVal::Float(f) = c.val {
+        if f.is_nan() && (types.is_float(other) || types.is_int(other)) {
+            return Some(unequal);
+        }
+        let (signed, bits) = types.int_info(other)?;
+        if f.is_infinite() {
+            let less = f.is_sign_negative() == c_left;
+            return Some(holds(if less {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }));
+        }
+        if !f.is_integral() {
+            return (holds(Ordering::Less) == holds(Ordering::Greater)).then_some(unequal);
+        }
+        return cmp_known_over_type(&f.to_big()?, c_left, signed, bits, holds);
+    }
+    if !types.is_int(c.ty) {
+        return None;
+    }
+    let (signed, bits) = types.int_info(other)?;
+    let n = int_value(types, &c.val, c.ty)?;
+    cmp_known_over_type(&n, c_left, signed, bits, holds)
+}
+
 /// The result of comparing the integer `c` with a value of the integer
 /// type (`signed`, `bits`), when every value of the type gives the same one,
 /// as Zig's `compareIntsOnlyPossibleResult` decides it. `holds` maps the
@@ -1503,10 +1538,24 @@ fn write_comptime_at(
         TypeKind::Struct(s) => {
             if let ComptimeVal::Struct(vals) = val {
                 if s.layout == ContainerLayout::Packed {
-                    let acc = pack_field_bits(types, ty, val);
-                    let le = acc.to_le_bytes();
-                    let n = sz.min(16);
-                    out[off..off + n].copy_from_slice(&le[..n]);
+                    let mut buf = Vec::new();
+                    for (f, v) in s.fields.iter().zip(vals) {
+                        if f.is_comptime || f.bit_width == 0 {
+                            continue;
+                        }
+                        let start = f.bit_offset as usize;
+                        let width = f.bit_width as usize;
+                        if start + width > sz * 8 || width > types.size_of(f.ty) as usize * 8 {
+                            continue;
+                        }
+                        if start.is_multiple_of(8) && width == types.size_of(f.ty) as usize * 8 {
+                            write_comptime_at(types, heap, f.ty, v, off + start / 8, out, relocs);
+                        } else {
+                            buf.clear();
+                            serialize_comptime(types, heap, f.ty, v, &mut buf, &mut Vec::new());
+                            copy_field_bits(&buf, 0, &mut out[off..off + sz], start, width);
+                        }
+                    }
                 } else {
                     for (f, fv) in s.fields.iter().zip(vals.iter()) {
                         if f.is_comptime {
@@ -1764,88 +1813,26 @@ fn write_ptr_at(
     }
 }
 
-fn pack_field_bits(types: &TypeTable, ty: TypeId, val: &ComptimeVal) -> u128 {
-    match types.get(ty) {
-        TypeKind::Bool => u128::from(val.as_bool().unwrap_or(false)),
-        TypeKind::Int { .. } | TypeKind::Enum(_) => val.as_int().unwrap_or(0) as u128,
-        TypeKind::Float { bits } => float_image(val, *bits),
-        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
-            if let ComptimeVal::Struct(vals) = val {
-                let mut acc: u128 = 0;
-                for (f, fv) in s.fields.iter().zip(vals.iter()) {
-                    if f.is_comptime || f.bit_width == 0 {
-                        continue;
-                    }
-                    let bits_val = pack_field_bits(types, f.ty, fv);
-                    let mask = if f.bit_width >= 128 {
-                        u128::MAX
-                    } else {
-                        (1u128 << f.bit_width) - 1
-                    };
-                    acc |= (bits_val & mask) << f.bit_offset;
-                }
-                acc
-            } else {
-                0
-            }
-        }
-        // A packed union's bits are its active field's, from bit 0.
-        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => match val {
-            ComptimeVal::Union {
-                field_idx, payload, ..
-            } => u.fields.get(*field_idx).map_or(0, |f| {
-                let mask = match types.bit_size_of(f.ty) {
-                    128.. => u128::MAX,
-                    w => (1u128 << w) - 1,
-                };
-                pack_field_bits(types, f.ty, payload) & mask
-            }),
-            _ => 0,
-        },
-        _ => val.as_int().unwrap_or(0) as u128,
+/// Copy a packed field into zeroed bits without the padding of its ABI type.
+fn copy_field_bits(src: &[u8], mut from: usize, dst: &mut [u8], mut to: usize, mut n: usize) {
+    while n > 0 {
+        let width = n.min(8 - from % 8).min(8 - to % 8);
+        let bits = src[from / 8] >> (from % 8);
+        dst[to / 8] |= (bits & (u8::MAX >> (8 - width))) << (to % 8);
+        from += width;
+        to += width;
+        n -= width;
     }
 }
 
-/// The value of type `ty` packed in the low bits of `bits`, the inverse of
-/// [`pack_field_bits`].
 fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<ComptimeVal> {
     Some(match types.get(ty) {
         TypeKind::Void => ComptimeVal::Void,
         TypeKind::Bool => ComptimeVal::Bool(bits & 1 != 0),
         TypeKind::Int { signed, bits: w } => ComptimeVal::Int(wrap_int(bits as i128, *signed, *w)),
-        TypeKind::Enum(e) => return unpack_field_bits(types, e.backing_ty, bits),
         TypeKind::Float { bits: w } => ComptimeVal::Float(float_from_image(bits, *w)),
         // A pointer read from bytes is the address they hold, as `@ptrFromInt`.
         TypeKind::Pointer(p) if p.size != PtrSize::Slice => ComptimeVal::Int(bits as i128),
-        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
-            let mut vals = Vec::with_capacity(s.fields.len());
-            for f in &s.fields {
-                if f.is_comptime {
-                    return None;
-                }
-                let mask = match f.bit_width {
-                    128.. => u128::MAX,
-                    w => (1u128 << w) - 1,
-                };
-                let at = bits.checked_shr(f.bit_offset).unwrap_or(0);
-                vals.push(unpack_field_bits(types, f.ty, at & mask)?);
-            }
-            ComptimeVal::Struct(vals)
-        }
-        // A packed union's bits decode as a field that holds them all, an
-        // integer one first; another field reads them back as Zig reads an
-        // inactive field of a packed union.
-        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
-            let width = types.bit_size_of(ty);
-            let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
-            let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))
-                .or_else(|| u.fields.iter().position(full))?;
-            let payload = Box::new(unpack_field_bits(types, u.fields[idx].ty, bits)?);
-            ComptimeVal::Union {
-                field_idx: idx,
-                payload,
-            }
-        }
         _ => return None,
     })
 }
@@ -1878,6 +1865,41 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
         },
         TypeKind::AnyError | TypeKind::ErrorSet(_) => {
             Some(ComptimeVal::Error(u16::from_le_bytes([b[0], b[1]])))
+        }
+        TypeKind::Enum(e) => deserialize_comptime(types, e.backing_ty, b),
+        TypeKind::Struct(s) if s.layout == ContainerLayout::Packed => {
+            let mut vals = Vec::with_capacity(s.fields.len());
+            for f in &s.fields {
+                if f.is_comptime {
+                    return None;
+                }
+                let mut field = alloc::vec![0; types.size_of(f.ty) as usize];
+                if f.bit_offset as usize + f.bit_width as usize > b.len() * 8
+                    || f.bit_width as usize > field.len() * 8
+                {
+                    return None;
+                }
+                copy_field_bits(
+                    b,
+                    f.bit_offset as usize,
+                    &mut field,
+                    0,
+                    f.bit_width as usize,
+                );
+                vals.push(deserialize_comptime(types, f.ty, &field)?);
+            }
+            Some(ComptimeVal::Struct(vals))
+        }
+        TypeKind::Union(u) if u.layout == ContainerLayout::Packed => {
+            let width = types.bit_size_of(ty);
+            let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
+            let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))
+                .or_else(|| u.fields.iter().position(full))?;
+            let payload = Box::new(deserialize_comptime(types, u.fields[idx].ty, b)?);
+            Some(ComptimeVal::Union {
+                field_idx: idx,
+                payload,
+            })
         }
         TypeKind::Struct(s) if s.layout != ContainerLayout::Packed => (s.fields.iter())
             .map(|f| match f.is_comptime {

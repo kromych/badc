@@ -3477,10 +3477,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.check_or_panic(out, PanicFn::IntegerPartOutOfBounds);
     }
 
-    /// Panics on a shift amount of `bits` or more, which only a width that
-    /// is not a power of two admits.
+    /// For a zero-bit operand the only legal shift amount is zero.
     fn check_shift_amount(&mut self, amount: ValueId, bits: u16) {
-        if self.safety && !bits.is_power_of_two() {
+        if self.safety && bits != 0 && !bits.is_power_of_two() {
             let out = self.b.binop_imm(BinOp::Uge, amount, i64::from(bits));
             self.check_or_panic(out, PanicFn::ShiftRhsTooBig);
         }

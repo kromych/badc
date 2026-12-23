@@ -1343,17 +1343,7 @@ impl Analyzer {
                 Some(
                     crate::c3::ast::ExprKind::InitList(elems)
                     | crate::c3::ast::ExprKind::TypedInit { elems, .. },
-                ) => {
-                    let mut count = 0u64;
-                    for el in elems {
-                        if let crate::c3::ast::ExprKind::CtVasplat(ref range) = el.value.kind {
-                            count += self.vaarg_range(range.as_ref()).map_or(0, |r| r.len()) as u64;
-                        } else {
-                            count += 1;
-                        }
-                    }
-                    count
-                }
+                ) => self.infer_init_elems_len(elems),
                 Some(crate::c3::ast::ExprKind::VectorLit(elems)) => elems.len() as u64,
                 Some(crate::c3::ast::ExprKind::StringLit(b))
                 | Some(crate::c3::ast::ExprKind::BytesLit(b)) => {

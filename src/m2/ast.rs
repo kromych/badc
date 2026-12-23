@@ -478,7 +478,8 @@ pub enum ExprKind {
         value: u128,
         radix: IntRadix,
     },
-    Real(f64),
+    /// The decimal spelling is kept until the dialect and target are known.
+    Real(String),
     Char(u32),
     /// The bytes between the quotes.
     String {

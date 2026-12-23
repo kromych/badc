@@ -2697,7 +2697,10 @@ fn emit_return(
             let width = desc.size.saturating_sub(off).clamp(1, 8);
             let off = off as i32;
             if class == super::abi_classify::RegClass::X87 {
-                super::encode::emit_fp_mem(code, "fldt", Reg::RCX, off);
+                // Push the imaginary part of COMPLEX_X87 first so the real
+                // part ends up on top. A scalar has only the first slot.
+                let at = desc.size as i32 - 16 - off;
+                super::encode::emit_fp_mem(code, "fldt", Reg::RCX, at);
             } else if class != super::abi_classify::RegClass::Integer {
                 emit_agg_load_slot_sse(
                     code,

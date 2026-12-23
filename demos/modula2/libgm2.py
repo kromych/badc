@@ -38,8 +38,7 @@ PREFIX = "m2pim"
 # sys.platform; `libgm2/config.h` leaves the header out there too.
 LACKING = {"win32": {"termios": "<termios.h>"}}
 
-# (badc's C type, libgm2's): badc's BITSET has 64 elements and its LONGREAL
-# is a double, where gm2's are C's unsigned int and long double.
+# (badc's C type, libgm2's). BITSET has 64 elements in badc and 32 in gm2.
 SCALARS = {
     "INTEGER": ("int", "int"),
     "CARDINAL": ("unsigned", "unsigned"),
@@ -51,7 +50,7 @@ SCALARS = {
     "REAL": ("double", "double"),
     "ADDRESS": ("void *", "void *"),
     "BITSET": ("unsigned long long", "unsigned"),
-    "LONGREAL": ("double", "long double"),
+    "LONGREAL": ("long double", "long double"),
 }
 
 

@@ -46,8 +46,8 @@ impl ParamId {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i128),
-    Real(f64),
-    Complex(f64, f64),
+    Real(crate::c5::softfloat::F128),
+    Complex(crate::c5::softfloat::F128, crate::c5::softfloat::F128),
     Char(u32),
     Bool(bool),
     Set(u64),
@@ -409,7 +409,7 @@ pub struct TypedExpr {
 #[derive(Debug, Clone)]
 pub enum TypedExprKind {
     Int(i128),
-    Real(f64),
+    Real(crate::c5::softfloat::F128),
     Char(u32),
     Bool(bool),
     Nil,

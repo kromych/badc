@@ -25,6 +25,8 @@ pub(crate) enum ScalarKind {
     F64,
     /// x87 80-bit `long double` in a 16-byte field (System V x86-64).
     F80,
+    /// System V COMPLEX_X87, a single complex value with two x87 parts.
+    ComplexF80,
     /// IEEE binary128 `long double` (AAPCS64 ELF).
     F128,
     /// A GNU C `vector_size` value. Both ABIs classify a vector by its
@@ -360,6 +362,19 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     };
     if size == 0 {
         return AggClass::Regs(alloc::vec::Vec::new());
+    }
+    // System V AMD64 3.2.3 returns the real and imaginary parts in
+    // st(0) and st(1). A record of two long doubles still uses memory.
+    if is_return
+        && matches!(
+            fields,
+            [FlatField {
+                kind: ScalarKind::ComplexF80,
+                ..
+            }]
+        )
+    {
+        return AggClass::Regs(alloc::vec![RegClass::X87, RegClass::X87]);
     }
     // A 32-byte vector, bare or the only member of a structure or union.
     if (desc.vector && size == 32) || sole_vector_width(size, fields) == Some(32) {

@@ -49,7 +49,7 @@ impl M2DwarfBuilder {
                     let mut sd = StructDef::empty(
                         spell(types, tid, 0),
                         t.size as usize,
-                        (t.align as usize).clamp(1, 8),
+                        (t.align as usize).clamp(1, 16),
                         false,
                     );
                     (sd.spelled_name, sd.is_anonymous) = (true, types.name_of(tid).is_none());
@@ -101,7 +101,7 @@ impl M2DwarfBuilder {
     pub(crate) fn field(&self, types: &TypeTable, f: &RecordField, base: u64) -> StructField {
         let mut sf = StructField::plain(f.name.clone(), (f.offset - base) as usize, 0);
         self.object_type(types, f.ty).apply_to_field(&mut sf);
-        sf.align = (types.get(types.resolve_opaque(f.ty)).align as u32).clamp(1, 8);
+        sf.align = (types.get(types.resolve_opaque(f.ty)).align as u32).clamp(1, 16);
         sf
     }
 
@@ -114,6 +114,7 @@ impl M2DwarfBuilder {
                 let (fty, half) = match w {
                     RealWidth::F32 => (Ty::Float as i64, 4usize),
                     RealWidth::F64 => (Ty::Double as i64, 8usize),
+                    RealWidth::F80 | RealWidth::F128 => (crate::c5::types::long_double_ty(), 16),
                 };
                 let mut re = StructField::plain(String::from("re"), 0, fty);
                 let mut im = StructField::plain(String::from("im"), half, fty);
@@ -269,6 +270,7 @@ impl TypeShapes for Shapes<'_> {
             M2TypeKind::Int { width, signed } => int_tag(width.bytes(), *signed),
             M2TypeKind::Real(RealWidth::F32) => Ty::Float as i64,
             M2TypeKind::Real(RealWidth::F64) => Ty::Double as i64,
+            M2TypeKind::Real(_) => crate::c5::types::long_double_ty(),
             M2TypeKind::Word => int_tag(t.size, false),
             M2TypeKind::Address | M2TypeKind::Nil | M2TypeKind::Opaque { .. } => VOID_PTR,
             M2TypeKind::Void => VOID_TAG,

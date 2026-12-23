@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
-use crate::c5::compiler::StructReturnAbi;
+use crate::c5::compiler::{AggArg, StructReturnAbi};
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
     ValueId,
@@ -17,7 +17,7 @@ use crate::c5::target::{CallConv, StdStream, Target};
 use crate::c5::token::{Token, Ty};
 use crate::c5::types::UNSIGNED_BIT;
 
-use super::abi::{AbiTypes, AggArg};
+use super::abi::AbiTypes;
 use super::dwarf::M2DwarfBuilder;
 use super::hir::{
     Callee, ExternPrim, OpenArraySource, OpenDimLen, ProcId, StaticLinkSource, TypedArg,

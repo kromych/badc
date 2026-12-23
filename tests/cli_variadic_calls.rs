@@ -457,3 +457,163 @@ fn a_variadic_call_takes_the_target_placement_from_every_frontend() {
         }
     }
 }
+
+/// `vstruct` reads a structure of `size` bytes, then a double and an int,
+/// and returns whether any arrives wrong; size 9 is two floats.
+const VSTRUCT_C: &str = r#"
+#include <stdarg.h>
+
+struct S4 { int a; };
+struct S8 { int a, b; };
+struct S12 { int a, b, c; };
+struct S16 { long long a, b; };
+struct F8 { float x, y; };
+
+int vstruct(int size, ...)
+{
+    va_list ap;
+    int bad = 0;
+    va_start(ap, size);
+    if (size == 4) {
+        struct S4 s = va_arg(ap, struct S4);
+        bad = s.a != -7;
+    } else if (size == 8) {
+        struct S8 s = va_arg(ap, struct S8);
+        bad = s.a != -7 || s.b != 8;
+    } else if (size == 12) {
+        struct S12 s = va_arg(ap, struct S12);
+        bad = s.a != -7 || s.b != 8 || s.c != 9;
+    } else if (size == 16) {
+        struct S16 s = va_arg(ap, struct S16);
+        bad = s.a != -7 || s.b != 0x123456789;
+    } else {
+        struct F8 s = va_arg(ap, struct F8);
+        bad = s.x != 1.5f || s.y != -2.5f;
+    }
+    bad += va_arg(ap, double) != 3.5;
+    bad += va_arg(ap, int) != 7;
+    va_end(ap);
+    return bad != 0;
+}
+"#;
+
+const VSTRUCT_CALLER: &str = r#"
+struct S4 { int a; };
+struct S8 { int a, b; };
+struct S12 { int a, b, c; };
+struct S16 { long long a, b; };
+struct F8 { float x, y; };
+
+int vstruct(int size, ...);
+
+int main(void)
+{
+    struct S4 s4 = {-7};
+    struct S8 s8 = {-7, 8};
+    struct S12 s12 = {-7, 8, 9};
+    struct S16 s16 = {-7, 0x123456789};
+    struct F8 f8 = {1.5f, -2.5f};
+    return vstruct(4, s4, 3.5, 7) | vstruct(8, s8, 3.5, 7) << 1
+        | vstruct(12, s12, 3.5, 7) << 2 | vstruct(16, s16, 3.5, 7) << 3
+        | vstruct(9, f8, 3.5, 7) << 4;
+}
+"#;
+
+/// The C compilers besides badc that build `vstruct` here: `cc` and a
+/// `clang` that is not it.
+fn host_compilers() -> Vec<&'static str> {
+    if cfg!(windows) {
+        return Vec::new();
+    }
+    let version = |cc: &str| {
+        Command::new(cc)
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let cc = version("cc");
+    let mut found: Vec<&str> = cc.iter().map(|_| "cc").collect();
+    if !cc.is_some_and(|v| v.contains("clang")) && version("clang").is_some() {
+        found.push("clang");
+    }
+    found
+}
+
+/// A structure in the variadic part of a call is passed as the target passes
+/// it, through a binding as through a declaration, to a callee built by badc
+/// and by the host compilers: a structure of at most eight bytes with no
+/// floating-point member as one integer, a larger one in two registers, on
+/// the stack, or by reference as the convention places it.
+#[test]
+fn a_variadic_structure_crosses_a_binding_as_a_declaration() {
+    let dir = TempDir::new("badc-cli-variadic-structs");
+    let (lib_name, symbol) = if cfg!(windows) {
+        ("vstruct.dll", "vstruct")
+    } else if cfg!(target_os = "macos") {
+        ("libvstruct.dylib", "_vstruct")
+    } else {
+        ("libvstruct.so", "vstruct")
+    };
+    for cc in std::iter::once("badc").chain(host_compilers()) {
+        let sub = dir.join(cc);
+        std::fs::create_dir_all(&sub).unwrap();
+        let src = write(&sub, "vstruct.c", VSTRUCT_C);
+        let lib = sub.join(lib_name);
+        let mut cmd = if cc == "badc" {
+            let mut c = badc();
+            c.args(["-shared", "--export-all"]);
+            c
+        } else if cfg!(target_os = "macos") {
+            let mut c = Command::new(cc);
+            c.arg("-dynamiclib").arg("-install_name").arg(&lib);
+            c
+        } else {
+            let mut c = Command::new(cc);
+            c.args(["-shared", "-fPIC"]);
+            c
+        };
+        cmd.arg(&src).arg("-o").arg(&lib);
+        run(cmd, &format!("{cc} builds the callee"));
+        let dylib = if cfg!(windows) {
+            lib_name.to_string()
+        } else {
+            lib.display().to_string()
+        };
+        let bound = format!(
+            "#pragma dylib(vs, \"{dylib}\")\n#pragma binding(vs::vstruct, \"{symbol}\")\n\
+             {VSTRUCT_CALLER}"
+        );
+        for (form, text) in [("declaration", VSTRUCT_CALLER), ("binding", &bound[..])] {
+            let main = write(&sub, &format!("{form}.c"), text);
+            for (tag, opt) in [("o0", &["-O0"][..]), ("opt", &["-O", "--verify-ssa"][..])] {
+                let bin = exe_path(&sub, &format!("{form}_{tag}"));
+                let mut cmd = badc();
+                cmd.args(opt).arg(&main);
+                if form == "declaration" {
+                    cmd.arg(&lib);
+                }
+                cmd.arg("-o").arg(&bin);
+                run(cmd, &format!("{cc} {form} {tag}: link"));
+                let out = Command::new(&bin)
+                    .current_dir(&sub)
+                    .env("LD_LIBRARY_PATH", &sub)
+                    .env("DYLD_LIBRARY_PATH", &sub)
+                    .output()
+                    .unwrap();
+                let wrong: Vec<&str> = ["4", "8", "12", "16", "two floats"]
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| out.status.code().is_some_and(|s| (s >> i) & 1 != 0))
+                    .map(|(_, s)| s)
+                    .collect();
+                assert_eq!(
+                    out.status.code(),
+                    Some(0),
+                    "callee by {cc}, call through a {form}, {tag}: wrong structures {wrong:?}"
+                );
+            }
+        }
+    }
+}

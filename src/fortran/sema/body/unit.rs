@@ -184,10 +184,22 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         self.mark_implicit_dummy_procs(&st);
 
         // 5. Create HirParam and parameter locals.
-        let hir_params = self.create_param_locals(&st);
+        let mut hir_params = self.create_param_locals(&st);
+        self.mark_entry_dummies_optional(st.dummy_params, &mut hir_params);
 
         // 6. Create function result local (for FUNCTION).
-        let result = self.create_result_local(&st);
+        let mut result = self.create_result_local(&st);
+        if let Some(main) = result.local
+            && let Some(r) = self.bind_entry_results(
+                main,
+                &st.declared_types,
+                (&st.attr_alloc, &st.attr_ptr),
+                &st.decl_spans,
+                st.proc_span,
+            )
+        {
+            (result.local, result.ty) = (Some(r.local), r.ty);
+        }
 
         // 7. Create locals for all COMMON block members first so their offsets accumulate across
         // repeated `COMMON /name/` statements in the same scoping unit.
@@ -226,6 +238,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
 
         // 13. Lower executable body statements.
         let mut hir_body = once_init_stmts;
+        hir_body.extend(self.entry_dispatch());
         hir_body.extend(self.lower_stmts(&raw_body[exec_start..]));
         let end_label = self.ctx.procs[self.proc_id.0 as usize].end_label;
         self.check_label_refs(raw_body, end_label);
@@ -234,7 +247,10 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         self.analyze_internal_procs(internal_jobs);
 
         // 15. Commit completed HIR procedure into `self.ctx.procs`.
+        let entry = self.hir_entry(st.proc_span);
         let hp = &mut self.ctx.procs[self.proc_id.0 as usize];
+        hp.entry = entry;
+        hp.bind_c = self.bind_c;
         hp.params = hir_params;
         hp.locals = core::mem::take(&mut self.locals);
         hp.result_local = result.local;
@@ -2537,7 +2553,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             st.proc_span,
                             format!(
                                 "ELEMENTAL procedure `{}` cannot have an alternate-return dummy",
-                                self.proc_name
+                                self.shown_name()
                             ),
                         ));
                     }
@@ -2622,7 +2638,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             st.proc_span,
                             format!(
                                 "ELEMENTAL procedure `{}` dummy argument `{pname}` must be a scalar non-ALLOCATABLE non-POINTER data object",
-                                self.proc_name
+                                self.shown_name()
                             ),
                         ));
                     }
@@ -2765,7 +2781,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     st.proc_span,
                     format!(
                         "ELEMENTAL function `{}` result must be scalar, non-ALLOCATABLE, and non-POINTER",
-                        self.proc_name
+                        self.shown_name()
                     ),
                 ));
             }

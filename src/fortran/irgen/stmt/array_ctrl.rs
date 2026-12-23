@@ -1408,6 +1408,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             HirCallArg::Expr {
                 expr: rhs,
                 pass_by_value: r_pbv,
+                c_struct: r_cs,
                 is_value: r_iv,
                 pass_as_descriptor: r_pad,
                 pass_char_len: r_pcl,
@@ -1439,6 +1440,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             l_pad: *l_pad,
             l_pcl: *l_pcl,
             r_pbv: *r_pbv,
+            r_cs: *r_cs,
             r_iv: *r_iv,
             r_pad: *r_pad,
             r_pcl: *r_pcl,
@@ -1904,7 +1906,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         rcl: Option<ValueId>,
     ) {
         self.emit_defined_assign_call_raw(
-            da.callee, lp, lcl, rp, da.rbase, da.r_pbv, da.r_iv, true, rcl,
+            da.callee, lp, lcl, rp, da.rbase, da.r_pbv, da.r_cs, da.r_iv, true, rcl,
         );
     }
 
@@ -2274,6 +2276,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             rp,
             rbase,
             da.r_pbv,
+            da.r_cs,
             da.r_iv,
             !rhs_is_arr,
             rcl,
@@ -3385,6 +3388,7 @@ struct ForallDefAssign<'e> {
     l_pad: bool,
     l_pcl: bool,
     r_pbv: bool,
+    r_cs: bool,
     r_iv: bool,
     r_pad: bool,
     r_pcl: bool,

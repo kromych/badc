@@ -409,49 +409,47 @@ impl<'a> Walker<'a> {
             let Some(ty_tag) = agg_ty else {
                 continue;
             };
-            if self.pass_by_reference(b, args, i, ty_tag, variadic) {
-                continue;
-            }
-            if variadic
-                && crate::c5::compiler::variadic_aggregate_as_integer(
-                    self.structs,
-                    self.target,
-                    args.conv,
-                    ty_tag,
-                )
-            {
-                let vol = is_volatile_ty(ty_tag) || self.expr_is_volatile(args.exprs[i]);
-                let size = self.struct_size(ty_tag) as u32;
-                let align = self.struct_align(ty_tag);
-                args.vals[i] = b.aggregate_bits(args.vals[i], size, align, vol);
-                continue;
-            }
-            self.record_arg_agg(b, &mut arg_aggs, args, i, ty_tag);
+            self.pass_aggregate(b, args, &mut arg_aggs, i, ty_tag, variadic);
         }
         arg_aggs
     }
 
-    /// Pass argument `i`, an aggregate of `ty` the call's convention passes
-    /// by reference, as the address of a copy the callee owns (AAPCS64 B.4;
-    /// the Microsoft x64 convention, which aligns the copy to 16). False,
-    /// leaving the argument alone, for any other argument.
-    fn pass_by_reference(
+    /// Pass argument `i`, of `ty`, as the call's convention passes it by value:
+    /// as its bytes, recorded in `aggs` with their layout, as the address of a
+    /// copy the callee owns, or as one integer; any other argument is left as
+    /// it is.
+    fn pass_aggregate(
         &self,
         b: &mut SsaBuilder,
         args: &mut CallArgs<'_>,
+        aggs: &mut alloc::vec::Vec<Option<u32>>,
         i: usize,
         ty: i64,
         variadic: bool,
-    ) -> bool {
-        if !crate::c5::compiler::passes_by_reference(
-            self.structs,
-            self.target,
-            args.conv,
-            ty,
-            variadic,
-        ) {
-            return false;
+    ) {
+        use crate::c5::compiler::{AggArg, aggregate_arg};
+        match aggregate_arg(self.structs, self.target, args.conv, ty, variadic) {
+            AggArg::Bytes(desc) => {
+                if aggs.is_empty() {
+                    *aggs = alloc::vec![None; args.vals.len()];
+                }
+                aggs[i] = Some(b.intern_agg_desc(desc));
+            }
+            AggArg::Copy => self.pass_copy(b, args, i, ty),
+            AggArg::Bits => {
+                let vol = is_volatile_ty(ty) || self.expr_is_volatile(args.exprs[i]);
+                let size = self.struct_size(ty) as u32;
+                let align = self.struct_align(ty);
+                args.vals[i] = b.aggregate_bits(args.vals[i], size, align, vol);
+            }
+            AggArg::Address => {}
         }
+    }
+
+    /// Pass argument `i`, an aggregate of `ty` the call's convention passes
+    /// by reference, as the address of a copy the callee owns (AAPCS64 B.4;
+    /// the Microsoft x64 convention, which aligns the copy to 16).
+    fn pass_copy(&self, b: &mut SsaBuilder, args: &mut CallArgs<'_>, i: usize, ty: i64) {
         let size = self.struct_size(ty);
         let align = self.struct_align(ty);
         let win64 = matches!(self.target.abi_row(args.conv), crate::Target::WindowsX64);
@@ -465,32 +463,6 @@ impl<'a> Walker<'a> {
             b.mcpy(dst, args.vals[i], size, align);
         }
         args.vals[i] = dst;
-        true
-    }
-
-    /// Record argument `i`'s host-ABI aggregate layout in `aggs`, which
-    /// stays empty until some argument needs one, and pass a `long double`
-    /// as its image. Inert on the ABIs and sizes the classifier declines.
-    fn record_arg_agg(
-        &self,
-        b: &mut SsaBuilder,
-        aggs: &mut alloc::vec::Vec<Option<u32>>,
-        args: &mut CallArgs<'_>,
-        i: usize,
-        ty_tag: i64,
-    ) {
-        let Some(desc) = crate::c5::compiler::host_abi_agg_desc_conv(
-            self.structs,
-            self.target,
-            args.conv,
-            ty_tag,
-        ) else {
-            return;
-        };
-        if aggs.is_empty() {
-            *aggs = alloc::vec![None; args.vals.len()];
-        }
-        aggs[i] = Some(b.intern_agg_desc(desc));
     }
 
     /// Reserve the frame temp an aggregate return lands in, with its
@@ -636,18 +608,7 @@ impl<'a> Walker<'a> {
                     None => continue,
                 }
             };
-            if self.pass_by_reference(b, &mut args, i, arg_ty, i >= nparams) {
-                continue;
-            }
-            if (is_struct_value_ty(arg_ty) || is_long_double_scalar(arg_ty))
-                && let Some(desc) =
-                    crate::c5::compiler::host_abi_agg_desc(self.structs, self.target, arg_ty)
-            {
-                if arg_aggs.is_empty() {
-                    arg_aggs = alloc::vec![None; args.vals.len()];
-                }
-                arg_aggs[i] = Some(b.intern_agg_desc(desc));
-            }
+            self.pass_aggregate(b, &mut args, &mut arg_aggs, i, arg_ty, i >= nparams);
         }
         let ty = args.ty;
         let callee = &self.symbols[sym as usize];

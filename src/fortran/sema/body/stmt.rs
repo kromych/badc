@@ -39,6 +39,16 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         let span = stmt.span;
         let label = stmt.label;
         self.note_branch_labels(stmt);
+        if let StmtKind::Entry { name, .. } = &stmt.kind
+            && let Some(label) = self.entry_label(name)
+        {
+            let kind = HirStmtKind::Continue;
+            return Some(HirStmt {
+                label: Some(label),
+                kind,
+                span,
+            });
+        }
         let kind = match &stmt.kind {
             StmtKind::Continue => HirStmtKind::Continue,
             StmtKind::Format { .. } | StmtKind::Data(_) | StmtKind::Entry { .. } => {

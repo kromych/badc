@@ -64,9 +64,11 @@ pub(crate) use emit::TOKENS_ADVANCED;
 #[cfg(test)]
 pub(crate) use initializer::INIT_BOOKKEEPING;
 pub(crate) use initializer::PendingLabelReloc;
+#[cfg(test)]
+pub(crate) use type_layout::host_abi_agg_desc;
 pub(crate) use type_layout::{
-    StructReturnAbi, host_abi_agg_desc, host_abi_agg_desc_conv, long_double_agg_desc,
-    passes_by_reference, struct_return_abi, struct_return_abi_conv, variadic_aggregate_as_integer,
+    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, long_double_agg_desc,
+    passes_by_reference, struct_return_abi, struct_return_abi_conv,
 };
 /// Maximum alignment an automatic (stack) object may request. The prologue
 /// realigns sp down to the object's alignment (C11 6.7.5 `_Alignas` / GNU

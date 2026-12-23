@@ -428,6 +428,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 is_elemental,
                 ret_is_pointer,
                 ret_is_allocatable,
+                bind_c,
             } => HirExprKind::Call {
                 callee: self.remap_host_sf_callee(callee, local_remap),
                 args: args
@@ -436,6 +437,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         HirCallArg::Expr {
                             expr: ae,
                             pass_by_value,
+                            c_struct,
                             is_value,
                             may_write,
                             force_copy,
@@ -449,6 +451,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         } => HirCallArg::Expr {
                             expr: self.remap_host_sf_expr(ae, local_remap),
                             pass_by_value: *pass_by_value,
+                            c_struct: *c_struct,
                             is_value: *is_value,
                             may_write: *may_write,
                             force_copy: *force_copy,
@@ -466,6 +469,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 is_elemental: *is_elemental,
                 ret_is_pointer: *ret_is_pointer,
                 ret_is_allocatable: *ret_is_allocatable,
+                bind_c: *bind_c,
             },
             HirExprKind::ProcRef(callee) => {
                 HirExprKind::ProcRef(self.remap_host_sf_callee(callee, local_remap))
@@ -948,6 +952,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                                 is_elemental: sig.is_elemental,
                                 ret_is_pointer: sig.ret_is_pointer,
                                 ret_is_allocatable: sig.ret_is_allocatable,
+                                bind_c: sig.bind_c,
                             },
                             span,
                         );
@@ -1280,6 +1285,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         is_elemental: sig.is_elemental,
                         ret_is_pointer: sig.ret_is_pointer,
                         ret_is_allocatable: sig.ret_is_allocatable,
+                        bind_c: sig.bind_c,
                     },
                     span,
                 );
@@ -1848,6 +1854,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         };
         let ret_is_pointer = sig_opt.as_ref().is_some_and(|s| s.ret_is_pointer);
         let ret_is_allocatable = sig_opt.as_ref().is_some_and(|s| s.ret_is_allocatable);
+        let bind_c = sig_opt.as_ref().is_some_and(|s| s.bind_c);
         let ret_ty = sig_opt
             .map(|s| s.ret_type)
             .or_else(|| {
@@ -1878,6 +1885,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 is_elemental: false,
                 ret_is_pointer,
                 ret_is_allocatable,
+                bind_c,
             },
             span,
         ))
@@ -2552,6 +2560,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     is_elemental: sig.is_elemental,
                     ret_is_pointer: sig.ret_is_pointer,
                     ret_is_allocatable: sig.ret_is_allocatable,
+                    bind_c: sig.bind_c,
                 },
                 span,
             );
@@ -2593,6 +2602,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 is_elemental: false,
                 ret_is_pointer: false,
                 ret_is_allocatable: false,
+                bind_c: false,
             },
             span,
         )
@@ -3129,6 +3139,7 @@ fn sig_call_expr(
             is_elemental: sig.is_elemental,
             ret_is_pointer: sig.ret_is_pointer,
             ret_is_allocatable: sig.ret_is_allocatable,
+            bind_c: sig.bind_c,
         },
         span,
     )
@@ -3320,6 +3331,7 @@ impl HirSubst<'_> {
                 is_elemental,
                 ret_is_pointer,
                 ret_is_allocatable,
+                bind_c,
             } => {
                 let nc = self.callee(callee, used)?;
                 let mut na = Vec::with_capacity(args.len());
@@ -3332,6 +3344,7 @@ impl HirSubst<'_> {
                     is_elemental: *is_elemental,
                     ret_is_pointer: *ret_is_pointer,
                     ret_is_allocatable: *ret_is_allocatable,
+                    bind_c: *bind_c,
                 }
             }
             HirExprKind::IntrinsicCall { kind, args } => {
@@ -3378,6 +3391,7 @@ impl HirSubst<'_> {
         let HirCallArg::Expr {
             expr: e,
             pass_by_value,
+            c_struct,
             is_value,
             may_write,
             force_copy,
@@ -3398,6 +3412,7 @@ impl HirSubst<'_> {
         Some(HirCallArg::Expr {
             expr: ne,
             pass_by_value: *pass_by_value,
+            c_struct: *c_struct,
             is_value: *is_value,
             may_write: if arg_used { false } else { *may_write },
             force_copy: if arg_used { true } else { *force_copy },

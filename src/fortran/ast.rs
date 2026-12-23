@@ -84,6 +84,24 @@ pub struct Subprogram {
     pub contains: Vec<Subprogram>,
     pub end_label: Option<u32>,
     pub span: Span,
+    /// Set on the procedures a subprogram with ENTRY statements becomes.
+    pub entry: Option<EntryRole>,
+}
+
+/// A subprogram with ENTRY statements (15.6.2.6) is analyzed as a master that holds its
+/// body and one thunk per procedure it defines, each forwarding to the master.
+#[derive(Debug, Clone)]
+pub enum EntryRole {
+    /// `names[k]` is the procedure that enters with selector `k`, the subprogram's own
+    /// first, and `results[k]` its result variable (empty for a subroutine).
+    Master {
+        names: Vec<String>,
+        results: Vec<String>,
+    },
+    Thunk {
+        master: String,
+        selector: u32,
+    },
 }
 
 /// `USE [, INTRINSIC|NON_INTRINSIC ::] modname [, ONLY: ...] [, local => use_name]`
@@ -529,7 +547,38 @@ pub enum StmtKind {
         name: String,
         params: Vec<DummyParam>,
         result_name: Option<String>,
+        bind_c: Option<Option<String>>,
     },
+}
+
+impl StmtKind {
+    /// The statement bodies a construct holds.
+    pub fn bodies(&self) -> Vec<&[Stmt]> {
+        match self {
+            StmtKind::If {
+                then_body,
+                else_ifs,
+                else_body,
+                ..
+            } => core::iter::once(then_body.as_slice())
+                .chain(else_ifs.iter().map(|(_, b)| b.as_slice()))
+                .chain(core::iter::once(else_body.as_slice()))
+                .collect(),
+            StmtKind::SelectCase { cases, .. } => cases.iter().map(|c| c.body.as_slice()).collect(),
+            StmtKind::Where {
+                then_body,
+                else_wheres,
+                ..
+            } => core::iter::once(then_body.as_slice())
+                .chain(else_wheres.iter().map(|(_, b)| b.as_slice()))
+                .collect(),
+            StmtKind::Do { body, .. }
+            | StmtKind::Forall { body, .. }
+            | StmtKind::Block { body, .. }
+            | StmtKind::Associate { body, .. } => alloc::vec![body.as_slice()],
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

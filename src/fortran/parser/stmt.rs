@@ -510,11 +510,12 @@ pub(crate) fn parse_simple_exec_stmt(
         "entry" => {
             c.pos += 1;
             let (name, _) = c.expect_ident()?;
-            let (params, result_name, _) = parse_subprogram_params_and_result(&mut c)?;
+            let (params, result_name, bind_c) = parse_subprogram_params_and_result(&mut c)?;
             StmtKind::Entry {
                 name,
                 params,
                 result_name,
+                bind_c,
             }
         }
         _ => {

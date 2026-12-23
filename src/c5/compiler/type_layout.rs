@@ -1800,6 +1800,38 @@ pub(crate) fn variadic_aggregate_as_integer(
     }
 }
 
+/// How an argument of `ty` on `conv` reaches its callee by value.
+#[derive(Clone, Debug)]
+pub(crate) enum AggArg {
+    /// Its bytes, in registers or the argument area as the descriptor says.
+    Bytes(AggDesc),
+    /// The address of a copy the caller makes and the callee owns.
+    Copy,
+    /// Its bytes as one integer argument: a small variadic aggregate.
+    Bits,
+    /// Its address, where the target has no C rule for it.
+    Address,
+}
+
+/// How an argument of `ty` on `conv`, in the variadic part of the call when
+/// `variadic`, is passed: the decision every front end's calls and procedures
+/// share.
+pub(crate) fn aggregate_arg(
+    structs: &[StructDef],
+    target: Target,
+    conv: crate::c5::target::CallConv,
+    ty: i64,
+    variadic: bool,
+) -> AggArg {
+    if passes_by_reference(structs, target, conv, ty, variadic) {
+        AggArg::Copy
+    } else if variadic && variadic_aggregate_as_integer(structs, target, conv, ty) {
+        AggArg::Bits
+    } else {
+        host_abi_agg_desc_conv(structs, target, conv, ty).map_or(AggArg::Address, AggArg::Bytes)
+    }
+}
+
 /// Whether an argument of `ty` on `conv` is passed as the address of a copy
 /// the caller makes and the callee owns: under AAPCS64 a composite over 16
 /// bytes other than a homogeneous aggregate (B.4), and on Windows AArch64 any
@@ -1833,7 +1865,7 @@ pub(crate) fn passes_by_reference(
 }
 
 /// How a function returns a value of its declared return type.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum StructReturnAbi {
     /// Scalar / void / pointer return -- not a by-value aggregate.
     NotStruct,

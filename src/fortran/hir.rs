@@ -106,6 +106,19 @@ pub struct HirProc {
     pub end_label: Option<u32>,
     pub span: Span,
     pub source_file: u32,
+    pub entry: Option<HirEntry>,
+    /// Has the BIND attribute: its interface is a C prototype's (F2018 18.3.6).
+    pub bind_c: bool,
+}
+
+/// The part a procedure plays for a subprogram with ENTRY statements (15.6.2.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HirEntry {
+    /// Holds the body; its union dummies are optional and its first dummy after the
+    /// alternate returns is the selector.
+    Master,
+    /// Forwards its arguments to `master` with `selector`, matching dummies by name.
+    Thunk { master: ProcId, selector: u32 },
 }
 
 impl HirProc {
@@ -139,6 +152,8 @@ impl HirProc {
             end_label: None,
             span,
             source_file: 0,
+            entry: None,
+            bind_c: false,
         }
     }
 }
@@ -514,12 +529,25 @@ pub(crate) fn param_passed_by_value(ty: &FType, is_value: bool, is_optional: boo
     is_value && !is_optional && ty.is_scalar() && ty.base.is_direct_abi_scalar()
 }
 
+/// Whether a dummy of a procedure with the BIND attribute, `bind_c`, is a VALUE scalar of
+/// derived type, which crosses the call as C passes the structure (F2018 18.3.6p2 (4)).
+pub(crate) fn param_passed_as_c_struct(
+    ty: &FType,
+    is_value: bool,
+    is_optional: bool,
+    bind_c: bool,
+) -> bool {
+    bind_c && is_value && !is_optional && ty.is_scalar() && matches!(ty.base, BaseType::Derived(_))
+}
+
 /// One argument in a resolved HIR procedure call.
 #[derive(Debug, Clone)]
 pub enum HirCallArg {
     Expr {
         expr: HirExpr,
         pass_by_value: bool,
+        /// See [`param_passed_as_c_struct`].
+        c_struct: bool,
         is_value: bool,
         may_write: bool,
         force_copy: bool,
@@ -765,6 +793,8 @@ pub enum HirExprKind {
         is_elemental: bool,
         ret_is_pointer: bool,
         ret_is_allocatable: bool,
+        /// The interface has the BIND attribute.
+        bind_c: bool,
     },
     IntrinsicCall {
         kind: IntrinsicFnKind,

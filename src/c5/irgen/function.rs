@@ -256,9 +256,8 @@ impl<'a> ParamEntry<'a> {
             aggs = alloc::vec![None; shift + param_tys.len()];
             arg_aggs = alloc::vec![None; shift + param_tys.len()];
             for (i, &pty) in param_tys.iter().enumerate() {
-                if let Some(desc) =
-                    crate::c5::compiler::host_abi_agg_desc_conv(structs, target, fun.conv, pty)
-                {
+                use crate::c5::compiler::{AggArg, aggregate_arg};
+                if let AggArg::Bytes(desc) = aggregate_arg(structs, target, fun.conv, pty, false) {
                     arg_aggs[shift + i] = Some(ArgAgg::new(&desc, abi_target.abi()));
                     let idx = b.intern_agg_desc(desc);
                     aggs[shift + i] = Some(idx);

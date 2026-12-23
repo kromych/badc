@@ -2276,7 +2276,9 @@ impl<'m> ModuleSpec<'m> {
                 sig.link_name.clone(),
                 sig.kind,
                 sig.ret_type.clone(),
-                !self.ext_only && !is_submod_private,
+                !self.ext_only
+                    && !is_submod_private
+                    && !matches!(sub.entry, Some(EntryRole::Master { .. })),
                 self.ext_only,
                 sub.span,
             );

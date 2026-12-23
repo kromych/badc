@@ -1645,6 +1645,12 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     HirCallArg::Expr {
                         expr,
                         pass_by_value: param_passed_by_value(&p.ty, p.is_value, p.is_optional),
+                        c_struct: param_passed_as_c_struct(
+                            &p.ty,
+                            p.is_value,
+                            p.is_optional,
+                            sig.bind_c,
+                        ),
                         is_value: p.is_value,
                         may_write,
                         force_copy: is_paren,
@@ -1706,6 +1712,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 HirCallArg::Expr {
                     expr,
                     pass_by_value: false,
+                    c_struct: false,
                     is_value: false,
                     may_write,
                     force_copy: is_paren,

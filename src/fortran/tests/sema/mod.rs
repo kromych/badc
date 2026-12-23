@@ -3,6 +3,7 @@
 use super::*;
 
 mod declarations;
+mod entry;
 mod expressions;
 mod io;
 mod modules;

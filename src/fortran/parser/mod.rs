@@ -1,6 +1,7 @@
 //! Top-level Fortran 90/77 parser turning logical statements into a [`SourceFile`].
 
 pub(crate) mod decl;
+pub(crate) mod entry;
 pub(crate) mod expr;
 pub(crate) mod stmt;
 
@@ -54,6 +55,7 @@ pub fn parse(source: &str, form: SourceForm) -> Result<SourceFile, Vec<FortranEr
         }
     }
 
+    let units = entry::split_entries(units, &mut errors);
     if errors.is_empty() {
         Ok(SourceFile { units })
     } else {
@@ -611,6 +613,7 @@ fn parse_subprogram(stream: &mut StmtStream<'_>) -> Result<Subprogram, FortranEr
         contains,
         end_label,
         span: start_span.merge(end_span),
+        entry: None,
     })
 }
 

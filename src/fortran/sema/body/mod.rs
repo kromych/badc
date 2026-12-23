@@ -39,6 +39,7 @@ macro_rules! proc_scope {
 
 mod block;
 mod call;
+mod entry;
 mod expr;
 mod init;
 mod intrinsics;
@@ -184,6 +185,8 @@ pub(crate) struct ProcAnalyzer<'a, 'h, 'hv> {
     pub(super) equiv_groups: Vec<HirEquivGroup>,
     pub(super) loop_stack: Vec<ActiveLoop>,
     pub(super) next_loop_id: u32,
+    pub(super) entry: Option<EntryRole>,
+    pub(super) bind_c: bool,
 }
 
 impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
@@ -247,6 +250,10 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             enclosing_module.map(String::from),
             host,
         );
+        pa.entry = sub.entry.clone();
+        pa.bind_c = inherited
+            .as_ref()
+            .map_or(sub.bind_c.is_some(), |s| s.bind_c);
         let inherited_params: Vec<DummyParam>;
         let eff_params: &[DummyParam] = if let Some(ref isig) = inherited {
             inherited_params = isig
@@ -377,6 +384,8 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             equiv_groups: Vec::new(),
             loop_stack: Vec::new(),
             next_loop_id: 0,
+            entry: None,
+            bind_c: false,
         }
     }
 

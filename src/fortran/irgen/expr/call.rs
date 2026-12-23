@@ -2,6 +2,9 @@
 
 use alloc::vec::Vec;
 
+use crate::Target;
+use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::compiler::AggArg;
 use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::target::CallConv;
@@ -12,7 +15,8 @@ use crate::fortran::types::*;
 
 use super::super::stmt::FuncIrGen;
 use super::super::{
-    RetAbi, classify_ret_abi, load_store_for_scalar_on, ret_tag_for_abi, ret_uses_descriptor,
+    RetAbi, agg_arg_width, classify_ret_abi, load_store_for_scalar_on, ret_tag_for_abi,
+    ret_uses_descriptor,
 };
 use super::array::VecSubSection;
 use super::{RVal, is_null_intrinsic_expr};
@@ -84,6 +88,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 call_ret_is_pointer,
                 false,
                 true,
+                false,
             );
         }
         let is_void = res_ty.base == BaseType::Void;
@@ -943,6 +948,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
                 ret_slot = Some(rs);
             }
+            (RetAbi::CStruct { .. }, _) => {
+                ret_slot = Some(self.c_struct_ret_slot(rbase, &ret_abi, &mut buf));
+            }
             _ => {}
         }
 
@@ -1129,10 +1137,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let pc = self.m.proc_pcs[pid];
                 self.b.call(
                     pc,
-                    buf.args,
+                    core::mem::take(&mut buf.args),
                     n_args,
                     ret_is_fp,
-                    buf.fp_mask,
+                    buf.fp_mask.clone(),
                     CallConv::Target,
                 )
             }
@@ -1140,10 +1148,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let pc = self.m.extern_pcs[eid];
                 self.b.call(
                     pc,
-                    buf.args,
+                    core::mem::take(&mut buf.args),
                     n_args,
                     ret_is_fp,
-                    buf.fp_mask,
+                    buf.fp_mask.clone(),
                     CallConv::Target,
                 )
             }
@@ -1151,11 +1159,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let fp = self.eval_local_addr(*lid);
                 self.b.call_indirect(
                     fp,
-                    buf.args,
+                    core::mem::take(&mut buf.args),
                     false,
                     n_args,
                     ret_is_fp,
-                    buf.fp_mask,
+                    buf.fp_mask.clone(),
                     CallConv::Target,
                 )
             }
@@ -1166,34 +1174,16 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 };
                 self.b.call_indirect(
                     fp,
-                    buf.args,
+                    core::mem::take(&mut buf.args),
                     false,
                     n_args,
                     ret_is_fp,
-                    buf.fp_mask,
+                    buf.fp_mask.clone(),
                     CallConv::Target,
                 )
             }
         };
-        self.b.set_call_arg_widths(res, buf.widths);
-        if !buf.extra_widths.is_empty() {
-            self.b.set_call_extra_arg_widths(res, buf.extra_widths);
-        }
-        self.b
-            .set_call_ret_type_tag(res, Some(ret_tag_for_abi(ret_abi, self.m.target)));
-        if buf.low_word_mask != 0 {
-            self.b.set_call_low_word_args(res, buf.low_word_mask);
-        }
-        if let RetAbi::ComplexRegs { desc, .. } = ret_abi
-            && let Some(rslot) = ret_slot
-        {
-            let agg_idx = self.b.intern_agg_desc(desc.clone());
-            self.b.set_call_ret_agg(res, agg_idx, rslot);
-        } else if let RetAbi::ComplexOutPtr { .. } = ret_abi
-            && let Some(rslot) = ret_slot
-        {
-            self.b.set_call_out_slot(res, rslot);
-        }
+        annotate_call(&mut self.b, res, buf, ret_abi, ret_slot, self.m.target);
         res
     }
 
@@ -1264,6 +1254,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .b
                     .alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
                 ret_slot = Some(rs);
+            }
+            RetAbi::CStruct { .. } => {
+                ret_slot = Some(self.c_struct_ret_slot(rbase, &ret_abi, &mut buf));
             }
             _ => {}
         }
@@ -1356,6 +1349,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         call_ret_is_pointer: bool,
         call_ret_is_allocatable: bool,
         deref_scalar_ptr: bool,
+        bind_c: bool,
     ) -> RVal {
         let kind = if ret_ty.base == BaseType::Void {
             SubprogramKind::Subroutine
@@ -1378,13 +1372,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             };
         let ret_abi = match callee {
             HirCallee::Proc(pid) => self.m.proc_abis[pid].ret.clone(),
-            _ => classify_ret_abi(
-                self.m.target,
+            _ => self.m.ret_abi(
                 kind,
                 ret_ty,
                 has_alt_returns,
                 ret_is_pointer,
                 ret_is_allocatable,
+                bind_c,
             ),
         };
 
@@ -1523,6 +1517,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
                 ret_slot = Some(s);
             }
+            RetAbi::CStruct { .. } => {
+                ret_slot = Some(self.c_struct_ret_slot(ret_ty.base, ret_abi, buf));
+            }
             _ => {}
         }
         (ret_slot, ret_char_len)
@@ -1539,6 +1536,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             HirCallArg::Expr {
                 expr,
                 pass_by_value,
+                c_struct,
                 is_value,
                 pass_as_descriptor,
                 is_proc_arg,
@@ -1600,6 +1598,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         return;
                     };
                     cm.buf.push(v, is_fp, bytes);
+                    return;
+                }
+                if *c_struct {
+                    self.push_c_struct_arg(expr, cm);
                     return;
                 }
                 if *pass_as_descriptor {
@@ -2126,6 +2128,57 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     /// Push the address of an actual passed by reference; `force_copy` passes a copy.
+    /// The result slot of a call returning a structure of `base` as C does, its address
+    /// pushed first when the convention passes one.
+    fn c_struct_ret_slot(&mut self, base: BaseType, ret_abi: &RetAbi, buf: &mut CallArgBuf) -> i64 {
+        let types = &self.m.hir.types;
+        let (mut sz, mut al) = (types.base_size_of(base), types.base_align_of(base));
+        if let Some(d) = ret_abi.agg_desc() {
+            (sz, al) = (sz.max(u64::from(d.size)), al.max(u64::from(d.align)));
+        }
+        let s = self
+            .b
+            .alloc_synthetic_struct(sz.max(1) as i64, al.max(1) as i64);
+        if ret_abi.takes_out_ptr() {
+            buf.push_ptr(self.b.local_addr(s));
+        }
+        s
+    }
+
+    /// Push `expr`, the actual of a dummy C passes as a structure: as its bytes, or as the
+    /// address of a copy the callee owns, aligned to 16 under the Microsoft x64 convention.
+    fn push_c_struct_arg(&mut self, expr: &HirExpr, cm: &mut CallMarshal) {
+        let (ptr, owned_agg) = self.eval_expr_addr_or_spill_owned(expr);
+        if let Some(oa) = owned_agg {
+            cm.scalar_temps_to_free.push(oa);
+        }
+        self.push_c_struct(ptr, expr.ty.base, &mut cm.buf);
+    }
+
+    /// Push the value of `base` at `ptr` as C passes the structure it is.
+    fn push_c_struct(&mut self, ptr: ValueId, base: BaseType, buf: &mut CallArgBuf) {
+        let target = self.m.target;
+        let agg = self.m.c_struct_arg(base);
+        let width = agg_arg_width(&agg, target);
+        match agg {
+            AggArg::Bytes(desc) => {
+                let idx = self.b.intern_agg_desc(desc);
+                buf.push_agg(ptr, idx, width);
+            }
+            AggArg::Copy => {
+                let sz = self.m.hir.types.base_size_of(base).max(1) as i64;
+                let al = self.m.hir.types.base_align_of(base).max(1) as u32;
+                let win64 = matches!(target.abi_row(CallConv::Target), Target::WindowsX64);
+                let copy_al = if win64 { al.max(16) } else { al };
+                let slot = self.b.alloc_synthetic_struct(sz, i64::from(copy_al));
+                let dst = self.b.local_addr(slot);
+                self.b.mcpy(dst, ptr, sz, al);
+                buf.push_ptr(dst);
+            }
+            AggArg::Bits | AggArg::Address => buf.push_ptr(ptr),
+        }
+    }
+
     fn push_by_ref_arg(&mut self, expr: &HirExpr, force_copy: bool, cm: &mut CallMarshal) {
         if force_copy && expr.ty.is_scalar() {
             let rv = self.eval_expr(expr);
@@ -2198,6 +2251,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         rhs_ptr: ValueId,
         rhs_base: BaseType,
         rhs_pass_by_value: bool,
+        rhs_c_struct: bool,
         rhs_is_value: bool,
         rhs_is_scalar: bool,
         rhs_char_len: Option<ValueId>,
@@ -2208,7 +2262,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             buf.trailing_char_lens.push(lcl);
         }
         let mut temp_agg_to_free: Option<(ValueId, DerivedId)> = None;
-        if rhs_pass_by_value && rhs_is_scalar && rhs_base.is_direct_abi_scalar() {
+        if rhs_c_struct && rhs_is_scalar {
+            self.push_c_struct(rhs_ptr, rhs_base, &mut buf);
+        } else if rhs_pass_by_value && rhs_is_scalar && rhs_base.is_direct_abi_scalar() {
             let (lk, _, is_fp, is_f32, bytes) = load_store_for_scalar_on(rhs_base, self.m.target);
             let v = self.b.load(rhs_ptr, lk);
             let v = if is_f32 { self.b.mark_f32(v) } else { v };
@@ -2465,6 +2521,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             RetAbi::ComplexRegs { kind, .. } | RetAbi::ComplexOutPtr { kind } => {
                 let addr = self.b.local_addr(ret_slot.expect("complex ret slot"));
                 self.load_rval_from_ptr(addr, BaseType::Complex(*kind), None)
+            }
+            RetAbi::CStruct { .. } => {
+                let addr = self.b.local_addr(ret_slot.expect("structure ret slot"));
+                self.load_rval_from_ptr(addr, ret_ty.base, None)
             }
             RetAbi::CharHidden => {
                 let buf = self
@@ -2788,7 +2848,63 @@ struct CallMarshal {
     copy_outs: Vec<(ValueId, ValueId, ValueId, usize, BaseType, bool)>,
 }
 
-struct CallArgBuf {
+/// Record on call `res` its argument widths and the return convention `ret_abi`, whose
+/// aggregate or out-pointer result goes to `ret_slot`.
+fn annotate_call(
+    b: &mut SsaBuilder,
+    res: ValueId,
+    buf: CallArgBuf,
+    ret_abi: &RetAbi,
+    ret_slot: Option<i64>,
+    target: Target,
+) {
+    b.set_call_arg_widths(res, buf.widths);
+    if !buf.extra_widths.is_empty() {
+        b.set_call_extra_arg_widths(res, buf.extra_widths);
+    }
+    b.set_call_ret_type_tag(res, Some(ret_tag_for_abi(ret_abi, target)));
+    if buf.low_word_mask != 0 {
+        b.set_call_low_word_args(res, buf.low_word_mask);
+    }
+    if !buf.arg_aggs.is_empty() {
+        b.set_call_arg_aggs(res, buf.arg_aggs);
+    }
+    if let Some(desc) = ret_abi.agg_desc()
+        && let Some(rslot) = ret_slot
+    {
+        let agg_idx = b.intern_agg_desc(desc.clone());
+        b.set_call_ret_agg(res, agg_idx, rslot);
+    } else if let RetAbi::ComplexOutPtr { .. } | RetAbi::CStruct { .. } = ret_abi
+        && let Some(rslot) = ret_slot
+    {
+        b.set_call_out_slot(res, rslot);
+    }
+}
+
+/// Call the procedure at `pc` with the words of `buf`, which hold any hidden result words.
+pub(crate) fn call_direct(
+    b: &mut SsaBuilder,
+    pc: usize,
+    mut buf: CallArgBuf,
+    ret_abi: &RetAbi,
+    ret_slot: Option<i64>,
+    target: Target,
+) -> ValueId {
+    let ret_is_fp = matches!(ret_abi, RetAbi::Scalar(bt) if bt.is_real());
+    let n_args = buf.args.len();
+    let res = b.call(
+        pc,
+        core::mem::take(&mut buf.args),
+        n_args,
+        ret_is_fp,
+        buf.fp_mask.clone(),
+        CallConv::Target,
+    );
+    annotate_call(b, res, buf, ret_abi, ret_slot, target);
+    res
+}
+
+pub(crate) struct CallArgBuf {
     ptr_bytes: u32,
     args: Vec<ValueId>,
     fp_mask: FpMask,
@@ -2796,10 +2912,12 @@ struct CallArgBuf {
     extra_widths: Vec<u8>,
     low_word_mask: u64,
     trailing_char_lens: Vec<ValueId>,
+    /// Per argument, the interned layout of a structure passed as its bytes; empty if none.
+    arg_aggs: Vec<Option<u32>>,
 }
 
 impl CallArgBuf {
-    fn new(ptr_bytes: u32) -> Self {
+    pub(crate) fn new(ptr_bytes: u32) -> Self {
         Self {
             ptr_bytes,
             args: Vec::new(),
@@ -2808,10 +2926,11 @@ impl CallArgBuf {
             extra_widths: Vec::new(),
             low_word_mask: 0,
             trailing_char_lens: Vec::new(),
+            arg_aggs: Vec::new(),
         }
     }
 
-    fn push(&mut self, val: ValueId, is_fp: bool, bytes: u32) {
+    pub(crate) fn push(&mut self, val: ValueId, is_fp: bool, bytes: u32) {
         let idx = self.args.len();
         if is_fp {
             self.fp_mask.set(idx);
@@ -2825,6 +2944,16 @@ impl CallArgBuf {
             self.extra_widths.push(bytes as u8);
         }
         self.args.push(val);
+        if !self.arg_aggs.is_empty() {
+            self.arg_aggs.push(None);
+        }
+    }
+
+    /// Push the structure at `addr`, passed as its bytes with the layout `desc` interns.
+    fn push_agg(&mut self, addr: ValueId, desc: u32, bytes: u32) {
+        self.push(addr, false, bytes);
+        self.arg_aggs.resize(self.args.len(), None);
+        self.arg_aggs[self.args.len() - 1] = Some(desc);
     }
 
     fn push_ptr(&mut self, val: ValueId) {

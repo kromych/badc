@@ -22,6 +22,7 @@ use super::runtime::{
 use super::stmt::{FuncIrGen, LocalRep};
 
 pub(crate) use self::array::VecSubMatch;
+pub(crate) use self::call::{CallArgBuf, call_direct};
 
 /// Lowered runtime value produced by [`FuncIrGen::eval_expr`].
 #[derive(Debug, Clone)]
@@ -806,6 +807,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 is_elemental: false,
                 ret_is_pointer,
                 ret_is_allocatable,
+                bind_c,
             } if (*ret_is_pointer
                 || (*ret_is_allocatable && !self.m.hir.types.type_has_allocatable(&expr.ty)))
                 && expr.ty.is_scalar()
@@ -823,6 +825,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         *ret_is_pointer,
                         *ret_is_allocatable,
                         false,
+                        *bind_c,
                     ) {
                         RVal::Scalar(v)
                         | RVal::Aggregate { ptr: v, .. }
@@ -1215,6 +1218,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 is_elemental,
                 ret_is_pointer,
                 ret_is_allocatable,
+                bind_c,
             } => {
                 if *is_elemental && expr.ty.is_array() {
                     return self.eval_elemental_call(callee, args, &expr.ty, *ret_is_pointer);
@@ -1227,6 +1231,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     *ret_is_pointer,
                     *ret_is_allocatable,
                     true,
+                    *bind_c,
                 )
             }
             HirExprKind::IntrinsicCall { kind, args } => {

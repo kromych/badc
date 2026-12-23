@@ -574,6 +574,22 @@ pub fn analyze_units(
     // Topologically order modules by `USE` dependencies.
     let ordered_mods = topo_sort_modules(&mod_list);
 
+    /// A thunk declares a subset of its master's specification part, analyzed first, so
+    /// what it reports again is dropped.
+    fn drop_thunk_repeats(errors: &mut Vec<FortranError>, start: usize, sub: &Subprogram) {
+        if !matches!(sub.entry, Some(EntryRole::Thunk { .. })) {
+            return;
+        }
+        let mut k = start;
+        while k < errors.len() {
+            if errors[..start].contains(&errors[k]) {
+                errors.remove(k);
+            } else {
+                k += 1;
+            }
+        }
+    }
+
     fn tag_errors(ctx: &mut SemaCtx, start: usize, file: &str) {
         for e in ctx.const_errors.take() {
             if !ctx.errors[start..].contains(&e) {
@@ -621,7 +637,7 @@ pub fn analyze_units(
             link.clone(),
             sub.kind,
             sig.ret_type.clone(),
-            !ext_only,
+            !ext_only && !matches!(sub.entry, Some(EntryRole::Master { .. })),
             ext_only,
             sub.span,
         );
@@ -664,6 +680,7 @@ pub fn analyze_units(
             let err_start = ctx.errors.len();
             ProcAnalyzer::analyze_subprogram(&mut ctx, sub, Some(&mod_name), None, pid);
             tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
+            drop_thunk_repeats(&mut ctx.errors, err_start, sub);
         }
     }
 
@@ -671,6 +688,7 @@ pub fn analyze_units(
         let err_start = ctx.errors.len();
         ProcAnalyzer::analyze_subprogram(&mut ctx, sub, None, None, pid);
         tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
+        drop_thunk_repeats(&mut ctx.errors, err_start, sub);
     }
 
     for &(u_idx, ext_only, main_prog) in &mains {

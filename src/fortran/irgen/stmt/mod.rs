@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use crate::Target;
 use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::compiler::AggArg;
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, InstSrc, LoadKind, StoreKind, ValueId,
 };
@@ -254,9 +255,31 @@ fn topo_sort_locals_by_spec_deps(locals: &[HirLocal], ids: &mut Vec<LocalId>) {
     *ids = order;
 }
 
+/// The source position of `span` in file `file`, when the module records them.
+pub(crate) fn src_at(
+    m: &ModuleIrGen<'_>,
+    file: u32,
+    span: crate::fortran::span::Span,
+) -> Option<InstSrc> {
+    if span.start == 0 && span.end == 0 {
+        return None;
+    }
+    let (_, map) = m.debug_sources.get(file as usize)?;
+    let lc = map.line_col(span.start);
+    (lc.line > 0).then_some(InstSrc {
+        line: lc.line,
+        col: 0,
+        file,
+        offset: span.start,
+    })
+}
+
 /// Lower one defined [`HirProc`] into a [`FunctionSsa`](crate::c5::ir::FunctionSsa) and push it to `m.ssa_funcs`.
 pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let proc: &'a HirProc = &m.hir.procs[pid.0 as usize];
+    if let Some(HirEntry::Thunk { master, selector }) = proc.entry {
+        return super::entry::lower_entry_thunk(m, pid, master, selector);
+    }
     let ent_pc = m.proc_pcs[&pid];
     let abi = m.proc_abis[&pid].clone();
 
@@ -278,10 +301,17 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let _alloca = b.alloca_init(alloca_slot);
 
     // Unpack incoming ABI parameters in block 0.
-    let incoming = unpack_abi_params(&mut b, &abi.slots, &abi.fp_mask, abi.widths, m.target);
+    let (incoming, _) = unpack_abi_params(
+        &mut b,
+        &abi.slots,
+        &abi.aggs,
+        &abi.fp_mask,
+        abi.widths,
+        m.target,
+    );
 
     let ret_ptr_slot = match &abi.ret {
-        RetAbi::CharHidden | RetAbi::ComplexOutPtr { .. } | RetAbi::HiddenPtr => {
+        r if matches!(r, RetAbi::CharHidden) || r.takes_out_ptr() => {
             let s = b.alloc_synthetic_local();
             b.store_local(s, incoming[0], StoreKind::I64);
             Some(s)
@@ -441,8 +471,11 @@ pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
                             dyn_char_len_slot: dyn_cl_slot,
                             is_descriptor: is_desc,
                         });
+                        // A structure C passes as its bytes, or as a copy, is the callee's own.
+                        let owned =
+                            matches!(abi.aggs[abi_idx], Some(AggArg::Bytes(_) | AggArg::Copy));
                         if (p.ty.uses_descriptor() && !p.is_pointer && !p.is_allocatable)
-                            || p.is_value
+                            || (p.is_value && !owned)
                             || (p.is_intent_out
                                 && !p.is_pointer
                                 && (p.is_allocatable || matches!(p.ty.base, BaseType::Derived(_))))
@@ -739,15 +772,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     }
                 }
             }
-            let skip_bb = if p.is_optional {
+            let mut present = p.is_optional.then_some(in_ptr);
+            if let Some(spec) = self.spec_dummies_present(lid) {
+                present = Some(match present {
+                    Some(own) => {
+                        let own = self.b.binop_imm(BinOp::Ne, own, 0);
+                        self.b.binop(BinOp::And, own, spec)
+                    }
+                    None => spec,
+                });
+            }
+            let skip_bb = present.map(|c| {
                 let latch_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
-                self.b.branch_nonzero(in_ptr, latch_bb, done_bb);
+                self.b.branch_nonzero(c, latch_bb, done_bb);
                 self.b.switch_to(latch_bb);
-                Some(done_bb)
-            } else {
-                None
-            };
+                done_bb
+            });
             if let Some(dls) = dyn_char_len_slot
                 && let Some(cle) = self.proc.locals[lid.0 as usize].char_len_expr.clone()
             {
@@ -966,7 +1007,56 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(done_bb);
     }
 
+    /// In a master, whether each dummy `lid`'s bounds and length read is present: a
+    /// procedure that lacks one may not reference `lid` (F2018 15.6.2.6p10).
+    fn spec_dummies_present(&mut self, lid: LocalId) -> Option<ValueId> {
+        if self.proc.entry != Some(HirEntry::Master) {
+            return None;
+        }
+        let loc = &self.proc.locals[lid.0 as usize];
+        let mut refs = Vec::new();
+        for d in &loc.dim_exprs {
+            collect_hir_expr_local_refs(&d.lower, &mut refs);
+            d.upper
+                .iter()
+                .for_each(|u| collect_hir_expr_local_refs(u, &mut refs));
+        }
+        loc.char_len_expr
+            .iter()
+            .for_each(|e| collect_hir_expr_local_refs(e, &mut refs));
+        refs.sort();
+        refs.dedup();
+        let mut all = None;
+        for r in refs {
+            let LocalStorage::Param { param_index } = self.proc.locals[r.0 as usize].storage else {
+                continue;
+            };
+            let LocalRep::ByRefParam { ptr_slot, .. } = self.local_reps[r.0 as usize] else {
+                continue;
+            };
+            if !self.proc.params[param_index].is_optional {
+                continue;
+            }
+            let ptr = self.b.load_local(ptr_slot, LoadKind::I64);
+            let nz = self.b.binop_imm(BinOp::Ne, ptr, 0);
+            all = Some(all.map_or(nz, |a| self.b.binop(BinOp::And, a, nz)));
+        }
+        all
+    }
+
     pub(crate) fn emit_dynamic_local_alloc(&mut self, lid: LocalId) {
+        let Some(present) = self.spec_dummies_present(lid) else {
+            return self.alloc_dynamic_local(lid);
+        };
+        let (alloc_bb, done_bb) = (self.b.new_block(), self.b.new_block());
+        self.b.branch_nonzero(present, alloc_bb, done_bb);
+        self.b.switch_to(alloc_bb);
+        self.alloc_dynamic_local(lid);
+        self.b.jmp(done_bb);
+        self.b.switch_to(done_bb);
+    }
+
+    fn alloc_dynamic_local(&mut self, lid: LocalId) {
         let loc = &self.proc.locals[lid.0 as usize];
         if let LocalRep::MemoryBuf {
             char_len_slot: Some(ls),
@@ -1359,20 +1449,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
     }
 
     pub(crate) fn set_src_from_span(&mut self, span: crate::fortran::span::Span) {
-        if span.start == 0 && span.end == 0 {
-            return;
-        }
-        let file = self.proc.source_file;
-        if let Some((_, map)) = self.m.debug_sources.get(file as usize) {
-            let lc = map.line_col(span.start);
-            if lc.line > 0 {
-                self.b.set_src(InstSrc {
-                    line: lc.line,
-                    col: 0,
-                    file,
-                    offset: span.start,
-                });
-            }
+        if let Some(src) = src_at(self.m, self.proc.source_file, span) {
+            self.b.set_src(src);
         }
     }
 
@@ -1924,6 +2002,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 false,
                 false,
                 true,
+                false,
             )
         };
         self.restore_alloca_stack(sp);
@@ -2428,6 +2507,23 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 };
                 self.emit_cleanup_stack_allocatables();
                 self.b.return_(val);
+            }
+            RetAbi::CStruct { .. } => {
+                let src = self.proc.result_local.map(|rl| self.eval_local_addr(rl));
+                let ret = match (src, self.ret_ptr_slot) {
+                    (Some(src), Some(out_s)) => {
+                        let dst = self.b.load_local(out_s, LoadKind::I64);
+                        let base = self.proc.ret_type.base;
+                        let sz = self.m.hir.types.base_size_of(base).max(1) as i64;
+                        let al = self.m.hir.types.base_align_of(base).max(1) as u32;
+                        self.b.mcpy(dst, src, sz, al);
+                        dst
+                    }
+                    (Some(src), None) => src,
+                    (None, _) => self.b.imm(0),
+                };
+                self.emit_cleanup_stack_allocatables();
+                self.b.return_(ret);
             }
             RetAbi::ComplexRegs { .. } => {
                 if let Some(rl) = self.proc.result_local {

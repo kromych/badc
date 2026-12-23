@@ -7,30 +7,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::compiler::{
-    StructReturnAbi, host_abi_agg_desc_conv, passes_by_reference, struct_return_abi_conv,
-    variadic_aggregate_as_integer,
-};
-use crate::c5::ir::AggDesc;
+use crate::c5::compiler::{AggArg, StructReturnAbi, aggregate_arg, struct_return_abi_conv};
 use crate::c5::target::CallConv;
 use crate::c5::types::struct_ty_for;
 use crate::c5::types::{StructDef, StructField};
 
 use super::dwarf::M2DwarfBuilder;
 use super::types::{M2TypeId, M2TypeKind, RecordField, TypeTable, VariantPart};
-
-/// How an aggregate argument reaches its callee.
-#[derive(Clone)]
-pub(crate) enum AggArg {
-    /// Its bytes, in registers or the argument area as the descriptor says.
-    Bytes(AggDesc),
-    /// The address of a copy the caller makes and the callee owns.
-    Copy,
-    /// Its bytes as one integer argument: a small variadic aggregate.
-    Bits,
-    /// Its address, where the target has no C rule for it.
-    Address,
-}
 
 /// The C structures of a program's aggregate types: the debug description's
 /// records and complex types, with each variant part a union of one
@@ -136,14 +119,7 @@ impl AbiTypes {
         let Some(ty) = self.c_type(types, tid) else {
             return AggArg::Address;
         };
-        if passes_by_reference(&self.structs, target, conv, ty, variadic) {
-            AggArg::Copy
-        } else if variadic && variadic_aggregate_as_integer(&self.structs, target, conv, ty) {
-            AggArg::Bits
-        } else {
-            host_abi_agg_desc_conv(&self.structs, target, conv, ty)
-                .map_or(AggArg::Address, AggArg::Bytes)
-        }
+        aggregate_arg(&self.structs, target, conv, ty, variadic)
     }
 
     /// How a procedure returns a value of type `tid`.

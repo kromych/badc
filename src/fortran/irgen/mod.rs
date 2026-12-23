@@ -1,5 +1,6 @@
 //! Direct SSA IR lowering from Fortran HIR onto `badc::c5::program::Program`.
 
+mod entry;
 pub(crate) mod expr;
 pub(crate) mod intrinsics;
 pub(crate) mod io;
@@ -13,7 +14,8 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
-use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
+use crate::c5::codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
+use crate::c5::compiler::{AggArg, StructReturnAbi, aggregate_arg, struct_return_abi_conv};
 use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::program::{Binding, DylibSpec};
@@ -68,13 +70,32 @@ pub(crate) enum RetAbi {
     HiddenPtr,
     /// `SUBROUTINE` with `*` alternate returns: returns `i32` (0 = normal, k = `RETURN k`).
     AltReturnI32,
+    /// A scalar of interoperable derived type a BIND(C) function returns as C returns the
+    /// structure of type tag `ty`.
+    CStruct { ty: i64, how: StructReturnAbi },
 }
 
 impl RetAbi {
+    /// The layout of a result returned in registers or through the indirect-result register.
     pub fn agg_desc(&self) -> Option<&AggDesc> {
         match self {
             RetAbi::ComplexRegs { desc, .. } => Some(desc),
+            RetAbi::CStruct {
+                how: StructReturnAbi::Regs(desc) | StructReturnAbi::Indirect(desc),
+                ..
+            } => Some(desc),
             _ => None,
+        }
+    }
+
+    /// The result is written through a pointer the caller passes first.
+    pub fn takes_out_ptr(&self) -> bool {
+        match self {
+            RetAbi::ComplexOutPtr { .. } | RetAbi::HiddenPtr => true,
+            RetAbi::CStruct { how, .. } => {
+                matches!(how, StructReturnAbi::OutPtr | StructReturnAbi::NotStruct)
+            }
+            _ => false,
         }
     }
 }
@@ -102,6 +123,8 @@ pub(crate) struct ProcAbi {
     pub char_len_slots: Vec<(usize, usize)>,
     /// Slot index for hidden static link pointer (internal `CONTAINS` procs only).
     pub static_link_slot: Option<usize>,
+    /// Per slot, how a dummy passed as C passes a structure crosses the call.
+    pub aggs: Vec<Option<AggArg>>,
 }
 
 /// A library a binding names: its `#pragma dylib` name and its path.
@@ -368,6 +391,45 @@ impl<'a> ModuleIrGen<'a> {
         me
     }
 
+    /// How a value of `base` crosses a call as C passes the structure it is.
+    pub(crate) fn c_struct_arg(&self, base: BaseType) -> AggArg {
+        let ty = self.debug_base_tag(base);
+        aggregate_arg(&self.structs, self.target, CallConv::Target, ty, false)
+    }
+
+    /// [`classify_ret_abi`], with the scalar derived-type result of a BIND(C) function,
+    /// `bind_c`, returned as C returns the structure it is (F2018 18.3.6p2 (2)).
+    pub(crate) fn ret_abi(
+        &self,
+        kind: SubprogramKind,
+        ret_type: &FType,
+        has_alt_returns: bool,
+        ret_is_pointer: bool,
+        ret_is_allocatable: bool,
+        bind_c: bool,
+    ) -> RetAbi {
+        let target = self.target;
+        if bind_c
+            && kind == SubprogramKind::Function
+            && ret_type.is_scalar()
+            && matches!(ret_type.base, BaseType::Derived(_))
+            && !ret_is_pointer
+            && !ret_is_allocatable
+        {
+            let ty = self.debug_base_tag(ret_type.base);
+            let how = struct_return_abi_conv(&self.structs, target, CallConv::Target, ty);
+            return RetAbi::CStruct { ty, how };
+        }
+        classify_ret_abi(
+            target,
+            kind,
+            ret_type,
+            has_alt_returns,
+            ret_is_pointer,
+            ret_is_allocatable,
+        )
+    }
+
     pub(crate) fn debug_base_tag(&self, base: BaseType) -> i64 {
         match base {
             BaseType::Void => VOID_TAG,
@@ -490,9 +552,10 @@ impl<'a> ModuleIrGen<'a> {
         }
         let (ret_agg_idx, ret_is_fp) =
             configure_builder_ret_abi(&mut b, &orig_abi.ret, self.target, false);
-        let mut call_args = unpack_abi_params(
+        let (mut call_args, mut call_aggs) = unpack_abi_params(
             &mut b,
             thunk_slots,
+            &orig_abi.aggs[..sl_idx],
             &thunk_fp_mask,
             thunk_widths,
             self.target,
@@ -524,13 +587,18 @@ impl<'a> ModuleIrGen<'a> {
         if low_word_mask != 0 {
             b.set_call_low_word_args(res, low_word_mask);
         }
+        if call_aggs.iter().any(Option::is_some) {
+            call_aggs.push(None);
+            b.set_call_arg_aggs(res, call_aggs);
+        }
         if matches!(orig_abi.ret, RetAbi::Scalar(BaseType::Real(4))) {
             b.mark_f32(res);
         }
 
         match &orig_abi.ret {
-            RetAbi::ComplexRegs { kind, .. } => {
-                let rs = b.alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
+            r @ (RetAbi::ComplexRegs { .. } | RetAbi::CStruct { .. }) if r.agg_desc().is_some() => {
+                let d = r.agg_desc().expect("a result in registers");
+                let rs = b.alloc_synthetic_struct(i64::from(d.size), i64::from(d.align.max(1)));
                 if let Some(aidx) = ret_agg_idx {
                     b.set_call_ret_agg(res, aidx, rs);
                 }
@@ -540,6 +608,7 @@ impl<'a> ModuleIrGen<'a> {
             RetAbi::ComplexOutPtr { .. } if self.target == Target::WindowsX64 => {
                 b.return_(out_ptr_arg.unwrap_or(res));
             }
+            RetAbi::CStruct { .. } => b.return_(out_ptr_arg.unwrap_or(res)),
             RetAbi::Scalar(_) | RetAbi::AltReturnI32 => {
                 b.return_(res);
             }
@@ -815,7 +884,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             let pc = self.alloc_ent_pc();
             self.proc_pcs.insert(p.id, pc);
-            let abi = compute_proc_abi(self.target, p);
+            let abi = compute_proc_abi(self, p);
             self.proc_abis.insert(p.id, abi);
 
             let mut sym = make_symbol(p.link_name.clone(), Token::Id as i64);
@@ -1240,7 +1309,7 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files,
             dwarf_language: crate::c5::program::DW_LANG_C99,
-            debug_names: alloc::collections::BTreeMap::new(),
+            debug_names: entry::master_debug_names(self.hir),
             source_path,
             variables: self.variables,
             structs: self.structs,
@@ -1298,6 +1367,7 @@ pub(crate) fn ret_tag_for_abi(ret: &RetAbi, target: Target) -> i64 {
         RetAbi::AltReturnI32 => Ty::Int as i64,
         RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => Ty::LongLong as i64,
         RetAbi::ComplexRegs { .. } => Ty::LongLong as i64,
+        RetAbi::CStruct { ty, .. } => *ty,
         RetAbi::Void | RetAbi::CharHidden | RetAbi::HiddenPtr | RetAbi::ComplexOutPtr { .. } => {
             VOID_TAG
         }
@@ -1435,6 +1505,15 @@ pub(crate) fn configure_builder_ret_abi(
             b.set_ret_is_fp(false);
             false
         }
+        RetAbi::CStruct { ty, how } => {
+            b.set_ret_is_fp(false);
+            b.set_ret_type_tag(*ty, target);
+            if matches!(how, StructReturnAbi::Indirect(_)) {
+                let slot = b.alloc_synthetic_local();
+                b.set_indirect_result_slot(slot);
+            }
+            false
+        }
         _ => {
             b.set_ret_is_fp(false);
             if is_main {
@@ -1449,27 +1528,45 @@ pub(crate) fn configure_builder_ret_abi(
 }
 
 /// Unpack all incoming ABI parameters in entry block 0 according to `target` calling convention.
+/// A structure passed as its bytes lands in a frame slot and reads as the slot's address;
+/// the second result holds the interned layouts of those, by slot.
 pub(crate) fn unpack_abi_params(
     b: &mut SsaBuilder,
     slots: &[AbiSlot],
+    aggs: &[Option<AggArg>],
     fp_mask: &FpMask,
     widths: ArgWidths,
     target: Target,
-) -> Vec<ValueId> {
-    if target.is_wasm() {
-        return slots
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let r = b.param_ref(i as u32, s.load);
-                if s.is_f32 { b.mark_f32(r) } else { r }
-            })
-            .collect();
+) -> (Vec<ValueId>, Vec<Option<u32>>) {
+    let n = slots.len();
+    let (mut plan, mut descs, mut locals) = (
+        alloc::vec![None; n],
+        alloc::vec![None; n],
+        alloc::vec![0i64; n],
+    );
+    for (i, agg) in aggs.iter().enumerate() {
+        if let Some(AggArg::Bytes(desc)) = agg {
+            locals[i] =
+                b.alloc_synthetic_struct(i64::from(desc.size.max(1)), i64::from(desc.align.max(1)));
+            plan[i] = Some(ArgAgg::new(desc, target.abi()));
+            descs[i] = Some(b.intern_agg_desc(desc.clone()));
+        }
     }
-    let plan = plan_param_regs_aggs(slots.len(), fp_mask, target.abi(), &[], widths);
-    let mut incoming = Vec::with_capacity(slots.len());
+    if descs.iter().any(Option::is_some) {
+        b.set_param_aggs(descs.clone(), locals.clone());
+    }
+    let plan = plan_param_regs_aggs(n, fp_mask, target.abi(), &plan, widths);
+    let mut incoming = alloc::vec![None; n];
     for (i, s) in slots.iter().enumerate() {
-        let v = match plan.placements.get(i) {
+        if descs[i].is_some() {
+            continue;
+        }
+        let mark = |b: &mut SsaBuilder, r| if s.is_f32 { b.mark_f32(r) } else { r };
+        incoming[i] = Some(match plan.placements.get(i) {
+            _ if target.is_wasm() => {
+                let r = b.param_ref(i as u32, s.load);
+                mark(b, r)
+            }
             Some(ArgPlacement::IntReg(_)) => {
                 let rk = match s.load {
                     k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
@@ -1479,16 +1576,18 @@ pub(crate) fn unpack_abi_params(
             }
             Some(ArgPlacement::FpReg(_)) => {
                 let r = b.param_ref(i as u32, s.load);
-                if s.is_f32 { b.mark_f32(r) } else { r }
+                mark(b, r)
             }
             _ => {
                 let r = b.load_local(2 + i as i64, s.load);
-                if s.is_f32 { b.mark_f32(r) } else { r }
+                mark(b, r)
             }
-        };
-        incoming.push(v);
+        });
     }
-    incoming
+    let vals = (incoming.into_iter().zip(locals))
+        .map(|(v, slot)| v.unwrap_or_else(|| b.local_addr(slot)))
+        .collect();
+    (vals, descs)
 }
 
 /// Classify a Fortran procedure's return ABI under `target`.
@@ -1537,15 +1636,16 @@ pub(crate) fn classify_ret_abi(
     }
 }
 
-fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
+fn compute_proc_abi(m: &ModuleIrGen<'_>, proc: &HirProc) -> ProcAbi {
+    let target = m.target;
     let has_alt = proc.params.iter().any(|p| p.is_alt_return);
-    let ret = classify_ret_abi(
-        target,
+    let ret = m.ret_abi(
         proc.kind,
         &proc.ret_type,
         has_alt,
         proc.ret_is_pointer,
         proc.ret_is_allocatable,
+        proc.bind_c,
     );
     let mut slots = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
@@ -1590,7 +1690,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
             push_slot(ptr_slot); // res_ptr
             push_slot(i64_slot); // res_len (i64)
         }
-        RetAbi::ComplexOutPtr { .. } | RetAbi::HiddenPtr => {
+        r if r.takes_out_ptr() => {
             push_slot(ptr_slot); // res_ptr
         }
         _ => {}
@@ -1598,11 +1698,20 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
 
     let mut user_param_slots = Vec::new();
     let mut char_param_indices = Vec::new();
+    let mut c_structs = Vec::new();
     for (p_idx, p) in proc.params.iter().enumerate() {
         if p.is_alt_return {
             continue;
         }
-        let s_idx = if param_passed_by_value(&p.ty, p.is_value, p.is_optional) {
+        let s_idx = if param_passed_as_c_struct(&p.ty, p.is_value, p.is_optional, proc.bind_c) {
+            let agg = m.c_struct_arg(p.ty.base);
+            let idx = push_slot(AbiSlot {
+                bytes: agg_arg_width(&agg, target),
+                ..ptr_slot
+            });
+            c_structs.push((idx, agg));
+            idx
+        } else if param_passed_by_value(&p.ty, p.is_value, p.is_optional) {
             let (load, _, is_fp, is_f32, bytes) = load_store_for_scalar_on(p.ty.base, target);
             push_slot(AbiSlot {
                 is_fp,
@@ -1632,6 +1741,10 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     } else {
         None
     };
+    let mut aggs = alloc::vec![None; slots.len()];
+    for (idx, agg) in c_structs {
+        aggs[idx] = Some(agg);
+    }
 
     ProcAbi {
         ret,
@@ -1642,6 +1755,17 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
         user_param_slots,
         char_len_slots,
         static_link_slot,
+        aggs,
+    }
+}
+
+/// The width of the argument word a structure passed as `agg` takes: its size on
+/// wasm up to four bytes, else eight, as C's calls record it.
+pub(crate) fn agg_arg_width(agg: &AggArg, target: Target) -> u32 {
+    match agg {
+        AggArg::Bytes(d) if target.is_wasm() && d.size <= 4 => 4,
+        AggArg::Bytes(_) => 8,
+        _ => target.ptr_width_bytes() as u32,
     }
 }
 

@@ -2157,3 +2157,42 @@ fn jit_and_interpreter_refuse_wasm_targets_for_every_frontend() {
         );
     }
 }
+
+/// A VALUE dummy of an interoperable derived type of a BIND(C) procedure crosses the
+/// call as C passes the structure on WebAssembly, both ways: a structure of one scalar
+/// as that scalar, any other as the address of a copy.
+#[test]
+fn fortran_wasm_bind_c_structures_cross_by_value_both_ways() {
+    let dir = tempdir("f90-c-struct");
+    write_src(&dir, "cs.f90", include_str!("cli_fortran/c_struct/cs.f90"));
+    write_src(
+        &dir,
+        "cside.c",
+        include_str!("cli_fortran/c_struct/cside.c"),
+    );
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            let co = format!("cside_{tgt}{opt}.o");
+            let out = format!("cs_{tgt}{opt}.wasm");
+            must_badc(&dir, &["-c", "--target", tgt, opt, "cside.c", "-o", &co]);
+            must_badc(
+                &dir,
+                &[
+                    "--target",
+                    tgt,
+                    opt,
+                    "--verify-ssa",
+                    "cs.f90",
+                    &co,
+                    "-o",
+                    &out,
+                ],
+            );
+            if common::engine_runs(&dir.join(&out)) {
+                let run = run_wasi(&dir.join(&out), &["cs"], &[], &[]);
+                assert_eq!(run.exit, 0, "{tgt} {opt} stderr: {}", run.stderr);
+                assert_eq!(run.stdout.trim(), "c=0 f=0", "{tgt} {opt}");
+            }
+        }
+    }
+}

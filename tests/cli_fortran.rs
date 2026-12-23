@@ -1591,3 +1591,241 @@ fn only_a_format_given_at_run_time_links_its_check() {
         assert_eq!(map.contains("fortran_fmtcheck.c"), checked, "{stem}");
     }
 }
+
+/// Entries of a subprogram compiled apart are called by name from Fortran through a
+/// module file and an implicit interface, and from C through their binding labels.
+#[test]
+fn fortran_entries_compiled_apart_and_called_from_c() {
+    let dir = TempDir::new("badc-cli-f90-entry");
+    let ent = r#"
+module ment
+  implicit none
+contains
+  integer function inc(i)
+    integer, intent(in) :: i
+    integer :: dec
+    inc = i + 1
+    return
+  entry dec(i)
+    dec = i - 1
+  end function inc
+end module ment
+subroutine setv(x)
+  integer :: x
+  x = 1
+  return
+entry setv2(x)
+  x = 2
+end subroutine setv
+function plus(x) bind(c, name='c_plus')
+  use iso_c_binding
+  integer(c_int), value :: x
+  integer(c_int) :: plus, minus
+  plus = x + 1
+  return
+entry minus(x) bind(c, name='c_minus')
+  minus = x - 1
+end function plus
+"#;
+    let main = r#"
+program p
+  use ment
+  implicit none
+  integer :: y
+  integer, external :: from_c
+  call setv2(y)
+  if (y /= 2) stop 1
+  if (inc(5) /= 6 .or. dec(5) /= 4) stop 2
+  if (from_c() /= 43) stop 3
+  stop 7
+end program p
+"#;
+    let c = "extern int c_plus(int);\nextern int c_minus(int);\nextern void setv_(int *);\n\
+             extern void setv2_(int *);\n\
+             int from_c_(void) { int a = 0, b = 0; setv_(&a); setv2_(&b);\n\
+             return c_plus(30) + c_minus(10) + a + b; }\n";
+    std::fs::write(dir.join("ent.f90"), ent).unwrap();
+    std::fs::write(dir.join("main.f90"), main).unwrap();
+    std::fs::write(dir.join("cside.c"), c).unwrap();
+    for opt in ["-O0", "-O", "-g"] {
+        for (src, obj) in [
+            ("ent.f90", "ent.o"),
+            ("main.f90", "main.o"),
+            ("cside.c", "cside.o"),
+        ] {
+            let out = badc(&dir)
+                .args([opt, "-c", src, "-o", obj])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{opt} {src}: {err}");
+        }
+        let bin = exe_path(&dir, "entries");
+        let out = badc(&dir)
+            .args(["main.o", "ent.o", "cside.o", "-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{opt} link: {err}");
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "{opt}");
+    }
+}
+
+/// A C caller passes a structure by value to BIND(C) entries whose VALUE dummy is of
+/// an interoperable derived type, at another position in each entry.
+#[test]
+fn fortran_bind_c_entries_take_a_structure_by_value_from_c() {
+    let dir = TempDir::new("badc-cli-f90-entry-value");
+    let f = r#"
+module mvc
+  use iso_c_binding
+  implicit none
+  type, bind(c) :: pt
+    integer(c_int) :: x, y
+    real(c_double) :: w
+  end type pt
+contains
+  function area(p, flag) bind(c, name='c_area')
+    type(pt), value :: p
+    logical(c_bool), value :: flag
+    real(c_double) :: area, scale
+    type(pt), value :: q
+    real(c_double), value :: f
+    area = p%x * p%y * p%w
+    if (flag) area = -area
+    return
+  entry scale(f, q) bind(c, name='c_scale')
+    q%x = q%x * 2
+    scale = (q%x + q%y) * f * q%w
+  end function area
+end module mvc
+"#;
+    let c = "#include <stdbool.h>\nstruct pt { int x, y; double w; };\n\
+             double c_area(struct pt p, bool flag);\ndouble c_scale(double f, struct pt q);\n\
+             int main(void) {\n  struct pt a = {3, 4, 0.5};\n\
+             double r = c_area(a, false) - c_area(a, true) + c_scale(2.0, a);\n\
+             return a.x == 3 && r == 22.0 ? 7 : 1;\n}\n";
+    std::fs::write(dir.join("ve.f90"), f).unwrap();
+    std::fs::write(dir.join("vc.c"), c).unwrap();
+    let bin = exe_path(&dir, "ve");
+    let out = badc(&dir)
+        .args(["vc.c", "ve.f90", "-o"])
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(7));
+}
+
+/// A C caller receives the structure BIND(C) entries return, through their shared result.
+#[test]
+fn fortran_bind_c_entries_return_a_structure_to_c() {
+    let dir = TempDir::new("badc-cli-f90-entry-result");
+    let f = r#"
+module mvr
+  use iso_c_binding
+  implicit none
+  type, bind(c) :: pt
+    integer(c_int) :: x, y
+    real(c_double) :: w
+  end type pt
+  type, bind(c) :: big
+    real(c_double) :: v(5)
+  end type big
+contains
+  function mk(a) bind(c, name='c_mk') result(p)
+    integer(c_int), value :: a
+    type(pt) :: p, q
+    p = pt(a, a + 1, a * 0.5d0)
+    return
+  entry flip(a) bind(c, name='c_flip') result(q)
+    q = pt(-a, a, 1.5d0)
+  end function mk
+  function fill(a) bind(c, name='c_fill') result(r)
+    real(c_double), value :: a
+    type(big) :: r, s
+    r = big([a, a, a, a, a])
+    return
+  entry ramp(a) bind(c, name='c_ramp') result(s)
+    s = big([a, 2 * a, 3 * a, 4 * a, 5 * a])
+  end function fill
+end module mvr
+"#;
+    let c = "struct pt { int x, y; double w; };\nstruct big { double v[5]; };\n\
+             struct pt c_mk(int);\nstruct pt c_flip(int);\n\
+             struct big c_fill(double);\nstruct big c_ramp(double);\n\
+             int main(void) {\n  struct pt a = c_mk(4), b = c_flip(3);\n\
+             struct big f = c_fill(2.0), r = c_ramp(1.5);\n\
+             return a.x == 4 && a.y == 5 && a.w == 2.0 && b.x == -3 && b.y == 3\n\
+             && b.w == 1.5 && f.v[4] == 2.0 && r.v[0] == 1.5 && r.v[4] == 7.5 ? 7 : 1;\n}\n";
+    std::fs::write(dir.join("re.f90"), f).unwrap();
+    std::fs::write(dir.join("rc.c"), c).unwrap();
+    for opt in ["-O0", "-O"] {
+        let bin = exe_path(&dir, &format!("re{opt}"));
+        let out = badc(&dir)
+            .args([opt, "rc.c", "re.f90", "-o"])
+            .arg(&bin)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{opt}: {err}");
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(7), "{opt}");
+    }
+}
+
+/// A VALUE dummy of an interoperable derived type of a BIND(C) procedure crosses the
+/// call as C passes the structure, both ways (F2018 18.3.6): in general-purpose or
+/// floating-point registers, in memory, or by reference to a copy, past exhausted
+/// argument registers and from actuals that are not variables, the callee's changes to
+/// its dummy staying its own. On Linux the C side is also built by the system compilers.
+#[test]
+fn fortran_bind_c_structures_cross_by_value_both_ways() {
+    let dir = TempDir::new("badc-cli-f90-c-struct");
+    std::fs::write(
+        dir.join("cs.f90"),
+        include_str!("cli_fortran/c_struct/cs.f90"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("cside.c"),
+        include_str!("cli_fortran/c_struct/cside.c"),
+    )
+    .unwrap();
+    let mut c_sides = vec![("badc", String::from("cside.c"))];
+    if cfg!(target_os = "linux") {
+        for cc in ["cc", "clang"] {
+            let obj = format!("cside_{cc}.o");
+            let built = Command::new(cc)
+                .args(["-O1", "-c", "cside.c", "-o", &obj])
+                .current_dir(&dir)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if common::requires(cc, built) {
+                c_sides.push((cc, obj));
+            }
+        }
+    }
+    for (cc, c_side) in &c_sides {
+        for opt in ["-O0", "-O", "-g"] {
+            let bin = exe_path(&dir, &format!("cs_{cc}{opt}"));
+            let out = badc(&dir)
+                .args([opt, "cs.f90", c_side, "-o"])
+                .arg(&bin)
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "C by {cc}, {opt}: {err}");
+            let run = Command::new(&bin).output().unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).trim(),
+                "c=0 f=0",
+                "C by {cc}, {opt}"
+            );
+        }
+    }
+}

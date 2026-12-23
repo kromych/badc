@@ -23,6 +23,8 @@ impl<'a> BodyChecker<'a> {
                 rem,
                 block.tail.as_deref(),
                 expected,
+                partial_ann,
+                true,
             )
         {
             hint_ty = Some(inferred);
@@ -668,210 +670,6 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
-        // `let list = Punctuated::<_, Token![,]>::parse_terminated(&contents)?;`
-        // followed by `paths.extend(list);` or `for item in list { ... }`.
-        {
-            let (call_expr, is_try) = match &ie.kind {
-                ExprKind::Try(inner) => (inner.as_ref(), true),
-                _ => (ie, false),
-            };
-            if let ExprKind::Call {
-                callee: p_callee,
-                args: p_args,
-            } = &call_expr.kind
-                && p_args.len() == 1
-                && let ExprKind::Path {
-                    segs: p_segs,
-                    args: __pa,
-                } = &p_callee.kind
-                && p_segs.len() >= 2
-                && matches!(
-                    p_segs.last().map(String::as_str),
-                    Some("parse_terminated" | "parse_separated_nonempty")
-                )
-                && __pa.parent_ty_args().len() == 2
-                && matches!(&__pa.parent_ty_args()[0], GenericArg::Type(t) if type_expr_has_infer(t))
-                && let GenericArg::Type(p_arg1) = &__pa.parent_ty_args()[1]
-                && !type_expr_has_infer(p_arg1)
-                && let Ok(punct_ty) = self.sema.resolve_type(p_arg1, self.mod_id, self.self_ty)
-                && let Some(p_gid) = self
-                    .sema
-                    .resolve_generic_type_path(&p_segs[..p_segs.len() - 1], self.mod_id)
-                    .map(|g| self.unwrap_generic_type_alias(g))
-                && hint_ty.is_none_or(|ht| {
-                    let inner = self
-                        .sema
-                        .mono_type_origin
-                        .get(&ht)
-                        .and_then(|(g, m)| {
-                            (Some(*g) == self.sema.core_result_gid())
-                                .then(|| {
-                                    m.first().and_then(|a| match a {
-                                        MonoArg::Type(t) => Some(*t),
-                                        _ => None,
-                                    })
-                                })
-                                .flatten()
-                        })
-                        .unwrap_or(ht);
-                    self.sema
-                        .mono_type_origin
-                        .get(&inner)
-                        .is_none_or(|(og, _)| self.unwrap_generic_type_alias(*og) != p_gid)
-                })
-            {
-                fn find_extend_recv<'a>(var: &str, e: &'a Expr) -> Option<&'a Expr> {
-                    match &e.kind {
-                        ExprKind::MethodCall(__mc) => {
-                            let MethodCallExpr {
-                                receiver,
-                                method,
-                                args,
-                                ..
-                            } = __mc.as_ref();
-                            if method == "extend" && args.len() == 1 && is_var_path(&args[0], var) {
-                                return Some(receiver);
-                            }
-                            find_extend_recv(var, receiver)
-                                .or_else(|| args.iter().find_map(|a| find_extend_recv(var, a)))
-                        }
-                        ExprKind::Block { block: b, .. } | ExprKind::Loop { body: b, .. } => {
-                            find_extend_recv_stmts(var, &b.stmts, b.tail.as_deref())
-                        }
-                        ExprKind::While(__wh) => {
-                            let WhileExpr { body: b, .. } = __wh.as_ref();
-                            find_extend_recv_stmts(var, &b.stmts, b.tail.as_deref())
-                        }
-                        ExprKind::WhileLet(__wl) => {
-                            let WhileLetExpr { body: b, .. } = __wl.as_ref();
-                            find_extend_recv_stmts(var, &b.stmts, b.tail.as_deref())
-                        }
-                        ExprKind::For(__fe) => {
-                            let ForExpr { body: b, .. } = __fe.as_ref();
-                            find_extend_recv_stmts(var, &b.stmts, b.tail.as_deref())
-                        }
-                        ExprKind::If {
-                            then_blk,
-                            else_expr,
-                            ..
-                        } => find_extend_recv_stmts(var, &then_blk.stmts, then_blk.tail.as_deref())
-                            .or_else(|| {
-                                else_expr
-                                    .as_deref()
-                                    .and_then(|el| find_extend_recv(var, el))
-                            }),
-                        ExprKind::IfLet(__il) => {
-                            let IfLetExpr {
-                                then_blk,
-                                else_expr,
-                                ..
-                            } = __il.as_ref();
-                            find_extend_recv_stmts(var, &then_blk.stmts, then_blk.tail.as_deref())
-                                .or_else(|| {
-                                    else_expr
-                                        .as_deref()
-                                        .and_then(|el| find_extend_recv(var, el))
-                                })
-                        }
-                        ExprKind::Match { arms, .. } => {
-                            arms.iter().find_map(|a| find_extend_recv(var, &a.body))
-                        }
-                        ExprKind::Try(i) | ExprKind::Unary { expr: i, .. } => {
-                            find_extend_recv(var, i)
-                        }
-                        _ => None,
-                    }
-                }
-                fn find_extend_recv_stmts<'a>(
-                    var: &str,
-                    stmts: &'a [Stmt],
-                    tail: Option<&'a Expr>,
-                ) -> Option<&'a Expr> {
-                    for st in stmts {
-                        match &st.kind {
-                            StmtKind::Expr { expr, .. } => {
-                                if let Some(r) = find_extend_recv(var, expr) {
-                                    return Some(r);
-                                }
-                            }
-                            StmtKind::Let(__ls)
-                                if let LetStmt {
-                                    init: Some(init_e), ..
-                                } = __ls.as_ref() =>
-                            {
-                                if let Some(r) = find_extend_recv(var, init_e) {
-                                    return Some(r);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    tail.and_then(|t| find_extend_recv(var, t))
-                }
-                let elem_ty_opt = find_extend_recv_stmts(name, rem, block.tail.as_deref())
-                    .and_then(|recv| self.quick_infer_expr_ty(recv))
-                    .and_then(|rty| {
-                        let inner = self.sema.types.deref_inner(rty).unwrap_or(rty);
-                        self.sema.vec_elem_ty(inner).or_else(|| {
-                            let (gid, margs) = self.sema.mono_type_origin.get(&inner)?;
-                            let tn = self.sema.generic_types[gid.0 as usize].name.as_str();
-                            if matches!(
-                                tn,
-                                "HashSet"
-                                    | "BTreeSet"
-                                    | "IndexSet"
-                                    | "VecDeque"
-                                    | "SmallVec"
-                                    | "Punctuated"
-                            ) && let Some(&MonoArg::Type(et)) = margs.first()
-                            {
-                                Some(et)
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .or_else(|| {
-                        let saved_tg = self.hint_target_gid.take();
-                        let saved_ps = core::mem::replace(&mut self.hint_prefer_slice, true);
-                        let raw = self.scan_stmts_for_var_hint(
-                            name,
-                            rem,
-                            block.tail.as_deref(),
-                            expected,
-                        );
-                        self.hint_target_gid = saved_tg;
-                        self.hint_prefer_slice = saved_ps;
-                        raw.and_then(|rt| match self.sema.types.get(rt) {
-                            TypeKind::Slice(e) => Some(*e),
-                            TypeKind::Ref { inner, .. } => match self.sema.types.get(*inner) {
-                                TypeKind::Slice(e) => Some(*e),
-                                _ => None,
-                            },
-                            _ => self.sema.vec_elem_ty(rt),
-                        })
-                    });
-                if let Some(et) = elem_ty_opt
-                    && let Ok(pt) = self.sema.instantiate_generic_type_mono(
-                        p_gid,
-                        vec![MonoArg::Type(et), MonoArg::Type(punct_ty)],
-                        ie.span,
-                    )
-                {
-                    if is_try {
-                        hint_ty = Some(pt);
-                    } else if let Some(res_gid) = self.sema.core_result_gid()
-                        && let Ok(rt) = self.sema.instantiate_generic_type_mono(
-                            res_gid,
-                            vec![MonoArg::Type(pt), MonoArg::Type(TY_UNIT)],
-                            ie.span,
-                        )
-                    {
-                        hint_ty = Some(rt);
-                    }
-                }
-            }
-        }
         // `let frame_buffer = ImageBuffer::from_raw(w, h, buf);`
         // followed by `let frame_buffer = frame_buffer.unwrap();`
         // and `for (_, _, pixel) in ... { *pixel = *frame_buffer.get_pixel(...); }`.
@@ -1141,7 +939,7 @@ impl<'a> BodyChecker<'a> {
                 .map(|g| self.unwrap_generic_type_alias(g))
             && matches!(
                 self.sema.generic_types[pa_gid.0 as usize].name.as_str(),
-                "HashMap" | "BTreeMap" | "IndexMap"
+                "HashMap" | "BTreeMap"
             )
             && let ExprKind::MethodCall(__mc) = &ie.kind
             && let MethodCallExpr {

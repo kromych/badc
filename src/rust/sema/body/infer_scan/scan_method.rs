@@ -1167,7 +1167,10 @@ impl<'a> BodyChecker<'a> {
                     | "Pin"
                     | "Option"
                     | "Result"
-                    | "SmallVec"
+            )
+            && matches!(
+                &self.sema.generic_types[tgid.0 as usize].generics[0],
+                GenericParam::Type(tp) if tp.trait_bounds.is_empty() && tp.trait_bound_args.is_empty()
             )
             && !is_untyped_int_expr(&args[0])
             && !is_untyped_float_expr(&args[0])
@@ -1225,47 +1228,17 @@ impl<'a> BodyChecker<'a> {
             };
             let target_gid = self.hint_target_gid.or_else(|| self.sema.core_vec_gid());
             if let Some(tgid) = target_gid
-                && {
-                    let base_gid = self.unwrap_generic_type_alias(tgid);
-                    matches!(
-                        self.sema.generic_types[base_gid.0 as usize].name.as_str(),
-                        "Vec"
-                            | "HashSet"
-                            | "BTreeSet"
-                            | "VecDeque"
-                            | "BinaryHeap"
-                            | "IndexSet"
-                            | "UnordSet"
+                && let Some(ct) =
+                    crate::rust::sema::infer_cx::queries::solve_from_iterator_container(
+                        self,
+                        tgid,
+                        &[],
+                        et,
+                        None,
+                        expr.span,
                     )
-                }
             {
-                let (tmod, tgens) = {
-                    let tpl = &self.sema.generic_types[tgid.0 as usize];
-                    (tpl.mod_id, tpl.generics.clone())
-                };
-                let mut margs = vec![MonoArg::Type(et)];
-                let mut ok = true;
-                for gp in tgens.iter().skip(1) {
-                    if let GenericParam::Type(__tp) = gp
-                        && let TypeGenericParam {
-                            default: Some(def_te),
-                            ..
-                        } = __tp.as_ref()
-                        && let Ok(dt) = self.sema.resolve_type(def_te, tmod, None)
-                    {
-                        margs.push(MonoArg::Type(dt));
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok
-                    && let Ok(ct) = self
-                        .sema
-                        .instantiate_generic_type_mono(tgid, margs, expr.span)
-                {
-                    return Some(ct);
-                }
+                return Some(ct);
             }
         }
         if method == "chain"
@@ -1306,20 +1279,8 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     raw_iter_elem
                 };
-                let base_gid = self.unwrap_generic_type_alias(tgid);
-                if matches!(
-                    self.sema.generic_types[base_gid.0 as usize].name.as_str(),
-                    "Option"
-                        | "Vec"
-                        | "HashSet"
-                        | "BTreeSet"
-                        | "VecDeque"
-                        | "IndexSet"
-                        | "UnordSet"
-                ) && let Ok(ct) = self.sema.instantiate_generic_type_mono(
-                    tgid,
-                    vec![MonoArg::Type(elem_ty)],
-                    expr.span,
+                if let Some(ct) = crate::rust::sema::infer_cx::queries::solve_into_iter_container(
+                    self, tgid, elem_ty, expr.span,
                 ) {
                     return Some(ct);
                 }
@@ -1621,12 +1582,7 @@ impl<'a> BodyChecker<'a> {
                         } = __mc.as_ref()
                             && matches!(
                                 m2.as_str(),
-                                "context"
-                                    | "with_context"
-                                    | "unwrap"
-                                    | "expect"
-                                    | "ok_or"
-                                    | "ok_or_else"
+                                "unwrap" | "expect" | "ok_or" | "ok_or_else"
                             ) =>
                     {
                         cur = r2;

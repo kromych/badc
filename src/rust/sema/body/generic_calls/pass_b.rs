@@ -9,27 +9,8 @@ impl<'a> BodyChecker<'a> {
         state: &mut GenericCallState,
     ) -> Result<(), RustError> {
         let GenericCallCtx {
-            tpl_mod,
-            eff_impl_subst,
-            decl,
-            args,
-            param_tes,
-            ..
+            args, param_tes, ..
         } = *ctx;
-        if self.seed_nom_parser_generics(decl, tpl_mod, &mut state.inf_types) {
-            if let Some(isub) = eff_impl_subst {
-                self.sema.push_subst(isub.clone());
-            }
-            self.propagate_trait_bound_args(
-                &decl.generics,
-                &mut state.inf_types,
-                &mut state.inf_consts,
-                tpl_mod,
-            );
-            if eff_impl_subst.is_some() {
-                self.sema.pop_subst();
-            }
-        }
 
         // Pass B: closure, generic fn path, and bare `None` arguments (in that order, so
         // concrete-return closures whose params are already resolvable unify shared type
@@ -66,7 +47,6 @@ impl<'a> BodyChecker<'a> {
             decl,
             args,
             expected,
-            span,
             ..
         } = *ctx;
         let PassBArgHints {
@@ -652,127 +632,25 @@ impl<'a> BodyChecker<'a> {
                         .flatten()
                     })
                 })?;
-            let tok_ty = self
-                .try_resolve_under(
-                    &tok_te,
-                    tpl_mod,
-                    self_ty,
-                    eff_impl_subst,
-                    &state.inf_types,
-                    &state.inf_consts,
-                )
-                .or_else(|| {
-                    let (nom_i, _) = self.nom_parser_ie?;
-                    self.sema.resolve_assoc_type(nom_i, None, "Token")
-                })?;
+            let tok_ty = self.try_resolve_under(
+                &tok_te,
+                tpl_mod,
+                self_ty,
+                eff_impl_subst,
+                &state.inf_types,
+                &state.inf_consts,
+            )?;
             Some((vec![tok_ty], Some(TY_BOOL)))
         });
-        let merged_csig = if (self.nom_parser_ie.is_some()
-            || (decl.name == "map" && self_ty.is_none()))
-            && !matches!(
-                decl.name.as_str(),
-                "repeat" | "separated" | "separated0" | "separated1" | "repeat_till"
-            )
+        let merged_csig = if decl.name == "map"
+            && self_ty.is_none()
             && let Some(ok_t) = self.try_ok_hint
+            && let Some((ps, None)) = merged_csig
         {
-            if decl.name == "map"
-                    && let Some((ps, None)) = merged_csig
-                {
-                    Some((ps, Some(ok_t)))
-                } else if merged_csig.as_ref().is_none_or(|(_, r)| r.is_none())
-                    && let Some((nom_i, nom_e)) = self.nom_parser_ie
-                    && let TypeExprKind::Path {
-                        segs: psegs,
-                        args: pargs,
-                    } = &pte.kind
-                    && psegs.len() == 1
-                    && pargs.is_empty()
-                    && (decl.generics.iter().any(|gp| {
-                        matches!(
-                            gp,
-                            GenericParam::Type(__tp)
-                                if { let TypeGenericParam { name, trait_bound_args, .. } = __tp.as_ref(); name == &psegs[0]
-                                    && trait_bound_args.iter().any(|(bp, _)| {
-                                        let last = bp.last().map(String::as_str);
-                                        matches!(last, Some("Parser" | "ModalParser"))
-                                            && (last == Some("ModalParser")
-                                                || self
-                                                    .sema
-                                                    .resolve_trait_path(bp, tpl_mod)
-                                                    .is_some_and(|tid| {
-                                                        self.sema.traits[tid.0 as usize]
-                                                            .decl
-                                                            .items
-                                                            .iter()
-                                                            .any(|it| {
-                                                                matches!(
-                                                                    it,
-                                                                    TraitItem::Fn(fd)
-                                                                        if fd.name == "parse_next"
-                                                                )
-                                                            })
-                                                    }))
-                                    }) })
-                    }) || decl.where_trait_bounds.iter().any(|(lhs, bp, _)| {
-                        let last = bp.last().map(String::as_str);
-                        matches!(last, Some("Parser" | "ModalParser"))
-                            && (last == Some("ModalParser")
-                                || self
-                                    .sema
-                                    .resolve_trait_path(bp, tpl_mod)
-                                    .is_some_and(|tid| {
-                                        self.sema.traits[tid.0 as usize].decl.items.iter().any(
-                                            |it| {
-                                                matches!(
-                                                    it,
-                                                    TraitItem::Fn(fd)
-                                                        if fd.name == "parse_next"
-                                                )
-                                            },
-                                        )
-                                    }))
-                            && matches!(
-                                &lhs.kind,
-                                TypeExprKind::Path { segs, args }
-                                    if segs.len() == 1 && args.is_empty() && segs[0] == psegs[0]
-                            )
-                    }))
-                    && let Some(rgid) = self.sema.core_result_gid()
-                    && let Ok(res_ty) = self.sema.instantiate_generic_type_mono(
-                        rgid,
-                        vec![MonoArg::Type(ok_t), MonoArg::Type(nom_e)],
-                        span,
-                    )
-                {
-                    let mut_i = self.sema.types.intern_ref(true, nom_i);
-                    Some((vec![mut_i], Some(res_ty)))
-                } else {
-                    merged_csig
-                }
+            Some((ps, Some(ok_t)))
         } else {
             merged_csig
         };
-        #[cfg(feature = "std")]
-        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-            && self.sema.modules[self.mod_id]
-                .path_prefix
-                .contains("git_store")
-            && let Some((_, Some(rt))) = merged_csig
-            && self.sema.types.type_name(rt) == "Option<()>"
-        {
-            eprintln!(
-                "[BADC_TRACE_PASS_B] fn={} merged_csig=Option<()> saved={:?} inf_types={:?}",
-                decl.name,
-                saved
-                    .as_ref()
-                    .and_then(|(_, r)| r.map(|t| self.sema.types.type_name(t))),
-                state
-                    .inf_types
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), self.sema.types.type_name(*v)))
-                    .collect::<Vec<_>>()
-            );
-        }
         self.expected_closure_sig = merged_csig;
         let partial_ret_is_bare_unbound = partial_ret.as_ref().is_some_and(|(_, te, _)| {
             matches!(
@@ -1312,14 +1190,7 @@ impl<'a> BodyChecker<'a> {
             None
         };
         let saved_try_ok_b = self.try_ok_hint;
-        if self.nom_parser_ie.is_some()
-            && matches!(
-                decl.name.as_str(),
-                "repeat" | "separated" | "separated0" | "separated1" | "repeat_till"
-            )
-        {
-            self.try_ok_hint = None;
-        } else if !is_closure_ret_passthrough_b
+        if !is_closure_ret_passthrough_b
             && self.try_ok_hint.is_some()
             && matches!(
                 match &a.kind {
@@ -1651,14 +1522,6 @@ impl<'a> BodyChecker<'a> {
             && let Some(super::super::PendingArgHint::Type(t)) = pending_arg0
         {
             exp_hint = Some(t);
-        }
-        if exp_hint.is_none()
-            && decl.name == "value"
-            && args.len() == 1
-            && self.nom_parser_ie.is_some()
-            && let Some(ok_t) = self.try_ok_hint.or(outer_try_ok)
-        {
-            exp_hint = Some(ok_t);
         }
         let saved_rpit_assoc = self.expected_rpit_assoc.take();
         if let TypeExprKind::Path { segs: ps, args: pa } = &pte.kind

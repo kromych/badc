@@ -661,42 +661,59 @@ impl<'a> BodyChecker<'a> {
                 || self.sema.types.is_float(stripped_recv.ty))
             && let Some(a0_ty) = self.quick_infer_expr_ty(&args[0])
             && self.sema.types.deref_inner(a0_ty) == Some(stripped_recv.ty)
-            && (self
-                .find_ref_aware_trait_method(stripped_recv.ty, method, a0_ty, false)
-                .is_some()
-                || self
-                    .ty_trait_bound_hints
-                    .get(&stripped_recv.ty)
-                    .cloned()
-                    .is_some_and(|hs| {
-                        hs.iter().any(|(btid, bargs)| {
-                            self.sema
-                                .find_trait_impl_method_ex(
-                                    stripped_recv.ty,
-                                    method,
-                                    Some(*btid),
-                                    bargs,
-                                    true,
-                                )
-                                .is_some_and(|(_, _, fd, ..)| {
-                                    matches!(
-                                        fd.params.get(1),
-                                        Some(FnParam::Typed { ty, .. })
-                                            if matches!(ty.kind, TypeExprKind::Ref { .. })
+            && !self
+                .sema
+                .get_inherent_method(stripped_recv.ty, method)
+                .is_some_and(|fid| {
+                    self.sema.fn_sigs[fid.0 as usize]
+                        .params
+                        .get(1)
+                        .is_some_and(|&p1| matches!(self.sema.types.get(p1), TypeKind::Ref { .. }))
+                })
+            && {
+                let in_scope = self.traits_in_scope_for_method(method);
+                self.find_ref_aware_trait_method(stripped_recv.ty, method, a0_ty, true, None)
+                    .is_some()
+                    || self
+                        .ty_trait_bound_hints
+                        .get(&stripped_recv.ty)
+                        .cloned()
+                        .is_some_and(|hs| {
+                            hs.iter().any(|(btid, bargs)| {
+                                self.sema
+                                    .find_trait_impl_method_ex(
+                                        stripped_recv.ty,
+                                        method,
+                                        Some(*btid),
+                                        bargs,
+                                        true,
                                     )
-                                })
+                                    .is_some_and(|(_, _, fd, ..)| {
+                                        matches!(
+                                            fd.params.get(1),
+                                            Some(FnParam::Typed { ty, .. })
+                                                if matches!(ty.kind, TypeExprKind::Ref { .. })
+                                        )
+                                    })
+                            })
                         })
-                    })
-                || self
-                    .sema
-                    .find_trait_impl_method(stripped_recv.ty, method, None)
-                    .is_some_and(|(_, _, fd, ..)| {
-                        matches!(
-                            fd.params.get(1),
-                            Some(FnParam::Typed { ty, .. })
-                                if matches!(ty.kind, TypeExprKind::Ref { .. })
+                    || self
+                        .find_in_scope_trait_method_ex(
+                            stripped_recv.ty,
+                            method,
+                            &in_scope,
+                            &[],
+                            true,
+                            None,
                         )
-                    }))
+                        .is_some_and(|(_, _, fd, ..)| {
+                            matches!(
+                                fd.params.get(1),
+                                Some(FnParam::Typed { ty, .. })
+                                    if matches!(ty.kind, TypeExprKind::Ref { .. })
+                            )
+                        })
+            }
         {
             true
         } else {
@@ -978,7 +995,9 @@ impl<'a> BodyChecker<'a> {
                                 && a0_ty != sig.params[1]
                                 && self.sema.types.deref_inner(a0_ty) == Some(sig.params[1])
                                 && self
-                                    .find_ref_aware_trait_method(inh_self, method, a0_ty, false)
+                                    .find_ref_aware_trait_method(
+                                        inh_self, method, a0_ty, true, None,
+                                    )
                                     .is_some()
                             {
                                 skip_for_trait = true;
@@ -1849,8 +1868,14 @@ impl<'a> BodyChecker<'a> {
                     span: recv_span,
                 };
             }
+            let into_expected = expected.or_else(|| {
+                self.solved_call_hints
+                    .get(&self.current_expr_key)
+                    .filter(|h| h.span == span)
+                    .and_then(|h| h.expected_ty.or_else(|| h.generic_types.get("U").copied()))
+            });
             if let Some(res) =
-                self.try_emit_into_expr(&hrecv, &stripped_for_into, expected, span)?
+                self.try_emit_into_expr(&hrecv, &stripped_for_into, into_expected, span)?
             {
                 return Ok(res);
             }
@@ -1985,6 +2010,24 @@ impl<'a> BodyChecker<'a> {
                     })
                 })
                 .or(self.try_ok_hint)
+                .or_else(|| {
+                    self.solved_call_hints
+                        .get(&self.current_expr_key)
+                        .filter(|h| h.span == span)
+                        .and_then(|h| {
+                            h.generic_types.get("U").copied().or_else(|| {
+                                h.expected_ty
+                                    .and_then(|exp_ty| match self.sema.types.get(exp_ty) {
+                                        TypeKind::Enum(et) => et
+                                            .variants
+                                            .iter()
+                                            .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                            .map(|v| v.fields[0].ty),
+                                        _ => None,
+                                    })
+                            })
+                        })
+                })
         {
             let mut stripped_for_ti = hrecv.clone();
             while let TypeKind::Ref { inner, .. } = self.sema.types.get(stripped_for_ti.ty).clone()

@@ -2605,14 +2605,7 @@ impl<'a> BodyChecker<'a> {
                                 && let MethodCallExpr {
                                     receiver, method, ..
                                 } = __mc.as_ref()
-                                && matches!(
-                                    method.as_str(),
-                                    "context"
-                                        | "with_context"
-                                        | "map_err"
-                                        | "or_raise"
-                                        | "or_error"
-                                )
+                                && method == "map_err"
                             {
                                 peeled_err_method = true;
                                 base = receiver;
@@ -2849,34 +2842,14 @@ impl<'a> BodyChecker<'a> {
                                     )
                                     .ok()
                             });
-                        let e = match self.check_expr(v, exp) {
+                        let saved_rpit_act = self.rpit_ret_active;
+                        if exp.is_none() && self.is_inferring_ret && self.rpit_ret_te.is_some() {
+                            self.rpit_ret_active = true;
+                        }
+                        let check_res = self.check_expr(v, exp);
+                        self.rpit_ret_active = saved_rpit_act;
+                        let e = match check_res {
                             Ok(e) => e,
-                            Err(err)
-                                if exp.is_none()
-                                    && self.inferred_ret.is_none()
-                                    && let Some((_, nom_e)) = self.nom_parser_ie
-                                    && let Some(rgid) = self.sema.core_result_gid()
-                                    && let Ok(pt) = self.sema.instantiate_generic_type_mono(
-                                        rgid,
-                                        vec![MonoArg::Type(TY_UNIT), MonoArg::Type(nom_e)],
-                                        v.span,
-                                    ) =>
-                            {
-                                match self.check_expr(v, Some(pt)) {
-                                    Ok(pe) => {
-                                        self.provisional_try_ret.get_or_insert(pt);
-                                        self.rpit_needs_recheck = true;
-                                        return Ok(HirExpr {
-                                            kind: HirExprKind::Return {
-                                                value: Some(Box::new(pe)),
-                                            },
-                                            ty: TY_NEVER,
-                                            span,
-                                        });
-                                    }
-                                    Err(_) => return Err(err),
-                                }
-                            }
                             Err(_)
                                 if exp.is_none()
                                     && self.inferred_ret.is_none()

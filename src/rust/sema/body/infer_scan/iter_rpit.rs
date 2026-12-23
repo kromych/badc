@@ -113,36 +113,6 @@ impl<'a> BodyChecker<'a> {
                 args,
                 ..
             } = __mc.as_ref()
-            && args.is_empty()
-            && matches!(method.as_str(), "iter_enumerated" | "iter_enumerated_mut")
-            && let Some(rty) = self.quick_infer_expr_ty_ex(receiver, default_nums)
-        {
-            let mut cur = rty;
-            while let Some(inner) = self.sema.types.deref_inner(cur) {
-                cur = inner;
-            }
-            if let Some((gid, margs)) = self.sema.mono_type_origin.get(&cur).cloned()
-                && matches!(
-                    self.sema.generic_types[gid.0 as usize].name.as_str(),
-                    "IndexVec" | "IndexSlice"
-                )
-                && margs.len() >= 2
-                && let (&MonoArg::Type(it), &MonoArg::Type(et)) = (&margs[0], &margs[1])
-            {
-                let er = self
-                    .sema
-                    .types
-                    .intern_ref(method == "iter_enumerated_mut", et);
-                return Some(self.sema.types.intern_tuple(vec![it, er]));
-            }
-        }
-        if let ExprKind::MethodCall(__mc) = &iter.kind
-            && let MethodCallExpr {
-                receiver,
-                method,
-                args,
-                ..
-            } = __mc.as_ref()
         {
             if let Some(rty_raw) = self.quick_infer_expr_ty_ex(receiver, default_nums) {
                 let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
@@ -174,135 +144,10 @@ impl<'a> BodyChecker<'a> {
                     return Some(item_ty);
                 }
             }
-            if matches!(
-                method.as_str(),
-                "iter_instantiated" | "iter_instantiated_copied"
-            ) && args.len() == 2
+            if let Some(item_ty) =
+                crate::rust::sema::infer_cx::solve_expr::solve_iter_elem_ty(self, iter, iter.span)
             {
-                // `EarlyBinder<I, Iter>::iter_instantiated(cx, args)` yields `Unnormalized<I, Iter::Item>`,
-                // including when `receiver` is a method call returning `EarlyBinder<I, impl IntoIterator<Item = T>>`.
-                let mut eb_info: Option<(GenericTypeId, TypeId, TypeId)> = None;
-                if let Some(rty) = self.quick_infer_expr_ty_ex(receiver, default_nums)
-                    && let Some((eb_gid, margs)) = self.sema.mono_type_origin.get(&rty).cloned()
-                    && margs.len() == 2
-                    && let (MonoArg::Type(i_ty), MonoArg::Type(iter_ty)) = (&margs[0], &margs[1])
-                    && let Some(raw_item) = self
-                        .sema
-                        .traits
-                        .iter()
-                        .enumerate()
-                        .find_map(|(ti, tr)| {
-                            (tr.decl.name == "SliceLike").then_some(TraitId(ti as u32))
-                        })
-                        .and_then(|sl_tid| {
-                            self.sema.resolve_assoc_type(*iter_ty, Some(sl_tid), "Item")
-                        })
-                        .or_else(|| {
-                            let ii_tid = self.sema.core_trait_id("iter", "IntoIterator")?;
-                            self.sema.resolve_assoc_type(*iter_ty, Some(ii_tid), "Item")
-                        })
-                {
-                    let item_ty = if method == "iter_instantiated_copied" {
-                        self.sema.types.deref_inner(raw_item).unwrap_or(raw_item)
-                    } else {
-                        raw_item
-                    };
-                    eb_info = Some((eb_gid, *i_ty, item_ty));
-                } else if let ExprKind::MethodCall(__mc) = &receiver.kind
-                    && let MethodCallExpr {
-                        receiver: r2,
-                        method: m2,
-                        ..
-                    } = __mc.as_ref()
-                    && let Some(r2_ty_raw) = self.quick_infer_expr_ty_ex(r2, default_nums)
-                {
-                    let r2_ty = self.sema.types.deref_inner(r2_ty_raw).unwrap_or(r2_ty_raw);
-                    if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
-                        .sema
-                        .find_generic_impl_method(r2_ty, m2)
-                        .or_else(|| self.sema.find_trait_impl_method(r2_ty, m2, None))
-                        && let Some(TypeExpr {
-                            kind:
-                                TypeExprKind::Path {
-                                    segs: rsegs,
-                                    args: rargs,
-                                },
-                            ..
-                        }) = &fdecl.ret
-                        && let Some(raw_eb_gid) = self.sema.resolve_generic_type_path(rsegs, fn_mod)
-                    {
-                        let eb_gid = self.unwrap_generic_type_alias(raw_eb_gid);
-                        let i_ty_opt = if rargs.len() == 2
-                            && let GenericArg::Type(i_te) = &rargs[0]
-                        {
-                            self.try_resolve_under(
-                                i_te,
-                                fn_mod,
-                                Some(r2_ty),
-                                Some(&imp_subst),
-                                &BTreeMap::new(),
-                                &BTreeMap::new(),
-                            )
-                        } else if rargs.len() == 1 {
-                            Some(r2_ty)
-                        } else {
-                            None
-                        };
-                        let iter_arg = rargs.last();
-                        if let Some(i_ty) = i_ty_opt
-                            && let Some(GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::ImplTrait(__it),
-                                ..
-                            })) = iter_arg
-                            && let ImplTraitTypeExpr { assoc_bounds, .. } = __it.as_ref()
-                            && let Some((_, _, item_te)) =
-                                assoc_bounds.iter().find(|(tp, an, _)| {
-                                    an == "Item"
-                                        && matches!(
-                                            tp.last().map(String::as_str),
-                                            Some("IntoIterator" | "Iterator")
-                                        )
-                                })
-                            && let Some(raw_item) = self.try_resolve_under(
-                                item_te,
-                                fn_mod,
-                                Some(r2_ty),
-                                Some(&imp_subst),
-                                &BTreeMap::new(),
-                                &BTreeMap::new(),
-                            )
-                        {
-                            let item_ty = if method == "iter_instantiated_copied" {
-                                self.sema.types.deref_inner(raw_item).unwrap_or(raw_item)
-                            } else {
-                                raw_item
-                            };
-                            eb_info = Some((eb_gid, i_ty, item_ty));
-                        }
-                    }
-                }
-                if let Some((eb_gid, i_ty, item_ty)) = eb_info {
-                    let eb_mod = self.sema.generic_types[eb_gid.0 as usize].mod_id;
-                    let eb_root = self.sema.modules[eb_mod].crate_root;
-                    if let Some(un_gid) = self
-                        .sema
-                        .resolve_generic_type_path(&[String::from("Unnormalized")], eb_mod)
-                        .or_else(|| {
-                            self.sema
-                                .resolve_generic_type_path(&[String::from("Unnormalized")], eb_root)
-                        })
-                        .map(|g| self.unwrap_generic_type_alias(g))
-                        && self.sema.generic_types[un_gid.0 as usize].generics.len() == 2
-                        && let Ok(un_ty) = self.sema.instantiate_generic_type_mono(
-                            un_gid,
-                            vec![MonoArg::Type(i_ty), MonoArg::Type(item_ty)],
-                            iter.span,
-                        )
-                    {
-                        return Some(un_ty);
-                    }
-                    return Some(item_ty);
-                }
+                return Some(item_ty);
             }
             if args.len() == 1
                 && matches!(

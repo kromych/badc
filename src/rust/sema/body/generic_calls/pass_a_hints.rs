@@ -16,8 +16,31 @@ impl<'a> BodyChecker<'a> {
             args,
             expected,
             param_tes,
+            span,
             ..
         } = *ctx;
+        if let Some(hint) = self.solved_call_hints.get(&self.current_expr_key)
+            && hint.span == span
+        {
+            for (k, &v) in &hint.generic_types {
+                if decl
+                    .generics
+                    .iter()
+                    .any(|gp| matches!(gp, GenericParam::Type(tp) if tp.name == *k))
+                {
+                    state.inf_types.entry(k.clone()).or_insert(v);
+                }
+            }
+            for (k, &v) in &hint.generic_consts {
+                if decl
+                    .generics
+                    .iter()
+                    .any(|gp| matches!(gp, GenericParam::Const(cp) if cp.name == *k))
+                {
+                    state.inf_consts.entry(k.clone()).or_insert(v);
+                }
+            }
+        }
         let try_ok_is_nested_result_closure = state.try_ok_is_nested_result_closure;
         let outer_try_ok = state.outer_try_ok;
         // Before Pass A2 (untyped args like `0`, `None`) and Pass B (closures like
@@ -90,6 +113,30 @@ impl<'a> BodyChecker<'a> {
                 state.inf_types.insert(b_segs[0].clone(), bt);
             }
         }
+        // Resolve associated-type bounds on already-inferred parameters (e.g.
+        // `where N: TryIntoCtx<Ctx, Error = E>`) before letting `?`'s outer error type
+        // (`self.try_err_hint`) bind `E`.
+        if self.try_err_hint.is_some() && !state.inf_types.is_empty() {
+            self.propagate_trait_bound_args(
+                &decl.generics,
+                &mut state.inf_types,
+                &mut state.inf_consts,
+                tpl_mod,
+            );
+            if !decl.where_assoc_bounds.is_empty() {
+                self.propagate_where_bounds(
+                    &decl.where_assoc_bounds,
+                    &decl.where_trait_bounds,
+                    &decl.generics,
+                    tpl_mod,
+                    self_ty,
+                    eff_impl_subst,
+                    &mut state.inf_types,
+                    &mut state.inf_consts,
+                    false,
+                );
+            }
+        }
         // Before Pass A2 checks deferred error-variant arguments (e.g.
         // `opt.ok_or(Error::PacketBufferOverflow)?` or `opt.ok_or(Error::PacketParse(...))?`),
         // unify any still-unbound `Err` type parameter in `decl.ret` (`Result<_, E>`)
@@ -111,10 +158,7 @@ impl<'a> BodyChecker<'a> {
                     &err_te.kind,
                     TypeExprKind::Path { args: ea, .. } if !ea.is_empty()
                 );
-                if !state.defer_to_b.iter().any(|&d| d)
-                    || decl.name == "ok_or_raise"
-                    || err_is_wrapper
-                {
+                if !state.defer_to_b.iter().any(|&d| d) || err_is_wrapper {
                     let before_try_err = state.inf_types.len() + state.inf_consts.len();
                     self.sema.unify_type_expr(
                         err_te,

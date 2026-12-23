@@ -3001,7 +3001,7 @@ pub mod slice {
                 buf_len: self.buf_len,
             };
             while let Option::Some(b) = copy.next() {
-                f.write_char(b as char)?;
+                crate::fmt::Write::write_char(f, b as char)?;
             }
             Result::Ok(())
         }

@@ -1556,8 +1556,8 @@ impl<'a> BodyChecker<'a> {
             arg_future_output: None,
             expected_closure_sig: None,
             expected_rpit_assoc: None,
-            nom_parser_ie: self.nom_parser_ie,
-            split_tuple_try_ok: false,
+            rpit_ret_te: None,
+            rpit_ret_active: false,
             expected_closure_iter_item: None,
             rpit_inner_fn_sig: None,
             expected_closure_partial_ret: None,
@@ -1615,11 +1615,11 @@ impl<'a> BodyChecker<'a> {
             closure_sig_infer_depth: 0,
             deref_active: Vec::new(),
             deferred_empty_vecs: BTreeMap::new(),
-            layer_subscriber_hint: None,
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
-            solved_call_hints: BTreeMap::new(),
+            solved_call_hints: self.solved_call_hints.clone(),
+            current_expr_key: 0,
         };
 
         let pre_body_locals_len = inner_bc.locals.len();

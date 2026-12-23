@@ -613,13 +613,14 @@ impl<'a> BodyChecker<'a> {
                     } else if let Some(&ok_t) = inf_types.get(g0.as_str())
                         && !inf_types.contains_key(g1.as_str())
                     {
-                        let has_ctx_arm = items.iter().any(|&(_, _, expr_item)| {
-                            matches!(
-                                &expr_item.kind,
-                                ExprKind::MethodCall(__mc)
-                                    if { let MethodCallExpr { method, .. } = __mc.as_ref(); matches!(method.as_str(), "context" | "with_context") })
-                        });
-                        if has_ctx_arm {
+                        let arm_methods: Vec<&str> = items
+                            .iter()
+                            .filter_map(|&(_, _, expr_item)| match &expr_item.kind {
+                                ExprKind::MethodCall(__mc) => Some(__mc.method.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !arm_methods.is_empty() {
                             let mut in_scope_tids: Vec<TraitId> = Vec::new();
                             let mut cur_m = Some(this.mod_id);
                             while let Some(mid) = cur_m {
@@ -634,7 +635,7 @@ impl<'a> BodyChecker<'a> {
                                 let tr = this.sema.traits[tid.0 as usize].clone();
                                 for it in &tr.decl.items {
                                     if let TraitItem::Fn(fd) = it
-                                        && matches!(fd.name.as_str(), "context" | "with_context")
+                                        && arm_methods.contains(&fd.name.as_str())
                                         && let Some(ref ret_te) = fd.ret
                                     {
                                         let (exp_mod, exp_ret) = this

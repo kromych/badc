@@ -595,10 +595,6 @@ pub mod ops {
         type TryType = ControlFlow<B, O>;
     }
 
-    impl<B, O> Residual<O> for ControlFlow<B, crate::convert::Infallible> {
-        type TryType = ControlFlow<B, O>;
-    }
-
     macro_rules! impl_range_iter {
         ($($t:ty),*) => {
             $(
@@ -1569,6 +1565,26 @@ pub mod num {
             crate::fmt::Debug::fmt(&self.0, f)
         }
     }
+    impl<T: crate::fmt::Binary> crate::fmt::Binary for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Binary::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::Octal> crate::fmt::Octal for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Octal::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::LowerHex> crate::fmt::LowerHex for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::LowerHex::fmt(&self.0, f)
+        }
+    }
+    impl<T: crate::fmt::UpperHex> crate::fmt::UpperHex for NonZero<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::UpperHex::fmt(&self.0, f)
+        }
+    }
     macro_rules! __impl_generic_nonzero_unsigned {
         ($(($alias:ident, $inner:ty)),* $(,)?) => {$(
             pub type $alias = NonZero<$inner>;
@@ -2162,6 +2178,20 @@ impl char {
     }
 }
 impl f32 {
+    pub fn to_radians(self) -> f32 {
+        self * (3.14159265358979323846264338327950288f32 / 180.0f32)
+    }
+    pub fn to_degrees(self) -> f32 {
+        self * (180.0f32 / 3.14159265358979323846264338327950288f32)
+    }
+    pub fn is_normal(self) -> bool {
+        let exp = self.to_bits() & 0x7f80_0000u32;
+        exp != 0 && exp != 0x7f80_0000u32
+    }
+    pub fn is_subnormal(self) -> bool {
+        let bits = self.to_bits();
+        (bits & 0x7f80_0000u32) == 0 && (bits & 0x007f_ffffu32) != 0
+    }
     pub fn copysign(self, sign: f32) -> f32 {
         f32::from_bits((self.to_bits() & 0x7fff_ffffu32) | (sign.to_bits() & 0x8000_0000u32))
     }
@@ -2219,6 +2249,20 @@ impl f32 {
     }
 }
 impl f64 {
+    pub fn to_radians(self) -> f64 {
+        self * (3.14159265358979323846264338327950288f64 / 180.0f64)
+    }
+    pub fn to_degrees(self) -> f64 {
+        self * (180.0f64 / 3.14159265358979323846264338327950288f64)
+    }
+    pub fn is_normal(self) -> bool {
+        let exp = self.to_bits() & 0x7ff0_0000_0000_0000u64;
+        exp != 0 && exp != 0x7ff0_0000_0000_0000u64
+    }
+    pub fn is_subnormal(self) -> bool {
+        let bits = self.to_bits();
+        (bits & 0x7ff0_0000_0000_0000u64) == 0 && (bits & 0x000f_ffff_ffff_ffffu64) != 0
+    }
     pub fn copysign(self, sign: f64) -> f64 {
         f64::from_bits((self.to_bits() & 0x7fff_ffff_ffff_ffffu64) | (sign.to_bits() & 0x8000_0000_0000_0000u64))
     }

@@ -1337,19 +1337,14 @@ impl Sema {
                 // `self.pending_impls` (e.g. `Time::count_positive_digits`, `Nanosecond::per_t`).
                 let mname = segs.last().unwrap();
                 let mut pending_assoc: Option<(usize, FnDecl)> = None;
-                for pi in 0..self.pending_impls.len() {
-                    if self.pending_impls[pi].block.trait_path.is_some()
-                        || !self.pending_impls[pi].block.generics.is_empty()
-                    {
-                        continue;
-                    }
+                self.sync_pending_impl_const_fns();
+                let cand_pis = self
+                    .pending_impl_const_fns
+                    .get(mname.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                for pi in cand_pis {
                     let imp_mod = self.pending_impls[pi].mod_id;
-                    let has_const_m = self.pending_impls[pi].block.items.iter().any(
-                        |it| matches!(&it.kind, ItemKind::Fn(f) if f.is_const && f.name == *mname),
-                    );
-                    if !has_const_m {
-                        continue;
-                    }
                     let imp_target = self.pending_impls[pi].block.target.clone();
                     if self.resolve_type(&imp_target, imp_mod, None).ok() == Some(parent_ty)
                         && let Some(fdecl) =
@@ -1485,21 +1480,14 @@ impl Sema {
                 }
                 if let Some(parent_ty) = default_parent {
                     let mut pending_assoc: Option<(usize, FnDecl)> = None;
-                    for pi in 0..self.pending_impls.len() {
-                        if self.pending_impls[pi].block.trait_path.is_some()
-                            || !self.pending_impls[pi].block.generics.is_empty()
-                        {
-                            continue;
-                        }
+                    self.sync_pending_impl_const_fns();
+                    let cand_pis = self
+                        .pending_impl_const_fns
+                        .get(last.as_str())
+                        .cloned()
+                        .unwrap_or_default();
+                    for pi in cand_pis {
                         let imp_mod = self.pending_impls[pi].mod_id;
-                        let has_const_m = self.pending_impls[pi].block.items.iter().any(
-                                    |it| {
-                                        matches!(&it.kind, ItemKind::Fn(f) if f.is_const && f.name == *last)
-                                    },
-                                );
-                        if !has_const_m {
-                            continue;
-                        }
                         let imp_target = self.pending_impls[pi].block.target.clone();
                         if self.resolve_type(&imp_target, imp_mod, None).ok() == Some(parent_ty)
                             && let Some(fdecl) =
@@ -2813,20 +2801,14 @@ impl Sema {
         // Before Pass 4 (`resolve_impl_headers`), concrete inherent `const fn`
         // methods still reside in `self.pending_impls` (e.g. `jiff`'s `Constant::bound()`).
         let mut pending_match: Option<(usize, FnDecl)> = None;
-        for pi in 0..self.pending_impls.len() {
-            if self.pending_impls[pi].block.trait_path.is_some()
-                || !self.pending_impls[pi].block.generics.is_empty()
-            {
-                continue;
-            }
+        self.sync_pending_impl_const_fns();
+        let cand_pis = self
+            .pending_impl_const_fns
+            .get(method)
+            .cloned()
+            .unwrap_or_default();
+        for pi in cand_pis {
             let imp_mod = self.pending_impls[pi].mod_id;
-            let has_const_m =
-                self.pending_impls[pi].block.items.iter().any(
-                    |it| matches!(&it.kind, ItemKind::Fn(f) if f.is_const && f.name == *method),
-                );
-            if !has_const_m {
-                continue;
-            }
             let imp_target = self.pending_impls[pi].block.target.clone();
             if self.resolve_type(&imp_target, imp_mod, None).ok() == Some(base_ty)
                 && let Some(fdecl) =

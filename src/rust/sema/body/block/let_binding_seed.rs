@@ -67,18 +67,12 @@ impl<'a> BodyChecker<'a> {
                                                     receiver, method, ..
                                                 } = __mc.as_ref() && matches!(
                                                     method.as_str(),
-                                                    "unwrap"
-                                                        | "expect"
-                                                        | "panic_on_oom"
-                                                        | "map_err"
-                                                        | "context"
-                                                        | "with_context"
-                                                        | "read_error"
+                                                    "unwrap" | "expect" | "map_err"
                                                 ) =>
                                                 {
                                                     if matches!(
                                                         method.as_str(),
-                                                        "unwrap" | "expect" | "panic_on_oom"
+                                                        "unwrap" | "expect"
                                                     ) {
                                                         peeled_unwrap = true;
                                                     }

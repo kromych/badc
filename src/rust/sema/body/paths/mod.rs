@@ -810,15 +810,30 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if let Some(sub_ty) = self.layer_subscriber_hint
-                && tpl.decl.generics.len() == 1
-                && let GenericParam::Type(__tp) = &tpl.decl.generics[0]
-                && let TypeGenericParam { name, .. } = __tp.as_ref()
-                && !inf_types.contains_key(name)
+            if let Some(hint) = self.solved_call_hints.get(&self.current_expr_key)
+                && hint.span == span
             {
-                inf_types.insert(name.clone(), sub_ty);
+                for (k, &v) in &hint.generic_types {
+                    if tpl
+                        .decl
+                        .generics
+                        .iter()
+                        .any(|gp| matches!(gp, GenericParam::Type(tp) if tp.name == *k))
+                    {
+                        inf_types.entry(k.clone()).or_insert(v);
+                    }
+                }
+                for (k, &v) in &hint.generic_consts {
+                    if tpl
+                        .decl
+                        .generics
+                        .iter()
+                        .any(|gp| matches!(gp, GenericParam::Const(cp) if cp.name == *k))
+                    {
+                        inf_consts.entry(k.clone()).or_insert(v);
+                    }
+                }
             }
-            self.seed_nom_parser_generics(&tpl.decl, tpl.mod_id, &mut inf_types);
             let (subst, mono_args) = self.finalize_generic_bindings(
                 &tpl.name,
                 &tpl.decl.generics,
@@ -1177,54 +1192,70 @@ impl<'a> BodyChecker<'a> {
                         &inf_c,
                     ) {
                         matched_ty = Some(inst);
-                    } else if let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty).clone()
-                        && let Some(err_v) = ret_et
-                            .variants
-                            .iter()
-                            .find(|v| v.name == "Err" && v.fields.len() == 1)
-                        && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
-                    {
-                        let ret_err_ty = err_v.fields[0].ty;
-                        let from_idxs = self
+                    } else if let Some(ret_err_ty) = self.try_err_hint.or_else(|| {
+                        if self.is_inferring_ret {
+                            return None;
+                        }
+                        if let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty) {
+                            ret_et
+                                .variants
+                                .iter()
+                                .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                .map(|v| v.fields[0].ty)
+                        } else {
+                            None
+                        }
+                    }) {
+                        if self
                             .sema
-                            .trait_impls_by_trait
-                            .get(&from_tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        for idx in from_idxs {
-                            let fimp = self.sema.trait_impls[idx].clone();
-                            let Some((_, ref ftargs)) = fimp.block.trait_path else {
-                                continue;
-                            };
-                            let Some(GenericArg::Type(from_src_te)) = ftargs.first() else {
-                                continue;
-                            };
-                            let TypeExprKind::Path { segs: fsegs, .. } = &from_src_te.kind else {
-                                continue;
-                            };
-                            let Some(src_gid) =
-                                self.sema.resolve_generic_type_path(fsegs, fimp.mod_id)
-                            else {
-                                continue;
-                            };
-                            if self.unwrap_generic_type_alias(src_gid) != gid {
-                                continue;
-                            }
-                            if let Some(fsub) = self.sema.match_impl_target(
-                                &fimp.block.generics,
-                                &fimp.block.target,
-                                ret_err_ty,
-                                fimp.mod_id,
-                            ) {
-                                self.sema.push_subst(fsub);
-                                let cand = self
-                                    .sema
-                                    .resolve_type(from_src_te, fimp.mod_id, Some(ret_err_ty))
-                                    .ok();
-                                self.sema.pop_subst();
-                                if let Some(cty) = cand {
-                                    matched_ty = Some(cty);
-                                    break;
+                            .mono_type_origin
+                            .get(&ret_err_ty)
+                            .is_some_and(|(og, _)| self.unwrap_generic_type_alias(*og) == gid)
+                        {
+                            matched_ty = Some(ret_err_ty);
+                        } else if let Some(from_tid) = self.sema.core_trait_id("convert", "From") {
+                            let from_idxs = self
+                                .sema
+                                .trait_impls_by_trait
+                                .get(&from_tid)
+                                .cloned()
+                                .unwrap_or_default();
+                            for idx in from_idxs {
+                                let fimp = self.sema.trait_impls[idx].clone();
+                                let Some((_, ref ftargs)) = fimp.block.trait_path else {
+                                    continue;
+                                };
+                                let Some(GenericArg::Type(from_src_te)) = ftargs.first() else {
+                                    continue;
+                                };
+                                let TypeExprKind::Path { segs: fsegs, .. } = &from_src_te.kind
+                                else {
+                                    continue;
+                                };
+                                let Some(src_gid) =
+                                    self.sema.resolve_generic_type_path(fsegs, fimp.mod_id)
+                                else {
+                                    continue;
+                                };
+                                if self.unwrap_generic_type_alias(src_gid) != gid {
+                                    continue;
+                                }
+                                if let Some(fsub) = self.sema.match_impl_target(
+                                    &fimp.block.generics,
+                                    &fimp.block.target,
+                                    ret_err_ty,
+                                    fimp.mod_id,
+                                ) {
+                                    self.sema.push_subst(fsub);
+                                    let cand = self
+                                        .sema
+                                        .resolve_type(from_src_te, fimp.mod_id, Some(ret_err_ty))
+                                        .ok();
+                                    self.sema.pop_subst();
+                                    if let Some(cty) = cand {
+                                        matched_ty = Some(cty);
+                                        break;
+                                    }
                                 }
                             }
                         }

@@ -2224,6 +2224,41 @@ pub fn main() u8 {
     );
 }
 
+/// Each literal in a destructured branch keeps the type supplied by its
+/// target, including a declaration literal and an optional union.
+#[test]
+fn a_destructured_literal_keeps_each_elements_result_type() {
+    run_zig_both(
+        r#"
+const A = struct { n: u8, pub const none: @This() = .{ .n = 1 }; };
+const B = struct { read: bool, write: bool = false };
+const C = union(enum) { none: void, value: u8 };
+noinline fn pick(c: bool) u8 {
+    const a: A, const b: B = if (c)
+        .{ .none, .{ .read = true } }
+    else
+        .{ .{ .n = 3 }, .{ .read = false } };
+    var x: ?C = null;
+    var y: ?C = null;
+    x, y = switch (c) {
+        true => .{ .{ .none = {} }, .{ .none = {} } },
+        false => .{ .{ .value = 2 }, .{ .value = 3 } },
+    };
+    if (c) {
+        if (!b.read or x.? != .none or y.? != .none) return 0;
+        return a.n;
+    }
+    if (b.read) return 0;
+    return a.n + x.?.value + y.?.value;
+}
+pub fn main() u8 {
+    return 34 * pick(true) + pick(false);
+}
+"#,
+        42,
+    );
+}
+
 /// A value that does not coerce to the payload of an optional or error
 /// union is a mismatch with the optional or error union, as Zig's
 /// `coerceExtra` tries the payload without reporting.

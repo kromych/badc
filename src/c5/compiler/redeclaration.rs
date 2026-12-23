@@ -94,7 +94,7 @@ pub(super) struct Definition {
     pub(super) ret: Spelled,
     pub(super) ret_fn: FnSig,
     pub(super) conv: Option<CallConv>,
-    pub(super) at: super::Site,
+    pub(super) at: crate::c5::diag::Site,
     pub(super) implicit_int: bool,
     pub(super) extern_inline: bool,
     pub(super) claim: LinkClaim,

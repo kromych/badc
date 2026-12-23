@@ -29,7 +29,7 @@ impl Compiler {
             let text = "this statement may fall through".into();
             self.warn_at(
                 Code::IMPLICIT_FALLTHROUGH,
-                super::Site {
+                crate::c5::diag::Site {
                     line: pos.line as usize,
                     offset: Some(pos.offset),
                 },

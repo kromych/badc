@@ -101,7 +101,7 @@ impl Compiler {
         &mut self,
         to: (i64, &Option<(FnType, i64)>),
         from: (i64, &Option<(FnType, i64)>),
-        at: super::Site,
+        at: crate::c5::diag::Site,
         what: (&str, &str, &str),
     ) -> Result<(), C5Error> {
         let ((to_ty, Some((tf, td))), (from_ty, Some((ff, fd)))) = (to, from) else {
@@ -163,7 +163,7 @@ impl Compiler {
         to: (i64, &Option<(FnType, i64)>),
         from: (i64, &Option<(FnType, i64)>),
         to_declared: bool,
-        at: super::Site,
+        at: crate::c5::diag::Site,
         what: (&str, &str, &str),
     ) -> Result<bool, C5Error> {
         use super::types::is_void_ptr_ty;
@@ -453,7 +453,7 @@ impl Compiler {
         &mut self,
         (to_ty, to): (i64, &FnType),
         (from_ty, from): (i64, &FnType),
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) {
         let void = super::types::void_ty();
         let generic = |ret: i64, f: &FnType| {

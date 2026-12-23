@@ -1184,7 +1184,7 @@ impl Compiler {
     }
 
     /// [`Self::ast_src_pos`] of a construct that began at `at`.
-    pub(super) fn ast_src_pos_at(&mut self, at: super::Site) -> SrcPos {
+    pub(super) fn ast_src_pos_at(&mut self, at: crate::c5::diag::Site) -> SrcPos {
         let pos = self.ast_src_pos();
         SrcPos {
             line: at.line as u32,

@@ -6,9 +6,10 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::Compiler;
 use super::types;
-use super::{Compiler, Site};
 use crate::c5::ast::{CaseLabel, FinishedFunction, LocalInit};
+use crate::c5::diag::Site;
 use crate::c5::lexer::LexerSnapshot;
 use crate::c5::preprocessor::MacroDef;
 use crate::c5::symbol::{DeclSpelling, FnParams};

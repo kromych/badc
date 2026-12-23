@@ -22,6 +22,7 @@ use super::types::{
     is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level, sign_blind,
     signed_ty, strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
 };
+use crate::c5::diag::Site;
 use crate::c5::symbol::Disuse;
 
 /// A target-vs-source type mismatch reported by
@@ -47,22 +48,6 @@ fn deprecated_text(name: &str, why: &Disuse) -> (Code, alloc::string::String) {
     match why.message.is_empty() {
         true => (code, alloc::format!("`{name}` is {what}")),
         false => (code, alloc::format!("`{name}` is {what}: {}", why.message)),
-    }
-}
-
-/// Where a diagnostic reports: a line of the lexer's file and, when the
-/// parser recorded it, the unit offset of the construct's first token, at
-/// which the diagnostic pragmas resolve (C99 6.10.9); else they resolve at
-/// the line's start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Site {
-    pub line: usize,
-    pub offset: Option<u32>,
-}
-
-impl Site {
-    pub(crate) fn line(line: usize) -> Self {
-        Site { line, offset: None }
     }
 }
 

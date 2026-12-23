@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
+use super::Compiler;
 use super::decl_base;
 use super::initializer::DataStore;
 use super::redeclaration::{DeclaredType, Definition, LinkClaim, Params, Spelled};
@@ -21,7 +22,7 @@ use super::types::{
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, remove_ptr_level, strip_unsigned,
     struct_id_of, struct_ptr_depth,
 };
-use super::{Compiler, Site};
+use crate::c5::diag::Site;
 
 /// The declaration specifiers a file-scope declarator list shares: the base
 /// type and its spelling, the storage classes, and the carriers a typedef

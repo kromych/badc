@@ -342,7 +342,7 @@ impl Compiler {
     /// Record a parameter list that declares no prototype (C99 6.7.5.3p14)
     /// for gcc's `-Wstrict-prototypes`, reported with the declaration unless
     /// a cast's type name or a definition takes it back.
-    fn note_unprototyped_list(&mut self, at: super::Site) -> u32 {
+    fn note_unprototyped_list(&mut self, at: crate::c5::diag::Site) -> u32 {
         let id = self.unprototyped_lists.last().map_or(0, |&(id, ..)| id + 1);
         self.unprototyped_lists
             .push((id, self.lex.file.clone(), at));

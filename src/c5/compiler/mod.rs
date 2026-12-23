@@ -10,6 +10,7 @@ use super::preprocessor::{DylibSpec, IncludeRecord, PpReuse, Preprocessor};
 use super::program::Program;
 use super::symbol::Symbol;
 use super::token::Token;
+use crate::c5::diag::Site;
 use crate::c5::target::Target;
 
 mod aggregate;
@@ -54,7 +55,6 @@ mod vla_bound;
 mod zig_record;
 #[cfg(feature = "zig")]
 mod zig_translate;
-pub(crate) use diag::Site;
 #[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;
 #[cfg(test)]
@@ -1903,7 +1903,7 @@ pub(in crate::c5::compiler) struct Pending {
     /// surrounding assignment / address-of rewrites does not
     /// permanently drop the dead-store entries -- they restore
     /// alongside `was_read`.
-    pub last_loaded_local_prior_pending: Vec<diag::Site>,
+    pub last_loaded_local_prior_pending: Vec<crate::c5::diag::Site>,
 
     /// The latest scalar assignment to a local, with the local and the
     /// `was_read` it marked: an assignment whose value is used reads its
@@ -2559,7 +2559,7 @@ pub struct Compiler {
     /// The parameter lists declaring no prototype that `-Wstrict-prototypes`
     /// reports: `(id, file, line)`.
     @[keep Completion]
-    unprototyped_lists: Vec<(u32, String, diag::Site)>,
+    unprototyped_lists: Vec<(u32, String, crate::c5::diag::Site)>,
     /// The functions a file-scope declaration that is no definition named,
     /// and whether one of those declarations had a prototype.
     @[keep Keyed]
@@ -3097,7 +3097,7 @@ pub struct Compiler {
     operand_start: usize,
     /// Where the last expression parsed began.
     @[keep Transient]
-    value_start: diag::Site,
+    value_start: crate::c5::diag::Site,
     /// Where the innermost statement being parsed began, the position its
     /// AST nodes give the diagnostic pragmas.
     @[keep Transient]
@@ -4054,7 +4054,7 @@ impl Compiler {
             dylibs,
             warned_string_overruns: alloc::collections::BTreeSet::new(),
             operand_start: 0,
-            value_start: diag::Site::default(),
+            value_start: crate::c5::diag::Site::default(),
             stmt_start: None,
             array_elem_fn: None,
             measuring_init: false,

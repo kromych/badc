@@ -2371,7 +2371,7 @@ impl Compiler {
     pub(super) fn report_implicit_int(
         &mut self,
         what: ImplicitInt,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) -> Result<(), C5Error> {
         let name = |c: &Self, idx: usize| c.symbols[idx].name.clone();
         let text = match what {

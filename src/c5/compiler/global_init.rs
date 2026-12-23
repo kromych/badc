@@ -153,7 +153,7 @@ impl Compiler {
         &mut self,
         var_ty: i64,
         target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) -> Result<bool, C5Error> {
         if target_fn.is_none() {
             return Ok(false);
@@ -616,7 +616,7 @@ impl Compiler {
         target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
         init_ty: i64,
         flags: (bool, bool),
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) -> Result<(), C5Error> {
         let what = ("initializer", "declared", "init");
         let (declared, init) = ((var_ty, target_fn), (init_ty, &None));
@@ -694,7 +694,7 @@ impl Compiler {
         var_offset: i64,
         is_thread_local: bool,
         target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) -> Result<(), C5Error> {
         // A floating destination takes the f64 folder: the integer
         // constant evaluator does not fold arithmetic on float

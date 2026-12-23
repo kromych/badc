@@ -96,7 +96,7 @@ impl Compiler {
         from: Option<i64>,
         to: i64,
         bits: u32,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) {
         let Some(from) = from.filter(|&f| is_enum_value_ty(f)) else {
             return;

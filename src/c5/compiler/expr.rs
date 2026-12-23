@@ -17,7 +17,8 @@ use super::super::token::{Token, Ty};
 use super::CODE_BASE;
 use super::Compiler;
 use super::declarator::Derivation;
-use super::diag::{Category, Operand, Site};
+use super::diag::{Category, Operand};
+use crate::c5::diag::Site;
 
 /// Largest byte count `__builtin_memcpy` is expanded inline for. The copy
 /// rides `Inst::Mcpy`, which streams, so the bound is on bytes rather than
@@ -3044,7 +3045,7 @@ impl Compiler {
     pub(super) fn check_va_start_operand(
         &mut self,
         operand: Option<super::super::ast::ExprId>,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) {
         use super::super::ast::Expr;
         let mut node = operand;

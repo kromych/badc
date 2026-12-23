@@ -729,7 +729,7 @@ pub(crate) struct BindingInfo {
     /// intra-segment to avoid flow-sensitivity false positives).
     /// Drained at function exit to emit the dead-store
     /// diagnostic for any store still present.
-    pub pending_stores: Vec<crate::c5::compiler::Site>,
+    pub pending_stores: Vec<crate::c5::diag::Site>,
 
     /// Source line where this declaration was parsed. Captured at
     /// declaration time so unused-variable diagnostics can point
@@ -777,14 +777,14 @@ impl BindingInfo {
         self.address_escaped |= inner.address_escaped;
     }
 
-    pub(crate) fn decl_site(&self) -> crate::c5::compiler::Site {
-        crate::c5::compiler::Site {
+    pub(crate) fn decl_site(&self) -> crate::c5::diag::Site {
+        crate::c5::diag::Site {
             line: self.decl_line,
             offset: self.decl_offset,
         }
     }
 
-    pub(crate) fn set_decl_site(&mut self, at: crate::c5::compiler::Site) {
+    pub(crate) fn set_decl_site(&mut self, at: crate::c5::diag::Site) {
         (self.decl_line, self.decl_offset) = (at.line, at.offset);
     }
 }

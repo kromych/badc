@@ -637,7 +637,7 @@ impl Compiler {
     /// empty GNU range, which is dropped with a warning.
     fn case_label_range(
         &mut self,
-        at: super::Site,
+        at: crate::c5::diag::Site,
         lo: ConstVal,
         hi: Option<ConstVal>,
     ) -> Result<Option<(i128, i128)>, C5Error> {
@@ -1741,7 +1741,7 @@ impl Compiler {
         template: alloc::vec::Vec<u8>,
         is_goto: bool,
         is_volatile: bool,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) -> Result<(), C5Error> {
         use super::super::ast::{AsmBlockAst, Expr};
         use super::super::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};

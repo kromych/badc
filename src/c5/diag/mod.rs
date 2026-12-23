@@ -32,3 +32,19 @@ pub(crate) use foreign::{foreign_warning_slot, foreign_warning_slot_of};
 pub use message::{Columns, Diagnostic, Loc, Note};
 pub use print::{RESET, Severity, explain, list_catalog};
 pub use sink::Sink;
+
+/// Where a diagnostic reports: a line of the lexer's file and, when the
+/// parser recorded it, the unit offset of the construct's first token, at
+/// which the diagnostic pragmas resolve (C99 6.10.9); else they resolve at
+/// the line's start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Site {
+    pub line: usize,
+    pub offset: Option<u32>,
+}
+
+impl Site {
+    pub(crate) fn line(line: usize) -> Self {
+        Site { line, offset: None }
+    }
+}

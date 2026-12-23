@@ -616,7 +616,7 @@ impl Compiler {
         name: &str,
         pos: usize,
         want: i64,
-        at: super::Site,
+        at: crate::c5::diag::Site,
     ) -> Result<ExprId, C5Error> {
         let zero = self.value_is_null_pointer_constant();
         let untyped = self.last_emit_was_indirect_call();

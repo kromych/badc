@@ -1165,7 +1165,7 @@ impl Compiler {
                 "initializer string is too long for an array of {bound} ({} dropped)",
                 lit.chars - bound
             );
-            let at = super::Site {
+            let at = crate::c5::diag::Site {
                 line: lit.line,
                 offset: Some(lit.pos as u32),
             };

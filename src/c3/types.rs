@@ -229,6 +229,9 @@ pub struct TypeEntry {
     pub align: u64,
 }
 
+/// The size a struct, union, or bitstruct has before its layout is computed.
+const NO_LAYOUT: u64 = u64::MAX;
+
 /// Arena of resolved C3 types for a compilation.
 #[derive(Debug, Clone)]
 pub struct TypeTable {
@@ -472,12 +475,60 @@ impl TypeTable {
         &self.entries[id.index()]
     }
 
+    /// The size of `id`. An array, vector, distinct, or optional type takes
+    /// it from its element or inner type when asked, so it follows a layout
+    /// finished after the type was made.
     pub fn size_of(&self, id: TypeId) -> u64 {
-        self.entries[id.index()].size
+        let e = &self.entries[id.index()];
+        match e.kind {
+            TypeKind::Array { elem, len } => {
+                align_up(self.size_of(elem), self.align_of(elem)).saturating_mul(len)
+            }
+            TypeKind::Vector { elem, len } => self.size_of(elem).saturating_mul(len),
+            TypeKind::Distinct { inner, .. } => align_up(self.size_of(inner), self.align_of(id)),
+            TypeKind::Optional(inner) if inner != TypeId::VOID => {
+                let fsz = self.ptr_size();
+                align_up(align_up(self.size_of(inner), fsz) + fsz, self.align_of(id))
+            }
+            _ if e.size == NO_LAYOUT => self.no_layout(id),
+            _ => e.size,
+        }
     }
 
+    /// Whether `id` is a struct, union, or bitstruct whose layout is not
+    /// computed yet.
+    pub fn lacks_layout(&self, id: TypeId) -> bool {
+        self.entries[id.index()].size == NO_LAYOUT
+    }
+
+    fn no_layout(&self, id: TypeId) -> ! {
+        panic!(
+            "internal compiler error: the layout of '{}' is read before it is computed",
+            self.type_name(id)
+        )
+    }
+
+    /// The alignment of `id`; a distinct type's own `@align` is the least.
     pub fn align_of(&self, id: TypeId) -> u64 {
-        self.entries[id.index()].align.max(1)
+        let e = &self.entries[id.index()];
+        match e.kind {
+            TypeKind::Array { elem, .. } => self.align_of(elem),
+            TypeKind::Vector { elem, len } => {
+                let ealign = self.align_of(elem);
+                if self.simd_vec_cache.get(&(elem, len)) == Some(&id) {
+                    let size = self.size_of(elem).saturating_mul(len);
+                    size.max(1).next_power_of_two().clamp(ealign, 64)
+                } else {
+                    ealign
+                }
+            }
+            TypeKind::Distinct { inner, .. } => e.align.max(self.align_of(inner)),
+            TypeKind::Optional(inner) if inner != TypeId::VOID => {
+                self.align_of(inner).max(self.ptr_size())
+            }
+            _ if e.size == NO_LAYOUT => self.no_layout(id),
+            _ => e.align.max(1),
+        }
     }
 
     pub fn ptr_size(&self) -> u64 {
@@ -508,11 +559,7 @@ impl TypeTable {
         if let Some(&id) = self.array_cache.get(&(elem, len)) {
             return id;
         }
-        let esz = self.size_of(elem);
-        let ealign = self.align_of(elem);
-        let stride = align_up(esz, ealign);
-        let size = stride.saturating_mul(len);
-        let id = self.push_raw(TypeKind::Array { elem, len }, size, ealign);
+        let id = self.push_raw(TypeKind::Array { elem, len }, 0, 1);
         self.array_cache.insert((elem, len), id);
         id
     }
@@ -521,11 +568,7 @@ impl TypeTable {
         if let Some(&id) = self.vec_cache.get(&(elem, len)) {
             return id;
         }
-        let esz = self.size_of(elem);
-        let size = esz.saturating_mul(len);
-        // C3 non-@simd vectors use their element ABI alignment.
-        let align = self.align_of(elem).max(1);
-        let id = self.push_raw(TypeKind::Vector { elem, len }, size, align);
+        let id = self.push_raw(TypeKind::Vector { elem, len }, 0, 1);
         self.vec_cache.insert((elem, len), id);
         id
     }
@@ -534,11 +577,7 @@ impl TypeTable {
         if let Some(&id) = self.simd_vec_cache.get(&(elem, len)) {
             return id;
         }
-        let esz = self.size_of(elem);
-        let size = esz.saturating_mul(len);
-        let ealign = self.align_of(elem).max(1);
-        let simd_align = size.max(1).next_power_of_two().clamp(ealign, 64);
-        let id = self.push_raw(TypeKind::Vector { elem, len }, size, simd_align);
+        let id = self.push_raw(TypeKind::Vector { elem, len }, 0, 1);
         self.simd_vec_cache.insert((elem, len), id);
         id
     }
@@ -564,16 +603,7 @@ impl TypeTable {
             return id;
         }
         let fsz = self.ptr_size();
-        let (size, align) = if inner == TypeId::VOID {
-            (fsz, fsz)
-        } else {
-            let isz = self.size_of(inner);
-            let ial = self.align_of(inner);
-            let align = ial.max(fsz);
-            let fault_off = align_up(isz, fsz);
-            (align_up(fault_off + fsz, align), align)
-        };
-        let id = self.push_raw(TypeKind::Optional(inner), size, align);
+        let id = self.push_raw(TypeKind::Optional(inner), fsz, fsz);
         self.opt_cache.insert(inner, id);
         id
     }
@@ -644,7 +674,7 @@ impl TypeTable {
                 size: 0,
                 align: 1,
             }),
-            0,
+            NO_LAYOUT,
             1,
         )
     }
@@ -683,7 +713,7 @@ impl TypeTable {
                 fields: Vec::new(),
                 is_bigendian: false,
             }),
-            4,
+            NO_LAYOUT,
             4,
         )
     }
@@ -703,76 +733,7 @@ impl TypeTable {
         };
     }
 
-    /// Settles the size and alignment of each typedef and array from its
-    /// inner type; one pass settles at least one more link of each chain.
-    pub fn refresh_distinct_layouts(&mut self) {
-        for _ in 0..=self.entries.len() {
-            let mut changed = false;
-            for idx in 0..self.entries.len() {
-                match self.entries[idx].kind {
-                    TypeKind::Distinct { inner, .. } => {
-                        let al = self.entries[idx]
-                            .align
-                            .max(self.entries[inner.index()].align);
-                        let sz = align_up(self.entries[inner.index()].size, al);
-                        if self.entries[idx].size != sz || self.entries[idx].align != al {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = al;
-                            changed = true;
-                        }
-                    }
-                    TypeKind::Array { elem, len } => {
-                        let esz = self.entries[elem.index()].size;
-                        let eal = self.entries[elem.index()].align.max(1);
-                        let stride = align_up(esz, eal);
-                        let sz = stride.saturating_mul(len);
-                        if self.entries[idx].size != sz || self.entries[idx].align != eal {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = eal;
-                            changed = true;
-                        }
-                    }
-                    TypeKind::Vector { elem, len } => {
-                        let esz = self.entries[elem.index()].size;
-                        let eal = self.entries[elem.index()].align.max(1);
-                        let sz = esz.saturating_mul(len);
-                        let is_simd = self
-                            .simd_vec_cache
-                            .get(&(elem, len))
-                            .is_some_and(|&sid| sid.index() == idx);
-                        let al = if is_simd {
-                            sz.max(1).next_power_of_two().clamp(eal, 64)
-                        } else {
-                            eal
-                        };
-                        if self.entries[idx].size != sz || self.entries[idx].align != al {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = al;
-                            changed = true;
-                        }
-                    }
-                    TypeKind::Optional(inner) if inner != TypeId::VOID => {
-                        let fsz = self.ptr_size();
-                        let isz = self.entries[inner.index()].size;
-                        let ial = self.entries[inner.index()].align.max(1);
-                        let align = ial.max(fsz);
-                        let fault_off = align_up(isz, fsz);
-                        let sz = align_up(fault_off + fsz, align);
-                        if self.entries[idx].size != sz || self.entries[idx].align != align {
-                            self.entries[idx].size = sz;
-                            self.entries[idx].align = align;
-                            changed = true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-    }
-
+    /// Records the representation and any explicit alignment of a typedef.
     pub fn finish_distinct(
         &mut self,
         id: TypeId,
@@ -781,8 +742,6 @@ impl TypeTable {
         is_constinit: bool,
         explicit_align: Option<u64>,
     ) {
-        let align = self.align_of(inner).max(explicit_align.unwrap_or(1));
-        let size = align_up(self.size_of(inner), align);
         let name = match &self.entries[id.index()].kind {
             TypeKind::Distinct { name, .. } => name.clone(),
             _ => String::new(),
@@ -794,8 +753,8 @@ impl TypeTable {
                 is_inline,
                 is_constinit,
             },
-            size,
-            align,
+            size: 0,
+            align: explicit_align.unwrap_or(1),
         };
     }
 
@@ -885,8 +844,6 @@ impl TypeTable {
     }
 
     pub fn add_distinct(&mut self, name: String, inner: TypeId, is_inline: bool) -> TypeId {
-        let size = self.size_of(inner);
-        let align = self.align_of(inner);
         self.push_raw(
             TypeKind::Distinct {
                 name,
@@ -894,8 +851,8 @@ impl TypeTable {
                 is_inline,
                 is_constinit: false,
             },
-            size,
-            align,
+            0,
+            1,
         )
     }
 

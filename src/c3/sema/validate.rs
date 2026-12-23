@@ -55,7 +55,7 @@ impl Analyzer {
     }
 
     fn find_attr_def_cycle(&self, cur: &str, visited: &mut BTreeSet<String>) -> Option<Span> {
-        let ad = self.attr_defs.get(cur)?;
+        let (_, ad) = self.attr_defs.get(cur)?;
         if !visited.insert(String::from(cur)) {
             return Some(ad.span);
         }
@@ -489,6 +489,65 @@ impl Analyzer {
         }
     }
 
+    /// Check section attributes once even when no declaration uses them.
+    pub(super) fn check_link_attr(&mut self, a: &Attribute) {
+        if a.args.is_empty() {
+            self.err(a.span, "Expected at least one constant string in '@link'.");
+        } else {
+            let first_is_bool = matches!(self.eval_const_expr(&a.args[0]), Some(ConstVal::Bool(_)));
+            let str_start = usize::from(first_is_bool);
+            if str_start >= a.args.len() {
+                self.err(a.span, "Expected a constant string here in '@link'.");
+            }
+            for arg in &a.args[str_start..] {
+                if !matches!(self.eval_const_expr(arg), Some(ConstVal::String(_))) {
+                    self.err(arg.span, "Expected a constant string here in '@link'.");
+                }
+            }
+        }
+    }
+
+    /// Check tags on members, parameters and locals as well as top-level
+    /// declarations. Local expressions need the current lexical scope.
+    pub(super) fn check_nested_tags(&mut self, attrs: &[Attribute]) -> super::Tags {
+        let tags = self.collect_tag_attrs(attrs);
+        for a in &tags.attrs {
+            self.check_tag_attr(a);
+        }
+        tags
+    }
+
+    fn check_tag_attr(&mut self, a: &Attribute) {
+        let [key, value] = a.args.as_slice() else {
+            self.err(a.span, "'@tag' requires two arguments.");
+            return;
+        };
+        if !matches!(self.eval_const_expr(key), Some(ConstVal::String(_))) {
+            self.err(
+                key.span,
+                "Expected a constant string here, usage is: '@tag(name, value)'.",
+            );
+        }
+        if self.pass4_complete {
+            self.check_tag_value(value);
+        } else {
+            self.pending_tag_value_checks.push((
+                self.cur_mod.clone(),
+                self.cur_unit_idx,
+                value.clone(),
+            ));
+        }
+    }
+
+    fn check_tag_value(&mut self, value: &crate::c3::ast::Expr) {
+        if self.eval_const_expr(value).is_none() {
+            self.err(
+                value.span,
+                "Expected a constant value here, usage is: '@tag(name, value)'.",
+            );
+        }
+    }
+
     /// The libraries the `@link` attributes in `attrs` and `sec_attrs` name:
     /// each one's strings, unless its first argument is a constant `false`.
     pub(crate) fn link_names(
@@ -535,7 +594,7 @@ impl Analyzer {
         let mut ext_name_count = 0usize;
         for a in attrs {
             match a.name.as_str() {
-                "cname" | "asmname" => {
+                "cname" | "asmname" | "extern" => {
                     ext_name_count += 1;
                     let s = self.eval_attr_string(core::slice::from_ref(a), &a.name);
                     if s.as_deref().is_none_or(str::is_empty) {
@@ -563,23 +622,7 @@ impl Analyzer {
                         );
                     }
                 }
-                "link" => {
-                    if a.args.is_empty() {
-                        self.err(a.span, "Expected at least one constant string in '@link'.");
-                    } else {
-                        let first_is_bool =
-                            matches!(self.eval_const_expr(&a.args[0]), Some(ConstVal::Bool(_)));
-                        let str_start = usize::from(first_is_bool);
-                        if str_start >= a.args.len() {
-                            self.err(a.span, "Expected a constant string here in '@link'.");
-                        }
-                        for arg in &a.args[str_start..] {
-                            if !matches!(self.eval_const_expr(arg), Some(ConstVal::String(_))) {
-                                self.err(arg.span, "Expected a constant string here in '@link'.");
-                            }
-                        }
-                    }
-                }
+                "link" => self.check_link_attr(a),
                 "section" => {
                     if let Some(sec_str) =
                         self.eval_attr_string(core::slice::from_ref(a), "section")
@@ -616,24 +659,7 @@ impl Analyzer {
                         self.err(a.span, "Expected a constant string in '@section'.");
                     }
                 }
-                "tag" => {
-                    if a.args.len() != 2 {
-                        self.err(a.span, "'@tag' requires two arguments.");
-                    } else {
-                        if !matches!(self.eval_const_expr(&a.args[0]), Some(ConstVal::String(_))) {
-                            self.err(
-                                a.args[0].span,
-                                "Expected a constant string here, usage is: '@tag(name, value)'.",
-                            );
-                        }
-                        self.pending_tag_value_checks.push((
-                            self.cur_mod.clone(),
-                            self.cur_unit_idx,
-                            a.args[1].clone(),
-                            a.args[1].span,
-                        ));
-                    }
-                }
+                "tag" => self.check_tag_attr(a),
                 _ => {}
             }
         }
@@ -672,6 +698,7 @@ impl Analyzer {
             return;
         }
         self.check_common_decl_attrs(f_attrs, Some(f.is_extern || f.body.is_none()), f.span);
+        self.eval_align_attr(f_attrs, f.span);
         self.check_contracts_no_rethrow(&f.contracts);
         let unw_ret = self.types.unwrap_optional(ret);
         if unw_ret == TypeId::CT_UNTYPED_LIST {
@@ -904,6 +931,7 @@ impl Analyzer {
         }
         let m_attrs = self.expand_attrs(&m.attrs);
         self.check_common_decl_attrs(&m_attrs, None, m.span);
+        self.format_index(&m_attrs);
         let is_at_or_safe = m.name.starts_with('@') || has_attr(&m_attrs, "safemacro");
         if !m.name.starts_with('@') && m.body_param.is_some() {
             self.err(
@@ -1532,6 +1560,7 @@ impl Analyzer {
             .unwrap_or(false);
         if !ext_only && !self.in_defined_probe {
             self.check_common_decl_attrs(gv_attrs, None, gv.span);
+            self.eval_align_attr(gv_attrs, gv.span);
             if gv.no_init && self.type_requires_mustinit(ty) {
                 self.err(
                     gv.span,
@@ -1570,15 +1599,10 @@ impl Analyzer {
         let saved_mod = self.cur_mod.clone();
         let saved_unit = self.cur_unit_idx;
         let tag_checks = core::mem::take(&mut self.pending_tag_value_checks);
-        for (mname, uidx, val_expr, span) in tag_checks {
+        for (mname, uidx, val_expr) in tag_checks {
             self.cur_mod = mname;
             self.cur_unit_idx = uidx;
-            if self.eval_const_expr(&val_expr).is_none() {
-                self.err(
-                    span,
-                    "Expected a constant value here, usage is: '@tag(name, value)'.",
-                );
-            }
+            self.check_tag_value(&val_expr);
         }
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;

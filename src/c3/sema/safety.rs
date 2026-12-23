@@ -509,7 +509,10 @@ impl Analyzer {
     ) -> TypedExpr {
         if !self.safe_mode_panic_enabled()
             || self.in_addr_of_deref
-            || matches!(ptr.kind, TypedExprKind::AddrOf(_))
+            || matches!(
+                ptr.kind,
+                TypedExprKind::AddrOf(_) | TypedExprKind::CStringLit(_)
+            )
         {
             return TypedExpr {
                 kind: TypedExprKind::Deref(Box::new(ptr)),

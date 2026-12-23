@@ -884,25 +884,38 @@ impl Analyzer {
         }
     }
 
+    /// Resolve a format index where the attribute is declared. Zero is
+    /// the default only for the argument-less form.
+    pub(super) fn format_index(&mut self, attrs: &[crate::c3::ast::Attribute]) -> Option<usize> {
+        let attr = attrs.iter().find(|a| a.name == "format")?;
+        let Some(e) = attr.args.first() else {
+            return Some(0);
+        };
+        let index = match self.eval_const_expr(e) {
+            Some(ConstVal::Int(n)) => usize::try_from(n).ok(),
+            Some(ConstVal::Uint(n)) => usize::try_from(n).ok(),
+            _ => None,
+        };
+        if index.is_none() {
+            self.err(e.span, "Expected an integer compile time constant value.");
+        }
+        index
+    }
+
     pub(crate) fn check_format_attr_call(
         &mut self,
-        attrs: &[crate::c3::ast::Attribute],
+        fmt_idx: usize,
         args: &[CallArg],
         param_offset: usize,
         va_start_param: Option<usize>,
     ) {
-        let Some(fmt_attr) = attrs.iter().find(|a| a.name == "format") else {
-            return;
-        };
-        let fmt_idx = fmt_attr
-            .args
-            .first()
-            .and_then(|e| self.eval_const_int(e))
-            .unwrap_or(0);
-        if fmt_idx < 0 || args.iter().any(|a| a.is_splat) {
+        if args.iter().any(|a| a.is_splat) {
             return;
         }
-        let Some(arg_fmt_idx) = (fmt_idx as usize).checked_sub(param_offset) else {
+        let Some(arg_fmt_idx) = fmt_idx
+            .checked_sub(param_offset)
+            .filter(|&i| i < args.len())
+        else {
             return;
         };
         if args.iter().take(arg_fmt_idx + 1).any(|a| a.name.is_some()) {

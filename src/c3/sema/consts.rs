@@ -107,8 +107,6 @@ pub(crate) struct ConstTable {
     probes: u32,
     /// The errors the checks of constants reported.
     check_errors: Vec<C3Error>,
-    /// The provisional values evaluated again when struct layouts change.
-    layout_dependent: BTreeSet<ConstId>,
 }
 
 pub(crate) struct ProbeMark {
@@ -162,7 +160,6 @@ impl ConstTable {
         let len = mark.entries as u32;
         self.entries.truncate(mark.entries);
         self.by_decl.retain(|_, id| id.0 < len);
-        self.layout_dependent.retain(|id| id.0 < len);
         self.check_errors.truncate(mark.check_errors);
         self.probes -= 1;
     }
@@ -497,8 +494,7 @@ impl Analyzer {
     }
 
     /// The value the constant evaluator gives for constant `id` before
-    /// declarations are final. TODO(#3148): resolve declarations on demand
-    /// so that every use has the checked value.
+    /// declarations are final. Layout dependencies are resolved here too.
     fn provisional_const(
         &mut self,
         id: ConstId,
@@ -518,46 +514,12 @@ impl Analyzer {
         let res = res?;
         self.const_table
             .update(id, |s| s.provisional = Some(res.clone()));
-        if !self.const_aggregates_open
-            && (env.is_some() || super::expr_may_depend_on_layout(&decl.value))
-        {
-            self.structs_need_fixpoint = true;
-            self.const_table.layout_dependent.insert(id);
-        }
         Some(res)
-    }
-
-    /// Evaluates again the provisional values that may depend on struct layouts.
-    pub(crate) fn reevaluate_layout_consts(&mut self) -> bool {
-        let mut changed = false;
-        for id in self.const_table.layout_dependent.clone() {
-            let e = self.const_table.entry(id);
-            let (ConstState::Unresolved, Some((_, prev)), Some(decl)) =
-                (&e.slot.state, &e.slot.provisional, &e.decl)
-            else {
-                continue;
-            };
-            let (prev, decl) = (prev.clone(), decl.clone());
-            let (module, unit, env) = (e.module.clone(), e.unit, e.env.clone());
-            let res = self.in_decl_context(&module, unit, env.as_deref(), |this| {
-                this.eval_const_decl(&decl)
-            });
-            if let Some((ty, val)) = res
-                && val != prev
-            {
-                self.const_table
-                    .update(id, |s| s.provisional = Some((ty, val)));
-                changed = true;
-            }
-        }
-        changed
     }
 
     /// Checks and folds the initializer of constant `c`.
     fn check_const_decl(&mut self, c: &ConstDecl) -> ConstCheck {
-        let declared =
-            c.ty.as_ref()
-                .map(|t| self.resolve_const_type(t, &c.value, None));
+        let declared = c.ty.as_ref().map(|t| self.resolve_type(t));
         self.check_const_init(declared, &c.value, c.span, InitRule::STATIC)
     }
 
@@ -605,8 +567,8 @@ impl Analyzer {
 
     /// The value of the enum constant expression `e` of type `ty`: checked
     /// under `rule` once declarations are final, None after a diagnostic;
-    /// before, a provisional value or None. TODO(#3148): resolve
-    /// declarations on demand so that every use has the checked value.
+    /// before, a provisional value or None. Layout dependencies are
+    /// resolved in either case.
     pub(crate) fn enum_const_value(
         &mut self,
         e: &Expr,
@@ -707,45 +669,52 @@ impl Analyzer {
             return self.eval_const_for_type(&c.value, ety).map(|v| (ety, v));
         }
         let (eval_ty, val) = self.eval_const_typed(&c.value)?;
-        let ty =
-            c.ty.as_ref()
-                .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
-                .unwrap_or(eval_ty);
+        let ty = match c.ty.as_ref() {
+            Some(t) => {
+                let decl = self.resolve_type(t);
+                self.provisional_len_type(decl, eval_ty, &val)
+            }
+            None => eval_ty,
+        };
         Some((ty, val))
+    }
+
+    /// The declared type `decl` of a constant whose provisional value is
+    /// `val` of type `ty`: an inferred-length `decl` takes its length.
+    fn provisional_len_type(&mut self, decl: TypeId, ty: TypeId, val: &ConstVal) -> TypeId {
+        let n = (self.types.array_info(ty))
+            .or_else(|| self.types.vector_info(ty))
+            .map(|(_, n)| n)
+            .filter(|&n| n > 0)
+            .or_else(|| const_seq_len(val));
+        let Some(n) = n else { return decl };
+        match self.types.get(decl).kind {
+            TypeKind::Array { elem, len: 0 } => self.types.make_array(elem, n),
+            TypeKind::Vector { elem, len: 0 } => self.types.make_vector(elem, n),
+            _ => decl,
+        }
     }
 
     /// The declared or inferred type of a constant; None after an error.
     fn const_decl_type(&mut self, c: &ConstDecl) -> Option<TypeId> {
         let err_mark = self.errors.len();
         let ty = match c.ty.as_ref() {
-            Some(t) => match &t.kind {
-                TypeExprKind::InferredArray(elem) | TypeExprKind::InferredVector(elem) => {
-                    let pre = self.eval_const_typed(&c.value);
-                    match pre {
-                        Some((et, ref ev))
-                            if !matches!(ev, ConstVal::Bytes(_) | ConstVal::String(_))
-                                && let Some((_, n)) = self.types.array_info(et)
-                                && n > 0 =>
-                        {
-                            let elem_ty = self.resolve_type(elem);
-                            if matches!(t.kind, TypeExprKind::InferredArray(_)) {
-                                self.types.make_array(elem_ty, n)
-                            } else {
-                                self.types.make_vector(elem_ty, n)
-                            }
-                        }
-                        _ => self.resolve_const_type(t, &c.value, pre.as_ref().map(|(_, v)| v)),
-                    }
+            Some(t) => {
+                let decl = self.resolve_type(t);
+                if self.is_inferred_len(decl) {
+                    self.eval_const_typed(&c.value)
+                        .map(|(ty, val)| self.provisional_len_type(decl, ty, &val))
+                } else {
+                    Some(decl)
                 }
-                _ => self.resolve_const_type(t, &c.value, None),
-            },
-            None => self.resolve_type_or_expr_type(&c.value),
+            }
+            None => Some(self.resolve_type_or_expr_type(&c.value)),
         };
         if self.errors.len() > err_mark {
             self.errors.truncate(err_mark);
             return None;
         }
-        Some(ty)
+        ty.filter(|&t| !self.is_inferred_len(t))
     }
 
     /// Lays out again the enums whose declarations are now final.
@@ -1001,6 +970,23 @@ impl Analyzer {
             }
             _ => {}
         }
+        // A bitstruct constant holding an integer is a recast of that
+        // integer, which c3c folds to an integer again.
+        if let TypeKind::Bitstruct(b) = &self.types.get(self.types.unwrap_distinct(ty)).kind
+            && matches!(cv, ConstVal::Int(_) | ConstVal::Uint(_))
+        {
+            let from = b.backing;
+            let inner = TypedExpr {
+                kind: TypedExprKind::Const(cv),
+                ty: from,
+                span,
+            };
+            return expr(TypedExprKind::Cast {
+                expr: Box::new(inner),
+                from,
+                to: ty,
+            });
+        }
         let slot = self.const_table.slot(id);
         let storage = slot.storage;
         if let Some(v) = self.const_slice_value(id, ty, &cv, span) {
@@ -1056,5 +1042,14 @@ impl Analyzer {
                 self.errors.push(e);
             }
         }
+    }
+}
+
+/// The length of the constant sequence `val`: a list, a string, or bytes.
+pub(crate) fn const_seq_len(val: &ConstVal) -> Option<u64> {
+    match val {
+        ConstVal::List(items) => Some(items.len() as u64),
+        ConstVal::String(b) | ConstVal::Bytes(b) => Some(b.len() as u64),
+        _ => None,
     }
 }

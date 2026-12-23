@@ -17,8 +17,24 @@ use crate::c3::hir::{
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 use crate::c5::bigint::BigInt;
 
-/// The values of the temporaries a folded block expression binds.
-pub(crate) type FoldTemps = BTreeMap<LocalId, ConstVal>;
+/// The state of one fold: the values of the temporaries a folded block
+/// expression binds, and the innermost construct found to have no value.
+#[derive(Default)]
+pub(crate) struct FoldTemps {
+    locals: BTreeMap<LocalId, ConstVal>,
+    returned_list: Option<ConstVal>,
+    pub(super) refused: Option<&'static str>,
+}
+
+impl FoldTemps {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn insert(&mut self, local: LocalId, v: ConstVal) {
+        self.locals.insert(local, v);
+    }
+}
 
 /// The representation of a scalar type.
 #[derive(Clone, Copy)]
@@ -190,6 +206,15 @@ impl Analyzer {
         }
     }
 
+    /// A pointer's address as an unsigned integer of the pointer's width.
+    fn address_scalar(&self, ty: TypeId) -> Option<Scalar> {
+        let bits = u8::try_from(self.types.size_of(ty) * 8).ok()?;
+        self.types.is_ptr(ty).then_some(Scalar::Int {
+            bits,
+            signed: false,
+        })
+    }
+
     /// `cv` as a value of type `ty`, wrapped or rounded to it when both are scalars.
     pub(crate) fn fit_to(&self, cv: ConstVal, ty: TypeId) -> ConstVal {
         match (self.scalar(ty), num_of(&cv)) {
@@ -205,13 +230,16 @@ impl Analyzer {
         )
     }
 
-    /// Whether bitstruct value `e` is a cast of an integer: c3c recasts a
-    /// bitstruct to an integer, and only a recast of an integer constant is
-    /// a compile-time integer.
+    /// Whether bitstruct value `e` is a cast of an integer, directly or as
+    /// a constant's initializer: c3c recasts a bitstruct to an integer, and
+    /// only a recast of an integer constant is a compile-time integer.
     fn int_recast(&self, e: &TypedExpr) -> bool {
         match &e.kind {
             TypedExprKind::Cast { expr, .. } if self.is_bitstruct(expr.ty) => self.int_recast(expr),
             TypedExprKind::Cast { expr, .. } => self.scalar(expr.ty).is_some(),
+            TypedExprKind::Global(g) => (self.globals.get(g.0 as usize))
+                .and_then(|info| info.const_init.as_ref())
+                .is_some_and(|init| self.int_recast(init)),
             _ => false,
         }
     }
@@ -250,11 +278,33 @@ impl Analyzer {
         self.fold_const_in(e, &mut FoldTemps::new())
     }
 
+    /// The value of `e`; on `None`, `temps.refused` names the innermost
+    /// construct of `e` without a value.
     pub(crate) fn fold_const_in(&self, e: &TypedExpr, temps: &mut FoldTemps) -> Option<ConstVal> {
+        let outer = temps.refused.take();
+        let v = self.fold_node(e, temps);
+        if v.is_some() {
+            temps.refused = outer;
+        } else if temps.refused.is_none() {
+            temps.refused = Some(expr_construct(&e.kind));
+        }
+        v
+    }
+
+    fn fold_node(&self, e: &TypedExpr, temps: &mut FoldTemps) -> Option<ConstVal> {
         let value = match &e.kind {
             TypedExprKind::Const(cv) => cv.clone(),
+            TypedExprKind::FnRef(id) => ConstVal::Fn(id.0),
             TypedExprKind::StringLit(b) => ConstVal::String(b.clone()),
             TypedExprKind::BytesLit(b) => ConstVal::Bytes(b.clone()),
+            TypedExprKind::Field {
+                base,
+                bitfield: Some(bf),
+                ..
+            } if !matches!(base.kind, TypedExprKind::Cast { .. }) => {
+                let value = self.fold_const_in(base, temps)?;
+                self.read_bitfield(&value, e.ty, bf.bit_lo, bf.bit_width)?
+            }
             TypedExprKind::Global(_)
             | TypedExprKind::Field { .. }
             | TypedExprKind::Index { .. }
@@ -276,13 +326,37 @@ impl Analyzer {
                 let Num::Int(n) = num_of(&self.fold_const_in(len, temps)?)? else {
                     return None;
                 };
-                match self.fold_const_in(ptr, temps)? {
-                    ConstVal::Null if n.to_i128() == Some(0) => ConstVal::List(Vec::new()),
-                    ConstVal::GlobalAddr { gid, offset: 0 } => ConstVal::GlobalSlice {
-                        gid,
-                        len: u64::try_from(n.to_i128()?).ok()?,
-                    },
-                    _ => return None,
+                let len = u64::try_from(n.to_i128()?).ok()?;
+                match self.fold_const_in(ptr, temps) {
+                    Some(ConstVal::Null) if len == 0 => ConstVal::List(Vec::new()),
+                    Some(ConstVal::GlobalAddr { gid, offset: 0 }) => {
+                        ConstVal::GlobalSlice { gid, len }
+                    }
+                    _ => {
+                        // An array converted to a slice lives in a temporary.
+                        // Keep its elements without taking a run-time address.
+                        let addr = match &ptr.kind {
+                            TypedExprKind::Cast { expr, .. } => expr,
+                            _ => ptr,
+                        };
+                        let TypedExprKind::AddrOf(arr) = &addr.kind else {
+                            return None;
+                        };
+                        let (elem, n) = self.types.array_info(arr.ty)?;
+                        if n != len || self.types.slice_elem(e.ty) != Some(elem) {
+                            return None;
+                        }
+                        let value = self.fold_const_in(arr, temps)?;
+                        match value {
+                            ConstVal::List(_) => value,
+                            ConstVal::Bytes(bytes) => ConstVal::List(
+                                (0..len as usize)
+                                    .map(|i| self.decode_const_elem(&bytes, i, elem))
+                                    .collect::<Option<_>>()?,
+                            ),
+                            _ => return None,
+                        }
+                    }
                 }
             }
             TypedExprKind::ArrayLit(items) => {
@@ -315,12 +389,16 @@ impl Analyzer {
                 let variant = layout.variants.get(usize::try_from(ord.to_i128()?).ok()?)?;
                 variant.assoc_values.get(*assoc_idx)?.clone()
             }
-            TypedExprKind::Local(lid) => match temps.get(lid) {
+            TypedExprKind::Local(lid) => match temps.locals.get(lid) {
                 Some(cv) => cv.clone(),
                 None => self.local_const_vals.get(lid)?.clone(),
             },
             TypedExprKind::Cast { expr, to, .. } => {
-                if self.is_bitstruct(expr.ty) && !self.is_bitstruct(*to) && !self.int_recast(expr) {
+                // c3c folds any constant bitstruct to a bool, and only an
+                // integer recast to an integer.
+                let to_int =
+                    !self.is_bitstruct(*to) && !matches!(self.scalar(*to), Some(Scalar::Bool));
+                if self.is_bitstruct(expr.ty) && to_int && !self.int_recast(expr) {
                     return None;
                 }
                 let cv = self.fold_const_in(expr, temps)?;
@@ -356,11 +434,21 @@ impl Analyzer {
                 if self.fold_stmts(stmts, temps)?.is_some() {
                     return None;
                 }
-                self.fold_const_in(value.as_deref()?, temps)?
+                if e.ty == TypeId::CT_UNTYPED_LIST && value.is_none() {
+                    temps.returned_list.take()?
+                } else {
+                    self.fold_const_in(value.as_deref()?, temps)?
+                }
             }
             _ => return None,
         };
         Some(self.lanes_of(self.fit_to(value, e.ty), e.ty))
+    }
+
+    pub(super) fn folded_void_block(&self, e: &TypedExpr) -> bool {
+        e.ty == TypeId::VOID
+            && matches!(&e.kind, TypedExprKind::BlockExpr { stmts, value: None }
+                if matches!(self.fold_stmts(stmts, &mut FoldTemps::new()), Some(None)))
     }
 
     /// Runs the statements a macro body with `return` lowers to: local
@@ -373,10 +461,26 @@ impl Analyzer {
         for st in stmts {
             let exit = match &st.kind {
                 TypedStmtKind::VarInit { local, init, .. } => {
+                    // Ordinary macro arguments and declared locals require
+                    // a run-time binding, even when the initializer is a literal.
+                    if self
+                        .cur_locals
+                        .get(local.0 as usize)
+                        .is_some_and(|l| l.is_runtime_binding)
+                    {
+                        temps.refused = Some("a run-time binding");
+                        return None;
+                    }
                     if let Some(ie) = init {
                         let v = self.fold_const_in(ie, temps)?;
                         temps.insert(*local, v);
                     }
+                    None
+                }
+                // An untyped list has no run-time result local. Its
+                // return leaves the list itself before the exit jump.
+                TypedStmtKind::Expr(e) if e.ty == TypeId::CT_UNTYPED_LIST => {
+                    temps.returned_list = Some(self.fold_const_in(e, temps)?);
                     None
                 }
                 TypedStmtKind::Expr(TypedExpr {
@@ -384,6 +488,7 @@ impl Analyzer {
                     ..
                 }) => {
                     let TypedExprKind::Local(lid) = lhs.kind else {
+                        temps.refused = Some("an assignment to a run-time variable");
                         return None;
                     };
                     let v = self.fold_const_in(rhs, temps)?;
@@ -408,14 +513,28 @@ impl Analyzer {
                     label_id: None,
                     cond,
                     else_br: None,
-                    ..
-                } if self.fold_const_in(cond, temps)? == ConstVal::Bool(false) => None,
+                    then_br,
+                } if (matches!(then_br.kind, TypedStmtKind::Trap)
+                    || matches!(&then_br.kind, TypedStmtKind::Block(body)
+                        if body.last().is_some_and(|st| matches!(st.kind, TypedStmtKind::Trap))))
+                    && self.fold_const_in(cond, temps)? == ConstVal::Bool(false) =>
+                {
+                    None
+                }
                 TypedStmtKind::Block(body) | TypedStmtKind::FlatBlock(body) => {
                     self.fold_stmts(body, temps)?
                 }
                 TypedStmtKind::Break(label) => Some(*label),
+                TypedStmtKind::Assert { cond, .. }
+                    if self.fold_const_in(cond, temps)? == ConstVal::Bool(true) =>
+                {
+                    None
+                }
                 TypedStmtKind::Nop => None,
-                _ => return None,
+                other => {
+                    temps.refused = Some(stmt_construct(other));
+                    return None;
+                }
             };
             if exit.is_some() {
                 return Some(exit);
@@ -520,12 +639,26 @@ impl Analyzer {
         false
     }
 
+    /// Whether `a` and `b` hold the same bytes the same way: one
+    /// representation, or arrays or vectors of one length whose elements do.
     fn same_repr(&self, a: TypeId, b: TypeId) -> bool {
-        self.types.underlying_repr(a) == self.types.underlying_repr(b)
+        let (a, b) = (self.types.underlying_repr(a), self.types.underlying_repr(b));
+        let t = &self.types;
+        a == b
+            || match (
+                t.array_info(a).zip(t.array_info(b)),
+                t.vector_info(a).zip(t.vector_info(b)),
+            ) {
+                (Some(((x, n), (y, m))), _) | (_, Some(((x, n), (y, m)))) => {
+                    n == m && self.same_repr(x, y)
+                }
+                _ => false,
+            }
     }
 
     /// The element type of an array, vector or slice type.
     fn elem_of(&self, ty: TypeId) -> Option<TypeId> {
+        let ty = self.types.underlying_repr(ty);
         (self
             .types
             .array_info(ty)
@@ -534,8 +667,29 @@ impl Analyzer {
         .or_else(|| self.types.slice_elem(ty))
     }
 
+    /// The elements of a constant byte string or global slice of element
+    /// type `elem`.
+    pub(super) fn const_elems(&self, cv: &ConstVal, elem: TypeId) -> Option<Vec<ConstVal>> {
+        let esz = self.types.size_of(elem).max(1);
+        match cv {
+            ConstVal::Bytes(b) | ConstVal::String(b) => (0..b.len() / esz as usize)
+                .map(|i| self.decode_const_elem(b, i, elem))
+                .collect(),
+            ConstVal::GlobalSlice { gid, len } => {
+                let obj = self.const_global(*gid)?;
+                (0..*len)
+                    .map(|i| self.read_const(&obj, i * esz, elem, &[], &mut FoldTemps::new()))
+                    .collect()
+            }
+            _ => None,
+        }
+    }
+
     fn cast_const(&self, cv: ConstVal, from: TypeId, to: TypeId) -> Option<ConstVal> {
         if let (Some(s), Some(n)) = (self.scalar(to), num_of(&cv)) {
+            return Some(fit(n, s));
+        }
+        if let (Some(s), Some(n @ Num::Int(_))) = (self.address_scalar(to), num_of(&cv)) {
             return Some(fit(n, s));
         }
         if self.same_repr(from, to) {
@@ -551,9 +705,26 @@ impl Analyzer {
             ConstVal::Bytes(b) if to_bool => ConstVal::Bool(b.iter().any(|&x| x != 0)),
             ConstVal::List(items) if to_bool => ConstVal::Bool(!items.is_empty()),
             ConstVal::GlobalSlice { len, .. } if to_bool => ConstVal::Bool(len != 0),
-            ConstVal::List(items) if self.types.vector_info(to).is_some() => {
+            ConstVal::Bytes(_) | ConstVal::String(_) | ConstVal::GlobalSlice { .. }
+                if self.types.vector_info(to).is_some() =>
+            {
+                let list = ConstVal::List(self.const_elems(&cv, self.elem_of(from)?)?);
+                return self.cast_const(list, from, to);
+            }
+            ConstVal::List(items)
+                if self.types.vector_info(to).is_some() || self.types.array_info(to).is_some() =>
+            {
                 let (src, elem) = (self.elem_of(from)?, self.elem_of(to)?);
-                let lanes = items.into_iter().map(|x| self.cast_const(x, src, elem));
+                // A true bool lane is all ones in an integer lane (c3c).
+                let mask = self.types.is_bool(self.types.underlying_repr(src))
+                    && matches!(self.scalar(elem), Some(Scalar::Int { .. }));
+                let lanes = items.into_iter().map(|x| match x {
+                    ConstVal::Bool(b) if mask => {
+                        let n = BigInt::from_i128(-i128::from(b));
+                        Some(fit(Num::Int(n), self.scalar(elem)?))
+                    }
+                    x => self.cast_const(x, src, elem),
+                });
                 ConstVal::List(lanes.collect::<Option<_>>()?)
             }
             ConstVal::List(_) | ConstVal::String(_) if self.types.is_slice(to) => cv,
@@ -658,6 +829,24 @@ impl Analyzer {
                 let step = i.checked_mul(*elem_size)?;
                 let (obj, off, picks) = match &base.kind {
                     TypedExprKind::AddrOf(p) => self.fold_place(p, temps)?,
+                    TypedExprKind::SlicePtr(slice) => {
+                        let cv = self.fold_const_in(slice, temps)?;
+                        let obj = match cv {
+                            ConstVal::GlobalSlice { gid, len } if i < len => {
+                                self.const_global(gid)?
+                            }
+                            ConstVal::List(ref items) if i < items.len() as u64 => {
+                                Obj::Val(cv, slice.ty)
+                            }
+                            ConstVal::String(ref b) | ConstVal::Bytes(ref b)
+                                if step < b.len() as u64 =>
+                            {
+                                Obj::Val(cv, slice.ty)
+                            }
+                            _ => return None,
+                        };
+                        (obj, 0, Vec::new())
+                    }
                     _ => {
                         let cv = self.fold_const_in(base, temps)?;
                         (Obj::Val(cv, base.ty), 0, Vec::new())
@@ -665,15 +854,45 @@ impl Analyzer {
                 };
                 Some((obj, off.checked_add(step)?, picks))
             }
-            TypedExprKind::Deref(p) => match &p.kind {
-                TypedExprKind::AddrOf(x) => self.fold_place(x, temps),
-                _ => None,
-            },
+            TypedExprKind::Deref(p) => self.pointee_place(p, temps),
             TypedExprKind::Local(_) => {
                 let cv = self.fold_const_in(e, temps)?;
                 Some((Obj::Val(cv, e.ty), 0, Vec::new()))
             }
             _ => Some((Obj::Expr(e), 0, Vec::new())),
+        }
+    }
+
+    /// The constant object a constant pointer `p` points into, and the
+    /// offset: a place whose address is taken, a C string literal, or a
+    /// constant global's address.
+    fn pointee_place<'a>(
+        &'a self,
+        p: &'a TypedExpr,
+        temps: &mut FoldTemps,
+    ) -> Option<(Obj<'a>, u64, Vec<UnionPick>)> {
+        match &p.kind {
+            TypedExprKind::AddrOf(x) => self.fold_place(x, temps),
+            TypedExprKind::Cast { expr, .. } if self.types.is_ptr(expr.ty) => {
+                self.pointee_place(expr, temps)
+            }
+            TypedExprKind::CStringLit(b) => {
+                let mut z = b.clone();
+                z.push(0);
+                Some((Obj::Val(ConstVal::Bytes(z), p.ty), 0, Vec::new()))
+            }
+            TypedExprKind::Global(g) => match self.const_global(g.0)? {
+                Obj::Expr(init) => self.pointee_place(init, temps),
+                Obj::Val(..) => None,
+            },
+            _ => match self.fold_const_in(p, temps)? {
+                ConstVal::GlobalAddr { gid, offset } => Some((
+                    self.const_global(gid)?,
+                    u64::try_from(offset).ok()?,
+                    Vec::new(),
+                )),
+                _ => None,
+            },
         }
     }
 
@@ -878,10 +1097,9 @@ impl Analyzer {
                 let obj = Obj::Val(ConstVal::Bytes(b.clone()), x.ty);
                 self.read_const(&obj, off, ty, picks, temps)
             }
-            TypedExprKind::Const(cv @ (ConstVal::Bytes(_) | ConstVal::String(_)))
-                if picks.is_empty() =>
-            {
-                self.read_const(&Obj::Val(cv.clone(), x.ty), off, ty, picks, temps)
+            _ if picks.is_empty() => {
+                let v = self.fold_const_in(x, temps)?;
+                self.read_const(&Obj::Val(v, x.ty), off, ty, picks, temps)
             }
             _ => None,
         }
@@ -925,7 +1143,13 @@ impl Analyzer {
         }
     }
 
-    fn fold_binary(&self, op: BinaryOp, l: ConstVal, r: ConstVal, ty: TypeId) -> Option<ConstVal> {
+    pub(super) fn fold_binary(
+        &self,
+        op: BinaryOp,
+        l: ConstVal,
+        r: ConstVal,
+        ty: TypeId,
+    ) -> Option<ConstVal> {
         let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
         // A pointer plus or minus a byte offset, as pointer arithmetic is checked.
         if let (ConstVal::GlobalAddr { gid, offset }, Some(Num::Int(n))) = (&l, num_of(&r))
@@ -969,7 +1193,7 @@ impl Analyzer {
             op,
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
         );
-        let out = self.scalar(ty)?;
+        let out = self.scalar(ty).or_else(|| self.address_scalar(ty))?;
         Some(match (ln, rn) {
             (Num::Int(a), Num::Int(b)) if is_cmp => ConstVal::Bool(compare(op, Some(a.cmp(&b)))?),
             (Num::Int(a), Num::Int(b)) => {
@@ -1129,5 +1353,54 @@ impl Analyzer {
             },
             _ => !boxed,
         }
+    }
+}
+
+/// The construct `k` names, for a diagnostic about a value it does not have.
+fn expr_construct(k: &TypedExprKind) -> &'static str {
+    use TypedExprKind as K;
+    match k {
+        K::Local(..) => "a run-time variable",
+        K::Global(..) => "a global variable",
+        K::FnRef(..) | K::ExternFnRef(..) => "a function",
+        K::Deref(..) => "a dereference",
+        K::AddrOf(..) => "an address",
+        K::Field { .. } => "a member",
+        K::Index { .. } | K::VectorSwizzle { .. } => "an element",
+        K::SliceMake { .. } | K::SlicePtr(..) | K::SliceLen(..) => "a slice",
+        K::AnyMake { .. } | K::AnyPtr(..) | K::AnyTypeid(..) => "an `any` value",
+        K::Bitcast(..) => "a bitcast",
+        K::Assign { .. } | K::IncDec { .. } | K::VectorSwizzleAssign { .. } => "an assignment",
+        K::Call { .. } | K::InterfaceCall { .. } => "a function call",
+        K::Builtin { .. } => "a builtin call",
+        K::StructLit { .. } => "a struct literal",
+        K::CStringLit(..) => "a C string literal",
+        K::OptionalOk(..)
+        | K::OptionalErr(..)
+        | K::OptionalVal(..)
+        | K::OptionalFault(..)
+        | K::Rethrow(..)
+        | K::ForceUnwrap(..)
+        | K::OptionalOr { .. }
+        | K::TryBind { .. }
+        | K::CatchBind { .. } => "an optional",
+        K::BlockExpr { .. } => "a macro body",
+        _ => "an operation",
+    }
+}
+
+/// The statement `k` names, for a diagnostic about a block without a value.
+fn stmt_construct(k: &TypedStmtKind) -> &'static str {
+    use TypedStmtKind as S;
+    match k {
+        S::If { .. } => "an `if` with a run-time condition",
+        S::Loop { .. } | S::DoWhile { .. } => "a loop",
+        S::Switch { .. } | S::Nextcase { .. } => "a `switch`",
+        S::Return(..) => "a `return`",
+        S::Defer { .. } => "a `defer`",
+        S::Assert { .. } | S::Trap => "an assertion",
+        S::InlineAsm { .. } => "inline assembly",
+        S::Expr(..) => "an expression statement",
+        _ => "a statement",
     }
 }

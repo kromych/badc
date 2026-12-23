@@ -36,9 +36,16 @@ pub(crate) fn link_position(i: usize, ahead: usize) -> usize {
 /// Leave each external name of the program's units one definition, as a link
 /// of their objects does (System V gABI, Symbol Table): the strong one, else
 /// the first weak one. Every other unit refers to it by name. Two strong
-/// ones are an error (C17 6.9p5).
+/// ones are an error unless both are members of the same COMDAT group.
 #[cfg(feature = "linker")]
 pub(crate) fn settle(units: &mut [Program]) -> Result<(), C5Error> {
+    let member = |unit: &Program, name: &str| {
+        unit.symbols
+            .iter()
+            .position(|s| s.link_once && defines(s, name))
+    };
+    let mut objects: BTreeMap<usize, BTreeMap<i64, u32>> = BTreeMap::new();
+    let mut retained = Vec::new();
     let mut kept: BTreeMap<String, (usize, bool)> = BTreeMap::new();
     let mut ceded: Vec<(usize, String)> = Vec::new();
     for (i, unit) in units.iter().enumerate() {
@@ -56,6 +63,18 @@ pub(crate) fn settle(units: &mut [Program]) -> Result<(), C5Error> {
                 }
                 Some(_) if is_weak => ceded.push((i, name)),
                 Some(held) => {
+                    if let Some(copy) = member(unit, &name)
+                        && let Some(first) = member(&units[held.0], &name)
+                    {
+                        // A caller in this unit may be the kept copy's only user.
+                        retained.push((held.0, first));
+                        let sym = &unit.symbols[copy];
+                        if sym.class == Token::Glo as i64 {
+                            objects.entry(i).or_default().insert(sym.val, copy as u32);
+                        }
+                        ceded.push((i, name));
+                        continue;
+                    }
                     let shown = super::mach_o_name::shown(&name);
                     let (first, also) = (&units[held.0].source_path, &unit.source_path);
                     return Err(C5Error::hard(
@@ -65,6 +84,12 @@ pub(crate) fn settle(units: &mut [Program]) -> Result<(), C5Error> {
                 }
             }
         }
+    }
+    for (i, symbol) in retained {
+        units[i].symbols[symbol].discardable = false;
+    }
+    for (i, symbols) in objects {
+        units[i].bodies.redirect_data(&symbols);
     }
     for (i, name) in ceded {
         let taker = kept[&name].0;
@@ -84,7 +109,7 @@ fn defines(s: &Symbol, name: &str) -> bool {
     s.defined_here && s.linkage == Linkage::External && s.link_name() == name
 }
 
-/// Turn `unit`'s weak definition of `name` into a reference to another
+/// Turn `unit`'s ceded definition of `name` into a reference to another
 /// unit's. The definition stays under a private name for the aliases that
 /// denote it; an alias has none of its own, and those of it denote its target.
 /// Returns the constructor and destructor entries that name it.
@@ -111,6 +136,12 @@ fn cede(unit: &mut Program, name: &str) -> Vec<InitFunc> {
         reference.has_initializer = false;
         reference.is_weak = false;
         reference.is_alias = false;
+        if body.link_once {
+            body.link_once = false;
+            body.section_name = None;
+            reference.link_once = false;
+            reference.section_name = None;
+        }
         if reference.class == Token::Glo as i64 {
             reference.val = 0;
             name_slots(unit, i, name);

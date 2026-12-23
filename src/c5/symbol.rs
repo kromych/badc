@@ -133,6 +133,11 @@ pub(crate) struct Symbol {
     /// `IMAGE_COMDAT_SELECT_ANY`); the object states it by `is_weak`.
     pub pick_any: bool,
 
+    /// A definition in its own COMDAT group, keyed by its link name.
+    /// The link keeps one such definition and diagnoses an ordinary
+    /// strong definition of the same name.
+    pub link_once: bool,
+
     /// A pick-any definition the unit emits only when what it keeps
     /// references it, as MSVC emits an inline function.
     pub discardable: bool,
@@ -1080,6 +1085,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             asm_name: _, // an assembler symbol name, not an offset
             is_weak: _,
             pick_any: _,
+            link_once: _,
             discardable: _,
             dllimport: _,
             is_used,

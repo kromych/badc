@@ -661,7 +661,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirStmt::InitLocal { span, .. } | HirStmt::Assign { span, .. } => *span,
             HirStmt::Expr(e) => e.span,
             HirStmt::SourceFile(f) => {
-                self.file = f.0;
+                // An inlined body starts with the module's safety, as Zig's.
+                (self.file, self.safety) = (f.0, self.m.hir.runtime_safety);
                 return;
             }
         };

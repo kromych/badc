@@ -8739,7 +8739,7 @@ fn vm_status_in(src: &str, mode: BuildMode) -> i64 {
 
 /// Debug and ReleaseSafe panic on integer overflow and at `unreachable`;
 /// ReleaseFast, the wrapping operators and `@setRuntimeSafety(false)` do
-/// not check.
+/// not check. An inlined callee checks as its mode does, not as its caller.
 #[test]
 fn safe_modes_panic_on_overflow_and_unreachable() {
     let aborted = if cfg!(windows) { 3 } else { 134 };
@@ -8784,6 +8784,55 @@ fn safe_modes_panic_on_overflow_and_unreachable() {
         "    {\n        @setRuntimeSafety(false);\n        _ = x + 1;\n    }\n    return x + 1;",
     );
     assert_eq!(vm_status_in(&scoped, BuildMode::Debug), aborted);
+    let inlined = "inline fn add(x: u8) u8 {\n    return x + 1;\n}\nfn f(x: u8) u8 {\n    @setRuntimeSafety(false);\n    return add(x);\n}\npub fn main() u8 {\n    var x: u8 = 255;\n    _ = &x;\n    return f(x);\n}\n";
+    assert_eq!(vm_status_in(inlined, BuildMode::Debug), aborted);
+}
+
+/// Each check Debug makes panics with safety on and is left out under
+/// `@setRuntimeSafety(false)`: bounds, null unwraps, casts, enum and union
+/// tags, overflow, exact operations, `@memcpy`, `for` lengths, pointer
+/// casts, error codes, and sentinels. Without the check the operation is
+/// illegal behavior, so the test asserts only that the program ends without
+/// a panic, not what it computes; no operand reaches outside its object.
+#[test]
+fn runtime_safety_off_leaves_out_each_check() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let cases = [
+        "var a = [_]u8{ 1, 2, 3, 4 };\n    const s: []u8 = a[0..3];\n    _ = s[x - 252];",
+        "var a = [_]u8{ 1, 2, 3 };\n    _ = a[0 .. x - 251];",
+        "var a = [_]u8{ 1, 2, 3 };\n    _ = a[x - 253 .. 1];",
+        "var o: ?u8 = null;\n    _ = &o;\n    _ = x;\n    _ = o.?;",
+        "var p: ?*u8 = null;\n    _ = &p;\n    _ = x;\n    _ = p.?;",
+        "var w: u16 = @as(u16, x) * 4;\n    _ = &w;\n    _ = @as(u8, @intCast(w));",
+        "var y: i8 = @bitCast(x);\n    _ = &y;\n    _ = @as(u8, @intCast(y));",
+        "_ = @as(E, @enumFromInt(x));",
+        "var u: U = .{ .b = x };\n    _ = &u;\n    _ = u.a;",
+        "_ = x + 1;",
+        "_ = x - 255 - 1;",
+        "_ = x * 2;",
+        "var y: i8 = @bitCast(x +% 129);\n    _ = &y;\n    _ = -y;",
+        "_ = @shlExact(x, 1);",
+        "_ = @shrExact(x, 1);",
+        "_ = @divExact(x, 2);",
+        "var fv: f32 = 300.5 + @as(f32, @floatFromInt(x));\n    _ = &fv;\n    _ = @as(u8, @intFromFloat(fv));",
+        "var a = [_]u8{ 1, 2, 3, 4 };\n    var b = [_]u8{ 0, 0, 0, 0 };\n    @memcpy(b[0 .. x - 252], a[0..4]);",
+        "var a = [_]u8{ 1, 2, 3, 4 };\n    const n: usize = x - 254;\n    @memcpy(a[0..2], a[n .. n + 2]);",
+        "const a = [_]u8{ 1, 2, 3, 4 };\n    var b = [_]u8{ 1, 2, 3, 4 };\n    _ = &b;\n    for (a[0..3], b[0 .. x - 251]) |p, q| _ = p +% q;",
+        "var a = [_]u8{ 1, 2, 3 };\n    const s: []u8 = a[0 .. x - 252];\n    const t: []align(1) u16 = @ptrCast(s);\n    _ = t;",
+        "const p: *u8 = @ptrFromInt(@as(usize, x - 255));\n    _ = p;",
+        "const p: *u32 = @ptrFromInt(@as(usize, x - 254));\n    _ = p;",
+        "const e: anyerror = @errorFromInt(@as(u16, x) + 1000);\n    _ = @intFromError(e);",
+        "var a = [_]u8{ 1, 2, 3, 4 };\n    _ = a[0 .. x - 253 :0];",
+    ];
+    let pre = "const E = enum(u8) { a, b };\nconst U = union(enum) { a: u8, b: u16 };\n";
+    let main =
+        "pub fn main() u8 {\n    var x: u8 = 255;\n    _ = &x;\n    f(x);\n    return 0;\n}\n";
+    for case in cases {
+        for (off, want) in [("", aborted), ("    @setRuntimeSafety(false);\n", 0)] {
+            let src = format!("{pre}fn f(x: u8) void {{\n{off}    {case}\n}}\n{main}");
+            assert_eq!(vm_status_in(&src, BuildMode::Debug), want, "{off}{case}");
+        }
+    }
 }
 
 /// The overflow checks of the safe modes cover integers of 65 to 128 bits.

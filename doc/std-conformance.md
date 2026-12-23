@@ -22,7 +22,7 @@ says nothing, badc follows C17. It records:
   - [Translation and the library](#translation-and-the-library)
 - [Divergences](#divergences)
   - [Features not implemented](#features-not-implemented)
-  - [On WASI, `long double` goes through `double` in formatting, parsing, and transcendental functions](#on-wasi-long-double-goes-through-double-in-formatting-parsing-and-transcendental-functions)
+  - [On WASI, `long double` goes through `double` in formatting and parsing](#on-wasi-long-double-goes-through-double-in-formatting-and-parsing)
   - [An inline definition serves the calls of its unit](#an-inline-definition-serves-the-calls-of-its-unit)
   - [gcc options badc does not implement are refused](#gcc-options-badc-does-not-implement-are-refused)
   - [ELF imports take their versions from a pinned manifest](#elf-imports-take-their-versions-from-a-pinned-manifest)
@@ -273,7 +273,7 @@ function ends control flow for the reachability analysis behind
 that can reach its end. That warning is off by default and enabled by `-Wall`;
 clang enables its counterpart by default.
 
-### On WASI, `long double` goes through `double` in formatting, parsing, and transcendental functions
+### On WASI, `long double` goes through `double` in formatting and parsing
 
 On `wasm32-wasi` and `wasm64-wasi`, `long double` is IEEE binary128, but the
 bundled C library converts it to `double` for the `printf` family's `L`
@@ -281,16 +281,6 @@ conversions and converts a `double` result for `strtold`, so the value keeps
 53 significand bits: `printf("%.30Lf", 1.0L/3)` prints
 `0.333333333333333314829616256247`. C17 7.21.6.1p8 and 7.22.1.3 require the
 conversion of the `long double` value. TODO(#2997): format and parse binary128.
-
-The `long double` functions of `<math.h>` that manipulate, round, compare, or
-take a remainder, `sqrtl`, `cbrtl`, `hypotl`, `fmal`, `powl`, `lgammal`, and
-the trigonometric, hyperbolic, exponential, logarithmic, and error functions
-compute on the binary128 value. `tgammal` computes the `double` function of
-the converted argument: the result keeps 53 significand bits, and one outside
-`double`'s range is an infinity or a zero, so `isinf(tgammal(200))` is 1. C17
-7.12 gives each function its `long double` version, and 7.12.1 makes a range
-error only of a result the type cannot represent. TODO(#3333): compute it in
-binary128.
 
 ### An inline definition serves the calls of its unit
 

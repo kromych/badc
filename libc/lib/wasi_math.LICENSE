@@ -50,8 +50,7 @@ inline through ldexp and ldexpf, which take the bodies of scalbn.c and
 scalbnf.c. rint and rintf round in the direction fesetround last set,
 which the files keep as software state, and lrint takes musl's generic
 form, which calls rint; nexttoward and nexttowardf compare y through its
-binary128 encoding. The `long double` function of wasi_math_special.c,
-tgammal, rounds its argument to double and calls tgamma.
+binary128 encoding.
 
 The files wasi_math_expl.c, wasi_math_logl.c, wasi_math_powl.c,
 wasi_math_erfl.c, and wasi_math_lgammal.c are derived from FreeBSD's
@@ -78,6 +77,11 @@ initializers; erfl returns x + efx * x for |x| < 2^-57 where msun does for
 |x| < 2^-34; lgammal calls musl's sine and cosine kernels, in
 wasi_math_trigl.c, for msun's, and keeps lgammal_r internal.
 
+The file wasi_math_tgammal.c is Arm's tgamma128.c and tgamma128.h from
+arm-optimized-routines, as FreeBSD distributes them in
+contrib/arm-optimized-routines/math at the same commit, with tgamma128
+named tgammal.
+
 The functions whose results the interpreter computes from src/math come
 from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds
 cbrt.rs, wasi_math_exp.c holds exp.rs, exp2.rs, pow.rs, expf.rs, exp2f.rs
@@ -88,8 +92,8 @@ identifies the crate.
 
 musl's license follows, its copyright sign written "(c)" and its authors'
 names in ASCII, then its notes on the math library, then the libm crate's
-license, then the licenses of the msun files. The notices of the files
-ported are at the top of each of the files above.
+license, then the licenses of the msun and Arm files. The notices of the
+files ported are at the top of each of the files above.
 
 ----------------------------------------------------------------------
 musl as a whole is licensed under the following standard MIT license:
@@ -241,8 +245,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ----------------------------------------------------------------------
-The msun files carry these licenses; each file holds the notices of the
-files it ports.
+The msun and Arm files carry these licenses; each file holds the notices of
+the files it ports.
 
 BSD-2-Clause, in wasi_math_expl.c (Copyright (c) 2009-2013 Steven G. Kargl)
 and wasi_math_logl.c (Copyright (c) 2007-2013 Bruce D. Evans):
@@ -293,4 +297,26 @@ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+MIT, in wasi_math_tgammal.c (Copyright (c) 2006-2024, Arm Limited; Arm
+offers the files under MIT OR Apache-2.0 WITH LLVM-exception, and badc
+takes MIT):
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ----------------------------------------------------------------------

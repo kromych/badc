@@ -157,6 +157,107 @@ fn a_file_raises_its_astgen_errors_once_imported() {
     assert_eq!(errs[0].file.as_deref(), Some("other.zig"));
 }
 
+/// A known index or count must fit before it selects an element, sizes
+/// a type or controls a loop. Truncating the value may leave a valid index.
+#[test]
+fn indices_and_counts_coerce_to_their_operand_type() {
+    for (stmt, ty) in [
+        ("_ = a[i];", "usize"),
+        ("_ = &a[i];", "usize"),
+        ("var b = a; b[i] = 2;", "usize"),
+        ("_ = .{1,2,3,4,5,6}[i];", "usize"),
+        ("_ = a[i..];", "usize"),
+        ("_ = a[0..i];", "usize"),
+        ("for (i..i) |_| {}", "usize"),
+        ("for (0..i) |_| {}", "usize"),
+        ("_ = [i]u8;", "usize"),
+        ("_ = @Vector(i, u8);", "u32"),
+        ("@setEvalBranchQuota(i);", "u32"),
+    ] {
+        for block in ["comptime", "export fn f() void"] {
+            for (decl, val) in [
+                (
+                    "u128 = (1 << 127) + 5",
+                    "170141183460469231731687303715884105733",
+                ),
+                ("i64 = -1", "-1"),
+                ("u128 = 4", ""),
+            ] {
+                let src = format!(
+                    "const a = [_]u8{{1,2,3,4,5,6}}; const i: {decl}; {block} {{ {stmt} }}"
+                );
+                let res = analyze_source(&src);
+                if val.is_empty() {
+                    res.unwrap_or_else(|e| panic!("{src}: {e:?}"));
+                } else {
+                    let errs = res.expect_err(&src);
+                    let want = format!("type `{ty}` cannot represent integer value `{val}`");
+                    assert!(
+                        errs.iter().any(|e| e.message.contains(&want)),
+                        "{src}: {errs:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A comptime pointer retains its element type, qualifiers and sentinel.
+#[test]
+fn pointer_coercions_at_comptime_follow_the_runtime_rules() {
+    let src = "fn h(_: u16) void {} comptime { const p: *const fn(u8) void = h; _ = p; }";
+    let errs = analyze_source(src).expect_err(src);
+    assert_eq!(
+        errs[0].message,
+        "expected type `*const fn (u8) void`, found `*const fn (u16) void`"
+    );
+    for dst in ["[*:0]const u8", "[]const u16", "*[3]u8"] {
+        for block in ["comptime", "export fn f() void"] {
+            let src =
+                format!("{block} {{ const a = [_]u8{{1,2,3}}; const p: {dst} = &a; _ = p; }}");
+            let errs = analyze_source(&src).expect_err(&src);
+            assert!(
+                errs.iter().any(|e| e.message.contains("expected type")),
+                "{src}: {errs:?}"
+            );
+        }
+    }
+    analyze_source("comptime { const a = [_:0]u8{1,2,3}; const p: [*:0]const u8 = &a; _ = p; }")
+        .unwrap();
+}
+
+#[test]
+fn builtin_operands_use_their_result_types() {
+    for (body, dst, src) in [
+        ("const x: @Vector(2,u8) = @splat(u); _ = x;", "u8", "u16"),
+        ("var x: [4]u8 = undefined; @memset(&x,u);", "u8", "u16"),
+        (
+            "var x: u8 = 0; @atomicStore(u8,&x,u,.seq_cst);",
+            "u8",
+            "u16",
+        ),
+        (
+            "_ = @mulAdd(f32,@as(f64,@floatFromInt(u)),1.0,2.0);",
+            "f32",
+            "f64",
+        ),
+        ("_ = @errorFromInt(@as(u32,u));", "u16", "u32"),
+        (
+            "var x: [4]u8 = undefined; const p: [*]u8 = &x; _ = p + @as(u128,u);",
+            "usize",
+            "u128",
+        ),
+    ] {
+        let program = format!("export fn f(u: u16) void {{ {body} }}");
+        let errs = analyze_source(&program).expect_err(&program);
+        let want = format!("expected type `{dst}`, found `{src}`");
+        assert!(
+            errs.iter().any(|e| e.message == want),
+            "{program}: {errs:?}"
+        );
+    }
+}
+
 /// An integer value outside its type is an error wherever it is known: in
 /// a coercion, in comptime arithmetic and in a comptime shift.
 #[test]

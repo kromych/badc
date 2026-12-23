@@ -356,7 +356,7 @@ impl Sema {
                 v
             }
             "Vector" => {
-                let len = self.arg_usize(file, cid, frame, *args.first()?)? as u32;
+                let len = self.arg_u32(file, cid, frame, *args.first()?)?;
                 let elem = self.arg_type(file, cid, frame, *args.get(1)?)?;
                 let vty = self.types.intern_vector(len, elem);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(vty)))
@@ -428,7 +428,7 @@ impl Sema {
             "setEvalBranchQuota" => {
                 if let Some(q) = args
                     .first()
-                    .and_then(|&a| self.arg_usize(file, cid, frame, a))
+                    .and_then(|&a| self.arg_u32(file, cid, frame, a))
                 {
                     // Cap at 2M steps so buggy comptime loops terminate cleanly.
                     self.eval_quota = self.eval_quota.max((q as usize).min(2_000_000));
@@ -537,7 +537,9 @@ impl Sema {
             }
             "memset" => {
                 let dst = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let val = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
+                let elem = self.types.memory_elem(dst.ty)?;
+                let val = self.arg_val(file, cid, frame, *args.get(1)?, Some(elem))?;
+                let val = self.coerce_comptime(file, span, val, elem);
                 self.exec_comptime_memset(&dst, &val);
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
@@ -907,7 +909,8 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::U16, ComptimeVal::Int(code)))
             }
             "errorFromInt" => {
-                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let val = self.arg_val(file, cid, frame, *args.first()?, Some(TypeId::U16))?;
+                let val = self.coerce_comptime(file, span, val, TypeId::U16);
                 let code = val.val.as_int().unwrap_or(0) as u16;
                 Some(TypedComptime::new(
                     TypeId::ANYERROR,

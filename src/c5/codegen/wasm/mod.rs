@@ -407,6 +407,7 @@ fn emit_unit_data_segments<'a>(
 /// unresolved freestanding compiler-rt helpers (`__divti3`, `__addtf3`,
 /// `__extendhfsf2`, etc.) are pulled on demand from the bundled runtime sources.
 pub(crate) fn lower_unit(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
     options: &NativeOptions,
@@ -414,6 +415,7 @@ pub(crate) fn lower_unit(
     let resolved_imports = ResolvedImports::default();
     let mut sink = Sink::new(options.diag.clone(), program.diag_control.clone());
     let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
+        evaluate,
         program,
         target,
         options,
@@ -430,7 +432,7 @@ pub(crate) fn lower_unit(
     #[cfg(feature = "linker")]
     let rt_units: Vec<(Program, Vec<FunctionSsa>)> =
         if options.output_kind != OutputKind::Relocatable {
-            pull_compiler_rt(program, &opt.funcs, target, options)?
+            pull_compiler_rt(evaluate, program, &opt.funcs, target, options)?
         } else {
             Vec::new()
         };
@@ -960,6 +962,7 @@ fn collect_unit_undefined(
 
 #[cfg(feature = "linker")]
 fn pull_compiler_rt(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     user: &Program,
     user_funcs: &[FunctionSsa],
     target: Target,
@@ -991,6 +994,7 @@ fn pull_compiler_rt(
         crate::c5::linker::on_demand::select(pool, &mut defined, &mut undefined, |m| {
             let mut rt_sink = Sink::new(Default::default(), m.program.diag_control.clone());
             let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
+                evaluate,
                 &m.program,
                 target,
                 &rt_opts,

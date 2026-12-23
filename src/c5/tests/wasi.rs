@@ -1400,8 +1400,13 @@ fn each_wasm_on_demand_sources_index_lists_the_names_it_defines() {
                 optimize: true,
                 ..Default::default()
             };
-            let build = crate::c5::codegen::wasm::lower_unit(&program, target, &reloc)
-                .unwrap_or_else(|e| panic!("{target:?} {label}: {e}"));
+            let build = crate::c5::codegen::wasm::lower_unit(
+                crate::c5::vm::run_ctfe_call,
+                &program,
+                target,
+                &reloc,
+            )
+            .unwrap_or_else(|e| panic!("{target:?} {label}: {e}"));
             let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
             let object = parse_wasm_object(&bytes, label).expect("object");
             let in_object: BTreeSet<String> = (object.symbols.iter())

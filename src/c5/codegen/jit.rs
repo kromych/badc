@@ -1217,8 +1217,15 @@ mod jit_impl {
         } else {
             let imports = ResolvedImports::resolve(&program)?;
             let mode = LowerMode::DataLivenessProbe;
-            let probe =
-                super::super::lower_arch(&program, target, options.clone(), &imports, None, mode)?;
+            let probe = super::super::lower_arch(
+                crate::c5::vm::run_ctfe_call,
+                &program,
+                target,
+                options.clone(),
+                &imports,
+                None,
+                mode,
+            )?;
             let mut found = probe
                 .data_liveness
                 .expect("the liveness probe always reports");
@@ -2513,6 +2520,7 @@ mod jit_impl {
             None => ResolvedImports::resolve(program)?,
         };
         let mut build = crate::c5::codegen::lower_arch(
+            crate::c5::vm::run_ctfe_call,
             program,
             target,
             options,

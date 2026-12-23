@@ -33,7 +33,7 @@ pub(crate) fn host_index(v: i64) -> usize {
 pub(crate) fn host_index_u64(v: u64) -> usize {
     usize::try_from(v).unwrap_or(usize::MAX)
 }
-pub(crate) use ssa::{CtfeConfig, ctfe_mutable_objects, run_ctfe_agg_call, run_ctfe_call};
+pub(crate) use ssa::{run_ctfe_agg_call, run_ctfe_call};
 
 /// Safe borrowed view of interpreter guest memory passed to [`Host::call_ext`].
 /// Enforces null-pointer, bounds, and `--track-pointers` checks on every access.

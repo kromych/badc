@@ -40,6 +40,7 @@ fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let imports = ResolvedImports::default();
     let mut sink = Sink::new(Default::default(), prog.diag_control.clone());
     optimize_unit(
+        crate::c5::vm::run_ctfe_call,
         &prog,
         Target::Wasm32,
         &native,

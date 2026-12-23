@@ -4433,6 +4433,7 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
 /// terminators emit a placeholder branch and record a fixup to be
 /// patched after the whole layout is known.
 pub(crate) fn lower(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
     native: NativeOptions,
@@ -4442,6 +4443,7 @@ pub(crate) fn lower(
 ) -> Result<Build, C5Error> {
     let mut backend = Aarch64Lower::new(program);
     super::ssa::emit_common::lower_unit(
+        evaluate,
         &mut backend,
         program,
         target,

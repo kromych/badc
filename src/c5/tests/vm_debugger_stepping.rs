@@ -989,7 +989,13 @@ int main(void) { big[0] = 1; return sq(7) + big[0]; }
         for f in &mut funcs {
             ssa::mem2reg::run(f);
         }
-        ipsccp::run(&mut funcs, &prog, target, &Default::default());
+        ipsccp::run(
+            crate::c5::vm::run_ctfe_call,
+            &mut funcs,
+            &prog,
+            target,
+            &Default::default(),
+        );
         let sq = funcs.iter().find(|f| f.name == "sq").expect("sq").ent_pc;
         let main = funcs.iter().find(|f| f.name == "main").expect("main");
         let calls_sq = (main.insts.iter())

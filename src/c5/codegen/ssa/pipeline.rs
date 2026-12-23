@@ -34,6 +34,7 @@ pub(crate) struct Pass {
 /// What the passes of one lowering share: the unit, its options, and the
 /// records the passes leave for the emit.
 pub(crate) struct Cx<'a> {
+    evaluate: passes::ipsccp::CtfeEvaluator,
     pub program: &'a Program,
     pub target: Target,
     pub native: &'a NativeOptions,
@@ -71,6 +72,7 @@ pub(crate) struct Cx<'a> {
 impl<'a> Cx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        evaluate: passes::ipsccp::CtfeEvaluator,
         program: &'a Program,
         target: Target,
         native: &'a NativeOptions,
@@ -82,6 +84,7 @@ impl<'a> Cx<'a> {
         objects: &'a [(i64, i64)],
     ) -> Self {
         Self {
+            evaluate,
             program,
             target,
             native,
@@ -269,6 +272,7 @@ pub(crate) struct OptimizedUnit {
 /// backends and the WebAssembly backend take before they lower the functions.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn optimize_unit(
+    evaluate: passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
     native: &NativeOptions,
@@ -325,6 +329,7 @@ pub(crate) fn optimize_unit(
     super::emit_common::check_frame_limits(&ssa_funcs)?;
     let objects = super::alias::data_objects(program);
     let mut cx = Cx::new(
+        evaluate,
         program,
         target,
         native,
@@ -1211,7 +1216,7 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
         })
         .map(|f| f.ent_pc)
         .collect();
-    let res = passes::ipsccp::run(funcs, cx.program, cx.target, &hooked);
+    let res = passes::ipsccp::run(cx.evaluate, funcs, cx.program, cx.target, &hooked);
     let mut touched = res.touched;
     for (pc, ranges) in res.param_ranges {
         match cx.param_ranges.get_mut(&pc) {

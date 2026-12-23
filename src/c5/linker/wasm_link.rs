@@ -497,7 +497,12 @@ impl RuntimePool {
         };
         let mut prog = m.program.clone();
         prog.weak_refs_by_name = true;
-        let build = crate::c5::codegen::wasm::lower_unit(&prog, target, &reloc_opts)?;
+        let build = crate::c5::codegen::wasm::lower_unit(
+            crate::c5::vm::run_ctfe_call,
+            &prog,
+            target,
+            &reloc_opts,
+        )?;
         let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
         let obj = parse_wasm_object(&bytes, label)?;
         self.objects

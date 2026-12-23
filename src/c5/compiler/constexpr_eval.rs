@@ -297,14 +297,17 @@ impl Compiler {
 
         // Mutable static objects and relocated slots, which CTFE does not read.
         let static_end = self.data.len();
-        let mut mutable_ranges =
-            super::super::vm::ctfe_mutable_objects(&self.symbols, static_end, |s| {
+        let mut mutable_ranges = crate::c5::codegen::passes::ipsccp::ctfe_mutable_objects(
+            &self.symbols,
+            static_end,
+            |s| {
                 if s.data_byte_size > 0 {
                     s.data_byte_size as usize
                 } else {
                     self.object_storage_bytes(s.type_, s.array_size).max(0) as usize
                 }
-            });
+            },
+        );
         // Reject reads of unrelocated pointer slots in `self.data`.
         for r in &self.data_relocs {
             let off = r.data_offset as usize;
@@ -381,7 +384,7 @@ impl Compiler {
                     .is_some_and(|s| s.defined_here)
             })
             .collect();
-        let cfg = super::super::vm::CtfeConfig {
+        let cfg = crate::c5::codegen::passes::ipsccp::CtfeConfig {
             step_limit: CTFE_STEP_LIMIT,
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,

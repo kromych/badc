@@ -3594,7 +3594,9 @@ impl<'a> UnitAllocation<'a> {
 /// Lower one translation unit: SSA production, the optimizer pipeline,
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_unit<B: LowerTarget>(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     b: &mut B,
     program: &super::super::program::Program,
     target: crate::c5::target::Target,
@@ -3648,6 +3650,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         objects,
         data_liveness,
     } = super::pipeline::optimize_unit(
+        evaluate,
         program,
         target,
         &native,

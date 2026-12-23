@@ -1544,54 +1544,7 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
     Ok(())
 }
 
-/// Configuration for deterministic compile-time function execution (CTFE).
-pub(crate) struct CtfeConfig<'a> {
-    pub step_limit: u64,
-    pub call_depth_limit: usize,
-    pub mutable_data_ranges: &'a [(usize, usize)],
-    pub arg_is_addr: &'a [bool],
-    /// Entry pcs of the functions a call reaches with more than the body
-    /// here: a definition the link may replace (a weak one, or an
-    /// interposable one in a shared object), or an entry that runs a
-    /// profiling hook or carries a patch site. The evaluation stops at a
-    /// call to one.
-    pub opaque: &'a alloc::collections::BTreeSet<usize>,
-    /// The end of the static image: the zero-filled objects past the
-    /// initialized bytes read as zeros inside it, not from the stack.
-    pub static_end: usize,
-    /// The functions a call names by symbol that have no body here yet: one
-    /// of another unit or of the C library, or one this unit defines later.
-    /// Their entries are placeholders until the link.
-    pub undefined_callees: &'a alloc::collections::BTreeSet<u32>,
-}
-
-/// The static objects in an image of `image_end` bytes an evaluation must
-/// not read, as `[lo, hi)` byte ranges. An object of static storage duration
-/// that is neither `const` nor `constexpr` can change at run time (a
-/// file-scope compound literal included, C17 6.5.2.5p5), so its
-/// translation-time bytes are no constant. An object not yet placed in the
-/// image lies past its end, where a read fails the evaluation.
-pub(crate) fn ctfe_mutable_objects(
-    symbols: &[crate::c5::symbol::Symbol],
-    image_end: usize,
-    size_of: impl Fn(&crate::c5::symbol::Symbol) -> usize,
-) -> Vec<(usize, usize)> {
-    use crate::c5::symbol::SymbolClass;
-    symbols
-        .iter()
-        .filter(|s| {
-            s.class == SymbolClass::Glo as i64
-                && s.defined_here
-                && !s.is_thread_local
-                && !s.is_alias
-                && !s.storage_is_const
-                && !s.is_constexpr
-        })
-        .map(|s| (host_index(s.val.max(0)), size_of(s)))
-        .filter(|&(start, size)| size > 0 && start + size <= image_end)
-        .map(|(start, size)| (start, start + size))
-        .collect()
-}
+use crate::c5::codegen::passes::ipsccp::CtfeConfig;
 
 /// Pure, no-I/O host used during CTFE.
 struct CtfeHost;

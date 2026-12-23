@@ -543,8 +543,16 @@ fn repeated_test_keeps_its_source_line() {
     .expect("compile");
     let imports = ResolvedImports::resolve(&program).expect("imports");
     let opts = NativeOptions::new().with_optimize();
-    let build =
-        aarch64::lower(&program, target, opts, &imports, None, LowerMode::Full).expect("lower");
+    let build = aarch64::lower(
+        crate::c5::vm::run_ctfe_call,
+        &program,
+        target,
+        opts,
+        &imports,
+        None,
+        LowerMode::Full,
+    )
+    .expect("lower");
     let rows = &build.ssa_line_rows;
     assert!(rows.windows(2).all(|w| w[0].at <= w[1].at), "{rows:?}");
     let ws: Vec<u32> = build
@@ -606,14 +614,30 @@ fn a_block_left_out_has_no_line_row() {
             }
             let rows = match target {
                 Target::LinuxX64 => {
-                    x86_64::lower(&program, target, opts, &imports, None, LowerMode::Full)
-                        .expect("lower")
-                        .ssa_line_rows
+                    x86_64::lower(
+                        crate::c5::vm::run_ctfe_call,
+                        &program,
+                        target,
+                        opts,
+                        &imports,
+                        None,
+                        LowerMode::Full,
+                    )
+                    .expect("lower")
+                    .ssa_line_rows
                 }
                 _ => {
-                    aarch64::lower(&program, target, opts, &imports, None, LowerMode::Full)
-                        .expect("lower")
-                        .ssa_line_rows
+                    aarch64::lower(
+                        crate::c5::vm::run_ctfe_call,
+                        &program,
+                        target,
+                        opts,
+                        &imports,
+                        None,
+                        LowerMode::Full,
+                    )
+                    .expect("lower")
+                    .ssa_line_rows
                 }
             };
             assert!(rows.iter().any(|r| r.line == 7), "{target:?}: {rows:?}");

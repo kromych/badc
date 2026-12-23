@@ -400,6 +400,7 @@ fn reemission_leaves_no_rows_of_the_discarded_pass() {
     .expect("compile");
     let imports = ResolvedImports::resolve(&program).expect("imports");
     let build = aarch64::lower(
+        crate::c5::vm::run_ctfe_call,
         &program,
         target,
         NativeOptions::new(),

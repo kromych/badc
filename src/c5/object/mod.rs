@@ -692,7 +692,12 @@ fn emit_wasm_reporting(
             return Err(C5Error::of(d.clone()));
         }
         program.weak_refs_by_name = options.output_kind == OutputKind::Relocatable;
-        let build = crate::c5::codegen::wasm::lower_unit(&program, target, &options)?;
+        let build = crate::c5::codegen::wasm::lower_unit(
+            crate::c5::vm::run_ctfe_call,
+            &program,
+            target,
+            &options,
+        )?;
         let image = if options.output_kind == OutputKind::Relocatable {
             if options.listing {
                 Vec::new()
@@ -796,6 +801,7 @@ fn compact_and_lower(
     let image = options.output_kind != OutputKind::Relocatable;
     if program.data.is_empty() {
         let build = crate::c5::codegen::lower_for_with_prebuilt(
+            crate::c5::vm::run_ctfe_call,
             &program,
             target,
             options,
@@ -811,6 +817,7 @@ fn compact_and_lower(
         let (laid, bss_size, _map) =
             shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);
         let build = crate::c5::codegen::lower_for_with_prebuilt(
+            crate::c5::vm::run_ctfe_call,
             &laid,
             target,
             options,
@@ -820,6 +827,7 @@ fn compact_and_lower(
         return Ok((laid, bss_size, build));
     }
     let probe = crate::c5::codegen::lower_for_with_prebuilt(
+        crate::c5::vm::run_ctfe_call,
         &program,
         target,
         options.clone(),
@@ -847,6 +855,7 @@ fn compact_and_lower(
         Some((&mut report.ssa.funcs, &identity)),
     );
     let mut build = crate::c5::codegen::lower_for_with_prebuilt(
+        crate::c5::vm::run_ctfe_call,
         &compacted,
         target,
         options,

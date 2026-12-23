@@ -2667,6 +2667,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
 }
 
 pub(crate) fn lower(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
     native: NativeOptions,
@@ -2676,6 +2677,7 @@ pub(crate) fn lower(
 ) -> Result<Build, C5Error> {
     let mut backend = X64Lower::new(program);
     super::ssa::emit_common::lower_unit(
+        evaluate,
         &mut backend,
         program,
         target,
@@ -3839,6 +3841,7 @@ mod tests {
         let program = Compiler::new(src.to_string()).compile().expect("compile");
         let imports = super::super::ResolvedImports::resolve(&program).expect("resolve");
         let build = super::lower(
+            crate::c5::vm::run_ctfe_call,
             &program,
             crate::c5::target::Target::WindowsX64,
             super::super::NativeOptions::default(),
@@ -3894,6 +3897,7 @@ mod tests {
         let program = Compiler::new(src.to_string()).compile().expect("compile");
         let imports = super::super::ResolvedImports::resolve(&program).expect("resolve");
         let build = super::lower(
+            crate::c5::vm::run_ctfe_call,
             &program,
             crate::c5::target::Target::WindowsX64,
             super::super::NativeOptions::default(),

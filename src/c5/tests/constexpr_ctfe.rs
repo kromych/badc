@@ -292,6 +292,7 @@ fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::Function
         crate::c5::codegen::ssa::mem2reg::run(f);
     }
     let res = crate::c5::codegen::passes::ipsccp::run(
+        crate::c5::vm::run_ctfe_call,
         &mut funcs,
         &prog,
         Target::host(),
@@ -910,7 +911,13 @@ fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
     let ent = |name: &str| funcs.iter().find(|f| f.name == name).expect(name).ent_pc;
     let (add, mul) = (ent("add"), ent("mul"));
     let hooked = alloc::collections::BTreeSet::from([add]);
-    crate::c5::codegen::passes::ipsccp::run(&mut funcs, &prog, Target::host(), &hooked);
+    crate::c5::codegen::passes::ipsccp::run(
+        crate::c5::vm::run_ctfe_call,
+        &mut funcs,
+        &prog,
+        Target::host(),
+        &hooked,
+    );
     let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
     let calls: Vec<usize> = (main_fn.insts.iter())
         .filter_map(|i| match i {

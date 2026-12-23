@@ -21,7 +21,70 @@ use crate::c5::ir::{
 use crate::c5::op::Intrinsic;
 use crate::c5::program::Program;
 use crate::c5::target::Target;
-use crate::c5::vm::{self, CtfeConfig};
+
+/// Execute a call with the same memory and step limits as the frontend.
+pub(crate) type CtfeEvaluator = fn(
+    &[FunctionSsa],
+    &[u8],
+    usize,
+    &[i64],
+    Target,
+    &CtfeConfig<'_>,
+) -> Result<i64, crate::c5::error::C5Error>;
+
+/// Configuration for deterministic compile-time function execution (CTFE).
+pub(crate) struct CtfeConfig<'a> {
+    pub step_limit: u64,
+    pub call_depth_limit: usize,
+    pub mutable_data_ranges: &'a [(usize, usize)],
+    pub arg_is_addr: &'a [bool],
+    /// Entry pcs of the functions a call reaches with more than the body
+    /// here: a definition the link may replace (a weak one, or an
+    /// interposable one in a shared object), or an entry that runs a
+    /// profiling hook or carries a patch site. The evaluation stops at a
+    /// call to one.
+    pub opaque: &'a alloc::collections::BTreeSet<usize>,
+    /// The end of the static image: the zero-filled objects past the
+    /// initialized bytes read as zeros inside it, not from the stack.
+    pub static_end: usize,
+    /// The functions a call names by symbol that have no body here yet: one
+    /// of another unit or of the C library, or one this unit defines later.
+    /// Their entries are placeholders until the link.
+    pub undefined_callees: &'a alloc::collections::BTreeSet<u32>,
+}
+
+/// The static objects in an image of `image_end` bytes an evaluation must
+/// not read, as `[lo, hi)` byte ranges. An object of static storage duration
+/// that is neither `const` nor `constexpr` can change at run time (a
+/// file-scope compound literal included, C17 6.5.2.5p5), so its
+/// translation-time bytes are no constant. An object not yet placed in the
+/// image lies past its end, where a read fails the evaluation.
+pub(crate) fn ctfe_mutable_objects(
+    symbols: &[crate::c5::symbol::Symbol],
+    image_end: usize,
+    size_of: impl Fn(&crate::c5::symbol::Symbol) -> usize,
+) -> Vec<(usize, usize)> {
+    use crate::c5::symbol::SymbolClass;
+    symbols
+        .iter()
+        .filter(|s| {
+            s.class == SymbolClass::Glo as i64
+                && s.defined_here
+                && !s.is_thread_local
+                && !s.is_alias
+                && !s.storage_is_const
+                && !s.is_constexpr
+        })
+        .map(|s| {
+            (
+                usize::try_from(s.val.max(0)).unwrap_or(usize::MAX),
+                size_of(s),
+            )
+        })
+        .filter(|&(start, size)| size > 0 && start + size <= image_end)
+        .map(|(start, size)| (start, start + size))
+        .collect()
+}
 
 mod lattice;
 use lattice::{KnownBits, LatVal, eval_binop, eval_known_bits_shift};
@@ -343,6 +406,7 @@ impl FuncState {
 }
 
 struct Solver<'a> {
+    evaluate: CtfeEvaluator,
     funcs: &'a [FunctionSsa],
     ent_pc_to_idx: BTreeMap<usize, usize>,
     /// Which code addresses are not null: functions defined here, not weak.
@@ -362,6 +426,7 @@ struct Solver<'a> {
 
 impl<'a> Solver<'a> {
     fn new(
+        evaluate: CtfeEvaluator,
         funcs: &'a [FunctionSsa],
         program: &'a Program,
         target: Target,
@@ -394,7 +459,7 @@ impl<'a> Solver<'a> {
 
         // Mutable static objects and relocated slots, which CTFE does not read.
         let static_end = program.image_len();
-        let mut mutable_ranges = vm::ctfe_mutable_objects(&program.symbols, static_end, |s| {
+        let mut mutable_ranges = ctfe_mutable_objects(&program.symbols, static_end, |s| {
             s.data_byte_size.max(s.reserved_data_bytes).max(0) as usize
         });
         let pw = target.ptr_width_bytes();
@@ -428,6 +493,7 @@ impl<'a> Solver<'a> {
         }
 
         Self {
+            evaluate,
             funcs,
             ent_pc_to_idx,
             addr_facts: super::constfold::addr_facts(program),
@@ -570,7 +636,7 @@ impl<'a> Solver<'a> {
             static_end: self.static_end,
             undefined_callees: &alloc::collections::BTreeSet::new(),
         };
-        let res = vm::run_ctfe_call(
+        let res = (self.evaluate)(
             self.funcs,
             self.data,
             callee.ent_pc,
@@ -1230,13 +1296,14 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
 /// `hooked` names the functions whose entry runs a profiling hook or carries
 /// a patch site, whose calls stay.
 pub(crate) fn run(
+    evaluate: CtfeEvaluator,
     funcs: &mut [FunctionSsa],
     program: &Program,
     target: Target,
     hooked: &BTreeSet<usize>,
 ) -> IpsccpResult {
     let states = {
-        let mut solver = Solver::new(funcs, program, target, hooked);
+        let mut solver = Solver::new(evaluate, funcs, program, target, hooked);
         solver.run();
         solver.states
     };
@@ -1370,7 +1437,13 @@ mod tests {
         }
         let index = |name: &str| funcs.iter().position(|f| f.name == name).unwrap();
         let (f, g) = (index("f"), index("g"));
-        let mut solver = Solver::new(&funcs, &program, target, &BTreeSet::new());
+        let mut solver = Solver::new(
+            crate::c5::vm::run_ctfe_call,
+            &funcs,
+            &program,
+            target,
+            &BTreeSet::new(),
+        );
         solver.run();
         let deps = solver.states[f].ret_dependents.clone();
         assert_eq!(deps.len(), 2);

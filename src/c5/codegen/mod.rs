@@ -5474,12 +5474,20 @@ pub(crate) fn lower_for(
     target: Target,
     options: NativeOptions,
 ) -> Result<Build, C5Error> {
-    lower_for_with_prebuilt(program, target, options, None, LowerMode::Full)
+    lower_for_with_prebuilt(
+        crate::c5::vm::run_ctfe_call,
+        program,
+        target,
+        options,
+        None,
+        LowerMode::Full,
+    )
 }
 
 /// Lower `program` with the backend of `target`'s architecture, in a
 /// build that carries what `options` asks for.
 pub(crate) fn lower_arch(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
     options: NativeOptions,
@@ -5508,11 +5516,11 @@ pub(crate) fn lower_arch(
     match target {
         #[cfg(any(feature = "target-aarch64", target_arch = "aarch64"))]
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
-            aarch64::lower(program, target, options, imports, prebuilt, mode)
+            aarch64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[cfg(any(feature = "target-x86_64", target_arch = "x86_64"))]
         Target::LinuxX64 | Target::WindowsX64 => {
-            x86_64::lower(program, target, options, imports, prebuilt, mode)
+            x86_64::lower(evaluate, program, target, options, imports, prebuilt, mode)
         }
         #[allow(unreachable_patterns)]
         _ => Err(C5Error::hard(
@@ -5576,6 +5584,7 @@ pub(crate) fn print_ssa_dump(dump: &str) {
 /// dropped-data report was derived from; the ASTs still describe the
 /// pre-inline program and cannot be re-walked against the new `.data`.
 pub(crate) fn lower_for_with_prebuilt(
+    evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
     options: NativeOptions,
@@ -5670,7 +5679,15 @@ pub(crate) fn lower_for_with_prebuilt(
     if matches!(target, Target::MacOSAarch64) && program.tls_len() > 0 {
         imports.ensure_dylib("libSystem", program, target);
     }
-    let mut build = lower_arch(program, target, options.clone(), &imports, prebuilt, mode)?;
+    let mut build = lower_arch(
+        evaluate,
+        program,
+        target,
+        options.clone(),
+        &imports,
+        prebuilt,
+        mode,
+    )?;
     if build.stopped_at_data_liveness {
         return Ok(build);
     }

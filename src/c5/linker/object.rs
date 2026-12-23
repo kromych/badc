@@ -3100,7 +3100,7 @@ pub(crate) fn crt_init_table(name: &str) -> Option<InitTable> {
         .then(|| InitTable::Crt(rest.to_string()))
 }
 
-pub(crate) use crate::c5::ident::is_c_identifier;
+pub(crate) use crate::c5::codegen::is_c_identifier;
 
 pub(crate) use crate::c5::object::eh_frame::EH_FRAME;
 

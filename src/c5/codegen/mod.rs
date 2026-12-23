@@ -3954,7 +3954,7 @@ pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
 /// `__start_` / `__stop_` pair of a C identifier, and on Mach-O ld64's
 /// `section$start$seg$sect` / `section$end$seg$sect` pair of a `seg,sect`.
 pub(crate) fn section_bound_names(name: &str, target: Target) -> Option<[String; 2]> {
-    if crate::c5::ident::is_c_identifier(name) {
+    if is_c_identifier(name) {
         return Some([format!("__start_{name}"), format!("__stop_{name}")]);
     }
     let (seg, sect) = (crate::c5::mach_o_name::section_pair(name))
@@ -3964,6 +3964,13 @@ pub(crate) fn section_bound_names(name: &str, target: Target) -> Option<[String;
         format!("{raw}section$start${seg}${sect}"),
         format!("{raw}section$end${seg}${sect}"),
     ])
+}
+
+/// bfd's test for a section name a `__start_` / `__stop_` pair can be
+/// spliced onto: every byte alphanumeric or `_`, so no standard family
+/// name qualifies -- each carries a `.`.
+pub(crate) fn is_c_identifier(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// The bounds of each section the unit's functions or objects name that a

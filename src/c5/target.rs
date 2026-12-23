@@ -680,10 +680,8 @@ pub enum CodeModel {
     Kernel,
 }
 
-/// Per-target ABI knobs that affect lowering, not just the final
-/// Architecture flavor the lowering pass picks. Mirrors
-/// [`Machine`] but lives next to [`Abi`] so the per-target table
-/// can carry it directly without an extra cross-reference.
+/// The instruction set the lowering emits for a target. The object
+/// writers name the same choice [`Machine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arch {
     Aarch64,

@@ -44,11 +44,12 @@ fn synthetic_body_edges(f: &FunctionSsa, work: &mut Vec<Node>) {
 #[cfg(test)]
 mod tests {
     use super::super::shadow::{
-        ReachGraph, compute_live_sets, dropped_live_functions, produce_ssa_funcs, walk_program,
+        ReachGraph, compute_live_sets, dropped_live_functions, produce_ssa_funcs,
     };
     use super::reachable_functions;
     use crate::c5::Target;
     use crate::c5::compiler::Compiler;
+    use crate::c5::irgen::bodies::walk_program;
 
     fn lowered(src: &str, target: Target) -> Result<alloc::vec::Vec<alloc::string::String>, ()> {
         let opts = crate::c5::compiler::CompileOptions::default().with_no_entry_point(true);

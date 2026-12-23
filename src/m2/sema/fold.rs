@@ -9,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{Sema, floor_div_mod};
+use crate::c5::softfloat::{F128, Format};
 use crate::m2::diag::ErrorKind;
 use crate::m2::hir::{
     ConstVal, OpenArraySource, TypedBinaryOp as Op, TypedExpr, TypedExprKind, TypedSetElem,
@@ -16,7 +17,6 @@ use crate::m2::hir::{
 };
 use crate::m2::span::Span;
 use crate::m2::types::{M2TypeId, M2TypeKind, RealWidth};
-use crate::math::{fabs, sqrt, sqrtf};
 
 /// Why a node has no constant value.
 pub(super) enum NoConst {
@@ -37,10 +37,10 @@ fn ordinal(v: &ConstVal) -> Option<i128> {
     }
 }
 
-fn real(v: &ConstVal) -> Option<f64> {
+fn real(v: &ConstVal) -> Option<F128> {
     match *v {
         ConstVal::Real(r) => Some(r),
-        ConstVal::Int(n) => Some(n as f64),
+        ConstVal::Int(n) => Some(F128::from_i128(n, Format::F128)),
         _ => None,
     }
 }
@@ -198,12 +198,8 @@ impl Sema {
 }
 
 /// `r` rounded to a real of width `w`.
-fn round(r: f64, w: Option<RealWidth>) -> f64 {
-    if w == Some(RealWidth::F32) {
-        r as f32 as f64
-    } else {
-        r
-    }
+fn round(r: F128, w: Option<RealWidth>) -> F128 {
+    r.to_format(w.unwrap_or(RealWidth::F64).format())
 }
 
 /// SHIFT or ROTATE of the `bits` low elements of a set, as the run time
@@ -240,7 +236,7 @@ impl Sema {
         }
     }
 
-    fn round_real(&self, r: f64, ty: M2TypeId) -> f64 {
+    fn round_real(&self, r: F128, ty: M2TypeId) -> F128 {
         round(r, self.types.real_width(ty))
     }
 
@@ -253,19 +249,16 @@ impl Sema {
     }
 
     fn aggregate_const(&self, bytes: &[u8], ty: M2TypeId) -> ConstVal {
-        let f64_at = |i: usize| {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&bytes[i..i + 8]);
-            f64::from_le_bytes(b)
-        };
-        let f32_at = |i: usize| {
-            let mut b = [0u8; 4];
-            b.copy_from_slice(&bytes[i..i + 4]);
-            f32::from_le_bytes(b) as f64
-        };
         match self.types.complex_width(ty) {
-            Some(RealWidth::F32) if bytes.len() >= 8 => ConstVal::Complex(f32_at(0), f32_at(4)),
-            Some(RealWidth::F64) if bytes.len() >= 16 => ConstVal::Complex(f64_at(0), f64_at(8)),
+            Some(w) if bytes.len() >= 2 * w.bytes() as usize => {
+                let n = w.bytes() as usize;
+                let part = |i: usize| {
+                    let mut b = [0; 16];
+                    b[..n].copy_from_slice(&bytes[i..i + n]);
+                    F128::from_image(u128::from_le_bytes(b), w.format())
+                };
+                ConstVal::Complex(part(0), part(n))
+            }
             _ if self.types.is_wide_set(ty) => ConstVal::WideSet(
                 bytes
                     .chunks(8)
@@ -315,7 +308,7 @@ impl Sema {
         }
     }
 
-    fn fit_real(&mut self, r: f64, ty: M2TypeId, span: Span) -> Folded {
+    fn fit_real(&mut self, r: F128, ty: M2TypeId, span: Span) -> Folded {
         let r = self.round_real(r, ty);
         if !r.is_finite() {
             self.error(
@@ -380,22 +373,17 @@ impl Sema {
 
     fn fold_abs(&mut self, v: ConstVal, ty: M2TypeId, span: Span) -> Folded {
         match v {
-            ConstVal::Real(r) => Ok(ConstVal::Real(fabs(r))),
+            ConstVal::Real(r) => Ok(ConstVal::Real(r.abs())),
             ConstVal::Complex(re, im) => {
-                let w = self.types.real_width(ty);
-                let (re, im) = (fabs(re), fabs(im));
-                let (mx, mn) = if re >= im { (re, im) } else { (im, re) };
-                if mx == 0.0 {
-                    return Ok(ConstVal::Real(0.0));
+                let fmt = self.types.real_width(ty).unwrap().format();
+                let (re, im) = (re.abs(), im.abs());
+                let (mx, mn) = (re.max(im), re.min(im));
+                if mx.is_zero() {
+                    return Ok(ConstVal::Real(F128::ZERO));
                 }
-                let ratio = round(mn / mx, w);
-                let sum = round(1.0 + round(ratio * ratio, w), w);
-                let sq = if w == Some(RealWidth::F32) {
-                    sqrtf(sum as f32) as f64
-                } else {
-                    sqrt(sum)
-                };
-                self.fit_real(mx * sq, ty, span)
+                let ratio = mn.div(mx, fmt);
+                let sum = F128::ONE.add(ratio.mul(ratio, fmt), fmt);
+                self.fit_real(mx.mul(sum.sqrt(fmt), fmt), ty, span)
             }
             v => {
                 let n = ordinal(&v).ok_or(NoConst::Operand)?;
@@ -427,15 +415,16 @@ impl Sema {
                 let (Some(x), Some(y)) = (real(a), real(b)) else {
                     return Err(NoConst::Operand);
                 };
-                if op == Op::RealDiv && y == 0.0 {
+                if op == Op::RealDiv && y.is_zero() {
                     self.error(ErrorKind::Semantic, span, "division by zero in constant");
                     return Err(NoConst::Reported);
                 }
+                let fmt = self.types.real_width(ty).unwrap().format();
                 let r = match op {
-                    Op::RealAdd => x + y,
-                    Op::RealSub => x - y,
-                    Op::RealMul => x * y,
-                    _ => x / y,
+                    Op::RealAdd => x.add(y, fmt),
+                    Op::RealSub => x.sub(y, fmt),
+                    Op::RealMul => x.mul(y, fmt),
+                    _ => x.div(y, fmt),
                 };
                 self.fit_real(r, ty, span)
             }
@@ -443,7 +432,7 @@ impl Sema {
                 let (Some(x), Some(y)) = (real(a), real(b)) else {
                     return Err(NoConst::Operand);
                 };
-                Ok(match x.partial_cmp(&y) {
+                Ok(match x.compare(y) {
                     Some(o) => cmp(o),
                     None => ConstVal::Bool(op == Op::RealNe),
                 })
@@ -453,7 +442,7 @@ impl Sema {
             }
             Op::ComplexEq | Op::ComplexNe => match (a, b) {
                 (ConstVal::Complex(ar, ai), ConstVal::Complex(br, bi)) => {
-                    let eq = ar == br && ai == bi;
+                    let eq = ar.eq_value(*br) && ai.eq_value(*bi);
                     Ok(ConstVal::Bool(eq == (op == Op::ComplexEq)))
                 }
                 _ => Err(NoConst::Operand),
@@ -570,25 +559,33 @@ impl Sema {
         let (&ConstVal::Complex(ar, ai), &ConstVal::Complex(br, bi)) = (a, b) else {
             return Err(NoConst::Operand);
         };
-        let w = self.types.complex_width(ty);
-        let r = |x: f64| round(x, w);
+        let f = self.types.complex_width(ty).unwrap().format();
         let (re, im) = match op {
-            Op::ComplexAdd => (r(ar + br), r(ai + bi)),
-            Op::ComplexSub => (r(ar - br), r(ai - bi)),
-            Op::ComplexMul => (r(r(ar * br) - r(ai * bi)), r(r(ar * bi) + r(ai * br))),
+            Op::ComplexAdd => (ar.add(br, f), ai.add(bi, f)),
+            Op::ComplexSub => (ar.sub(br, f), ai.sub(bi, f)),
+            Op::ComplexMul => (
+                ar.mul(br, f).sub(ai.mul(bi, f), f),
+                ar.mul(bi, f).add(ai.mul(br, f), f),
+            ),
             _ => {
-                if br == 0.0 && bi == 0.0 {
+                if br.is_zero() && bi.is_zero() {
                     self.error(ErrorKind::Semantic, span, "division by zero in constant");
                     return Err(NoConst::Reported);
                 }
-                if fabs(br) >= fabs(bi) {
-                    let q = r(bi / br);
-                    let d = r(br + r(bi * q));
-                    (r(r(ar + r(ai * q)) / d), r(r(ai - r(ar * q)) / d))
+                if br.abs().compare(bi.abs()).is_some_and(|c| c.is_ge()) {
+                    let q = bi.div(br, f);
+                    let d = br.add(bi.mul(q, f), f);
+                    (
+                        ar.add(ai.mul(q, f), f).div(d, f),
+                        ai.sub(ar.mul(q, f), f).div(d, f),
+                    )
                 } else {
-                    let q = r(br / bi);
-                    let d = r(bi + r(br * q));
-                    (r(r(r(ar * q) + ai) / d), r(r(r(ai * q) - ar) / d))
+                    let q = br.div(bi, f);
+                    let d = bi.add(br.mul(q, f), f);
+                    (
+                        ar.mul(q, f).add(ai, f).div(d, f),
+                        ai.mul(q, f).sub(ar, f).div(d, f),
+                    )
                 }
             }
         };
@@ -663,11 +660,16 @@ impl Sema {
         let to_real = self.types.real_width(to);
         match (v, to_real) {
             (ConstVal::Real(r), Some(w)) => {
-                if w == RealWidth::F32 && self.types.real_width(from) != Some(RealWidth::F32) {
+                let fw = self.types.real_width(from).unwrap_or(w);
+                if w.bytes() < fw.bytes() {
                     self.fit_real(r, to, span)
                 } else {
                     Ok(ConstVal::Real(r))
                 }
+            }
+            (ConstVal::Complex(re, im), None) if self.types.is_complex(to) => {
+                let w = self.types.complex_width(to);
+                Ok(ConstVal::Complex(round(re, w), round(im, w)))
             }
             (ConstVal::Real(r), None) => {
                 if !r.is_finite() {
@@ -678,7 +680,15 @@ impl Sema {
                     );
                     return Err(NoConst::Reported);
                 }
-                let n = self.fit(r as i128, to, span)?;
+                let value =
+                    r.to_big()
+                        .and_then(|i| i.to_i128())
+                        .unwrap_or(if r.is_sign_negative() {
+                            i128::MIN
+                        } else {
+                            i128::MAX
+                        });
+                let n = self.fit(value, to, span)?;
                 Ok(self.ordinal_const(n, to))
             }
             (ConstVal::Set(bits), None) => {
@@ -694,8 +704,7 @@ impl Sema {
             (v, w) => {
                 let n = ordinal(&v).ok_or(NoConst::Operand)?;
                 match w {
-                    Some(RealWidth::F32) => Ok(ConstVal::Real(n as f32 as f64)),
-                    Some(RealWidth::F64) => Ok(ConstVal::Real(n as f64)),
+                    Some(w) => Ok(ConstVal::Real(F128::from_i128(n, w.format()))),
                     None => {
                         let n = self.fit(n, to, span)?;
                         Ok(self.ordinal_const(n, to))
@@ -722,12 +731,10 @@ impl Sema {
             i128::from_le_bytes(w)
         };
         match self.types.get(self.types.base_type(to_res)).kind {
-            M2TypeKind::Real(RealWidth::F32) => {
-                Ok(ConstVal::Real(f32::from_bits(word(&buf) as u32) as f64))
-            }
-            M2TypeKind::Real(RealWidth::F64) => {
-                Ok(ConstVal::Real(f64::from_bits(word(&buf) as u64)))
-            }
+            M2TypeKind::Real(w) => Ok(ConstVal::Real(F128::from_image(
+                word(&buf) as u128,
+                w.format(),
+            ))),
             M2TypeKind::Complex(_) | M2TypeKind::Array { .. } | M2TypeKind::Record { .. } => {
                 Ok(self.aggregate_const(&buf, to))
             }
@@ -754,18 +761,11 @@ impl Sema {
         let res = self.types.resolve_opaque(ty);
         let size = self.types.get(res).size as usize;
         let bytes: Vec<u8> = match (&self.types.get(self.types.base_type(res)).kind, v) {
-            (M2TypeKind::Real(RealWidth::F32), ConstVal::Real(r)) => {
-                (*r as f32).to_le_bytes().to_vec()
-            }
             (M2TypeKind::Real(_) | M2TypeKind::RealLit, ConstVal::Real(r)) => {
-                r.to_le_bytes().to_vec()
+                let w = self.types.real_width(res).unwrap();
+                r.image(w.format()).to_le_bytes().to_vec()
             }
-            (M2TypeKind::Complex(RealWidth::F32), ConstVal::Complex(re, im)) => {
-                [(*re as f32).to_le_bytes(), (*im as f32).to_le_bytes()].concat()
-            }
-            (M2TypeKind::Complex(_), ConstVal::Complex(re, im)) => {
-                [re.to_le_bytes(), im.to_le_bytes()].concat()
-            }
+            (M2TypeKind::Complex(w), ConstVal::Complex(re, im)) => w.complex_bytes(*re, *im),
             (_, ConstVal::Set(bits)) => bits.to_le_bytes().to_vec(),
             (_, ConstVal::WideSet(words)) => words.iter().flat_map(|w| w.to_le_bytes()).collect(),
             (_, ConstVal::Nil) => Vec::new(),

@@ -84,7 +84,14 @@ impl Sema {
                 };
                 TypedAsmArg::Address(self.check_lvalue(unit, d)?)
             } else {
-                TypedAsmArg::Value(self.check_expr(unit, el.expr, None))
+                let value = self.check_expr(unit, el.expr, None);
+                // A floating register operand without a declared type
+                // takes REAL, as a C double does.
+                TypedAsmArg::Value(if value.ty == self.types.ty_real_lit {
+                    self.coerce(value, self.types.ty_real)
+                } else {
+                    value
+                })
             };
             let ty = match &arg {
                 TypedAsmArg::Address(lv) => lv.ty,

@@ -41,6 +41,7 @@ pub(crate) mod tape;
 pub(crate) mod thread_state;
 pub(crate) mod vector_slots;
 pub(crate) mod verify;
+pub(crate) mod wide_float;
 
 // Resolve the codegen-level paths the moved files reference relative to their
 // original location, now that they sit one level deeper.

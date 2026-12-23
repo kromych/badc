@@ -15,6 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
+use super::options::Operand;
 use super::{
     CallModifier, CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Peer, Sema,
 };
@@ -701,7 +702,7 @@ impl Sema {
         })
     }
 
-    fn eval_expr_flow(
+    pub(crate) fn eval_expr_flow(
         &mut self,
         file: FileId,
         cid: ContainerId,
@@ -1408,8 +1409,9 @@ impl Sema {
     }
 
     /// `@call` at comptime: the call it stands for, over the argument tuple's
-    /// value. At comptime `.always_tail` and `.never_inline` make a plain
-    /// call; a modifier not yet known evaluates it as one.
+    /// value. At comptime `.always_tail` makes a plain call, and
+    /// `.never_inline` and `.never_tail` are errors; while run-time code is
+    /// folded, a modifier not yet known evaluates it as a plain call.
     fn eval_call_builtin(
         &mut self,
         site: EvalSite,
@@ -1418,20 +1420,24 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
-        let m = match self.std_builtin_type("CallModifier") {
-            Some(ty) => match self.eval_expr_flow(file, cid, frame, args[0], Some(ty)) {
-                EvalFlow::Value(cv) if cv.val.holds_runtime() => CallModifier::Auto,
-                EvalFlow::Value(cv) => {
-                    let at = self.files[file.0 as usize].ast.expr(args[0]).span;
-                    match self.call_modifier(file, at, cv, ty) {
-                        Some(m @ (CallModifier::CompileTime | CallModifier::AlwaysInline)) => m,
-                        Some(_) => CallModifier::Auto,
-                        None => return EvalFlow::Err,
-                    }
+        let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+        let opt = super::options::CALL_MODIFIER;
+        let m = match self.builtin_option((file, cid), frame, args[0], opt, false) {
+            Operand::Known(cv) => match self.call_modifier(file, at, &cv) {
+                Some(CallModifier::NeverInline | CallModifier::NeverTail)
+                    if !self.folding_runtime =>
+                {
+                    let name = self.enum_tag_name(&cv).unwrap_or_default();
+                    let msg = format!("unable to perform '{name}' call at compile-time");
+                    self.err(file, at, msg);
+                    return EvalFlow::Err;
                 }
-                other => return other,
+                Some(m @ (CallModifier::CompileTime | CallModifier::AlwaysInline)) => m,
+                Some(_) => CallModifier::Auto,
+                None => return EvalFlow::Err,
             },
-            None => CallModifier::Auto,
+            Operand::Runtime => CallModifier::Auto,
+            Operand::Failed => return EvalFlow::Err,
         };
         if self.tuple_literal_elems(file, args[2]).is_some() {
             let node = self.call_builtin_node(file, (args, span.start), 0, false, m);

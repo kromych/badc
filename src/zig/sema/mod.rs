@@ -11,6 +11,7 @@ mod float_routines;
 mod in_memory;
 mod inferred;
 mod layout;
+mod options;
 mod panic;
 mod reify;
 mod switch_cover;
@@ -2550,34 +2551,24 @@ impl Sema {
             .collect()
     }
 
-    /// The modifier `cv` of a `@call`, coerced to `std.builtin.CallModifier`,
-    /// whose type is `ty`; `None` after an error.
+    /// The modifier a `@call` operand `cv` names; `None` after an error.
     pub(crate) fn call_modifier(
         &mut self,
         file: FileId,
         span: Span,
-        cv: TypedComptime,
-        ty: TypeId,
+        cv: &TypedComptime,
     ) -> Option<CallModifier> {
-        let cv = self.coerce_comptime(file, span, cv, ty);
-        Some(match self.enum_tag_name(&cv)?.as_str() {
-            "auto" => CallModifier::Auto,
-            "never_tail" => CallModifier::NeverTail,
-            "never_inline" => CallModifier::NeverInline,
-            "no_suspend" => CallModifier::NoSuspend,
-            "always_tail" => CallModifier::AlwaysTail,
-            "always_inline" => CallModifier::AlwaysInline,
-            "compile_time" => CallModifier::CompileTime,
-            n => {
-                let name = self.types.type_name(ty);
-                self.err(
-                    file,
-                    span,
-                    format!("enum `{name}` has no member named `{n}`"),
-                );
-                return None;
-            }
-        })
+        use CallModifier::*;
+        let tags = [
+            ("auto", Auto),
+            ("never_tail", NeverTail),
+            ("never_inline", NeverInline),
+            ("no_suspend", NoSuspend),
+            ("always_tail", AlwaysTail),
+            ("always_inline", AlwaysInline),
+            ("compile_time", CompileTime),
+        ];
+        self.option_tag(file, span, cv, ("CallModifier", &tags))
     }
 
     /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied

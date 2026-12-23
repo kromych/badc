@@ -397,6 +397,7 @@ pub(crate) fn is_reflection_builtin(name: &str) -> bool {
             | "bitOffsetOf"
             | "hasDecl"
             | "hasField"
+            | "FieldType"
             | "This"
             | "import"
             | "Vector"

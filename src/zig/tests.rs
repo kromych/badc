@@ -313,7 +313,7 @@ pub fn main() u8 {
         "pub fn main() u8 { return comptime @reduce(.Foo, @Vector(2, u8){ 1, 2 }); }",
     ] {
         let errs = compile_errors(src);
-        let want = "enum `lang.ReduceOp` has no member named `Foo`";
+        let want = "enum `std.builtin.ReduceOp` has no member named `Foo`";
         assert!(
             errs.iter().any(|e| e.message.contains(want)),
             "{src}: {errs:?}"
@@ -10325,6 +10325,185 @@ pub fn main() u8 {
     );
 }
 
+/// The options of `@atomicLoad`, `@atomicStore`, `@atomicRmw`, `@reduce`,
+/// `@setFloatMode`, `@setRuntimeSafety`, `@branchHint`, `@prefetch`, and
+/// `@export` are read by value: named constants act as the literals do, at
+/// run time and at comptime.
+#[test]
+fn builtin_options_are_read_by_value() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const B = std.builtin;
+const S = struct {
+    const off = false;
+    const cold: B.BranchHint = .cold;
+    const op: B.ReduceOp = .Add;
+    const fm: B.FloatMode = .optimized;
+};
+var g: u32 = 7;
+fn h() callconv(.c) c_int {
+    return 1;
+}
+comptime {
+    const o: B.ExportOptions = .{ .name = "named_export_options", .linkage = .weak };
+    @export(&h, o);
+}
+fn k(c: bool) u8 {
+    if (c) {
+        @branchHint(S.cold);
+        return 1;
+    }
+    return 0;
+}
+fn sum(v: @Vector(4, u8)) u8 {
+    @setFloatMode(S.fm);
+    @setRuntimeSafety(S.off);
+    return @reduce(S.op, v);
+}
+pub fn main() u8 {
+    const acq: B.AtomicOrder = .acquire;
+    const rel: B.AtomicOrder = .release;
+    const add: B.AtomicRmwOp = .Add;
+    @atomicStore(u32, &g, 9, rel);
+    _ = @atomicRmw(u32, &g, add, 1, .monotonic);
+    const po: B.PrefetchOptions = .{ .rw = .write, .locality = 1 };
+    @prefetch(&g, po);
+    var v: @Vector(4, u8) = .{ 1, 2, 3, 4 };
+    _ = &v;
+    const folded = comptime sum(.{ 10, 20, 30, 40 });
+    var r: u32 = @atomicLoad(u32, &g, acq) + sum(v) + k(false);
+    r += folded;
+    return @intCast(r - 120);
+}
+"#,
+        0,
+    );
+}
+
+/// Each option is coerced to its `std.builtin` type and must be
+/// comptime-known, and the atomic orders follow Zig's rules for each builtin.
+#[test]
+fn builtin_options_are_checked_by_value() {
+    let pre = "const std = @import(\"std\");\nconst B = std.builtin;\nconst O = enum { seq_cst, cold };\nvar g: u32 = 7;\nfn f(x: u8) u8 { return x; }\nfn id(comptime T: type, x: T) T { return x; }\nfn h() callconv(.c) void {}\n";
+    for (body, want) in [
+        (
+            "_ = @atomicLoad(u32, &g, .release);",
+            "@atomicLoad atomic ordering must not be release or acq_rel",
+        ),
+        (
+            "@atomicStore(u32, &g, 4, .acq_rel);",
+            "@atomicStore atomic ordering must not be acquire or acq_rel",
+        ),
+        (
+            "_ = @atomicRmw(u32, &g, .Add, 1, .unordered);",
+            "@atomicRmw atomic ordering must not be unordered",
+        ),
+        (
+            "_ = @cmpxchgStrong(u32, &g, 3, 4, .monotonic, .seq_cst);",
+            "failure atomic ordering must be no stricter than success",
+        ),
+        (
+            "_ = @cmpxchgWeak(u32, &g, 3, 4, .unordered, .unordered);",
+            "success atomic ordering must be monotonic or stricter",
+        ),
+        (
+            "_ = @cmpxchgWeak(u32, &g, 3, 4, .seq_cst, .release);",
+            "failure atomic ordering must not be release or acq_rel",
+        ),
+        (
+            "_ = @atomicLoad(u32, &g, O.seq_cst);",
+            "expected type `std.builtin.AtomicOrder`, found `root.O`",
+        ),
+        (
+            "_ = @atomicLoad(u32, &g, .bogus);",
+            "has no member named `bogus`",
+        ),
+        (
+            "var o: B.AtomicOrder = .seq_cst; _ = &o; _ = @atomicLoad(u32, &g, o);",
+            "unable to resolve comptime value",
+        ),
+        (
+            "var o: B.AtomicRmwOp = .Add; _ = &o; _ = @atomicRmw(u32, &g, o, 1, .seq_cst);",
+            "unable to resolve comptime value",
+        ),
+        (
+            "var v: @Vector(2, u8) = .{ 1, 2 }; _ = &v; var o: B.ReduceOp = .Add; _ = &o; _ = @reduce(o, v);",
+            "unable to resolve comptime value",
+        ),
+        (
+            "@setFloatMode(O.seq_cst);",
+            "expected type `std.builtin.FloatMode`, found `root.O`",
+        ),
+        (
+            "var m: B.FloatMode = .strict; _ = &m; @setFloatMode(m);",
+            "unable to resolve comptime value",
+        ),
+        (
+            "@setRuntimeSafety(id(bool, false));",
+            "unable to resolve comptime value",
+        ),
+        ("@setRuntimeSafety(1);", "expected type `bool`"),
+        (
+            "@branchHint(O.cold);",
+            "expected type `std.builtin.BranchHint`",
+        ),
+        (
+            "@prefetch(&g, .{ .locality = 4 });",
+            "cannot represent integer value",
+        ),
+        (
+            "@prefetch(&g, .{ .rw = .bogus });",
+            "has no member named `bogus`",
+        ),
+        ("@prefetch(g, .{});", "expected pointer, found `u32`"),
+        (
+            "comptime { @export(&h, .{ .name = \"\" }); }",
+            "exported symbol name cannot be empty",
+        ),
+        (
+            "const a = comptime @call(.never_inline, f, .{1}); _ = a;",
+            "unable to perform 'never_inline' call at compile-time",
+        ),
+        (
+            "const a = comptime @call(.never_tail, f, .{1}); _ = a;",
+            "unable to perform 'never_tail' call at compile-time",
+        ),
+    ] {
+        let errs = compile_errors(&format!("{pre}pub fn main() void {{ {body} }}"));
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+    }
+    let rt = "_ = @call(.never_inline, f, .{1}); const a = @call(.never_tail, f, .{2}); _ = a;";
+    run_zig_both(&format!("{pre}pub fn main() u8 {{ {rt} return 0; }}"), 0);
+}
+
+/// `@FieldType` names a field's type wherever it stands, and reports an
+/// error of its operands as itself.
+#[test]
+fn field_type_is_a_comptime_builtin() {
+    run_zig_both(
+        "const S = struct { a: u8 = 0, b: u16 = 0 };\npub fn main() u8 {\n    _ = @FieldType(S, \"a\");\n    return @sizeOf(@FieldType(S, \"b\")) - 2;\n}\n",
+        0,
+    );
+    for (arg, want) in [
+        ("\"c\"", "no field named `c`"),
+        ("@compileError(\"probe\")", "probe"),
+    ] {
+        let src = format!(
+            "const S = struct {{ a: u8 }};\npub fn main() void {{\n    _ = @FieldType(S, {arg});\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{arg}: {errs:?}"
+        );
+    }
+}
+
 #[test]
 fn comptime_bitcast_reinterprets_the_bytes_of_the_source() {
     run_zig_both(
@@ -18019,7 +18198,7 @@ fn atomic_rmw_rejects_an_operation_its_type_does_not_take() {
         ),
         (
             "var x: u8 = 0; _ = @atomicRmw(u8, &x, .Swap, 1, .seq_cst);",
-            "enum `lang.AtomicRmwOp` has no member named `Swap`",
+            "enum `std.builtin.AtomicRmwOp` has no member named `Swap`",
         ),
     ] {
         let errs = compile_errors(&format!("pub fn main() void {{ {body} }}"));

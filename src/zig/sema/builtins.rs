@@ -22,6 +22,7 @@ pub(crate) type SeqElems = (
 );
 use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::layout::LayoutReason;
+use super::options::{self, Operand};
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
@@ -285,7 +286,13 @@ impl Sema {
                     TypeKind::Struct(s) => s.fields.iter().find(|f| f.name == fname).map(|f| f.ty),
                     TypeKind::Union(u) => u.fields.iter().find(|f| f.name == fname).map(|f| f.ty),
                     _ => None,
-                }?;
+                };
+                let Some(fty) = fty else {
+                    let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                    let fname = String::from(fname);
+                    self.report_missing_field(file, at, ty, &fname);
+                    return None;
+                };
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(fty)))
             }
             "fieldParentPtr" => {
@@ -369,13 +376,26 @@ impl Sema {
                 }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
-            "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" => {
-                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
-            }
-            "export" => {
-                let target = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let opts = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                self.export_symbol(file, span, target, &opts);
+            "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "export" => {
+                let opt = match name {
+                    "setRuntimeSafety" => options::RUNTIME_SAFETY,
+                    "setFloatMode" => options::FLOAT_MODE,
+                    "branchHint" => options::BRANCH_HINT,
+                    "prefetch" => options::PREFETCH_OPTIONS,
+                    _ => options::EXPORT_OPTIONS,
+                };
+                let target = match args {
+                    [t, _] => Some(self.arg_val(file, cid, frame, *t, None)?),
+                    _ => None,
+                };
+                let cv = self.builtin_option((file, cid), frame, *args.last()?, opt, false);
+                match (cv, target) {
+                    (Operand::Failed, _) => return None,
+                    (Operand::Known(opts), Some(t)) if name == "export" => {
+                        self.export_symbol(file, span, t, &opts)
+                    }
+                    _ => {}
+                }
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "compileLog" => {
@@ -1185,18 +1205,23 @@ impl Sema {
                 Some(TypedComptime::new(rty, ComptimeVal::Vector(out)))
             }
             "reduce" => {
-                let op_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let opt = options::REDUCE_OP;
+                let op_cv = match self.builtin_option((file, cid), frame, args[0], opt, false) {
+                    Operand::Known(cv) => Some(cv),
+                    Operand::Runtime => None,
+                    Operand::Failed => return None,
+                };
                 let vec_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let elem_ty = match self.types.get(vec_cv.ty) {
                     TypeKind::Vector(v) => v.child,
                     _ => TypeId::F32,
                 };
-                if vec_cv.val.holds_runtime() {
+                let Some(op_cv) = op_cv.filter(|_| !vec_cv.val.holds_runtime()) else {
                     return Some(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
-                }
+                };
                 let elems = self.extract_val_list(&vec_cv.val)?;
-                let at = self.files[file.0 as usize].ast.expr(*args.first()?).span;
-                let op = match self.reduce_op(file, at, Some(&op_cv))? {
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                let op = match self.reduce_op(file, at, &op_cv)? {
                     HirReduceOp::And => "And",
                     HirReduceOp::Or => "Or",
                     HirReduceOp::Xor => "Xor",
@@ -1253,34 +1278,24 @@ impl Sema {
         }
     }
 
-    /// The operation of `@reduce` that `op`, a `ReduceOp` or an enum literal,
-    /// names; `None` after an error.
+    /// The operation of `@reduce` that `op` names; `None` after an error.
     pub(crate) fn reduce_op(
         &mut self,
         file: FileId,
         span: Span,
-        op: Option<&TypedComptime>,
+        op: &TypedComptime,
     ) -> Option<HirReduceOp> {
-        let name = op.and_then(|c| self.enum_tag_name(c));
-        let op = match name.as_deref() {
-            Some("And") => HirReduceOp::And,
-            Some("Or") => HirReduceOp::Or,
-            Some("Xor") => HirReduceOp::Xor,
-            Some("Min") => HirReduceOp::Min,
-            Some("Max") => HirReduceOp::Max,
-            Some("Add") => HirReduceOp::Add,
-            Some("Mul") => HirReduceOp::Mul,
-            Some(n) => {
-                let msg = format!("enum `lang.ReduceOp` has no member named `{n}`");
-                self.err(file, span, msg);
-                return None;
-            }
-            None => {
-                self.err(file, span, "unable to resolve comptime value");
-                return None;
-            }
-        };
-        Some(op)
+        use HirReduceOp::*;
+        let tags = [
+            ("And", And),
+            ("Or", Or),
+            ("Xor", Xor),
+            ("Min", Min),
+            ("Max", Max),
+            ("Add", Add),
+            ("Mul", Mul),
+        ];
+        self.option_tag(file, span, op, ("ReduceOp", &tags))
     }
 
     /// One step of an integer `@reduce` at the lane type of `a`. `.Add` and
@@ -2436,52 +2451,25 @@ impl Sema {
         target: TypedComptime,
         opts: &TypedComptime,
     ) {
-        let field = |s: &Self, name: &str| -> Option<ComptimeVal> {
-            let TypeKind::Struct(st) = s.types.get(opts.ty) else {
-                return None;
-            };
-            let i = st.fields.iter().position(|f| f.name == name)?;
-            match &opts.val {
-                ComptimeVal::Struct(v) => v.get(i).cloned(),
-                _ => None,
-            }
-        };
-        let name = field(self, "name")
-            .and_then(|v| v.as_bytes(&self.heap, &self.types))
+        let name = (self.option_field(opts, "name"))
+            .and_then(|v| v.val.as_bytes(&self.heap, &self.types))
             .and_then(|b| String::from_utf8(b).ok());
         let Some(name) = name else {
             self.err(file, span, "@export needs a comptime-known `name`");
             return;
         };
-        let linkage = match field(self, "linkage") {
-            None => String::from("strong"),
-            Some(ComptimeVal::EnumLiteral(l)) => l,
-            Some(ComptimeVal::Int(v)) => {
-                let st = self.types.get(opts.ty).clone();
-                let lty = match st {
-                    TypeKind::Struct(st) => {
-                        st.fields.iter().find(|f| f.name == "linkage").map(|f| f.ty)
-                    }
-                    _ => None,
-                };
-                match lty.map(|t| self.types.get(t).clone()) {
-                    Some(TypeKind::Enum(e)) => (e.field_with(&self.types, &ComptimeVal::Int(v)))
-                        .map_or_else(String::new, |f| f.name.clone()),
-                    _ => String::new(),
-                }
-            }
-            Some(_) => String::new(),
-        };
-        let is_weak = match linkage.as_str() {
-            "internal" => return,
-            "strong" => false,
-            "weak" | "link_once" => true,
-            _ => {
-                self.err(
-                    file,
-                    span,
-                    "@export: `linkage` is not a `std.builtin.GlobalLinkage`",
-                );
+        if name.is_empty() {
+            self.err(file, span, "exported symbol name cannot be empty");
+            return;
+        }
+        let linkage = self.option_field(opts, "linkage");
+        let is_weak = match linkage.and_then(|l| self.enum_tag_name(&l)).as_deref() {
+            Some("internal") => return,
+            None | Some("strong") => false,
+            Some("weak" | "link_once") => true,
+            Some(_) => {
+                let msg = "@export: `linkage` is not a `std.builtin.GlobalLinkage`";
+                self.err(file, span, msg);
                 return;
             }
         };

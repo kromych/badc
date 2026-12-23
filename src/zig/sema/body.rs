@@ -17,7 +17,8 @@ use super::comptime_val::*;
 use super::enum_union::EnumToUnion;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
-use super::{CALL_ARGS, CallModifier, CallPos, DeclBinding, EvalSite, Peer, Sema};
+use super::options::{self, AtomicOrder, BuiltinOption};
+use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
 use core::cmp::Ordering;
@@ -7268,30 +7269,61 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// `@call(modifier, f, args)`: the call it stands for. An argument tuple
-    /// that contains a call is evaluated once, into a local.
-    /// The `@call` modifier `e`, a comptime `std.builtin.CallModifier`;
-    /// `None` after an error.
-    fn call_modifier(&mut self, e: ExprId) -> Option<CallModifier> {
-        let span = self.sema.files[self.file.0 as usize].ast.expr(e).span;
-        let Some(ty) = self.sema.std_builtin_type("CallModifier") else {
-            self.sema
-                .err(self.file, span, "`std.builtin` declares no `CallModifier`");
-            return None;
-        };
-        let (env, diags) = (self.current_comptime_env(), self.sema.reports);
-        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, &env, e, Some(ty));
-        let Some(cv) = cv.filter(|cv| !cv.val.holds_runtime()) else {
-            if self.sema.reports == diags {
-                let note = vec![(span, String::from("call modifier must be comptime-known"))];
-                let msg = "unable to resolve comptime value";
-                self.sema.err_with_notes(self.file, span, msg, note);
-            }
-            return None;
-        };
-        self.sema.call_modifier(self.file, span, cv, ty)
+    /// The option operand `e` of a builtin; `None` after an error.
+    fn option_operand(&mut self, e: ExprId, opt: BuiltinOption) -> Option<TypedComptime> {
+        let env = self.current_comptime_env();
+        let mut frame = super::eval::EvalFrame::new(&env);
+        let at = (self.file, self.cid);
+        (self.sema.builtin_option(at, &mut frame, e, opt, true)).known()
     }
 
+    /// The atomic order operand `e`; `None` after an error.
+    fn atomic_order(&mut self, e: ExprId) -> Option<AtomicOrder> {
+        let cv = self.option_operand(e, options::ATOMIC_ORDER)?;
+        let span = self.expr_span(e);
+        self.sema.atomic_order(self.file, span, &cv)
+    }
+
+    fn order_rule(&mut self, e: ExprId, broken: bool, msg: &str) {
+        if broken {
+            let span = self.expr_span(e);
+            self.sema.err(self.file, span, msg);
+        }
+    }
+
+    /// The success and failure orders of `@cmpxchgStrong` and `@cmpxchgWeak`.
+    fn cmpxchg_orders(&mut self, success: ExprId, failure: ExprId) {
+        let (Some(s), Some(f)) = (self.atomic_order(success), self.atomic_order(failure)) else {
+            return;
+        };
+        let (e, msg) = if s < AtomicOrder::Monotonic {
+            (
+                success,
+                "success atomic ordering must be monotonic or stricter",
+            )
+        } else if f < AtomicOrder::Monotonic {
+            (
+                failure,
+                "failure atomic ordering must be monotonic or stricter",
+            )
+        } else if f > s {
+            (
+                failure,
+                "failure atomic ordering must be no stricter than success",
+            )
+        } else if matches!(f, AtomicOrder::Release | AtomicOrder::AcqRel) {
+            (
+                failure,
+                "failure atomic ordering must not be release or acq_rel",
+            )
+        } else {
+            return;
+        };
+        self.order_rule(e, true, msg);
+    }
+
+    /// `@call(modifier, f, args)`: the call it stands for. An argument tuple
+    /// that contains a call is evaluated once, into a local.
     fn check_call_builtin(
         &mut self,
         args: &[ExprId],
@@ -7304,7 +7336,9 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         let args = [modifier, callee, tuple];
-        let Some(m) = self.call_modifier(modifier) else {
+        let at = self.expr_span(modifier);
+        let cv = self.option_operand(modifier, options::CALL_MODIFIER);
+        let Some(m) = cv.and_then(|cv| self.sema.call_modifier(self.file, at, &cv)) else {
             return self.void_expr(span);
         };
         if self.sema.tuple_literal_elems(self.file, tuple).is_some() {
@@ -11226,6 +11260,63 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `@setRuntimeSafety`, `@setFloatMode`, `@branchHint`, and `@prefetch`,
+    /// whose options are comptime-known.
+    fn check_option_builtin(&mut self, name: &str, args: &[ExprId], span: Span) -> Option<HirExpr> {
+        let opt = match name {
+            "setRuntimeSafety" => options::RUNTIME_SAFETY,
+            "setFloatMode" => options::FLOAT_MODE,
+            "branchHint" => options::BRANCH_HINT,
+            "prefetch" => options::PREFETCH_OPTIONS,
+            _ => return None,
+        };
+        let ptr = (name == "prefetch").then(|| self.check_expr(args[0], None));
+        if let Some(p) = &ptr
+            && !matches!(self.sema.types.get(p.ty), TypeKind::Pointer(_))
+        {
+            let found = self.sema.types.type_name(p.ty);
+            let msg = format!("expected pointer, found `{found}`");
+            self.sema.err(self.file, self.expr_span(args[0]), msg);
+        }
+        let Some(cv) = self.option_operand(*args.last()?, opt) else {
+            return Some(self.void_expr(span));
+        };
+        if let (ComptimeVal::Bool(on), "setRuntimeSafety") = (&cv.val, name) {
+            if *on {
+                self.sema.panic_namespace();
+            }
+            let on = HirExpr {
+                kind: HirExprKind::Bool(*on),
+                ty: TypeId::BOOL,
+                span,
+            };
+            let op = HirBuiltinOp::SetRuntimeSafety;
+            let kind = HirExprKind::Builtin { op, args: vec![on] };
+            return Some(HirExpr {
+                kind,
+                ty: TypeId::VOID,
+                span,
+            });
+        }
+        let Some(ptr) = ptr else {
+            return Some(self.void_expr(span));
+        };
+        let stmts = vec![HirStmt::Expr(ptr)];
+        let (label, result, ty) = (None, None, TypeId::VOID);
+        let block = HirBlock {
+            label,
+            stmts,
+            result,
+            ty,
+            span,
+        };
+        Some(HirExpr {
+            kind: HirExprKind::Block(block),
+            ty,
+            span,
+        })
+    }
+
     fn check_builtin(
         &mut self,
         name: &str,
@@ -11233,31 +11324,10 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
         span: Span,
     ) -> HirExpr {
-        let env = self.current_comptime_env();
-        if name == "setRuntimeSafety"
-            && let Some(&arg) = args.first()
-            && let Some(TypedComptime {
-                val: ComptimeVal::Bool(on),
-                ..
-            }) = self.try_eval_comptime(arg, Some(TypeId::BOOL))
-        {
-            if on {
-                self.sema.panic_namespace();
-            }
-            let on = HirExpr {
-                kind: HirExprKind::Bool(on),
-                ty: TypeId::BOOL,
-                span,
-            };
-            return HirExpr {
-                kind: HirExprKind::Builtin {
-                    op: HirBuiltinOp::SetRuntimeSafety,
-                    args: vec![on],
-                },
-                ty: TypeId::VOID,
-                span,
-            };
+        if let Some(h) = self.check_option_builtin(name, args, span) {
+            return h;
         }
+        let env = self.current_comptime_env();
         // Purely comptime builtins:
         match name {
             _ if (name != "TypeOf" && super::reify::is_reflection_builtin(name))
@@ -11268,10 +11338,6 @@ impl<'a> FnAnalyzer<'a> {
                         | "compileLog"
                         | "export"
                         | "setEvalBranchQuota"
-                        | "setRuntimeSafety"
-                        | "setFloatMode"
-                        | "branchHint"
-                        | "prefetch"
                         | "src"
                         | "disableInstrumentation"
                         | "disableIntrinsics"
@@ -11798,30 +11864,11 @@ impl<'a> FnAnalyzer<'a> {
             .eval_type_expr(self.file, self.cid, env, args[0])
             .unwrap_or(TypeId::U64);
         let ptr = self.check_expr(args[1], None);
-        let op_cv = self
-            .sema
-            .eval_comptime_expr(self.file, self.cid, env, args[2], None);
-        let name = op_cv.as_ref().and_then(|c| self.sema.enum_tag_name(c));
-        let op = match name.as_deref() {
-            Some("Xchg") => Ok(HirAtomicRmwOp::Xchg),
-            Some("Add") => Ok(HirAtomicRmwOp::Add),
-            Some("Sub") => Ok(HirAtomicRmwOp::Sub),
-            Some("And") => Ok(HirAtomicRmwOp::And),
-            Some("Nand") => Ok(HirAtomicRmwOp::Nand),
-            Some("Or") => Ok(HirAtomicRmwOp::Or),
-            Some("Xor") => Ok(HirAtomicRmwOp::Xor),
-            Some("Max") => Ok(HirAtomicRmwOp::Max),
-            Some("Min") => Ok(HirAtomicRmwOp::Min),
-            Some(n) => Err(format!("enum `lang.AtomicRmwOp` has no member named `{n}`")),
-            None => Err(String::from("unable to resolve comptime value")),
-        };
-        let op_span = self.sema.files[self.file.0 as usize].ast.expr(args[2]).span;
-        let op = match op {
-            Ok(op) => op,
-            Err(msg) => {
-                self.sema.err(self.file, op_span, msg);
-                return self.void_expr(span);
-            }
+        let op_span = self.expr_span(args[2]);
+        let op = (self.option_operand(args[2], options::ATOMIC_RMW_OP))
+            .and_then(|cv| self.sema.atomic_rmw_op(self.file, op_span, &cv));
+        let Some(op) = op else {
+            return self.void_expr(span);
         };
         let only = match self.sema.types.get(ty) {
             TypeKind::Enum(_) if op != HirAtomicRmwOp::Xchg => Some("enum only allowed with .Xchg"),
@@ -11845,6 +11892,9 @@ impl<'a> FnAnalyzer<'a> {
         }
         let val = self.check_expr(args[3], Some(ty));
         let val = self.coerce_hir(val, ty);
+        let order = self.atomic_order(args[4]);
+        let msg = "@atomicRmw atomic ordering must not be unordered";
+        self.order_rule(args[4], order == Some(AtomicOrder::Unordered), msg);
         HirExpr {
             kind: HirExprKind::AtomicRmw {
                 op,
@@ -11944,11 +11994,10 @@ impl<'a> FnAnalyzer<'a> {
                 };
             }
             "reduce" => {
-                let op_cv = self
-                    .sema
-                    .eval_comptime_expr(self.file, self.cid, env, args[0], None);
+                let op_cv = self.option_operand(args[0], options::REDUCE_OP);
                 let op_span = self.expr_span(args[0]);
-                let Some(op) = self.sema.reduce_op(self.file, op_span, op_cv.as_ref()) else {
+                let op = op_cv.and_then(|cv| self.sema.reduce_op(self.file, op_span, &cv));
+                let Some(op) = op else {
                     return self.void_expr(span);
                 };
                 let v = self.check_expr(args[1], None);
@@ -12039,6 +12088,10 @@ impl<'a> FnAnalyzer<'a> {
                     .eval_type_expr(self.file, self.cid, env, args[0])
                     .unwrap_or(TypeId::U64);
                 let ptr = self.check_expr(args[1], None);
+                let order = self.atomic_order(args[2]);
+                let bad = matches!(order, Some(AtomicOrder::Release | AtomicOrder::AcqRel));
+                let msg = "@atomicLoad atomic ordering must not be release or acq_rel";
+                self.order_rule(args[2], bad, msg);
                 return HirExpr {
                     kind: HirExprKind::AtomicLoad { ptr: Box::new(ptr) },
                     ty,
@@ -12053,6 +12106,10 @@ impl<'a> FnAnalyzer<'a> {
                 let ptr = self.check_expr(args[1], None);
                 let val = self.check_expr(args[2], Some(ty));
                 let val = self.coerce_hir(val, ty);
+                let order = self.atomic_order(args[3]);
+                let bad = matches!(order, Some(AtomicOrder::Acquire | AtomicOrder::AcqRel));
+                let msg = "@atomicStore atomic ordering must not be acquire or acq_rel";
+                self.order_rule(args[3], bad, msg);
                 return HirExpr {
                     kind: HirExprKind::AtomicStore {
                         ptr: Box::new(ptr),
@@ -12071,6 +12128,7 @@ impl<'a> FnAnalyzer<'a> {
                 let ptr = self.check_expr(args[1], None);
                 let expected = self.check_expr(args[2], Some(ty));
                 let desired = self.check_expr(args[3], Some(ty));
+                self.cmpxchg_orders(args[4], args[5]);
                 let opt_ty = self.sema.types.intern_optional(ty);
                 return HirExpr {
                     kind: HirExprKind::Cmpxchg {

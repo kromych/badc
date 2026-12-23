@@ -4329,10 +4329,17 @@ impl Sema {
                 );
             }
             TypeKind::Enum(e) => {
-                if let ComptimeVal::EnumLiteral(ref lit) = src.val
-                    && let Some(f) = e.fields.iter().find(|f| &f.name == lit)
-                {
-                    return TypedComptime::new(dst_ty, f.value().clone());
+                if let ComptimeVal::EnumLiteral(ref lit) = src.val {
+                    if let Some(f) = e.fields.iter().find(|f| &f.name == lit) {
+                        return TypedComptime::new(dst_ty, f.value().clone());
+                    }
+                    let name = self.types.type_name(dst_ty);
+                    self.err(
+                        file,
+                        span,
+                        format!("enum `{name}` has no member named `{lit}`"),
+                    );
+                    return TypedComptime::new(dst_ty, ComptimeVal::Undef);
                 }
                 if let ComptimeVal::Union { field_idx, .. } = src.val
                     && let Some(tag) = self.types.union_field_tag(src.ty, field_idx)

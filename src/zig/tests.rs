@@ -10203,6 +10203,29 @@ pub fn main() u8 {
     }
 }
 
+/// An enum literal coerces to an enum only when it names one of its tags:
+/// in a comptime constant, a struct initializer, a field default, a comptime
+/// argument, and an optional, as in a run-time body.
+#[test]
+fn an_enum_literal_coerces_only_to_a_tag_it_names() {
+    let pre = "const E = enum { a, b };\nconst T = struct { e: E = .a };\nfn mk(comptime t: T) u8 {\n    return @intFromEnum(t.e);\n}\n";
+    for body in [
+        "const x: E = .bogus;\npub fn main() u8 {\n    return @intFromEnum(x);\n}\n",
+        "const v: T = .{ .e = .bogus };\npub fn main() u8 {\n    return @intFromEnum(v.e);\n}\n",
+        "const D = struct { e: E = .bogus };\npub fn main() u8 {\n    const d: D = .{};\n    return @intFromEnum(d.e);\n}\n",
+        "pub fn main() u8 {\n    return mk(.{ .e = .bogus });\n}\n",
+        "pub fn main() u8 {\n    const x: ?E = .bogus;\n    return @intFromEnum(x.?);\n}\n",
+    ] {
+        let errs = compile_errors(&format!("{pre}{body}"));
+        let want = "enum `root.E` has no member named `bogus`";
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+    }
+}
+
 #[test]
 fn comptime_bitcast_reinterprets_the_bytes_of_the_source() {
     run_zig_both(

@@ -121,6 +121,7 @@ const DW_AT_TYPE: u8 = 0x49;
 const DW_AT_DATA_MEMBER_LOCATION: u8 = 0x38;
 const DW_AT_BIT_SIZE: u8 = 0x0d;
 const DW_AT_DATA_BIT_OFFSET: u8 = 0x6b;
+const DW_AT_LINKAGE_NAME: u8 = 0x6e;
 const DW_AT_EXTERNAL: u8 = 0x3f;
 const DW_AT_DECL_LINE: u8 = 0x3b;
 const DW_AT_DECL_FILE: u8 = 0x3a;
@@ -162,8 +163,6 @@ const LINE_RANGE: u8 = 14;
 const OPCODE_BASE: u8 = 13;
 
 const ABBREV_CU: u64 = 1;
-const ABBREV_SUBPROGRAM_LEAF: u64 = 2;
-const ABBREV_SUBPROGRAM_WITH_CHILDREN: u64 = 3;
 const ABBREV_FORMAL_PARAMETER: u64 = 4;
 const ABBREV_VARIABLE: u64 = 5;
 const ABBREV_BASE_TYPE: u64 = 6;
@@ -190,14 +189,8 @@ const ABBREV_UNSPECIFIED_TYPE: u64 = 26;
 const ABBREV_STATIC_VARIABLE: u64 = 27;
 const ABBREV_STATIC_VARIABLE_INTERNAL: u64 = 28;
 const ABBREV_MEMBER_ANON: u64 = 29;
-const ABBREV_SUBPROGRAM_LEAF_INTERNAL: u64 = 30;
-const ABBREV_SUBPROGRAM_WITH_CHILDREN_INTERNAL: u64 = 31;
 const ABBREV_TLS_VARIABLE: u64 = 32;
 const ABBREV_TLS_VARIABLE_INTERNAL: u64 = 33;
-const ABBREV_SUBPROGRAM_LEAF_VOID: u64 = 34;
-const ABBREV_SUBPROGRAM_WITH_CHILDREN_VOID: u64 = 35;
-const ABBREV_SUBPROGRAM_LEAF_INTERNAL_VOID: u64 = 36;
-const ABBREV_SUBPROGRAM_WITH_CHILDREN_INTERNAL_VOID: u64 = 37;
 const ABBREV_TYPEDEF: u64 = 38;
 const ABBREV_TYPEDEF_VOID: u64 = 39;
 const ABBREV_CONST_TYPE: u64 = 40;
@@ -213,6 +206,16 @@ const ABBREV_SUBROUTINE_TYPE_NO_PARAMS: u64 = 49;
 const ABBREV_SUBROUTINE_TYPE_VOID_NO_PARAMS: u64 = 50;
 const ABBREV_ENUMERATION_TYPE_DECL: u64 = 51;
 const ABBREV_POINTER_TYPE_ADDR_CLASS: u64 = 52;
+/// `DW_TAG_subprogram` abbreviations: `ABBREV_SUBPROGRAM` plus the
+/// `SUBPROGRAM_*` bits of the function -- variables (children and a frame
+/// base), external linkage (DW_AT_external, DWARF 4 3.3.1, which C99
+/// 6.2.2p3 denies a `static` definition), a return type, and a symbol
+/// other than its name (DW_AT_linkage_name, DWARF 4 2.22).
+const ABBREV_SUBPROGRAM: u64 = 64;
+const SUBPROGRAM_CHILDREN: u64 = 1;
+const SUBPROGRAM_EXTERNAL: u64 = 2;
+const SUBPROGRAM_RETURNS: u64 = 4;
+const SUBPROGRAM_LINKAGE_NAME: u64 = 8;
 const ABBREV_POINTER_TYPE_VOID_ADDR_CLASS: u64 = 53;
 const ABBREV_CU_NO_PC: u64 = 54;
 
@@ -318,67 +321,6 @@ const ABBREV_DECLS: &[AbbrevDecl] = &[
             (DW_AT_LOW_PC, DW_FORM_ADDR),
             (DW_AT_HIGH_PC, DW_FORM_DATA8),
             (DW_AT_STMT_LIST, DW_FORM_SEC_OFFSET),
-        ],
-    },
-    // subprogram leaf -- name + extent only, for a function with no
-    // variables. DW_AT_external (DW_FORM_flag_present) marks the name
-    // visible outside the compilation unit (DWARF 4 3.3.1), which C99
-    // 6.2.2p3 denies a `static` definition; the internal-linkage form drops
-    // it.
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_LEAF,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: false,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_EXTERNAL, DW_FORM_FLAG_PRESENT),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-            (DW_AT_TYPE, DW_FORM_REF4),
-        ],
-    },
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_WITH_CHILDREN,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: true,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_EXTERNAL, DW_FORM_FLAG_PRESENT),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-            (DW_AT_TYPE, DW_FORM_REF4),
-            (DW_AT_FRAME_BASE, DW_FORM_EXPRLOC),
-        ],
-    },
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_LEAF_INTERNAL,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: false,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-            (DW_AT_TYPE, DW_FORM_REF4),
-        ],
-    },
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_WITH_CHILDREN_INTERNAL,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: true,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-            (DW_AT_TYPE, DW_FORM_REF4),
-            (DW_AT_FRAME_BASE, DW_FORM_EXPRLOC),
         ],
     },
     AbbrevDecl {
@@ -673,58 +615,6 @@ const ABBREV_DECLS: &[AbbrevDecl] = &[
         ],
     },
     AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_LEAF_VOID,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: false,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_EXTERNAL, DW_FORM_FLAG_PRESENT),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-        ],
-    },
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_WITH_CHILDREN_VOID,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: true,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_EXTERNAL, DW_FORM_FLAG_PRESENT),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-            (DW_AT_FRAME_BASE, DW_FORM_EXPRLOC),
-        ],
-    },
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_LEAF_INTERNAL_VOID,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: false,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-        ],
-    },
-    AbbrevDecl {
-        code: ABBREV_SUBPROGRAM_WITH_CHILDREN_INTERNAL_VOID,
-        tag: DW_TAG_SUBPROGRAM,
-        has_children: true,
-        attrs: &[
-            (DW_AT_NAME, DW_FORM_STRP),
-            (DW_AT_LOW_PC, DW_FORM_ADDR),
-            (DW_AT_HIGH_PC, DW_FORM_DATA8),
-            (DW_AT_PROTOTYPED, DW_FORM_FLAG),
-            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1),
-            (DW_AT_FRAME_BASE, DW_FORM_EXPRLOC),
-        ],
-    },
-    AbbrevDecl {
         code: ABBREV_TYPEDEF,
         tag: DW_TAG_TYPEDEF,
         has_children: false,
@@ -819,6 +709,40 @@ fn build_debug_abbrev() -> Vec<u8> {
         });
         for (name, form) in d.attrs {
             push_attr(&mut out, *name, *form);
+        }
+        out.push(0);
+        out.push(0);
+    }
+    for bits in 0..16 {
+        let has = |bit: u64| bits & bit != 0;
+        write_uleb128(&mut out, ABBREV_SUBPROGRAM + bits);
+        out.push(DW_TAG_SUBPROGRAM);
+        out.push(if has(SUBPROGRAM_CHILDREN) {
+            DW_CHILDREN_YES
+        } else {
+            DW_CHILDREN_NO
+        });
+        let attrs = [
+            (DW_AT_NAME, DW_FORM_STRP, true),
+            (
+                DW_AT_LINKAGE_NAME,
+                DW_FORM_STRP,
+                has(SUBPROGRAM_LINKAGE_NAME),
+            ),
+            (DW_AT_LOW_PC, DW_FORM_ADDR, true),
+            (DW_AT_HIGH_PC, DW_FORM_DATA8, true),
+            (
+                DW_AT_EXTERNAL,
+                DW_FORM_FLAG_PRESENT,
+                has(SUBPROGRAM_EXTERNAL),
+            ),
+            (DW_AT_PROTOTYPED, DW_FORM_FLAG, true),
+            (DW_AT_CALLING_CONVENTION, DW_FORM_DATA1, true),
+            (DW_AT_TYPE, DW_FORM_REF4, has(SUBPROGRAM_RETURNS)),
+            (DW_AT_FRAME_BASE, DW_FORM_EXPRLOC, has(SUBPROGRAM_CHILDREN)),
+        ];
+        for (name, form, _) in attrs.into_iter().filter(|a| a.2) {
+            push_attr(&mut out, name, form);
         }
         out.push(0);
         out.push(0);
@@ -1137,20 +1061,18 @@ impl RelocInfoUnit<'_> {
                     .map(|&k| (&program.variables[k], self.var_types[k]))
                     .collect();
             let has_children = !vars.is_empty() || is_variadic;
-            write_uleb128(
-                &mut self.body,
-                match (has_children, external, ret.is_some()) {
-                    (true, true, true) => ABBREV_SUBPROGRAM_WITH_CHILDREN,
-                    (true, false, true) => ABBREV_SUBPROGRAM_WITH_CHILDREN_INTERNAL,
-                    (false, true, true) => ABBREV_SUBPROGRAM_LEAF,
-                    (false, false, true) => ABBREV_SUBPROGRAM_LEAF_INTERNAL,
-                    (true, true, false) => ABBREV_SUBPROGRAM_WITH_CHILDREN_VOID,
-                    (true, false, false) => ABBREV_SUBPROGRAM_WITH_CHILDREN_INTERNAL_VOID,
-                    (false, true, false) => ABBREV_SUBPROGRAM_LEAF_VOID,
-                    (false, false, false) => ABBREV_SUBPROGRAM_LEAF_INTERNAL_VOID,
-                },
-            );
+            let bits = [
+                (has_children, SUBPROGRAM_CHILDREN),
+                (external, SUBPROGRAM_EXTERNAL),
+                (ret.is_some(), SUBPROGRAM_RETURNS),
+                (name != link, SUBPROGRAM_LINKAGE_NAME),
+            ];
+            let bits: u64 = bits.iter().filter(|b| b.0).map(|b| b.1).sum();
+            write_uleb128(&mut self.body, ABBREV_SUBPROGRAM + bits);
             self.strp(name);
+            if name != link {
+                self.strp(link);
+            }
             self.reloc(addr_width, DwarfRelocTarget::Text, lo as i64);
             push_addr_slot(&mut self.body, addr_width);
             self.body.extend_from_slice(&size.to_le_bytes());
@@ -2291,23 +2213,28 @@ mod abbrev_golden {
             .collect();
         assert_eq!(
             hex,
-            "011101250e130b030e1b0e1101120710170000022e00030e110112073f19270c360b\
-             49130000032e01030e110112073f19270c360b4913401800001e2e00030e11011207\
-             270c360b491300001f2e01030e11011207270c360b491340180000040500030e0218\
-             49133a0f3b0f0000053400030e021849133a0f3b0f0000062400030e0b0b3e0b0000\
-             070f000b0b49130000081301030e0b0f0000091701030e0b0f00000a0d00030e4913\
-             380f00001d0d004913380f00000b0d00030e49136b0f0d0f00000c180000000d0101\
-             491300000e21002f0f00000f0401030e0b0b00002e04010b0b0000102800030e1c0d\
-             00001113010b0f00001217010b0f0000131300030e3c190000141700030e3c190000\
-             330400030e3c190000151501270c49130000161501270c00002f1501491300003015\
-             010000311500270c49130000321500270c0000170500491300001821000000190f00\
-             0b0b00001a3b0000001b3400030e49133f1902183a0f3b0f00001c3400030e491302\
-             183a0f3b0f0000203400030e49133f193a0f3b0f0000213400030e49133a0f3b0f00\
-             00222e00030e110112073f19270c360b0000232e01030e110112073f19270c360b40\
-             180000242e00030e11011207270c360b0000252e01030e11011207270c360b401800\
-             00261600030e49130000271600030e00002826004913000029260000002a35004913\
-             00002b350000002c3700491300002d37000000340f000b0b330f49130000350f000b\
-             0b330f0000361101250e130b030e1b0e1017000000"
+            "011101250e130b030e1b0e1101120710170000040500030e021849133a0f3b0f0000\
+             053400030e021849133a0f3b0f0000062400030e0b0b3e0b0000070f000b0b491300\
+             00081301030e0b0f0000091701030e0b0f00000a0d00030e4913380f00001d0d0049\
+             13380f00000b0d00030e49136b0f0d0f00000c180000000d0101491300000e21002f\
+             0f00000f0401030e0b0b00002e04010b0b0000102800030e1c0d00001113010b0f00\
+             001217010b0f0000131300030e3c190000141700030e3c190000330400030e3c1900\
+             00151501270c49130000161501270c00002f1501491300003015010000311500270c\
+             49130000321500270c0000170500491300001821000000190f000b0b00001a3b0000\
+             001b3400030e49133f1902183a0f3b0f00001c3400030e491302183a0f3b0f000020\
+             3400030e49133f193a0f3b0f0000213400030e49133a0f3b0f0000261600030e4913\
+             0000271600030e00002826004913000029260000002a3500491300002b350000002c\
+             3700491300002d37000000340f000b0b330f49130000350f000b0b330f0000361101\
+             250e130b030e1b0e10170000402e00030e11011207270c360b0000412e01030e1101\
+             1207270c360b40180000422e00030e110112073f19270c360b0000432e01030e1101\
+             12073f19270c360b40180000442e00030e11011207270c360b49130000452e01030e\
+             11011207270c360b491340180000462e00030e110112073f19270c360b4913000047\
+             2e01030e110112073f19270c360b491340180000482e00030e6e0e11011207270c36\
+             0b0000492e01030e6e0e11011207270c360b401800004a2e00030e6e0e110112073f\
+             19270c360b00004b2e01030e6e0e110112073f19270c360b401800004c2e00030e6e\
+             0e11011207270c360b491300004d2e01030e6e0e11011207270c360b491340180000\
+             4e2e00030e6e0e110112073f19270c360b491300004f2e01030e6e0e110112073f19\
+             270c360b49134018000000"
         );
     }
 }

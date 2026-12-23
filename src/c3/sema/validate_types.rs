@@ -873,7 +873,7 @@ impl Analyzer {
                     && self.generic_inst_mods.contains(mname)
                     && let Some(args) = self.generic_inst_args.get(mname)
                 {
-                    for cv in args {
+                    for (_, cv) in args {
                         if let ConstVal::Typeid(raw) = cv
                             && let Some(gtid) = self.find_type_by_stable_id(*raw)
                         {
@@ -1251,8 +1251,10 @@ pub(crate) fn parse_vector_init_swizzle(name: &str) -> Option<Vec<u32>> {
     )
 }
 
-fn decl_attrs_of(d: &TopDecl) -> &[Attribute] {
+pub(super) fn decl_attrs_of(d: &TopDecl) -> &[Attribute] {
     match d {
+        TopDecl::GlobalVar(v) => &v.attrs,
+        TopDecl::FaultDef(f) => &f.attrs,
         TopDecl::Struct(s) => &s.attrs,
         TopDecl::Enum(e) => &e.attrs,
         TopDecl::Bitstruct(b) => &b.attrs,

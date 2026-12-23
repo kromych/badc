@@ -5292,7 +5292,7 @@ impl Analyzer {
                     && let Some(gargs) = self.generic_inst_args.get(mod_part)
                     && gargs.len() == generic_args.len()
                 {
-                    for (ga, cv) in generic_args.iter().zip(gargs.iter()) {
+                    for (ga, (_, cv)) in generic_args.iter().zip(gargs.iter()) {
                         if let (crate::c3::ast::GenericArg::Type(sub_te), ConstVal::Typeid(raw)) =
                             (ga, cv)
                             && let Some(sub_tid) = self.find_type_by_stable_id(*raw)

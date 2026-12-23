@@ -316,6 +316,43 @@ fn c3_mixed_with_c_single_command_link() {
     assert_eq!(run.status.code(), Some(42));
 }
 
+/// C calls exported C3 functions by their module-qualified names, so two
+/// modules export the same function name and the program links.
+#[test]
+fn c3_exported_names_are_module_qualified_for_c() {
+    let dir = TempDir::new("badc-cli-c3-exportname");
+    let c_file = dir.join("caller.c");
+    let c3_file = dir.join("lib.c3");
+    std::fs::write(
+        &c_file,
+        "int a_x__get(void);\nint a_y__get(void);\nint c_d__twice(int);\n\
+         int main(void) { return a_x__get() * 10 + a_y__get() + c_d__twice(10); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &c3_file,
+        "module a::x;\nfn int get() @export => 2;\nmodule a::y;\nfn int get() @export => 2;\n\
+         module c::d @export;\nfn int twice(int v) => v * 2;\n",
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "exportname");
+    let out = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&c_file)
+        .arg(&c3_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "C calling exported C3 failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+}
+
 #[test]
 fn c3_multi_module_include_discovery_and_flags() {
     let dir = TempDir::new("badc-cli-c3-modules");
@@ -531,6 +568,58 @@ fn c3_tlocal_and_archive_link() {
     );
     let run = Command::new(&bin).output().unwrap();
     assert_eq!(run.status.code(), Some(42));
+}
+
+/// Symbols spelled with `.` and `$` link from an archive's index, stay
+/// under `--gc-sections`, and resolve through a shared library's exports.
+#[test]
+fn c3_dotted_and_dollar_names_link_through_archives_gc_and_shared_libraries() {
+    let dir = TempDir::new("badc-cli-c3-extern-names");
+    std::fs::write(
+        dir.join("lib.c3"),
+        "module a::b;\nstruct Sx { int v; }\nfn int Sx.meth(&self) @export => self.v + 1;\n\
+         module g <Type> @export;\nfn Type gf(Type x) => x * 2;\n\
+         module u;\nimport g;\nfn int use() @export => g::gf{int}(20);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("m.c3"),
+        "struct Sx { int v; }\nextern fn int meth(Sx* s) @cname(\"a.b.Sx__meth\");\n\
+         extern fn int gfi(int x) @cname(\"g__gf$int$\");\n\
+         extern fn int use() @cname(\"u__use\");\n\
+         fn int main() { Sx s = { 40 }; return meth(&s) + gfi(0) + use() - 81; }\n",
+    )
+    .unwrap();
+    let build = |args: &[&str]| {
+        let out = badc().args(args).current_dir(&*dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "badc {args:?}:\n{err}");
+    };
+    let run = |exe: &std::path::Path| {
+        let status = Command::new(exe)
+            .env("LD_LIBRARY_PATH", &*dir)
+            .env("DYLD_LIBRARY_PATH", &*dir)
+            .current_dir(&*dir)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(0), "{}", exe.display());
+    };
+    let exe = |stem: &str| exe_path(&dir, stem).to_string_lossy().into_owned();
+    build(&["--ar", "lib.c3", "-o", "libn.a"]);
+    build(&["m.c3", "libn.a", "-o", &exe("from_archive")]);
+    run(&exe_path(&dir, "from_archive"));
+    build(&["--gc-sections", "m.c3", "lib.c3", "-o", &exe("gc")]);
+    run(&exe_path(&dir, "gc"));
+    let lib = if cfg!(windows) {
+        "n.dll"
+    } else if cfg!(target_os = "macos") {
+        "libn.dylib"
+    } else {
+        "libn.so"
+    };
+    build(&["--shared", "lib.c3", "-o", lib]);
+    build(&["m.c3", "-L.", "-ln", "-o", &exe("from_shared")]);
+    run(&exe_path(&dir, "from_shared"));
 }
 
 #[test]

@@ -1234,7 +1234,7 @@ fn direct_float_literal(e: &Expr) -> Option<f64> {
     }
 }
 
-fn const_to_i128(cv: &ConstVal) -> Option<i128> {
+pub(super) fn const_to_i128(cv: &ConstVal) -> Option<i128> {
     match cv {
         ConstVal::Int(v) => Some(*v),
         ConstVal::Uint(u) => Some(*u as i128),

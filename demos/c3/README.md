@@ -94,6 +94,10 @@ writes the host's list.
 (macos-x64 is checked as linux-x64); riscv, wasm and 32-bit x86 files are
 skipped.
 
+`extern_names.py --c3c <c3c>` records the external names and `cname`
+strings c3c gives a table of declarations in
+`tests/fixtures/c3/extern_names.txt`, which badc's tests check without c3c.
+
 ## Requirements
 
 `python3` and badc. No CMake, no `make`, no LLVM, no host C compiler.

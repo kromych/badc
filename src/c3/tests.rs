@@ -684,6 +684,84 @@ fn a_weak_constant_is_replaced_before_its_first_use() {
     }
 }
 
+/// c3c's C-backend spelling of an external name (`c_sanitize_name`).
+fn c_sanitize(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        match c {
+            '.' => out.push_str("__"),
+            '*' => out.push('p'),
+            c if c.is_ascii_alphanumeric() || c == '_' => out.push(c),
+            _ => out.push('_'),
+        }
+    }
+    out
+}
+
+/// The external names and `cname` strings of `@export`, `@cname`, and the
+/// module attributes across module depths, declaration kinds, and generic
+/// instances are c3c's (`demos/c3/extern_names.py`); symbols compare in
+/// c3c's C-backend spelling.
+#[test]
+fn external_names_and_cnames_follow_c3c() {
+    let text = include_str!("../../tests/fixtures/c3/extern_names.txt");
+    let mut cases = 0;
+    for block in text.split("\n== ").skip(1) {
+        let (name, rest) = block.split_once('\n').unwrap();
+        let is_src = |l: &&str| !l.starts_with("-> ") && !l.starts_with(":: ");
+        let mut src = rest.lines().filter(is_src).collect::<Vec<_>>().join("\n");
+        if let Some(want) = rest.lines().find_map(|l| l.strip_prefix("-> ")) {
+            let got = match analyze(&src) {
+                Ok(typed) => {
+                    let fns = (typed.fns.iter())
+                        .filter(|f| f.is_exported)
+                        .map(|f| &f.link_name);
+                    let globals = (typed.globals.iter())
+                        .filter(|g| g.is_exported)
+                        .map(|g| &g.link_name);
+                    let mut syms: Vec<String> = (fns.chain(globals))
+                        .filter(|n| !n.starts_with("std") && !n.starts_with("__"))
+                        .map(|n| c_sanitize(n))
+                        .collect();
+                    syms.sort();
+                    syms.join(" ")
+                }
+                Err(errs) => (errs.iter())
+                    .map(|e| format!("error: {}", e.message))
+                    .find(|m| m == want)
+                    .unwrap_or_else(|| format!("{errs:?}")),
+            };
+            assert_eq!(got, want, "{name}");
+        }
+        for (expr, value) in (rest.lines().filter_map(|l| l.strip_prefix(":: ")))
+            .map(|l| l.split_once(" = ").unwrap())
+        {
+            src.push_str(&format!("\n$assert {expr} == \"{value}\";"));
+        }
+        if rest.lines().any(|l| l.starts_with(":: ")) {
+            analyze(&src).unwrap_or_else(|errs| panic!("{name}: {errs:?}"));
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 72);
+}
+
+/// Generic value arguments that c3c names alike make one instance, `2` and
+/// `2u`, `7` and `(char)7`; a typedef's value makes its own.
+#[test]
+fn generic_value_arguments_of_one_value_make_one_instance() {
+    let src = "module gm <N>;\nstruct Box { int[N] a; }\nmodule gt <N>;\nstruct Tag { int v; }\n\
+               module app;\nimport gm, gt;\ntypedef Dn = int;\n\
+               alias Cs = gt::Tag{(char)7};\nalias Ds = gt::Tag{(Dn)7};\n\
+               fn int main() {\n\
+                 gm::Box{2} a; gm::Box{2u} b; a = b;\n\
+                 int same = (gt::Tag{7}::typeid == Cs::typeid) ? 1 : 0;\n\
+                 int other = (gt::Tag{7}::typeid == Ds::typeid) ? 1 : 0;\n\
+                 return (int)a.a.len * 100 + same * 10 + other;\n\
+               }\n";
+    assert_eq!(run_all(src), 210);
+}
+
 /// A compiler-made global is live only through a reference: the storage an
 /// attempt to evaluate a constant made and dropped is not emitted.
 #[test]

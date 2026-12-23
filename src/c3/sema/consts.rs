@@ -122,6 +122,13 @@ impl ConstTable {
         &self.entries[id.0 as usize]
     }
 
+    /// The module, unit, and name of constant `id`.
+    pub(crate) fn export_key(&self, id: ConstId) -> (String, usize, String) {
+        let e = self.entry(id);
+        let name = e.decl.as_ref().map_or_else(String::new, |c| c.name.clone());
+        (e.module.clone(), e.unit, name)
+    }
+
     fn slot(&self, id: ConstId) -> &ConstSlot {
         &self.entry(id).slot
     }

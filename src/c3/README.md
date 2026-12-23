@@ -53,8 +53,10 @@ It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
    blocks (operands destination first on every target, each variable a block
    names bound read-write, and the registers its instructions write
    clobbered), `$$builtin` intrinsics, DWARF debug information (`-g`: line
-   tables, and globals, parameters, and locals with their types), libc/libm
-   `DylibSpec` bindings, and calls between C and C3 under the C ABI.
+   tables, functions under their declared names with their symbols as
+   linkage names, and globals, parameters, and locals with their types),
+   libc/libm `DylibSpec` bindings, and calls between C and C3 under the C
+   ABI.
 5. **Bundled on-demand stdlib (`stdlib.rs`)**: the core modules
    `std::core::builtin`, `std::core::types`, `std::core::test`,
    `std::core::mem`, `std::core::dstring` (`DString`), and `std::core::env`
@@ -104,6 +106,10 @@ Additional flags:
   naming a built-in feature is an error, except in such a build, where it is
   left to C.
 - `-I <dir>`: add directories searched for imported `.c3` / `.c3i` modules.
+
+An exported declaration links under c3c's external name, `a_b__f` for `f`
+of `module a::b` (`demos/c3/extern_names.py` records c3c's). An exported
+`main` keeps `main` as the entry and is exported as `a_b__main` beside it.
 
 ## Measured over the C3 tree
 

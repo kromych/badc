@@ -2074,7 +2074,10 @@ impl<'a> ModuleIrGen<'a> {
             dllmain_pc: None,
             source_files,
             dwarf_language: crate::c5::program::DW_LANG_C99,
-            debug_names: alloc::collections::BTreeMap::new(),
+            debug_names: (self.typed.fns.iter())
+                .filter(|f| f.name != f.link_name)
+                .map(|f| (f.link_name.clone(), f.name.clone()))
+                .collect(),
             source_path,
             variables: self.variables,
             structs: self.dwarf.structs,

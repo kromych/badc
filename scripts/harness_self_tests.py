@@ -31,6 +31,7 @@ CHECKS = [
     ["demos/qemu/smoke.py", "--self-test"],
     ["demos/kernel/smoke.py", "--self-test"],
     ["demos/c3/ct_differential.py", "--self-test"],
+    ["demos/c3/extern_names.py", "--self-test"],
     ["scripts/snapshots.py", "--self-test"],
     ["scripts/validate_local_boxes.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],

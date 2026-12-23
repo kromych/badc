@@ -1,0 +1,423 @@
+# c3c 0.8.7's external names, written by demos/c3/extern_names.py.
+# `->` gives the symbols its C backend defines, or its error; `::` a cname.
+== m var @export
+module m;
+int v1 @export;
+-> m__v1
+== m var @export(name)
+module m;
+int v1 @export("x_var");
+-> x_var
+== m fn @export
+module m;
+fn int f1() @export => 1;
+-> m__f1
+== m fn @export(name)
+module m;
+fn int f1() @export("x_fn") => 1;
+-> x_fn
+== m tlocal @export
+module m;
+tlocal int t1 @export;
+-> m__t1
+== m tlocal @export(name)
+module m;
+tlocal int t1 @export("x_tlocal");
+-> x_tlocal
+== m const @export
+module m;
+const int K1 @export = 4;
+-> m__K1
+== m const @export(name)
+module m;
+const int K1 @export("x_const") = 4;
+-> x_const
+== m struct method @export
+module m;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export => self.v;
+-> m__Sx__meth
+== m struct method @export(name)
+module m;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export("x_struct") => self.v;
+-> x_struct
+== m typedef method @export
+module m;
+typedef Dx = int;
+fn int Dx.dm(self) @export => (int)self;
+-> m__Dx__dm
+== m typedef method @export(name)
+module m;
+typedef Dx = int;
+fn int Dx.dm(self) @export("x_typedef") => (int)self;
+-> x_typedef
+== m enum method @export
+module m;
+enum Ee { AA }
+fn int Ee.em(self) @export => 1;
+-> m__Ee__em
+== m enum method @export(name)
+module m;
+enum Ee { AA }
+fn int Ee.em(self) @export("x_enum") => 1;
+-> x_enum
+== m builtin method @export
+module m;
+fn int int.im(self) @export => self;
+-> m__int__im
+== m builtin method @export(name)
+module m;
+fn int int.im(self) @export("x_builtin") => self;
+-> x_builtin
+== m cname struct method @export
+module m;
+struct Cs @cname("CS") { int v; }
+fn int Cs.cm(&self) @export => self.v;
+-> CS__cm
+== m cname struct method @export(name)
+module m;
+struct Cs @cname("CS") { int v; }
+fn int Cs.cm(&self) @export("x_cname") => self.v;
+-> x_cname
+== m cname fn @export
+module m;
+fn int cf() @cname("cnf") @export => 1;
+-> cnf
+== m module @export
+module m @export;
+int g1;
+fn int g2() => 1;
+const int G3 = 4;
+struct Sy { int v; }
+fn int Sy.ym(&self) => self.v;
+-> m__G3 m__Sy__ym m__g1 m__g2
+== a::b var @export
+module a::b;
+int v1 @export;
+-> a_b__v1
+== a::b var @export(name)
+module a::b;
+int v1 @export("x_var");
+-> x_var
+== a::b fn @export
+module a::b;
+fn int f1() @export => 1;
+-> a_b__f1
+== a::b fn @export(name)
+module a::b;
+fn int f1() @export("x_fn") => 1;
+-> x_fn
+== a::b tlocal @export
+module a::b;
+tlocal int t1 @export;
+-> a_b__t1
+== a::b tlocal @export(name)
+module a::b;
+tlocal int t1 @export("x_tlocal");
+-> x_tlocal
+== a::b const @export
+module a::b;
+const int K1 @export = 4;
+-> a_b__K1
+== a::b const @export(name)
+module a::b;
+const int K1 @export("x_const") = 4;
+-> x_const
+== a::b struct method @export
+module a::b;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export => self.v;
+-> a__b__Sx__meth
+== a::b struct method @export(name)
+module a::b;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export("x_struct") => self.v;
+-> x_struct
+== a::b typedef method @export
+module a::b;
+typedef Dx = int;
+fn int Dx.dm(self) @export => (int)self;
+-> a__b__Dx__dm
+== a::b typedef method @export(name)
+module a::b;
+typedef Dx = int;
+fn int Dx.dm(self) @export("x_typedef") => (int)self;
+-> x_typedef
+== a::b enum method @export
+module a::b;
+enum Ee { AA }
+fn int Ee.em(self) @export => 1;
+-> a__b__Ee__em
+== a::b enum method @export(name)
+module a::b;
+enum Ee { AA }
+fn int Ee.em(self) @export("x_enum") => 1;
+-> x_enum
+== a::b builtin method @export
+module a::b;
+fn int int.im(self) @export => self;
+-> a_b__int__im
+== a::b builtin method @export(name)
+module a::b;
+fn int int.im(self) @export("x_builtin") => self;
+-> x_builtin
+== a::b cname struct method @export
+module a::b;
+struct Cs @cname("CS") { int v; }
+fn int Cs.cm(&self) @export => self.v;
+-> CS__cm
+== a::b cname struct method @export(name)
+module a::b;
+struct Cs @cname("CS") { int v; }
+fn int Cs.cm(&self) @export("x_cname") => self.v;
+-> x_cname
+== a::b cname fn @export
+module a::b;
+fn int cf() @cname("cnf") @export => 1;
+-> cnf
+== a::b module @export
+module a::b @export;
+int g1;
+fn int g2() => 1;
+const int G3 = 4;
+struct Sy { int v; }
+fn int Sy.ym(&self) => self.v;
+-> a_b__G3 a_b__Sy__ym a_b__g1 a_b__g2
+== a::b::c var @export
+module a::b::c;
+int v1 @export;
+-> a_b_c__v1
+== a::b::c var @export(name)
+module a::b::c;
+int v1 @export("x_var");
+-> x_var
+== a::b::c fn @export
+module a::b::c;
+fn int f1() @export => 1;
+-> a_b_c__f1
+== a::b::c fn @export(name)
+module a::b::c;
+fn int f1() @export("x_fn") => 1;
+-> x_fn
+== a::b::c tlocal @export
+module a::b::c;
+tlocal int t1 @export;
+-> a_b_c__t1
+== a::b::c tlocal @export(name)
+module a::b::c;
+tlocal int t1 @export("x_tlocal");
+-> x_tlocal
+== a::b::c const @export
+module a::b::c;
+const int K1 @export = 4;
+-> a_b_c__K1
+== a::b::c const @export(name)
+module a::b::c;
+const int K1 @export("x_const") = 4;
+-> x_const
+== a::b::c struct method @export
+module a::b::c;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export => self.v;
+-> a__b__c__Sx__meth
+== a::b::c struct method @export(name)
+module a::b::c;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export("x_struct") => self.v;
+-> x_struct
+== a::b::c typedef method @export
+module a::b::c;
+typedef Dx = int;
+fn int Dx.dm(self) @export => (int)self;
+-> a__b__c__Dx__dm
+== a::b::c typedef method @export(name)
+module a::b::c;
+typedef Dx = int;
+fn int Dx.dm(self) @export("x_typedef") => (int)self;
+-> x_typedef
+== a::b::c enum method @export
+module a::b::c;
+enum Ee { AA }
+fn int Ee.em(self) @export => 1;
+-> a__b__c__Ee__em
+== a::b::c enum method @export(name)
+module a::b::c;
+enum Ee { AA }
+fn int Ee.em(self) @export("x_enum") => 1;
+-> x_enum
+== a::b::c builtin method @export
+module a::b::c;
+fn int int.im(self) @export => self;
+-> a_b_c__int__im
+== a::b::c builtin method @export(name)
+module a::b::c;
+fn int int.im(self) @export("x_builtin") => self;
+-> x_builtin
+== a::b::c cname struct method @export
+module a::b::c;
+struct Cs @cname("CS") { int v; }
+fn int Cs.cm(&self) @export => self.v;
+-> CS__cm
+== a::b::c cname struct method @export(name)
+module a::b::c;
+struct Cs @cname("CS") { int v; }
+fn int Cs.cm(&self) @export("x_cname") => self.v;
+-> x_cname
+== a::b::c cname fn @export
+module a::b::c;
+fn int cf() @cname("cnf") @export => 1;
+-> cnf
+== a::b::c module @export
+module a::b::c @export;
+int g1;
+fn int g2() => 1;
+const int G3 = 4;
+struct Sy { int v; }
+fn int Sy.ym(&self) => self.v;
+-> a_b_c__G3 a_b_c__Sy__ym a_b_c__g1 a_b_c__g2
+== module @cname
+module a::b @cname("zz");
+fn int f1() @export => 1;
+int v1 @export;
+struct Sx { int v; }
+fn int Sx.meth(&self) @export => self.v;
+-> zz__Sx__meth zz__f1 zz__v1
+== exported struct method
+module a::b;
+struct Sx @export { int v; }
+fn int Sx.meth(&self) @export => self.v;
+-> a_b__Sx__meth
+== main @export
+module a::b;
+fn int main() @export => 0;
+-> a_b__main
+== extension method
+module a::b;
+struct Sx { int v; }
+module c;
+import a::b;
+fn int Sx.ext(&self) @export => self.v;
+-> a__b__Sx__ext
+== generic fn @export
+module g <Type>;
+fn Type gf(Type x) @export => x;
+module u;
+import g;
+fn int use() => g::gf{int}(1);
+-> error: '@export' is not allowed on generic declarations.
+== generic fn @export not instantiated
+module g <Type>;
+fn Type gf(Type x) @export => x;
+module u;
+fn int use() @export => 1;
+-> u__use
+== generic module @export
+module g <Type> @export;
+fn Type gf(Type x) => x;
+module u;
+import g;
+fn int use() @export => g::gf{int}(1);
+-> g__gf_int_ u__use
+== generic module @export types
+module g <Type> @export;
+struct Box { Type v; }
+fn Type Box.get(&self) => self.v;
+fn Type gf(Type x) => x;
+int counter;
+module h;
+struct Hs { int q; }
+struct He @export { int q; }
+enum En { AA, BB }
+module u;
+import g, h;
+fn int use() @export
+{
+  g::Box{int} b; b.v = 1;
+  g::Box{h::Hs*} c; g::Box{int[3]} d; g::Box{float[]} e; g::Box{h::Hs} f; g::Box{h::He} f2;
+  g::Box{String} s; g::Box{int[<4>]} v;
+  return g::gf{int}(1) + b.get() + (int)g::gf{h::En}(h::En.AA) + g::counter{int};
+}
+-> g__Box_String___get g__Box_a3_int___get g__Box_h__En___get g__Box_h__He___get g__Box_h__Hs___get g__Box_int___get g__Box_p_h__Hs___get g__Box_sa_float___get g__Box_v4_int___get g__counter_String_ g__counter_a3_int_ g__counter_h__En_ g__counter_h__He_ g__counter_h__Hs_ g__counter_int_ g__counter_p_h__Hs_ g__counter_sa_float_ g__counter_v4_int_ g__gf_String_ g__gf_a3_int_ g__gf_h__En_ g__gf_h__He_ g__gf_h__Hs_ g__gf_int_ g__gf_p_h__Hs_ g__gf_sa_float_ g__gf_v4_int_ u__use
+== generic module @export values
+module k <N> @export;
+fn int kf() => (int)N;
+module q <F> @export;
+fn int qf() => 1;
+module h;
+enum En { AA, BB }
+typedef Dn = int;
+constdef Cd : int { X = 5, Y = 9 }
+faultdef BAD;
+module u;
+import k, q, h;
+const h::En EB = h::En.BB;
+const fault NF = {};
+fn int use() @export => k::kf{3}() + k::kf{-2}() + k::kf{true}() + k::kf{EB}() + k::kf{(char)7}() + k::kf{7}()
+    + k::kf{(h::Dn)4}() + k::kf{h::Cd.X}() + q::qf{h::BAD}() + q::qf{NF}() + k::kf{(ichar)-1}()
+    + k::kf{(char)255}() + k::kf{(char)-1}() + k::kf{(int128)-2}() + k::kf{(uint128)1 << 100}();
+-> k__kf_1267650600228229401496703205376_ k__kf_255_ k__kf_3_ k__kf_5_ k__kf_7_ k__kf__1_ k__kf__2_ k__kf_h__Dn_4_ k__kf_h__En_BB_ k__kf_t_ q__qf_fault_BAD_ q__qf_null_ u__use
+== generic item @export
+module a::b;
+struct Bx <Type> @export { Type v; }
+module u;
+import a::b;
+fn int use() @export { a::b::Bx{int} x; return x.v; }
+-> error: '@export' is not allowed on generic declarations.
+== generic item method in exported module
+module a::b @export;
+struct Bx <Type> { Type v; }
+fn Type Bx.get(&self) => self.v;
+module u;
+import a::b;
+fn int use() @export { a::b::Bx{int} x; return x.get(); }
+-> a_b__Bx_int___get u__use
+== cnames
+module a::b;
+struct Sx { int v; }
+struct Se @export { int v; }
+struct Cs @cname("CS") { int v; }
+enum Ee { AA, BB }
+typedef Dx = int;
+fn int f1() @export => 1;
+int v1 @export;
+tlocal int t1 @export;
+fn int f2() => 2;
+fn int f3() @export("nm3") => 3;
+module c::d @export;
+struct Sy { int v; }
+fn int g1() => 1;
+module zz::q @cname("zz");
+struct Sz { int v; }
+fn int h1() @export => 1;
+module g <Type> @export;
+struct Box { Type v; }
+module k <Type>;
+struct Kx { Type v; }
+module u;
+import a::b, c::d, zz::q, g, k;
+alias BoxI = g::Box{int};
+alias BoxP = g::Box{Sx*};
+alias BoxA = g::Box{int[3]};
+alias BoxY = g::Box{Sy};
+alias KxF = k::Kx{float[]};
+:: $reflect(a::b::f1).cname = a_b__f1
+:: $reflect(a::b::v1).cname = a_b__v1
+:: $reflect(a::b::t1).cname = a_b__t1
+:: $reflect(a::b::f2).cname = a.b.f2
+:: $reflect(a::b::f3).cname = nm3
+:: $reflect(c::d::g1).cname = c_d__g1
+:: $reflect(zz::q::h1).cname = zz__h1
+:: Sx::cname = a.b.Sx
+:: Se::cname = a_b__Se
+:: Cs::cname = CS
+:: Ee::cname = a.b.Ee
+:: Dx::cname = a.b.Dx
+:: Sy::cname = c_d__Sy
+:: Sz::cname = zz.Sz
+:: BoxI::cname = g__Box$int$
+:: BoxP::cname = g__Box$p$a.b.Sx$
+:: BoxA::cname = g__Box$a3$int$
+:: BoxY::cname = g__Box$c_d__Sy$
+:: KxF::cname = k.Kx$sa$float$
+:: String::cname = String

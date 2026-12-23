@@ -2658,7 +2658,7 @@ impl Analyzer {
             && let Some(gargs) = self.generic_inst_args.get(mod_part)
         {
             let mut arg_strs = Vec::with_capacity(gargs.len());
-            for ga in gargs {
+            for (_, ga) in gargs {
                 match ga {
                     ConstVal::Typeid(raw) => {
                         let s = self
@@ -2691,8 +2691,8 @@ impl Analyzer {
     }
 
     pub(crate) fn canonical_type_cname(&self, tid: TypeId) -> String {
-        if tid == TypeId::STRING {
-            return String::from("String");
+        if let Some(n) = self.type_extern(tid) {
+            return n;
         }
         let q = self.canonical_type_qname(tid);
         if let Some(rest) = q.strip_prefix("std::core::builtin::") {
@@ -2853,7 +2853,9 @@ impl Analyzer {
                 let full = self.types.type_name(tid);
                 let (mod_part, _) = full.rsplit_once("::")?;
                 let args = self.generic_inst_args.get(mod_part)?;
-                Some(ConstVal::List(args.clone()))
+                Some(ConstVal::List(
+                    args.iter().map(|(_, v)| v.clone()).collect(),
+                ))
             }
             "generic_qname" => {
                 let full = self.types.type_name(tid);
@@ -4642,11 +4644,7 @@ impl Analyzer {
                 }
                 if let Some((gmod, gid)) = self.lookup_global_in_scope_with_mod(name) {
                     let g = &self.globals[gid.0 as usize];
-                    let cname = if g.is_extern {
-                        g.link_name.clone()
-                    } else {
-                        format!("{}.{}", gmod.replace("::", "."), g.name)
-                    };
+                    let cname = reflected_cname(&gmod, &g.name, &g.link_name);
                     return match prop {
                         "name" | "nameof" => {
                             Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
@@ -4661,7 +4659,7 @@ impl Analyzer {
                 if let Some((fmod, fid)) = self.lookup_fn_in_scope_with_mod(name) {
                     let sig = &self.fn_sigs[fid.0 as usize];
                     let short = sig.name.rsplit("::").next().unwrap_or(&sig.name);
-                    let cname = format!("{}.{short}", fmod.replace("::", "."));
+                    let cname = reflected_cname(&fmod, short, &sig.link_name);
                     return match prop {
                         "name" | "nameof" => {
                             Some(Some(ConstVal::String(short.as_bytes().to_vec())))
@@ -4683,11 +4681,7 @@ impl Analyzer {
                 }
                 if let Some((gmod, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
                     let g = &self.globals[gid.0 as usize];
-                    let cname = if g.is_extern {
-                        g.link_name.clone()
-                    } else {
-                        format!("{}.{}", gmod.replace("::", "."), g.name)
-                    };
+                    let cname = reflected_cname(&gmod, &g.name, &g.link_name);
                     return match prop {
                         "name" | "nameof" => {
                             Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
@@ -4702,7 +4696,7 @@ impl Analyzer {
                 if let Some((fmod, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
                     let sig = &self.fn_sigs[fid.0 as usize];
                     let short = sig.name.rsplit("::").next().unwrap_or(&sig.name);
-                    let cname = format!("{}.{short}", fmod.replace("::", "."));
+                    let cname = reflected_cname(&fmod, short, &sig.link_name);
                     return match prop {
                         "name" | "nameof" => {
                             Some(Some(ConstVal::String(short.as_bytes().to_vec())))
@@ -6933,6 +6927,16 @@ fn expr_is_ct_assign_or_step(expr: &Expr) -> bool {
         }
         ExprKind::Comma(es) => es.iter().all(expr_is_ct_assign_or_step),
         _ => false,
+    }
+}
+
+/// The `cname` of declaration `name` of `module` with link name
+/// `link`: its external name, or `a.b.name` for one badc names internally.
+fn reflected_cname(module: &str, name: &str, link: &str) -> String {
+    if link == super::mangle_sym(module, name) || link == "__c3_user_main" {
+        format!("{}.{name}", module.replace("::", "."))
+    } else {
+        String::from(link)
     }
 }
 

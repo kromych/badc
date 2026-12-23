@@ -4,6 +4,7 @@ mod builtins;
 mod consts;
 mod eval;
 mod expr;
+mod extname;
 mod featdef;
 mod fold;
 pub use featdef::is_builtin_feature;
@@ -273,7 +274,8 @@ pub(crate) struct GenericItemTemplate {
     pub imports: Vec<super::ast::ImportDecl>,
     pub sec_attrs: Vec<Attribute>,
     pub decl: TopDecl,
-    pub methods: Vec<(usize, TopDecl)>,
+    /// Each method: its unit, its section's attributes, and its declaration.
+    pub methods: Vec<(usize, Vec<Attribute>, TopDecl)>,
 }
 
 /// Compile-time configuration for semantic analysis (`$feature` flags, `$embed` payloads, and line maps).
@@ -371,7 +373,9 @@ pub(crate) struct Analyzer {
     pub(crate) generic_item_instances: CowBox<BTreeMap<String, String>>,
     pub(crate) builtin_generic_items: BTreeMap<String, String>,
     pub(crate) generic_inst_origin: CowBox<BTreeMap<String, (String, usize)>>,
-    pub(crate) generic_inst_args: BTreeMap<String, Vec<ConstVal>>,
+    /// Each instance's arguments in order: a type argument as its type and
+    /// typeid, a value argument as its type and value.
+    pub(crate) generic_inst_args: BTreeMap<String, Vec<(TypeId, ConstVal)>>,
     pub(crate) struct_direct_members: BTreeMap<TypeId, Vec<DirectMemberInfo>>,
     pub(crate) anon_sub_types: BTreeSet<TypeId>,
     pub(crate) faults: Vec<FaultInfo>,
@@ -442,6 +446,12 @@ pub(crate) struct Analyzer {
     pub(crate) pending_typedefs: Vec<(String, usize, TypeId, TypedefDecl)>,
     pub(crate) pending_bitstructs: Vec<(String, usize, TypeId, BitstructDecl)>,
     pub(crate) pending_consts: Vec<ConstId>,
+    /// Exported constants and their explicit external names.
+    pub(crate) exported_consts: Vec<(ConstId, Option<String>)>,
+    /// What names each user type in its methods' external names.
+    pub(crate) type_externs: BTreeMap<TypeId, extname::TypeExtern>,
+    /// The `@cname` of each module that declares one.
+    pub(crate) module_cnames: BTreeMap<String, String>,
     pub(crate) pending_globals: Vec<(String, usize, GlobalId, VarDecl)>,
     pub(crate) pending_enums: Vec<(String, usize, TypeId, EnumDecl)>,
     /// Enums laid out with provisional values.
@@ -752,6 +762,9 @@ impl Analyzer {
             pending_typedefs: Vec::new(),
             pending_bitstructs: Vec::new(),
             pending_consts: Vec::new(),
+            exported_consts: Vec::new(),
+            type_externs: BTreeMap::new(),
+            module_cnames: BTreeMap::new(),
             pending_globals: Vec::new(),
             pending_enums: Vec::new(),
             provisional_enums: Vec::new(),
@@ -1595,6 +1608,7 @@ impl Analyzer {
                                     .insert(e.name.clone(), tid);
                             }
                             self.record_vis(mname, &e.name, &e.attrs, &sec.attrs);
+                            self.record_type_extern(mname, &e.name, tid, &e.attrs, &sec.attrs);
                             let mut e = e.clone();
                             self.retain_enabled_variants(&mut e, true);
                             if e.backing
@@ -1806,6 +1820,7 @@ impl Analyzer {
         self.verify_declared_interfaces();
         self.drain_pending_generic_doc_contracts();
         self.check_pending_ct_asserts();
+        self.export_consts();
 
         // Pass 5: resolve global initializers and check function bodies.
         // Loop because generic instantiations may queue more functions/types.
@@ -2190,6 +2205,7 @@ impl Analyzer {
                 .types
                 .insert(name.clone(), tid);
         }
+        self.record_type_extern(mname, &name, tid, item_attrs, sec_attrs);
         self.record_vis(mname, &name, item_attrs, sec_attrs);
     }
 
@@ -2270,6 +2286,9 @@ impl Analyzer {
 
     pub(crate) fn register_section_pass1(&mut self, mname: &str, sec: &ModuleSection) {
         self.cur_mod = String::from(mname);
+        if let Some(c) = self.eval_attr_string(&sec.attrs, "cname") {
+            self.module_cnames.insert(String::from(mname), c);
+        }
         self.record_raw_imports(mname, &sec.imports);
         self.record_unit_section_imports(mname, self.cur_unit_idx, sec);
         let scope = self
@@ -2287,6 +2306,7 @@ impl Analyzer {
             }
         }
         let decls = self.flatten_ct_top_decls_inner(&sec.decls, true);
+        self.check_generic_export(mname, &decls);
         for decl in decls {
             if let Some((item_name, gparams, is_builtin)) = generic_item_info(&decl) {
                 if is_builtin {
@@ -2522,6 +2542,11 @@ impl Analyzer {
                         let weak = has_attr(&c.attrs, "weak") || has_attr(&sec.attrs, "weak");
                         let id = self.register_const(mname, self.cur_unit_idx, &c, weak);
                         self.pending_consts.push(id);
+                        if self.is_export(&c.attrs, &sec.attrs) {
+                            let named = (self.eval_attr_string(&c.attrs, "cname"))
+                                .or_else(|| self.eval_attr_string(&c.attrs, "export"));
+                            self.exported_consts.push((id, named));
+                        }
                     }
                 }
                 TopDecl::Macro(m) => {
@@ -3398,7 +3423,7 @@ impl Analyzer {
                     if !links.is_empty() {
                         self.global_links.insert(gid, links);
                     }
-                    let is_exported = has_attr(&gv_attrs, "export");
+                    let is_exported = self.is_export(&gv_attrs, &sec.attrs);
                     let vis = visibility_of(&gv_attrs, &sec.attrs);
                     let is_tu_public = vis == Visibility::Public
                         && !mname.starts_with("std::")
@@ -3414,8 +3439,10 @@ impl Analyzer {
                         .or_else(|| self.eval_attr_string(&gv_attrs, "extern"))
                         .or_else(|| self.eval_attr_string(&gv_attrs, "export"))
                         .unwrap_or_else(|| {
-                            if gv.is_extern || is_exported {
+                            if gv.is_extern {
                                 gv.name.clone()
+                            } else if is_exported {
+                                self.export_extern_name(mname, &gv.name, None)
                             } else {
                                 mangle_sym(mname, &gv.name)
                             }
@@ -3627,7 +3654,7 @@ impl Analyzer {
             .copied()
             .unwrap_or(false);
         let f_attrs = self.expand_attrs(&f.attrs);
-        let is_exported = has_attr(&f_attrs, "export");
+        let is_exported = self.is_export(&f_attrs, sec_attrs);
         let vis = visibility_of(&f_attrs, sec_attrs);
         let is_tu_public = vis == Visibility::Public
             && !mname.starts_with("std::")
@@ -3657,8 +3684,10 @@ impl Analyzer {
             .or_else(|| self.eval_attr_string(&f_attrs, "extern"))
             .or_else(|| self.eval_attr_string(&f_attrs, "export"))
             .unwrap_or_else(|| {
-                if f.is_extern || f.body.is_none() || is_exported {
+                if f.is_extern || f.body.is_none() {
                     f.name.clone()
+                } else if is_exported {
+                    self.export_extern_name(mname, &f.name, receiver)
                 } else if is_main {
                     String::from("__c3_user_main")
                 } else if let Some(recv) = receiver {
@@ -4059,7 +4088,7 @@ impl Analyzer {
             self.collect_generic_item_methods(mname, &sec.decls, &mut found);
             for (base_tname, decl) in found {
                 if let Some(tmpl) = self.generic_items.get_mut(&(mname.clone(), base_tname)) {
-                    tmpl.methods.push((*unit_idx, decl));
+                    tmpl.methods.push((*unit_idx, sec.attrs.clone(), decl));
                 }
             }
         }
@@ -4096,7 +4125,7 @@ impl Analyzer {
                 };
                 let stid = self.types.stable_typeid(tid);
                 key_parts.push(format!("T{stid:016x}"));
-                ordered_vals.push(ConstVal::Typeid(stid));
+                ordered_vals.push((tid, ConstVal::Typeid(stid)));
                 new_type_env.insert(gp.name.clone(), tid);
             } else {
                 let (cty, val) = match arg {
@@ -4130,8 +4159,8 @@ impl Analyzer {
                         }
                     }
                 };
-                key_parts.push(format!("C{val:?}"));
-                ordered_vals.push(val.clone());
+                key_parts.push(self.generic_value_key(cty, &val));
+                ordered_vals.push((cty, val.clone()));
                 new_const_env.insert(gp.name.clone(), val);
                 new_const_types.insert(gp.name.clone(), cty);
             }
@@ -4427,7 +4456,7 @@ impl Analyzer {
             let &tid = inferred.get(&gp.name)?;
             let stid = self.types.stable_typeid(tid);
             key_parts.push(format!("T{stid:016x}"));
-            ordered_vals.push(ConstVal::Typeid(stid));
+            ordered_vals.push((tid, ConstVal::Typeid(stid)));
             types.insert(gp.name.clone(), tid);
         }
         let bound = BoundGenericArgs {
@@ -4561,11 +4590,11 @@ impl Analyzer {
         }
         self.register_section_pass2(&inst_mod, &synth_sec);
 
-        for (m_uidx, m_decl) in tmpl.methods {
+        for (m_uidx, m_attrs, m_decl) in tmpl.methods {
             let method_sec = ModuleSection {
                 name: Vec::new(),
                 generic_params: Vec::new(),
-                attrs: Vec::new(),
+                attrs: m_attrs,
                 doc_contracts: None,
                 imports: Vec::new(),
                 decls: alloc::vec![m_decl],
@@ -5277,7 +5306,7 @@ struct BoundGenericArgs {
     consts: BTreeMap<String, ConstVal>,
     const_types: BTreeMap<String, TypeId>,
     key_parts: Vec<String>,
-    ordered_vals: Vec<ConstVal>,
+    ordered_vals: Vec<(TypeId, ConstVal)>,
 }
 
 struct PendingQueues {

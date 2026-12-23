@@ -536,8 +536,8 @@ impl Compiler {
     ) -> Result<(), C5Error> {
         use super::super::ast::Expr;
         use super::super::simd::{self, Form, SveShape};
-        use super::SveType;
         use crate::c5::simd::SveElem;
+        use crate::c5::types::SveType;
         let pred = self.sve_type_tag(SveType::Predicate);
         let mut shape = form.shape;
         let typed = !matches!(
@@ -859,10 +859,12 @@ impl Compiler {
         let inactive =
             matches!(row.form, simd::Form::Sve(f) if f.shape == SveShape::Unary(SvePred::Merge));
         match self.sve_lane(ty) {
-            Some((size, _)) if count && i == 2 => self.sve_type_tag(super::SveType::Vector {
-                size,
-                kind: crate::c5::simd::SveElem::Unsigned,
-            }),
+            Some((size, _)) if count && i == 2 => {
+                self.sve_type_tag(crate::c5::types::SveType::Vector {
+                    size,
+                    kind: crate::c5::simd::SveElem::Unsigned,
+                })
+            }
             Some(_) if inactive && i == 1 => self.sve_result_ty(first, ty),
             _ => ty,
         }
@@ -874,7 +876,7 @@ impl Compiler {
     fn sve_result_ty(&mut self, op: u32, ty: i64) -> i64 {
         match (super::super::simd::sve_result_elems(op), self.sve_lane(ty)) {
             (Some(kind), Some((size, _))) => {
-                self.sve_type_tag(super::SveType::Vector { size, kind })
+                self.sve_type_tag(crate::c5::types::SveType::Vector { size, kind })
             }
             _ => ty,
         }
@@ -888,7 +890,7 @@ impl Compiler {
         name: &str,
         what: &str,
     ) -> Result<(i64, super::super::ast::ExprId), C5Error> {
-        use super::SveType;
+        use crate::c5::types::SveType;
         let (size, kind) = self.sve_pointer_element(name)?;
         let elems = SveType::Vector { size, kind };
         let t = vty.unwrap_or_else(|| self.sve_type_tag(elems));
@@ -906,8 +908,8 @@ impl Compiler {
     /// The lane size (log2) and element kind of SVE vector type `t`.
     fn sve_lane(&self, t: i64) -> Option<(u8, crate::c5::simd::SveElem)> {
         match self.sve_type_of(t)? {
-            super::SveType::Vector { size, kind } => Some((size, kind)),
-            super::SveType::Predicate => None,
+            crate::c5::types::SveType::Vector { size, kind } => Some((size, kind)),
+            crate::c5::types::SveType::Predicate => None,
         }
     }
 
@@ -4497,10 +4499,14 @@ impl Compiler {
 
     /// The member of union `to` a GNU cast from `from` initializes: the
     /// first of `from`'s unqualified type, an array or a bit-field aside.
-    pub(super) fn union_cast_member(&self, to: i64, from: i64) -> Option<super::StructField> {
+    pub(super) fn union_cast_member(
+        &self,
+        to: i64,
+        from: i64,
+    ) -> Option<crate::c5::types::StructField> {
         let unqualified = crate::c5::types::unqualified_object_ty;
         let u = self.structs.get(struct_id_of(to)).filter(|u| u.is_union)?;
-        let plain = |f: &&super::StructField| f.array_size == 0 && f.bit_width == 0;
+        let plain = |f: &&crate::c5::types::StructField| f.array_size == 0 && f.bit_width == 0;
         (is_struct_value_ty(to) && unqualified(to) != unqualified(from))
             .then(|| {
                 (u.fields.iter().filter(plain)).find(|f| unqualified(f.ty) == unqualified(from))
@@ -6634,7 +6640,7 @@ impl Compiler {
     fn parse_bitfield_member(
         &mut self,
         obj_ast: Option<super::super::ast::ExprId>,
-        field: &super::StructField,
+        field: &crate::c5::types::StructField,
         field_ty: i64,
     ) -> Result<(), C5Error> {
         // The token after the member decides between a store, which
@@ -6724,7 +6730,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn member_value(&mut self, field: &super::StructField) {
+    fn member_value(&mut self, field: &crate::c5::types::StructField) {
         // A scalar member is loaded, the load left for an assignment to
         // rewrite; a struct member's address propagates so `s.inner.field`
         // chains; an array member decays as an array object does.
@@ -7122,7 +7128,7 @@ impl Compiler {
         // Resolve the leading member and then each `.field` / `[index]` step,
         // accumulating the byte offset. `cur_ty` / `cur_dims` track the
         // element type and remaining array dimensions of the current member.
-        let field_dims = |f: &super::StructField| -> alloc::vec::Vec<i64> {
+        let field_dims = |f: &crate::c5::types::StructField| -> alloc::vec::Vec<i64> {
             if !f.array_dims.is_empty() {
                 f.array_dims.clone()
             } else if f.array_size > 0 {
@@ -7212,7 +7218,7 @@ impl Compiler {
     }
 
     /// Consume one member name and return its `StructField` in struct `sid`.
-    fn offsetof_member(&mut self, sid: usize) -> Result<super::StructField, C5Error> {
+    fn offsetof_member(&mut self, sid: usize) -> Result<crate::c5::types::StructField, C5Error> {
         if self.lex.tk != Token::Id {
             return Err(
                 self.compile_err(Code::SYNTAX, "member name expected in `__builtin_offsetof`")

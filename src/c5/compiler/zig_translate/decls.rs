@@ -18,7 +18,7 @@ pub(super) type Enumerator = (String, String, String);
 /// A member of a record as declared: a named field, or an anonymous
 /// struct or union whose members the record's field list holds promoted.
 struct Member<'a> {
-    field: Option<&'a super::super::StructField>,
+    field: Option<&'a crate::c5::types::StructField>,
     anon: Option<usize>,
     /// The position of the member's first entry in the record's fields.
     index: usize,

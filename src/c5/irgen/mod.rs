@@ -299,7 +299,7 @@ struct Walker<'a> {
     /// funclet's `ent_pc` and the region.
     finally_calls: alloc::collections::BTreeMap<u32, (usize, u32)>,
     symbols: &'a [Symbol],
-    structs: &'a [crate::c5::compiler::StructDef],
+    structs: &'a [crate::c5::types::StructDef],
     target: Target,
     /// The enclosing loops / switches and open scopes, innermost last.
     loop_ctx: alloc::vec::Vec<LoopCtx>,

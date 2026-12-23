@@ -358,10 +358,10 @@ pub(super) fn lvalue_shape_label(expr: &Expr) -> &'static str {
 /// The register kind of a value of the SVE type `ty`, `None` for any
 /// other type.
 pub(super) fn sve_kind_of(
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[crate::c5::types::StructDef],
     ty: i64,
 ) -> Option<crate::c5::ir::LoadKind> {
-    use crate::c5::compiler::SveType;
+    use crate::c5::types::SveType;
     if !is_struct_value_ty(ty) {
         return None;
     }

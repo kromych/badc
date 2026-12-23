@@ -11,8 +11,9 @@ use alloc::vec::Vec;
 use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
+use super::Compiler;
 use super::decl_base;
-use super::{AnonBitfield, AnonMember, Compiler, StructField};
+use crate::c5::types::{AnonBitfield, AnonMember, StructField};
 use crate::c5::types::{
     as_long_double, is_decl_modifier, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up,
     struct_id_of, struct_ty_for,
@@ -186,7 +187,8 @@ impl Compiler {
             // and what the body declares is declared in this scope.
             Some((id, false)) => {
                 self.tag_scopes.bind(name, id);
-                self.structs[id] = super::StructDef::incomplete_tag(name, is_union, false);
+                self.structs[id] =
+                    crate::c5::types::StructDef::incomplete_tag(name, is_union, false);
                 (id, None)
             }
             None => self.register_aggregate_tag(name, is_union)?,
@@ -919,7 +921,9 @@ impl Compiler {
                 if !self.structs[id].fields.is_empty() {
                     if self.std.c23_keywords() {
                         self.structs
-                            .push(super::StructDef::incomplete_tag(name, is_union, false));
+                            .push(crate::c5::types::StructDef::incomplete_tag(
+                                name, is_union, false,
+                            ));
                         return Ok((self.structs.len() - 1, Some(id)));
                     }
                     return Err(self.compile_err(

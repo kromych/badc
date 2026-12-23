@@ -124,7 +124,7 @@ fn binary_operands_fit(op: &str, compound: bool, l: Operand, r: Operand) -> bool
 /// and its integer type (6.7.2.2p4), or arrays of compatible elements whose
 /// bounds agree where both are known (6.7.5.2p6). An array's qualifiers are
 /// its elements' (6.7.3p8), so one directly pointed to compares without them.
-fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
+fn pointees_compatible(structs: &[crate::c5::types::StructDef], a: i64, b: i64) -> bool {
     use crate::c5::types::{
         array_shape, enum_compatible, markers_of, struct_id_of, unqualified_version_ty,
         without_volatile_bit,
@@ -161,7 +161,7 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
 /// Whether the pointer keys `a` and `b` point directly to integer types,
 /// neither enumerated nor `_Bool`, that differ only in signedness, plain
 /// `char` being a type of its own (C99 6.2.5p15).
-fn sign_only_difference(structs: &[super::StructDef], a: i64, b: i64) -> bool {
+fn sign_only_difference(structs: &[crate::c5::types::StructDef], a: i64, b: i64) -> bool {
     use crate::c5::types::{ptr_depth_of, struct_id_of};
     if sign_blind(a) != sign_blind(b)
         || crate::c5::types::enum_id_of(a).is_some()
@@ -1178,7 +1178,7 @@ impl Compiler {
     }
 
     pub(super) fn type_warning(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
@@ -1201,7 +1201,7 @@ impl Compiler {
     /// register value is preserved bit-for-bit at the assignment
     /// store regardless of the tag.
     pub(super) fn type_warning_with_flags(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
@@ -1216,7 +1216,7 @@ impl Compiler {
     /// C99 6.5.16.1p1: the type a converted pointer points to keeps the
     /// qualifiers of the type the original points to.
     pub(super) fn discarded_qualifiers(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
     ) -> Option<TypeMismatch> {
@@ -1232,7 +1232,7 @@ impl Compiler {
     /// The mismatch [`Self::type_warning_with_flags`] reports other than a
     /// discarded qualifier of the pointed-to type.
     fn type_mismatch(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
@@ -1357,7 +1357,7 @@ impl Compiler {
 
     /// Two vector types of one size that `lax` lets convert implicitly.
     pub(super) fn lax_vector_pair(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
         lax: super::LaxVectors,
@@ -1384,7 +1384,7 @@ impl Compiler {
     /// default. The pointed-to types' own qualifiers are
     /// [`Self::discarded_qualifiers`]' to check.
     fn pointer_mismatch(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
     ) -> Option<TypeMismatch> {
@@ -1755,7 +1755,7 @@ impl Compiler {
     /// `None` when the parameter is no transparent union, the argument
     /// is the union itself, or nothing matches.
     pub(super) fn transparent_union_member(
-        structs: &[super::StructDef],
+        structs: &[crate::c5::types::StructDef],
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,

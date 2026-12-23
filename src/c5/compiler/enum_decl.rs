@@ -22,7 +22,8 @@ use alloc::vec::Vec;
 use super::super::error::C5Error;
 use super::super::symbol::{FnParams, FnType};
 use super::super::token::{Token, Ty};
-use super::{Compiler, EnumDef};
+use super::Compiler;
+use crate::c5::types::EnumDef;
 use crate::c5::types::{
     enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for, unsigned_ty,
 };
@@ -176,7 +177,7 @@ impl Compiler {
                 (Some(name), None) => self.define_enum_tag(name)?,
                 (None, None) => {
                     self.structs
-                        .push(super::StructDef::incomplete_tag("", false, true));
+                        .push(crate::c5::types::StructDef::incomplete_tag("", false, true));
                     self.structs.len() - 1
                 }
             };

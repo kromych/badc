@@ -68,7 +68,7 @@ type Named = (i64, Option<u32>);
 
 /// Whether element `el` initializes member `f` of the record at `base` as a
 /// whole.
-fn whole(el: &RuntimeInitElement, f: &super::super::StructField, base: i64) -> bool {
+fn whole(el: &RuntimeInitElement, f: &crate::c5::types::StructField, base: i64) -> bool {
     let at = base + f.offset as i64;
     matches!(el.value, RuntimeInitValue::Expr(_))
         && el.bitfield.is_none()
@@ -2584,7 +2584,10 @@ impl<'c> Body<'_, 'c> {
     /// is promoted from, by name, and whether it is a flexible array member:
     /// the one the parse recorded, else the one at its offset and of its
     /// type in a record with no anonymous members.
-    fn field_of(&self, e: ExprId) -> Option<(Vec<String>, &'c super::super::StructField, bool)> {
+    fn field_of(
+        &self,
+        e: ExprId,
+    ) -> Option<(Vec<String>, &'c crate::c5::types::StructField, bool)> {
         let Expr::Member {
             obj,
             field_off: off,
@@ -2619,7 +2622,7 @@ impl<'c> Body<'_, 'c> {
             return None;
         }
         let row = c.ptr_array_id_depth1(ty).map(|id| &c.structs[id].fields[0]);
-        let decays_to = |f: &super::super::StructField| {
+        let decays_to = |f: &crate::c5::types::StructField| {
             same(f.ty, ct::pointee_ty(ty))
                 || matches!((row, &f.array_dims[..]), (Some(r), [_, inner @ ..])
                     if same(r.ty, f.ty) && field_dims(r) == inner)

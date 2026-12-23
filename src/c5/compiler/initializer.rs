@@ -20,9 +20,9 @@ use super::super::error::C5Error;
 use super::super::lexer::{InitEntry, LexerSnapshot};
 use super::super::softfloat::F128;
 use super::super::token::{Token, Ty};
-use super::AnonMember;
 use super::Compiler;
 use super::const_expr::ConstVal;
+use crate::c5::types::AnonMember;
 use crate::c5::types::{
     add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,
@@ -288,7 +288,7 @@ impl RuntimeInitStores {
 /// holds the list's steps, the range's at index `range_step`.
 pub(super) struct DesignatedSubobject {
     pub offset: i64,
-    pub field: super::StructField,
+    pub field: crate::c5::types::StructField,
     pub extra: i64,
     pub stride: i64,
     steps: Vec<DesignatorStep>,
@@ -303,7 +303,7 @@ enum DesignatorStep {
     Member { sid: usize, idx: usize, base: i64 },
     /// Element `index` of the array member `array`.
     Element {
-        array: alloc::boxed::Box<super::StructField>,
+        array: alloc::boxed::Box<crate::c5::types::StructField>,
         index: i64,
         base: i64,
     },
@@ -1315,7 +1315,11 @@ impl Compiler {
         Ok(Some(n))
     }
 
-    fn member_excess_err(&self, struct_id: usize, field: &super::StructField) -> C5Error {
+    fn member_excess_err(
+        &self,
+        struct_id: usize,
+        field: &crate::c5::types::StructField,
+    ) -> C5Error {
         let s = &self.structs[struct_id].name;
         let text = format!("too many initializers for `{s}.{}`", field.name);
         self.compile_err(Code::INVALID_INITIALIZER, text)
@@ -1410,7 +1414,10 @@ impl Compiler {
     /// The field record of an element of array member `arr` (one rank
     /// dropped; a scalar leaf for the last rank), its element count and
     /// the bytes between its elements.
-    fn array_member_element(&self, arr: &super::StructField) -> (super::StructField, i64, i64) {
+    fn array_member_element(
+        &self,
+        arr: &crate::c5::types::StructField,
+    ) -> (crate::c5::types::StructField, i64, i64) {
         let dims: Vec<i64> = if arr.array_dims.len() >= 2 {
             arr.array_dims.clone()
         } else {
@@ -3225,13 +3232,13 @@ impl Compiler {
         &mut self,
         mut cur_offset: i64,
         mut cur_ty: i64,
-        entry_field: Option<super::StructField>,
+        entry_field: Option<crate::c5::types::StructField>,
     ) -> Result<DesignatedSubobject, C5Error> {
         // `entry_field` seeds the current object so a leading `[N]` step can
         // index an array member the caller already consumed (`.member[i]`,
         // where `.member` was read before this call). A `.member` step
         // overwrites it.
-        let mut last: Option<super::StructField> = entry_field;
+        let mut last: Option<crate::c5::types::StructField> = entry_field;
         let mut steps: Vec<DesignatorStep> = Vec::new();
         let mut range_step = usize::MAX;
         let mut extra: i64 = 0;
@@ -3358,7 +3365,7 @@ impl Compiler {
     fn fill_member_designator_chain_t(
         &mut self,
         struct_id: usize,
-        entry: &super::StructField,
+        entry: &crate::c5::types::StructField,
         entry_base: usize,
         target: InitTarget,
     ) -> Result<(), C5Error> {
@@ -3481,7 +3488,10 @@ impl Compiler {
     /// spelling earlier in the aggregate is a zero-storage position
     /// marker whose offset is not the fixed part's size, and the
     /// members after it hold the object's bytes.
-    pub(super) fn flexible_array_member(&self, struct_id: usize) -> Option<&super::StructField> {
+    pub(super) fn flexible_array_member(
+        &self,
+        struct_id: usize,
+    ) -> Option<&crate::c5::types::StructField> {
         self.structs[struct_id]
             .fields
             .last()
@@ -4770,7 +4780,7 @@ impl Compiler {
     fn fill_member_value_t(
         &mut self,
         struct_id: usize,
-        field: &super::StructField,
+        field: &crate::c5::types::StructField,
         target: InitTarget,
         field_base: usize,
         first_elided: bool,
@@ -4946,7 +4956,7 @@ impl Compiler {
     fn fill_member_value_runtime(
         &mut self,
         struct_id: usize,
-        field: &super::StructField,
+        field: &crate::c5::types::StructField,
         local_val: i64,
         field_base: i64,
         first_elided: bool,

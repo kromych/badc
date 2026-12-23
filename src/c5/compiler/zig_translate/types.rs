@@ -79,7 +79,7 @@ impl<'c> Tr<'c> {
         if tdims.is_empty() {
             return (v.dims, Some(td));
         }
-        let pointee = |f: &super::super::StructField| field_dims(f).ends_with(&tdims);
+        let pointee = |f: &crate::c5::types::StructField| field_dims(f).ends_with(&tdims);
         match v.dims.len().checked_sub(tdims.len()) {
             Some(k) if v.dims[k..] == tdims[..] => (&v.dims[..k], Some(td)),
             _ if self.array_field(v.ty).is_some_and(pointee) => (v.dims, Some(td)),
@@ -183,7 +183,7 @@ impl<'c> Tr<'c> {
     }
 
     /// The element of the array tag that is the base of `ty`, if it is one.
-    pub(super) fn array_field(&self, ty: i64) -> Option<&'c super::super::StructField> {
+    pub(super) fn array_field(&self, ty: i64) -> Option<&'c crate::c5::types::StructField> {
         let s = &self.c.structs[tag_id(ct::strip_ptr_levels(ty))?];
         s.is_array.then(|| &s.fields[0])
     }
@@ -191,7 +191,7 @@ impl<'c> Tr<'c> {
     /// The array `v` points to, of elements `f` with the function and typedef
     /// `v` declares; the tag holds the element type alone, which `int *[2]`
     /// and `int (*[2])(void)` share.
-    fn array_of(&mut self, v: &View, f: &super::super::StructField) -> R<String> {
+    fn array_of(&mut self, v: &View, f: &crate::c5::types::StructField) -> R<String> {
         let dims = field_dims(f);
         let elem = View {
             ty: f.ty,
@@ -480,7 +480,7 @@ pub(super) fn bounds(size: i64, dims: &[i64], zero_len: bool) -> Vec<i64> {
     d
 }
 
-pub(super) fn field_dims(f: &super::super::StructField) -> Vec<i64> {
+pub(super) fn field_dims(f: &crate::c5::types::StructField) -> Vec<i64> {
     bounds(f.array_size, &f.array_dims, f.zero_len)
 }
 

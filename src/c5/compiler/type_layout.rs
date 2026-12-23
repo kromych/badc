@@ -18,8 +18,8 @@ use super::super::error::C5Error;
 use super::super::ir::AggDesc;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::{StructDef, StructField};
 use crate::c5::target::Target;
+use crate::c5::types::{StructDef, StructField};
 use crate::c5::types::{
     add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty, strip_unsigned,
@@ -213,15 +213,15 @@ impl Compiler {
     }
 
     /// The ACLE SVE type the current identifier names on AArch64.
-    pub(super) fn lex_sve_type(&self) -> Option<super::SveType> {
+    pub(super) fn lex_sve_type(&self) -> Option<crate::c5::types::SveType> {
         (self.lex.tk == Token::Id && self.target.is_aarch64())
-            .then(|| super::SveType::of_name(&self.symbols[self.lex.curr_id_idx].name))
+            .then(|| crate::c5::types::SveType::of_name(&self.symbols[self.lex.curr_id_idx].name))
             .flatten()
     }
 
     /// The tag of SVE type `sve`, registered on first use as an incomplete
     /// entry under its builtin name.
-    pub(super) fn sve_type_tag(&mut self, sve: super::SveType) -> i64 {
+    pub(super) fn sve_type_tag(&mut self, sve: crate::c5::types::SveType) -> i64 {
         let name = sve.builtin_name();
         if let Some(id) = self
             .structs
@@ -238,7 +238,7 @@ impl Compiler {
     }
 
     /// The SVE type `ty` is, as a value.
-    pub(super) fn sve_type_of(&self, ty: i64) -> Option<super::SveType> {
+    pub(super) fn sve_type_of(&self, ty: i64) -> Option<crate::c5::types::SveType> {
         self.incomplete_aggregate_tag(ty)
             .and_then(|id| self.structs[id].sve)
     }

@@ -13,9 +13,9 @@ use super::dwarf::{
 };
 use super::elf_class::ElfClass;
 use crate::c5::codegen::ssa::cfi::{write_sleb128, write_uleb128};
-use crate::c5::compiler::{StructDef, StructField};
 use crate::c5::layout::write_struct;
 use crate::c5::symbol::DeclSpelling;
+use crate::c5::types::{StructDef, StructField};
 
 /// Section symbol the reloc resolves against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -99,7 +99,7 @@ pub use {
     },
     compiler::{
         AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
-        InlineStringOps, LaxVectors, Preprocessed, StructDef, StructField,
+        InlineStringOps, LaxVectors, Preprocessed,
         sanitize::{Check as SanitizerCheck, Sanitize},
     },
     depfile::{escape as dep_escape, prerequisites as dep_prerequisites, render as dep_render},
@@ -111,6 +111,7 @@ pub use {
     preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus},
     program::{AutoInclude, Program, SymVisibility, VariableInfo},
     target::{BinaryFormat, CodeModel, Target},
+    types::{StructDef, StructField},
     vm::{
         DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc,
         StackFrameInfo, StepMode, StopReason, Trace, Vm, VmDebugger, VmMemory, VmSession, VmStep,

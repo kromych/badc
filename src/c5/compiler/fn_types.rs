@@ -207,7 +207,10 @@ impl Compiler {
 
     /// The function type a member leads to and its depth, each array
     /// dimension a level its value decays through.
-    pub(super) fn field_fn_type(&self, field: &super::StructField) -> Option<(FnType, i64)> {
+    pub(super) fn field_fn_type(
+        &self,
+        field: &crate::c5::types::StructField,
+    ) -> Option<(FnType, i64)> {
         if field.fn_ptr_indirection <= 0 && field.fn_type.params.types.is_empty() {
             return None;
         }
@@ -231,7 +234,10 @@ impl Compiler {
 
     /// The function type an element of array member `field` leads to, and
     /// its depth.
-    pub(super) fn field_elem_fn_type(&self, field: &super::StructField) -> Option<(FnType, i64)> {
+    pub(super) fn field_elem_fn_type(
+        &self,
+        field: &crate::c5::types::StructField,
+    ) -> Option<(FnType, i64)> {
         let depth = field.fn_ptr_indirection;
         let (f, _) = self.field_fn_type(field)?;
         (depth > 0).then_some((f, depth))

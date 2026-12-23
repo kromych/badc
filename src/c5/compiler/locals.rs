@@ -2098,15 +2098,15 @@ impl Compiler {
         &mut self,
         loc_idx: usize,
         ty: i64,
-        sve: super::SveType,
+        sve: crate::c5::types::SveType,
     ) -> Result<(), C5Error> {
         use super::super::ast::Expr;
         use crate::c5::op::Intrinsic;
         let ptr_slot = self.reserve_slots(1);
         let size_slot = self.reserve_slots(1);
         let kind = match sve {
-            super::SveType::Predicate => Intrinsic::SvePlBytes,
-            super::SveType::Vector { .. } => Intrinsic::SveVlBytes,
+            crate::c5::types::SveType::Predicate => Intrinsic::SvePlBytes,
+            crate::c5::types::SveType::Vector { .. } => Intrinsic::SveVlBytes,
         };
         let pos = self.ast_src_pos();
         let size_ty = self.size_t_ty();
@@ -3064,7 +3064,7 @@ impl Compiler {
     pub(super) fn union_cast_literal(
         &mut self,
         t: i64,
-        m: super::StructField,
+        m: crate::c5::types::StructField,
     ) -> Result<(), C5Error> {
         use super::super::ast::{
             LocalInit, LocalInitPrelude, RuntimeInitElement, RuntimeInitValue,

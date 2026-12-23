@@ -11,7 +11,6 @@ use super::ssa::engine::{
 };
 use super::ssa::{self, Frame, Memory, Program as SsaProgram};
 use super::{Launch, Linked, RunOptions, host_index_u64};
-use crate::c5::compiler::{EnumDef, StructDef, StructField, SveType};
 use crate::c5::error::C5Error;
 use crate::c5::host::Host;
 use crate::c5::ir::{FunctionSsa, Inst, InstSrc, ValueId};
@@ -21,6 +20,7 @@ use crate::c5::softfp;
 use crate::c5::target::{LongDoubleKind, Target};
 use crate::c5::token::Ty;
 use crate::c5::types;
+use crate::c5::types::{EnumDef, StructDef, StructField, SveType};
 
 const MAX_DISPLAY_ELEMS: usize = 64;
 const MAX_DISPLAY_FIELDS: usize = 64;

@@ -34,7 +34,11 @@
 
 use crate::c5::ir::LoadKind;
 pub(super) use crate::c5::layout::round_up;
+use crate::c5::simd::SveElem;
 use crate::c5::token::{Tok, Token, Ty};
+use crate::c5::types;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 /// Base of the struct-tag namespace. Every primitive (including
 /// the long band at 300) sits below this.
@@ -303,11 +307,7 @@ pub(crate) fn add_ptr_levels(ty: i64, depth: i64) -> i64 {
 /// pointer (4 for a 32-bit one), the ABI width of a scalar (`long` is 4
 /// under LLP64, a `long double` the target's format), the laid-out size of
 /// an aggregate in `structs`. `float` is IEEE 754 single precision.
-pub(crate) fn value_size(
-    ty: i64,
-    structs: &[crate::c5::compiler::StructDef],
-    target: crate::c5::Target,
-) -> usize {
+pub(crate) fn value_size(ty: i64, structs: &[StructDef], target: crate::c5::Target) -> usize {
     if is_long_double_scalar(ty) {
         return target.long_double().size();
     }
@@ -841,7 +841,7 @@ pub(crate) fn pointee_qual_bits(from: i64, to: i64) -> i64 {
 
 /// The `const` and `volatile` of the type `ty` points to, an array's being
 /// its elements' (C99 6.7.3p8); `None` when `ty` is no pointer.
-fn pointee_quals(ty: i64, structs: &[crate::c5::compiler::StructDef]) -> Option<(bool, bool)> {
+fn pointee_quals(ty: i64, structs: &[StructDef]) -> Option<(bool, bool)> {
     let depth = ptr_depth_of(ty);
     if depth == 0 {
         return None;
@@ -862,11 +862,7 @@ fn pointee_quals(ty: i64, structs: &[crate::c5::compiler::StructDef]) -> Option<
 /// Whether converting a pointer of type `from` to type `to` drops the
 /// `const`, and the `volatile`, of the pointed-to type, which C99
 /// 6.5.16.1p1 requires `to`'s pointee to keep.
-pub(crate) fn discarded_pointee_quals(
-    to: i64,
-    from: i64,
-    structs: &[crate::c5::compiler::StructDef],
-) -> (bool, bool) {
+pub(crate) fn discarded_pointee_quals(to: i64, from: i64, structs: &[StructDef]) -> (bool, bool) {
     match (pointee_quals(to, structs), pointee_quals(from, structs)) {
         (Some(t), Some(f)) => (f.0 && !t.0, f.1 && !t.1),
         _ => (false, false),
@@ -1216,11 +1212,7 @@ pub(super) enum TypeText<'a> {
 }
 
 /// The text of `ty`, a type that leads to no function.
-pub(super) fn type_text(
-    ty: i64,
-    structs: &[crate::c5::compiler::StructDef],
-    how: TypeText,
-) -> alloc::string::String {
+pub(super) fn type_text(ty: i64, structs: &[StructDef], how: TypeText) -> alloc::string::String {
     match how {
         TypeText::Spelling => format_type(ty, structs),
         TypeText::Class(open) => type_class(ty, structs, open),
@@ -1235,7 +1227,7 @@ pub(super) fn type_text(
 /// unknown where it is incomplete.
 fn type_class(
     ty: i64,
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
     open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
 ) -> alloc::string::String {
     let ty = without_enum(ty);
@@ -1299,10 +1291,7 @@ fn type_class(
 /// renderer looks up the struct's source name; the fallback
 /// `struct@N` shows up only when the table isn't reachable
 /// (e.g. unit tests that build types by hand).
-pub(crate) fn format_type(
-    ty: i64,
-    structs: &[crate::c5::compiler::StructDef],
-) -> alloc::string::String {
+pub(crate) fn format_type(ty: i64, structs: &[StructDef]) -> alloc::string::String {
     use alloc::format;
     let unsigned = (ty & UNSIGNED_BIT) != 0;
     let bare = strip_unsigned(ty);
@@ -1417,7 +1406,7 @@ pub(super) fn format_signature(
     return_ty: i64,
     params: &[i64],
     is_variadic: bool,
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
 ) -> alloc::string::String {
     alloc::format!(
         "{} ({})",
@@ -1435,7 +1424,7 @@ fn format_fn_type(
     ret: i64,
     f: &crate::c5::symbol::FnType,
     (tag, depth): (i64, i64),
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     let top = usize::try_from(ptr_depth_of(tag)).unwrap_or(0);
@@ -1484,7 +1473,7 @@ pub(super) fn fn_type_spelling(
     tag: i64,
     f: &crate::c5::symbol::FnType,
     depth: i64,
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
 ) -> alloc::string::String {
     fn_type_text_as(tag, f, depth, structs, TypeText::Spelling)
 }
@@ -1494,7 +1483,7 @@ pub(super) fn fn_type_text_as(
     tag: i64,
     f: &crate::c5::symbol::FnType,
     depth: i64,
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     let mut levels = depth.max(1);
@@ -1513,7 +1502,7 @@ pub(super) fn fn_type_text_as(
 /// qualifiers (C17 6.7.6.3p15).
 fn format_fn_params(
     p: &crate::c5::symbol::FnParams,
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
     how: TypeText,
 ) -> alloc::string::String {
     let mut parts: alloc::vec::Vec<alloc::string::String> = p
@@ -1545,7 +1534,7 @@ fn format_fn_params(
 fn format_params(
     params: &[i64],
     is_variadic: bool,
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
 ) -> alloc::string::String {
     let mut parts: alloc::vec::Vec<alloc::string::String> =
         params.iter().map(|&p| format_type(p, structs)).collect();
@@ -1600,7 +1589,7 @@ pub(crate) fn is_char_value_ty(ty: i64) -> bool {
 /// multidimensional array's element type is the inner array, not the
 /// character type, so it counts as an array only.
 pub(crate) fn ssp_classify(
-    structs: &[crate::c5::compiler::StructDef],
+    structs: &[StructDef],
     ty: i64,
     array_size: i64,
     multi_dim: bool,
@@ -1609,7 +1598,7 @@ pub(crate) fn ssp_classify(
     // A struct cannot contain itself by value, so the walk terminates; the
     // bound only keeps a malformed table from recursing without end.
     fn walk(
-        structs: &[crate::c5::compiler::StructDef],
+        structs: &[StructDef],
         ty: i64,
         array_size: i64,
         multi_dim: bool,
@@ -1656,10 +1645,7 @@ pub(crate) fn ssp_classify(
 /// aggregate `id`: an aggregate whose element is another one (a
 /// variable-length array of rows) contributes its bounds, as an array of
 /// arrays is (C99 6.7.5.2p3). A negative bound is unspecified or variable.
-pub(super) fn array_shape(
-    structs: &[crate::c5::compiler::StructDef],
-    mut id: usize,
-) -> (i64, alloc::vec::Vec<i64>) {
+pub(super) fn array_shape(structs: &[StructDef], mut id: usize) -> (i64, alloc::vec::Vec<i64>) {
     let mut dims = alloc::vec::Vec::new();
     loop {
         let f = &structs[id].fields[0];
@@ -1681,7 +1667,7 @@ pub(crate) fn struct_ty_for(id: usize) -> i64 {
 
 /// `true` when `ty` is a GNU C vector type: an aggregate *value* (not a
 /// pointer to one) whose synthesized `StructDef` carries `is_vector`.
-pub(crate) fn is_vector_ty(structs: &[crate::c5::compiler::StructDef], ty: i64) -> bool {
+pub(crate) fn is_vector_ty(structs: &[StructDef], ty: i64) -> bool {
     if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
         return false;
     }
@@ -2158,6 +2144,472 @@ pub(super) fn load_op_for(ty: i64, target: crate::c5::Target) -> LoadKind {
     load_kind(ty, target, LoadKind::I64)
 }
 
+/// Captured enum tag + constants for DWARF emission. C99 6.7.2.2
+/// enums collapse to `int` in c5 -- the tag carries no semantic
+/// weight at the type level -- but preserving the (name, value)
+/// pairs lets the DWARF emitter produce DW_TAG_enumeration_type
+/// + DW_TAG_enumerator children so `(gdb) ptype enum Tag` works.
+/// An untagged enum has an empty `name` and gets a DIE without
+/// DW_AT_name.
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    pub constants: Vec<(String, i64)>,
+    /// The enum's underlying integer type tag (`Ty::Int` for a plain
+    /// enum, a sub-int width for `__attribute__((packed))`). A bare
+    /// `enum Tag` reference resolves its size / alignment through this.
+    pub underlying_ty: i64,
+    /// Tag registry index in `Program::structs`, when known.
+    pub tag_id: Option<usize>,
+}
+
+impl EnumDef {
+    /// Byte size of the underlying integer type. Packed enums narrow to
+    /// 1/2/4/8; a plain enum is 4. Target-independent: the underlying
+    /// type is never `long`.
+    pub fn byte_size(&self) -> u8 {
+        let t = types::signed_ty(self.underlying_ty);
+        if t == super::token::Ty::Char as i64 {
+            1
+        } else if t == super::token::Ty::Short as i64 {
+            2
+        } else if t == super::token::Ty::Int as i64 {
+            4
+        } else {
+            8
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDef {
+    pub name: String,
+    /// Total size in bytes -- sum of field sizes (each placed at
+    /// its natural alignment) for structs, `max(field size)` for
+    /// unions, padded up to the struct's own alignment. Always at
+    /// least 8 (c5 has no zero-sized aggregates).
+    pub size: usize,
+    /// Alignment of the aggregate in bytes -- the max alignment of
+    /// any field, capped at 8 (the rest of c5's IR -- locals,
+    /// stack pushes, GOT entries -- is 8-byte slotted, so
+    /// over-aligning a struct above 8 buys nothing). `0` until
+    /// `parse_aggregate_body` finishes.
+    pub align: usize,
+    /// The attribute-derived part of `align`: the widest `aligned(N)` /
+    /// `_Alignas` reaching the aggregate through its tag, body, members,
+    /// or a member's typedef, 0 when the alignment is purely natural.
+    pub explicit_align: u32,
+    /// The alignment the members require with every `aligned(N)` /
+    /// `_Alignas` / `packed` / `#pragma pack` removed, computed
+    /// recursively through nested aggregates. `align` cannot report it
+    /// once an attribute raised or lowered the aggregate, and object
+    /// placement keeps it as a floor. `0` until layout finishes.
+    pub natural_align: usize,
+    /// The widest member alignment as placed, without an `aligned(N)` on the
+    /// aggregate itself: AAPCS64's natural alignment. `0` until layout finishes.
+    pub member_align: usize,
+    pub fields: Vec<StructField>,
+    /// Unnamed bit-fields, in declaration order. C99 6.7.2.1p11 makes
+    /// them members that reserve storage, but they have no name, so
+    /// they are not addressable and do not appear in `fields`. The
+    /// post-body `packed` re-lay replays them from here to reproduce
+    /// the placement the natural pass computed.
+    pub anon_bitfields: Vec<AnonBitfield>,
+    /// Members promoted from an anonymous struct/union, in declaration
+    /// order. `fields` cannot express the boundary between this
+    /// aggregate's members and a member's own members, which the
+    /// post-body `packed` re-lay needs: packing removes the padding
+    /// between an aggregate's members, not the padding inside a
+    /// member's type.
+    pub anon_members: Vec<AnonMember>,
+    /// `true` for `union` definitions. The only effect on layout
+    /// is that every field sits at offset 0 and the aggregate
+    /// size is `max(field size)` instead of the sum. Member
+    /// access otherwise reuses the struct path verbatim.
+    pub is_union: bool,
+    /// `false` for a tag that has been named but whose body has not
+    /// been parsed (C99 6.7.2.3 incomplete type). Size cannot stand in
+    /// for this: a complete empty `struct {}` and a struct whose only
+    /// member is a flexible array both have size 0.
+    pub is_complete: bool,
+    /// `true` for the synthesized aggregate that models a GNU C vector type
+    /// (`__attribute__((vector_size(N)))`). It has one array field of the
+    /// element type; the flag lets the cast and binary-operator paths treat it
+    /// as a vector (reinterpret casts, element-wise operators) rather than a
+    /// plain struct.
+    pub is_vector: bool,
+    /// `true` for the synthesized aggregate that models the pointee of a
+    /// pointer-to-array type (`T (*)[N]`, or `A *` for an array typedef
+    /// `A`). It has one array field of the element type; the entry gives
+    /// the pointer-to-array tag a first-class type id, so the array layer
+    /// survives typedefs and extra pointer levels, and `pointee_size`
+    /// yields the row size. Only pointer depths >= 1 of the tag occur:
+    /// the last dereference decays to the element pointer (C99 6.3.2.1p3)
+    /// instead of producing the depth-0 value.
+    pub is_array: bool,
+    /// `true` when the source declared no tag and `name` is the synthetic
+    /// one the registry needs as a key. C99 6.7.2.3 gives such a type no
+    /// name, so DWARF describes it with no `DW_AT_name`; the synthetic
+    /// spelling carries a parse-order serial and matches nothing across
+    /// translation units.
+    pub is_anonymous: bool,
+    /// GNU `transparent_union`: a function parameter of this union type
+    /// accepts an argument compatible with any member and takes it as
+    /// that member. Set only when the attribute is honored
+    /// (`mark_transparent_union`).
+    pub is_transparent_union: bool,
+    /// GNU `designated_init`: an initializer names each member it gives a
+    /// value by a designator.
+    pub designated_init: bool,
+    /// A cast type-name in this unit names the aggregate. C99 6.5.4 makes
+    /// that a use of the type whatever becomes of the value, so debug info
+    /// keeps a DIE for it with no object of the type declared.
+    pub cast_named: bool,
+    /// For a variable-length array's type (C99 6.7.5.2): the frame slot of
+    /// its byte count, which `sizeof` and pointer arithmetic read; `size` is 0.
+    pub vla_size_slot: Option<i64>,
+    /// An enumeration tag (C99 6.7.2.2). Its entry is the type only while
+    /// incomplete; once the list closes, the type is `enum_underlying`.
+    pub is_enum: bool,
+    pub enum_underlying: Option<i64>,
+    /// An ACLE SVE type (`__SVInt32_t`, `__SVBool_t`). It is sizeless: the
+    /// entry stays incomplete, so the rules of an incomplete type apply
+    /// besides those the ACLE lifts.
+    pub sve: Option<SveType>,
+    /// A language's string value: a data pointer and a byte length as the
+    /// first two fields. Debuggers preview it as text.
+    pub string_view: bool,
+    /// The name spells the type in its own language, keyword included;
+    /// debuggers show it without a C `struct` / `union` / `enum` keyword.
+    pub spelled_name: bool,
+    /// A tagged union: field 0 is the tag, an enumeration whose constant
+    /// named like a later field is the tag value that selects it.
+    pub tagged: bool,
+}
+
+/// An ACLE SVE type: a scalable vector, or the predicate `svbool_t`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SveType {
+    /// A vector of elements of size log2 `size`.
+    Vector { size: u8, kind: SveElem },
+    /// One predicate bit per byte of a vector.
+    Predicate,
+}
+
+impl SveType {
+    /// The builtin name that spells the type, the inverse of [`Self::of_name`].
+    pub(crate) fn builtin_name(self) -> String {
+        let (kind, size) = match self {
+            SveType::Predicate => return String::from("__SVBool_t"),
+            SveType::Vector { size, kind } => (kind, size),
+        };
+        let kind = match kind {
+            SveElem::Signed => "Int",
+            SveElem::Unsigned => "Uint",
+            SveElem::Float => "Float",
+            SveElem::BFloat => "Bfloat",
+        };
+        alloc::format!("__SV{kind}{}_t", 8u32 << size)
+    }
+
+    /// The type the builtin name spells (ACLE, SVE types).
+    pub(crate) fn of_name(name: &str) -> Option<Self> {
+        use SveElem::*;
+        let (kind, bits) = match name.strip_prefix("__SV")?.strip_suffix("_t")? {
+            "Bool" => return Some(SveType::Predicate),
+            n => {
+                let at = n.find(|c: char| c.is_ascii_digit())?;
+                let kind = match &n[..at] {
+                    "Int" => Signed,
+                    "Uint" => Unsigned,
+                    "Float" => Float,
+                    "Bfloat" => BFloat,
+                    _ => return None,
+                };
+                (kind, n[at..].parse::<u32>().ok()?)
+            }
+        };
+        let size = match (kind, bits) {
+            (Signed | Unsigned, 8) => 0,
+            (Signed | Unsigned | Float | BFloat, 16) => 1,
+            (Signed | Unsigned | Float, 32) => 2,
+            (Signed | Unsigned | Float, 64) => 3,
+            _ => return None,
+        };
+        Some(SveType::Vector { size, kind })
+    }
+}
+
+impl StructDef {
+    /// A tag declared without its body: an incomplete type (C99 6.7.2.3).
+    pub(crate) fn incomplete_tag(name: &str, is_union: bool, is_enum: bool) -> Self {
+        StructDef {
+            name: name.to_string(),
+            size: 0,
+            align: 1,
+            explicit_align: 0,
+            natural_align: 0,
+            member_align: 0,
+            fields: Vec::new(),
+            anon_bitfields: Vec::new(),
+            anon_members: Vec::new(),
+            is_union,
+            is_complete: false,
+            is_vector: false,
+            is_array: false,
+            is_anonymous: false,
+            is_transparent_union: false,
+            designated_init: false,
+            cast_named: false,
+            vla_size_slot: None,
+            is_enum,
+            enum_underlying: None,
+            sve: None,
+            string_view: false,
+            spelled_name: false,
+            tagged: false,
+        }
+    }
+
+    /// A complete aggregate (`struct` or `union`) with no members yet.
+    #[cfg(any(
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
+        StructDef {
+            size,
+            align,
+            natural_align: align,
+            member_align: align,
+            is_complete: true,
+            ..Self::incomplete_tag(&name, is_union, false)
+        }
+    }
+
+    /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3", feature = "zig"))]
+    pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
+        let mut sd = Self::incomplete_tag(&name, false, true);
+        sd.enum_underlying = Some(underlying);
+        sd
+    }
+
+    /// The keyword that declared the tag.
+    pub(super) fn keyword(&self) -> &'static str {
+        if self.is_enum {
+            "enum"
+        } else if self.is_union {
+            "union"
+        } else {
+            "struct"
+        }
+    }
+}
+
+/// One unnamed bit-field of an aggregate (`int :N;`). `before` is the
+/// index in `StructDef::fields` of the first named member declared
+/// after it, `unit` the declared type's size in bytes, and `width` the
+/// requested bit count -- 0 for the C99 6.7.2.1p11 form that only ends
+/// the current storage unit. `align` is the unit's MS-layout alignment,
+/// `explicit_align` the one its attributes ask for and `type_align` the
+/// one a typedef gives its type, each 0 when none. `bit_start` is the
+/// aggregate bit its placement begins at.
+#[derive(Debug, Clone, Copy)]
+pub struct AnonBitfield {
+    pub before: u32,
+    pub width: u32,
+    pub unit: u8,
+    pub align: u8,
+    pub explicit_align: u32,
+    pub type_align: u32,
+    pub bit_start: u32,
+    /// `packed` on the aggregate or the member, as for [`StructField::packed`].
+    pub packed: bool,
+}
+
+impl AnonBitfield {
+    /// The declared type's alignment outside the MS layout: a typedef's, or the size.
+    pub fn declared_align(&self) -> usize {
+        if self.type_align > 0 {
+            self.type_align as usize
+        } else {
+            self.unit as usize
+        }
+    }
+}
+
+/// One member promoted from an anonymous struct/union (C11 6.7.2.1p13).
+/// `first` is its first entry in `StructDef::fields` and `count` how many
+/// it contributed -- 0 when the anonymous aggregate has no named member
+/// of its own -- with `offset` the member's byte offset in the enclosing
+/// aggregate and `size` its type's size. `inner` is the anonymous
+/// aggregate's own definition: the promoted run mirrors its field list
+/// one-to-one, so its `anon_members` describe the runs nested inside this
+/// one and the records form a tree of arbitrary depth.
+#[derive(Debug, Clone, Copy)]
+pub struct AnonMember {
+    pub first: u32,
+    pub count: u32,
+    pub offset: usize,
+    pub size: usize,
+    pub inner: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructField {
+    pub name: String,
+    /// Byte offset of the field from the start of the struct.
+    /// For a bitfield, the byte offset of the *storage unit*
+    /// (8-byte word) the bitfield lives in.
+    pub offset: usize,
+    /// `ty`-encoded type of the field.
+    pub ty: i64,
+    /// Mirrors `Symbol::incomplete_enum_tag` for a pointer member; a
+    /// member of the enum type itself has no complete type to take.
+    pub enum_tag: Option<u32>,
+    /// Array dimension if the field was declared as `T xs[N]`;
+    /// 0 when the field is a scalar / pointer / struct value.
+    /// For a 2D field `T xs[N][M]` this stores the total element
+    /// count (`N * M`) and `inner_array_size = M`. `s.xs` decays
+    /// to a pointer-to-element the same way a local array does.
+    pub array_size: i64,
+    /// Inner dimension for a 2D-or-greater array field
+    /// (`T xs[N][M]` -> `M`). Mirrors `Symbol::inner_array_size`:
+    /// with this set, the `s.xs[i]` postfix scales `i` by
+    /// `M * sizeof(T)` and stays at pointer type so the next
+    /// `[j]` decays to an element. Used by the 2D-init padding
+    /// path. 0 for 1D / scalar fields.
+    pub inner_array_size: i64,
+    /// Full dimension list for an N-dim array field, outermost
+    /// first. Mirrors `Symbol::array_dims`. Empty for non-array
+    /// or 1D-array fields. The field-access decay path forms the
+    /// row the member's value points to from it.
+    pub array_dims: Vec<i64>,
+    /// The bound was spelled `[0]` (a GNU zero-length array, complete
+    /// with size zero) rather than `[]`; both store `array_size = -1`.
+    pub zero_len: bool,
+    /// Bit offset within the storage unit. Meaningful only when
+    /// `bit_width > 0`.
+    pub bit_offset: u32,
+    /// Bit width of a bitfield, or 0 for a regular field. Bitfields
+    /// pack into shared storage units sized by their base type
+    /// (C99 6.7.2.1p11); reads emit a load-shift-mask sequence and
+    /// writes emit a load-clear-shift-or-store sequence keyed by
+    /// `bit_unit_size`.
+    pub bit_width: u32,
+    /// Storage-unit size in bytes (1, 2, 4, or 8). Picks the
+    /// matching `Lc/Lh/Lw/Li` and `Sc/Sh/Sw/Si` opcodes for the
+    /// bitfield read / write so a 32-bit-base bitfield does not
+    /// load eight bytes (which would mix in adjacent fields). A packed
+    /// field no such window fits inside its aggregate has the 3, 5, 6
+    /// or 7 bytes it spans, accessed in pieces.
+    /// Meaningful only when `bit_width > 0`; 0 otherwise.
+    pub bit_unit_size: u8,
+    /// Function-pointer lineage tag (mirrors
+    /// `Symbol::fn_ptr_indirection`). 0 for non-fn-ptr fields;
+    /// `n >= 1` for fields whose value, after `n - 1` derefs, is
+    /// the fn-pointer rvalue. `Symbol::fn_ptr_indirection`'s
+    /// convention: 1 means the field IS the fn-pointer, 2 means
+    /// it's a pointer-to-fn-pointer, etc. The post-load handler
+    /// in member access seeds `pending.fn_ptr_chain_depth` from
+    /// this so a following unary `*` recognizes the C99 6.3.2.1
+    /// function-to-pointer no-op decay instead of emitting a
+    /// spurious `Li` that loads through code memory.
+    pub fn_ptr_indirection: i64,
+    /// Fn-pointer lineage of the value a call through this field
+    /// returns (mirrors `Symbol::fn_ptr_ret_indirection`, same plus-1
+    /// convention). The postfix call arm seeds `fn_ptr_chain_depth`
+    /// from it so `(*s.cb(x))(y)`-style chains decay instead of
+    /// loading through the returned function pointer.
+    pub fn_ptr_ret_indirection: i64,
+    /// The function type a function-pointer field points to, as
+    /// `Symbol::fn_type` holds one; the default for every other field. A
+    /// `s.fp(args)` / `s->fp(args)` call converts each argument to its
+    /// parameter type (C99 6.5.2.2p7), splits the list at the fixed count
+    /// for the host variadic ABI, and marshals by the convention, which
+    /// the EFI boot- and runtime-services tables declare on their members.
+    pub(crate) fn_type: crate::c5::symbol::FnType,
+    /// Non-zero for a field promoted from an anonymous union (C11
+    /// 6.7.2.1p13). All members of one anonymous union share the same
+    /// value; the same id groups them so a brace-list initializer
+    /// treats the whole union as a single positional sub-object
+    /// (C99 6.7.8: one initializer fills the first member). Zero for a
+    /// regular field and for anonymous-struct members, which keep
+    /// distinct positions.
+    pub anon_union_group: u32,
+    /// Non-zero for a field promoted from an anonymous struct (C11
+    /// 6.7.2.1p13). The members keep distinct positions, but the same id
+    /// groups them so a brace-enclosed sub-initializer fills the whole
+    /// anonymous struct in order (`union { struct { int a, b; }; ... } x =
+    /// { { 1, 2 } }`). Zero for a regular field and for anonymous-union
+    /// members, which the `anon_union_group` path handles.
+    pub anon_struct_group: u32,
+    /// Alignment requested for this field by an explicit
+    /// `__attribute__((aligned(N)))` / `_Alignas(N)`, or 0 when the
+    /// field sits at its type's natural alignment. `packed` drops a
+    /// field's natural alignment but not an explicit request (an
+    /// `aligned(64)` member stays 64-aligned inside a packed struct), so
+    /// the re-lay path needs the request preserved.
+    /// The MS layout adds what the field's type requires.
+    pub explicit_align: u32,
+    /// For a bit-field, the alignment a typedef gives its type, 0 when
+    /// none; the MS layout keeps it through packing.
+    pub type_align: u32,
+    /// Alignment the layout placed this field at, including a
+    /// typedef-carried `aligned(N)` the flat field type cannot express.
+    /// `__alignof__` on a member lvalue reports it. A bit-field records
+    /// the alignment of its storage unit in the MS layout.
+    pub align: u32,
+    /// How the member declaration spelled the type; see
+    /// [`crate::c5::symbol::DeclSpelling`]. Debug info only.
+    /// `packed` on the aggregate, the member's declaration or the member
+    /// (gcc's `DECL_PACKED`): a packed bit-field wider than a byte is laid
+    /// out as a bit-field wherever it starts.
+    pub packed: bool,
+    pub decl_spelling: crate::c5::symbol::DeclSpelling,
+}
+
+impl StructField {
+    /// A regular, non-bitfield, non-array member at byte offset `offset`.
+    #[cfg(any(
+        test,
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
+        StructField {
+            name,
+            offset,
+            ty,
+            enum_tag: None,
+            array_size: 0,
+            inner_array_size: 0,
+            array_dims: Vec::new(),
+            zero_len: false,
+            bit_offset: 0,
+            bit_width: 0,
+            bit_unit_size: 0,
+            fn_ptr_indirection: 0,
+            fn_ptr_ret_indirection: 0,
+            fn_type: crate::c5::symbol::FnType::default(),
+            anon_union_group: 0,
+            anon_struct_group: 0,
+            explicit_align: 0,
+            type_align: 0,
+            align: 8,
+            packed: false,
+            decl_spelling: crate::c5::symbol::DeclSpelling::default(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod ty_tag {
     #[test]
@@ -2483,7 +2935,7 @@ mod ty_tag {
 
     #[test]
     fn an_untagged_aggregate_is_its_members_whatever_its_ordinal() {
-        use crate::c5::compiler::{StructDef, StructField};
+        use crate::c5::types::{StructDef, StructField};
         let int = Ty::Int as i64;
         let untagged = |id: usize, member: &str, ty: i64| {
             let mut s =

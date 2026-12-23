@@ -7,13 +7,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::ast::{Expr, ExprId, MemTransferOp, UnOp};
-use super::super::diag::{Code, Diagnostic};
-use super::super::error::C5Error;
 use super::super::lexer::LexerSnapshot;
 use super::super::token::Token;
 use super::Compiler;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::diag::{Code, Diagnostic};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     add_ptr_level, argument_promotion, is_pointer_ty, is_struct_ty, is_vector_ty,
     unqualified_version_ty, unsigned_ty, void_ptr_ty,
 };

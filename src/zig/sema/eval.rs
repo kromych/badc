@@ -19,8 +19,8 @@ use super::options::Operand;
 use super::{
     CallModifier, CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Peer, Sema,
 };
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::{F128, Format};
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::{F128, Format};
 
 /// Zig's note for a value of a type expression that is not comptime-known.
 const TYPES: &str = "types must be comptime-known";

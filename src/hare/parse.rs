@@ -16,7 +16,7 @@ pub(crate) const NESTING_COST: u32 = 4;
 /// The deepest nesting the parser and the checker walk: the shared expression
 /// depth limit, fitted to the compile thread's stack, over [`NESTING_COST`].
 pub(crate) fn depth_limit() -> u32 {
-    crate::c5::expr_depth_limit() / NESTING_COST
+    crate::depth::expr_depth_limit() / NESTING_COST
 }
 
 type ForPredicate = (

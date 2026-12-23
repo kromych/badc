@@ -5,10 +5,10 @@ mod call;
 
 use alloc::vec::Vec;
 
-use crate::c5::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
-use crate::c5::types::Ty;
+use crate::badc_codegen::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
 
 use crate::fortran::ast::{BinaryOp, UnaryOp};
 use crate::fortran::hir::*;
@@ -2301,7 +2301,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         kind: k,
                     };
                 };
-                let mark = |b: &mut crate::c5::codegen::ssa::build::SsaBuilder, v: ValueId| {
+                let mark = |b: &mut crate::badc_codegen::ssa::build::SsaBuilder, v: ValueId| {
                     if k <= 4 { b.mark_f32(v) } else { v }
                 };
                 match op {

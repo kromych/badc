@@ -5,11 +5,11 @@ mod inquiry;
 mod scalar;
 mod transform;
 
-use crate::c5::debug_info::VOID_PTR;
+use crate::badc_backend::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::types::Ty;
+use crate::badc_codegen::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::types::Ty;
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;

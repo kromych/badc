@@ -3,7 +3,7 @@
 //! expected substring (so we don't pin exact wording of line numbers).
 
 use super::Compiler;
-use crate::c5::asm::asm_symbol_spelling;
+use crate::badc_codegen::asm::asm_symbol_spelling;
 
 fn expect_compile_error(src: &str, needle: &str) {
     match Compiler::new(src.to_string()).compile() {
@@ -165,7 +165,7 @@ fn alignas_on_a_bit_field_is_diagnosed() {
 /// handling covers.
 #[test]
 fn an_asm_declared_to_change_sp_warns() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let warns = |body: &str, target: Target| {
         let src = alloc::format!("{body}\nint main(void) {{ return 0; }}\n");
         Compiler::with_options(src, target, crate::CompileOptions::default())
@@ -173,7 +173,7 @@ fn an_asm_declared_to_change_sp_warns() {
             .expect("compile")
             .warnings
             .iter()
-            .any(|w| w.code == crate::c5::diag::Code::INLINE_ASM)
+            .any(|w| w.code == crate::badc_codegen::diag::Code::INLINE_ASM)
     };
     let (a64, x64) = (Target::LinuxAarch64, Target::LinuxX64);
     for name in ["sp", "#wsp", "31", "63", "077"] {
@@ -205,7 +205,7 @@ fn an_asm_declared_to_change_sp_warns() {
         .expect("compile")
         .warnings
         .iter()
-        .filter(|w| w.code == crate::c5::diag::Code::INLINE_ASM)
+        .filter(|w| w.code == crate::badc_codegen::diag::Code::INLINE_ASM)
         .filter_map(|w| w.loc.as_ref().map(|l| l.line))
         .collect();
     assert_eq!(lines, [2]);
@@ -270,7 +270,7 @@ fn thread_local_alignment_follows_the_loader() {
     // The ELF image carries the objects' alignment in `PT_TLS`, so any
     // power of two is placed; dyld and the Windows loader allocate the
     // block from the heap, a 16-byte boundary.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "typedef struct __attribute__((aligned(32))) { long a, b, c, d; } S32;\n\
                _Thread_local S32 w; _Thread_local _Alignas(16) int x;\n\
                int main(void) { w.a = 1; x = 2; return w.a + x; }";
@@ -305,7 +305,7 @@ fn thread_local_alignment_follows_the_loader() {
 fn static_alignment_follows_the_loader() {
     // C11 6.7.5p3: an alignment the loaded image cannot keep is diagnosed:
     // past 64 KiB, and on Mach-O, which slides by 16 KiB pages, past that.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let sources = |align: usize| {
         let s = format!("struct S {{ _Alignas({align}) char c; }};\n");
         [
@@ -356,7 +356,7 @@ fn an_extern_declaration_waits_for_the_definitions_alignment_check() {
     // C99 6.9.2: a declaration without an initializer defines nothing, so an
     // alignment past what the Mach-O image keeps is diagnosed at the
     // definition and the declaration places no storage the image would hold.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let s = "struct S { _Alignas(32768) char c; };\n\
              struct T { _Alignas(32) char c; };\n";
     for decl in [
@@ -387,7 +387,7 @@ fn an_extern_declaration_waits_for_the_definitions_alignment_check() {
 
 #[test]
 fn overaligned_automatic_is_realigned() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     // An over-aligned automatic object -- an explicit declarator request or
     // one inherited from an over-aligned type -- is now placed on its
     // boundary rather than rejected. Both shapes compile.
@@ -656,7 +656,7 @@ fn function_pointer_initializer_over_a_prototype_is_quiet() {
         !prog
             .warnings
             .iter()
-            .any(|w| w.code == crate::c5::diag::Code::UNDEFINED_FUNCTION),
+            .any(|w| w.code == crate::badc_codegen::diag::Code::UNDEFINED_FUNCTION),
         "a declared function needs no undefined-function warning, got {:?}",
         prog.warnings,
     );
@@ -673,7 +673,7 @@ fn function_pointer_initializer_over_an_undefined_static_warns() {
     assert!(
         prog.warnings
             .iter()
-            .any(|w| w.code == crate::c5::diag::Code::UNDEFINED_FUNCTION),
+            .any(|w| w.code == crate::badc_codegen::diag::Code::UNDEFINED_FUNCTION),
         "expected an undefined-function warning, got {:?}",
         prog.warnings,
     );
@@ -786,7 +786,7 @@ fn prototype_after_definition_at_pc_zero() {
                int foo_fn(int x); \
                int main() { return foo_fn(41); }";
     let prog = crate::c5::Compiler::new(src.to_string()).compile().unwrap();
-    let vm_result = crate::c5::Vm::new(prog).run().unwrap();
+    let vm_result = crate::badc_backend::Vm::new(prog).run().unwrap();
     assert_eq!(vm_result, 42);
 }
 
@@ -822,7 +822,7 @@ fn tentative_definition_merge() {
     // tentative-then-defined globals.
     let src = "int x; int x = 5; int main() { return x; }";
     let prog = crate::c5::Compiler::new(src.to_string()).compile().unwrap();
-    let vm_result = crate::c5::Vm::new(prog).run().unwrap();
+    let vm_result = crate::badc_backend::Vm::new(prog).run().unwrap();
     assert_eq!(vm_result, 5);
 }
 
@@ -880,7 +880,7 @@ fn a_constant_p_operand_stages_no_storage() {
         let found = program.data.windows(lit.len()).any(|w| w == lit.as_bytes());
         assert!(!found, "`{lit}` staged");
     }
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 0);
 }
 
 /// A tag an initializer defines -- in a compound literal's or a cast's type
@@ -903,7 +903,7 @@ fn a_tag_a_pre_scan_defined_is_one_entity() {
                }\n\
                int main(void) { return f(1) == 29 ? 0 : 1; }\n";
     let program = Compiler::new(src.into()).compile().expect("compile");
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 0);
 }
 
 /// An enumeration a pre-scan read in a statement expression whose scope then
@@ -920,7 +920,7 @@ fn an_enumeration_a_pre_scan_defined_is_one_type() {
     let program = Compiler::new(src.into()).compile().expect("compile");
     let warned: Vec<String> = program.warnings.iter().map(|w| w.to_string()).collect();
     assert!(!warned.iter().any(|w| w.contains("[B3017]")), "{warned:?}");
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 0);
 }
 
 /// A label and a jump in a statement expression that a pre-scan parses and
@@ -937,7 +937,7 @@ fn a_pre_scan_leaves_no_label_behind() {
                }\n\
                int main(void) { return f(3) == 338 && f(0) == 258 ? 0 : 1; }\n";
     let program = Compiler::new(src.into()).compile().expect("compile");
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 0);
 }
 
 /// The `__auto_type` pre-scan parses the initializer to learn its type
@@ -1415,20 +1415,20 @@ fn thread_local_compiles_to_op_tlslea() {
     // compile per target rather than re-emitting a host-compiled
     // program whose dylib bindings are the host's.
     for target in [
-        crate::c5::target::Target::LinuxAarch64,
-        crate::c5::target::Target::LinuxX64,
-        crate::c5::target::Target::WindowsX64,
-        crate::c5::target::Target::WindowsAarch64,
-        crate::c5::target::Target::MacOSAarch64,
+        crate::badc_codegen::target::Target::LinuxAarch64,
+        crate::badc_codegen::target::Target::LinuxX64,
+        crate::badc_codegen::target::Target::WindowsX64,
+        crate::badc_codegen::target::Target::WindowsAarch64,
+        crate::badc_codegen::target::Target::MacOSAarch64,
     ] {
         let p = super::Compiler::with_target(super::with_prelude(src), target)
             .compile()
             .unwrap_or_else(|e| panic!("`{target:?}` compile failed: {e}"));
         assert_eq!(p.tls_len(), 4, "single 4-byte TLS slot for {target:?}");
-        super::super::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &p,
             target,
-            super::super::NativeOptions::default(),
+            crate::badc_codegen::NativeOptions::default(),
         )
         .unwrap_or_else(|e| panic!("`{target:?}` rejected `_Thread_local`: {e}"));
     }
@@ -1469,7 +1469,7 @@ fn an_attribute_may_precede_every_statement() {
 
 #[test]
 fn a_statement_attribute_is_diagnosed_as_on_a_block_item() {
-    use crate::c5::diag::Code;
+    use crate::badc_codegen::diag::Code;
     for (spec, names) in [
         ("[[gnu::hot, gnu::unused]]", &["hot", "unused"][..]),
         ("__attribute__((__hot__, unused))", &["hot", "unused"]),
@@ -1629,7 +1629,7 @@ fn export_all_functions_exports_non_static() {
     let opts = crate::c5::compiler::CompileOptions::default()
         .with_export_all_functions(true)
         .with_no_entry_point(true);
-    let target = crate::c5::target::Target::default_target();
+    let target = crate::badc_codegen::target::Target::default_target();
     let p = super::Compiler::with_options(super::with_prelude(src), target, opts)
         .compile()
         .expect("compile");
@@ -1742,7 +1742,7 @@ fn float_int_mixed_addition_auto_promotes() {
     // bare `i + 1.0` both compile and produce the same result.
     let src = "int main() { int i; double y; i = 3; y = i + 1.5; return (int)y; }";
     let prog = crate::c5::Compiler::new(src.to_string()).compile().unwrap();
-    let vm_result = crate::c5::Vm::new(prog).run().unwrap();
+    let vm_result = crate::badc_backend::Vm::new(prog).run().unwrap();
     assert_eq!(vm_result, 4);
 }
 
@@ -1921,7 +1921,7 @@ fn case_labels_check_ranges_against_each_other_and_the_controlling_type() {
     let program = Compiler::new(src.to_string())
         .compile()
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 203);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 203);
 }
 
 /// C99 6.7.5 and 6.7.6: a declarator, abstract or not, begins with `*`,
@@ -2002,7 +2002,11 @@ fn a_parameter_array_size_is_evaluated_on_entry() {
     let program = Compiler::new(src.clone())
         .compile()
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 1, "{src}");
+    assert_eq!(
+        crate::badc_backend::Vm::new(program).run().unwrap(),
+        1,
+        "{src}"
+    );
     // Helpers defined elsewhere stay calls under -O.
     let src = format!("int next(void);\nint first(void);\nint second(void);\n{fns}");
     let opts = CompileOptions::default()
@@ -2015,7 +2019,7 @@ fn a_parameter_array_size_is_evaluated_on_entry() {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize().with_dump_ssa()
     };
-    let text = crate::c5::codegen::lower_for(&program, Target::LinuxX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, Target::LinuxX64, nopts)
         .expect("lower")
         .ssa_dump;
     for name in ["g", "o", "kr"] {
@@ -2156,7 +2160,7 @@ fn distinct_cases_default_and_per_function_labels_compile() {
                switch(x){ case 1: return 1; case 2: return 2; default: return 9; }\n\
                return f(0) + g(0); }";
     let prog = crate::c5::Compiler::new(src.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 2);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 2);
 }
 
 #[test]
@@ -2189,7 +2193,7 @@ fn valid_numeric_literals_still_compile() {
                int o=010; int b=0b101; double f=1.5e3; float g=2.5f; double h=0x1.8p1;\n\
                return (d==1000 && o==8 && b==5 && f==1500.0 && h==3.0 && u==255) ? 0 : 1; }";
     let prog = crate::c5::Compiler::new(src.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 /// MSVC's sized integer suffixes on the PE targets: `[u]i8` ... `[u]i64`
@@ -2200,7 +2204,7 @@ fn valid_numeric_literals_still_compile() {
 /// suffixes.
 #[test]
 fn microsoft_sized_integer_suffixes_type_the_constant_on_the_pe_targets() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "#define T(x) _Generic((x), char: 1, unsigned char: 3, short: 4,\\\n\
                  unsigned short: 5, int: 6, unsigned int: 7, long long: 10,\\\n\
                  unsigned long long: 11, default: 99)\n\
@@ -2219,7 +2223,11 @@ fn microsoft_sized_integer_suffixes_type_the_constant_on_the_pe_targets() {
         let prog = crate::c5::Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
-        assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0, "{target:?}");
+        assert_eq!(
+            crate::badc_backend::Vm::new(prog).run().unwrap(),
+            0,
+            "{target:?}"
+        );
         for (bad, text) in [
             ("300i8", "does not fit the 8 bits of its `i8` suffix"),
             ("1i64u", "unexpected `u` after the number"),
@@ -2367,7 +2375,7 @@ fn an_operator_chain_past_the_tree_depth_limit_is_diagnosed() {
 /// the trees to what it holds: 16 KiB a level.
 #[test]
 fn the_tree_depth_limit_follows_the_compile_stack() {
-    use crate::c5::ast::{MAX_EXPR_DEPTH, expr_depth_for_stack};
+    use crate::depth::{MAX_EXPR_DEPTH, expr_depth_for_stack};
     assert_eq!(expr_depth_for_stack(1 << 30), MAX_EXPR_DEPTH);
     assert_eq!(expr_depth_for_stack(4 << 30), MAX_EXPR_DEPTH);
     assert_eq!(expr_depth_for_stack(256 << 20), 16_384);
@@ -2525,7 +2533,7 @@ fn constructor_attribute_is_recorded() {
     // A Mach-O target registers its destructors from constructors instead.
     let prog = Compiler::with_options(
         src.into(),
-        crate::c5::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxX64,
         crate::CompileOptions::default().with_diag(super::diag_config(&["all"])),
     )
     .compile()
@@ -2563,7 +2571,7 @@ fn constructor_attribute_on_prototype_reaches_definition() {
         static void e(void) {}
         int main(void) { return 0; }
     ";
-    let prog = super::compile_str_bare_for(src, crate::c5::Target::LinuxX64);
+    let prog = super::compile_str_bare_for(src, crate::badc_codegen::Target::LinuxX64);
     let by_name = |n: &str| prog.init_funcs.iter().find(|f| f.name == n);
     let a = by_name("a").expect("a is a constructor");
     assert!(!a.is_destructor && a.priority.is_none());
@@ -2624,7 +2632,7 @@ fn constructor_is_not_reported_unused() {
 /// their rows.
 #[test]
 fn a_static_main_is_reported_and_an_external_one_is_not() {
-    use crate::c5::diag::{Code, Level};
+    use crate::badc_codegen::diag::{Code, Level};
     use crate::{CompileOptions, Target};
     let codes = |src: &str, freestanding: bool, off: Option<Code>| -> Vec<Code> {
         let mut diag = super::diag_config(&["all"]);
@@ -2976,7 +2984,7 @@ fn register_asm_binding_constraints() {
 
 #[test]
 fn register_asm_binding_target_specific_registers() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     // x86-64: every GPR is bindable, including r10 / r11 (the asm
     // emitter picks its staging scratch around bound operands; a
     // hypercall-style ABI names r10 for an argument).
@@ -3015,7 +3023,7 @@ fn register_asm_binding_concatenates_adjacent_literals() {
     // declarator joins adjacent string literals before resolving the
     // register. Macro-pasted headers spell the name in pieces, e.g.
     // `asm("%" "rdx")`.
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let x64 = Target::LinuxX64;
     let a64 = Target::LinuxAarch64;
     // Block-scope binding: `%`-prefixed and unprefixed splits, two and
@@ -3286,7 +3294,7 @@ fn direct_seg_access_lowers_on_x86_and_is_rejected_elsewhere() {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .expect("parse");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -3461,7 +3469,7 @@ fn file_scope_asm_constraints() {
     // instruction assembly is x86-only, so pin the target rather than the host.
     Compiler::with_target(
         "asm(\"nop\"); int main(void) { return 0; }".to_string(),
-        crate::c5::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxX64,
     )
     .compile()
     .unwrap_or_else(|e| panic!("expected accept, got {e}"));
@@ -3649,7 +3657,7 @@ fn member_of_incomplete_aggregate_type_rejected() {
 /// Compile `src` for `target`, returning the error text on failure.
 fn compile_for_target(
     src: &str,
-    target: crate::c5::target::Target,
+    target: crate::badc_codegen::target::Target,
 ) -> Result<(), alloc::string::String> {
     super::Compiler::with_target(alloc::string::String::from(src), target)
         .compile()
@@ -3684,9 +3692,9 @@ fn typedef_aligned_type_attribute_layout_linux_x64() {
             return 0;\n\
         }\n";
     assert!(
-        compile_for_target(src, crate::c5::target::Target::LinuxX64).is_ok(),
+        compile_for_target(src, crate::badc_codegen::target::Target::LinuxX64).is_ok(),
         "aligned-typedef layout must match the LP64 ABI: {:?}",
-        compile_for_target(src, crate::c5::target::Target::LinuxX64).err()
+        compile_for_target(src, crate::badc_codegen::target::Target::LinuxX64).err()
     );
 }
 
@@ -3697,7 +3705,7 @@ fn stack_pointer_register_variable_as_asm_operand() {
     // them, so such an operand transfers no value: `"+r"` marks the
     // block as reading and disturbing the register rather than
     // requesting a new one be installed.
-    let x64 = crate::c5::target::Target::LinuxX64;
+    let x64 = crate::badc_codegen::target::Target::LinuxX64;
     let decl = "register unsigned long csp asm(\"rsp\");\n\
                 register unsigned long cfp asm(\"rbp\");\n\
                 void ext(void);\n";
@@ -3803,7 +3811,7 @@ fn enum_constant_unbinds_at_scope_exit() {
                  int f(void) { { enum { x = 3 }; if (x != 3) return 1; } return x == 7 ? 0 : 2; }\n\
                  int main(void) { return f(); }";
     let prog = Compiler::new(block.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
     // Function-body scope: restored at function exit, so the next
     // function reads the file-scope object again.
     let body = "int x = 7;\n\
@@ -3811,7 +3819,7 @@ fn enum_constant_unbinds_at_scope_exit() {
                 int g(void) { return x; }\n\
                 int main(void) { return f() == 3 && g() == 7 ? 0 : 1; }";
     let prog = Compiler::new(body.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -3822,7 +3830,7 @@ fn block_fn_declaration_unbinds_at_scope_exit() {
               int one8(void) { return 8; }\n\
               int main(void) { return f() == 8 ? 0 : 1; }";
     let prog = Compiler::new(ok.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
     // Out of scope the name is undeclared again (C99 6.2.1p4).
     expect_compile_error(
         "void f(void) { { int q8(void); } } int main(void) { return q8 != 0; }",
@@ -3841,7 +3849,7 @@ fn block_fn_declaration_unbinds_at_scope_exit() {
               int one9(void) { return 9; }\n\
               int main(void) { return f() == 9 ? 0 : 1; }";
     let prog = Compiler::new(td.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
     expect_compile_error(
         "typedef int F(void); void f(void) { { F q10; } } int main(void) { return q10 != 0; }",
         "undefined variable q10",
@@ -3857,7 +3865,7 @@ fn block_typedef_redeclaration_rules() {
               int f(void) { typedef int T; typedef int T; T v = 3; return v; }\n\
               int main(void) { T w = 4; return f() == 3 && sizeof(w) == 1 ? 0 : 1; }";
     let prog = Compiler::new(ok.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
     // Any other same-scope binding is a redeclaration.
     expect_compile_error(
         "int main(void) { int T = 1; typedef int T; return T; }",
@@ -3882,7 +3890,7 @@ fn an_alignment_ahead_of_the_struct_keyword_aligns_the_declarators() {
                    && _Alignof(struct E) == 4 && (unsigned long)&ev % 32 == 0 ? 0 : 1;\n\
                }";
     let prog = Compiler::new(src.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 /// C17 6.7p3: a file-scope typedef may be redefined only to the type it
@@ -3892,7 +3900,7 @@ fn a_typedef_redefined_with_another_array_length_is_rejected() {
     let ok = "typedef int A[4];\ntypedef int A[4];\ntypedef int B[];\ntypedef int B[];\n\
               typedef A C;\ntypedef int C[4];\nint main(void) { return sizeof(C) == 16 ? 0 : 1; }";
     let prog = Compiler::new(ok.to_string()).compile().unwrap();
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
     for src in [
         "typedef int A[48];\ntypedef int B[49];\ntypedef A B;\nint main(void) { return 0; }",
         "typedef int A[4];\ntypedef int A[5];\nint main(void) { return 0; }",
@@ -4315,7 +4323,7 @@ fn address_of_a_block_scope_compound_literal_is_not_constant() {
     )
     .compile()
     .expect("static-duration and automatic-object compound literals stay legal");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -4423,7 +4431,7 @@ fn struct_array_compound_literal_counts_elements_not_leaves() {
     )
     .compile()
     .expect("an array-of-struct literal takes one element per brace group");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 
     // The excess is counted in elements: three brace groups, and six
     // elided leaves folding into three elements, both over a bound of 2,
@@ -4472,7 +4480,7 @@ fn union_initializer_list_drops_a_second_positional_value() {
     )
     .compile()
     .expect("designated overrides and brace elision stay legal");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -4517,7 +4525,7 @@ fn address_of_a_thread_local_is_not_a_constant_expression() {
     )
     .compile()
     .expect("a thread-local initialized with an ordinary object's address stays legal");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 /// A statement expression the parser scans ahead over and then parses
@@ -4550,7 +4558,7 @@ fn a_rescanned_statement_expression_applies_its_pragmas_once() {
     )
     .compile()
     .expect("compile");
-    assert_eq!(crate::c5::Vm::new(packed).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(packed).run().unwrap(), 0);
     let hidden = Compiler::new(
         "int f(void) {\n\
              __auto_type n = ({\n\
@@ -4593,7 +4601,7 @@ fn int128_constants_keep_their_high_half() {
     )
     .compile()
     .expect("compile");
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 0);
 }
 
 #[test]
@@ -4601,7 +4609,7 @@ fn visibility_takes_gccs_four_operands() {
     // The `visibility` attribute and `#pragma GCC visibility push`:
     // default, hidden, internal or protected, kept as stated; another
     // operand is refused.
-    use crate::c5::program::SymVisibility as V;
+    use crate::badc_codegen::program::SymVisibility as V;
     let program = Compiler::new(
         "__attribute__((visibility(\"protected\"))) int p = 1;\n\
          __attribute__((visibility(\"internal\"))) int i = 1;\n\
@@ -5208,7 +5216,7 @@ fn static_local_array_surplus_stays_out_of_the_next_object() {
     )
     .compile()
     .expect("an exactly-filling or short static-local initializer stays legal");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 /// C99 6.7.8p2: a string longer than the array, member or row it
@@ -5286,7 +5294,11 @@ fn a_string_longer_than_its_array_warns_and_is_truncated() {
         let warnings = prog.warnings.iter().map(|w| w.to_string());
         let n = warnings.filter(|w| w.contains("[B3013]")).count();
         assert_eq!(n, warned, "{src}");
-        assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0, "{src}");
+        assert_eq!(
+            crate::badc_backend::Vm::new(prog).run().unwrap(),
+            0,
+            "{src}"
+        );
     }
 }
 
@@ -5347,7 +5359,11 @@ fn a_surplus_initializer_element_warns_and_is_dropped() {
             .filter(|w| w.contains("excess elements in") && w.contains("[B3013]"))
             .count();
         assert_eq!(n, 1, "{src}");
-        assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0, "{src}");
+        assert_eq!(
+            crate::badc_backend::Vm::new(prog).run().unwrap(),
+            0,
+            "{src}"
+        );
     }
 }
 
@@ -5379,7 +5395,7 @@ fn wide_string_array_initializer_requires_matching_element_width() {
     )
     .compile()
     .expect("a wchar_t-width array takes a wide string literal");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -5408,7 +5424,7 @@ fn mixed_prefix_string_concatenation_is_rejected() {
     )
     .compile()
     .expect("an unprefixed part joins the run");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -5436,7 +5452,7 @@ fn utf8_prefix_concatenation_is_diagnosed() {
     )
     .compile()
     .expect("u8 pairs with itself and with an unprefixed part");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 #[test]
@@ -5466,7 +5482,7 @@ fn invalid_universal_character_names_are_diagnosed() {
     )
     .compile()
     .expect("a permitted universal character name encodes as UTF-8");
-    assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(prog).run().unwrap(), 0);
 }
 
 /// A static initializer element that does not fold is diagnosed by what
@@ -5695,7 +5711,11 @@ fn a_braced_scalar_initializer_holds_one_value() {
                 .contains("excess elements in scalar initializer")
         });
         assert!(warned, "{src}");
-        assert_eq!(crate::c5::Vm::new(prog).run().unwrap(), 1, "{src}");
+        assert_eq!(
+            crate::badc_backend::Vm::new(prog).run().unwrap(),
+            1,
+            "{src}"
+        );
     }
 }
 
@@ -5989,7 +6009,7 @@ fn run_main(src: &str) -> i64 {
     let prog = Compiler::new(src.to_string())
         .compile()
         .unwrap_or_else(|e| panic!("compile failed: {e}\nsource: {src}"));
-    crate::c5::Vm::new(prog).run().unwrap()
+    crate::badc_backend::Vm::new(prog).run().unwrap()
 }
 
 #[test]
@@ -6755,7 +6775,7 @@ fn a_deprecated_enumerator_warns_where_it_is_used() {
                }\n";
     let prog = super::compile_str_bare_with_diags(src, &[]);
     let uses: Vec<_> = (prog.warnings.iter())
-        .filter(|w| w.code == crate::c5::diag::Code::DEPRECATED_DECLARATIONS)
+        .filter(|w| w.code == crate::badc_codegen::diag::Code::DEPRECATED_DECLARATIONS)
         .map(|w| (w.loc.as_ref().map(|l| l.line), w.text.as_str()))
         .collect();
     let expected = [
@@ -6775,7 +6795,7 @@ fn a_deprecated_enumerator_warns_where_it_is_used() {
 /// operands of an attribute badc does not model name no attribute.
 #[test]
 fn availability_is_checked_against_the_deployment_target() {
-    use crate::c5::diag::Code;
+    use crate::badc_codegen::diag::Code;
     use crate::{CompileOptions, Compiler, Target};
     let decls = "void dep(void) __attribute__((availability(macos,introduced=10.4,\
                      deprecated=10.10,message=\"use g\")));\n\
@@ -6899,7 +6919,7 @@ fn deprecated_declarations_warn_where_they_are_used() {
     let deprecated_uses = |src: &str| -> Vec<(u32, String)> {
         let prog = super::compile_str_bare_with_diags(src, &[]);
         (prog.warnings.iter())
-            .filter(|w| w.code == crate::c5::diag::Code::DEPRECATED_DECLARATIONS)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::DEPRECATED_DECLARATIONS)
             .map(|w| (w.loc.as_ref().map_or(0, |l| l.line), w.text.clone()))
             .collect()
     };
@@ -7288,7 +7308,7 @@ fn value_builtins_check_their_operands() {
     ] {
         expect_compile_error(&with_main(body), needle);
     }
-    let warnings = |body: &str| -> Vec<(crate::c5::diag::Code, String)> {
+    let warnings = |body: &str| -> Vec<(crate::badc_codegen::diag::Code, String)> {
         Compiler::new(with_main(body))
             .compile()
             .expect("compile")
@@ -7299,7 +7319,10 @@ fn value_builtins_check_their_operands() {
     };
     let w = warnings("void f(int *p) { __builtin_prefetch(p, 2, 4); }");
     assert_eq!(w.len(), 1, "{w:?}");
-    assert_eq!(w[0].0, crate::c5::diag::Code::BUILTIN_ARGUMENT_RANGE);
+    assert_eq!(
+        w[0].0,
+        crate::badc_codegen::diag::Code::BUILTIN_ARGUMENT_RANGE
+    );
     assert!(
         w[0].1
             .contains("argument 3 of `__builtin_prefetch` is 4, not 0 to 3"),
@@ -7717,7 +7740,7 @@ fn strict_prototypes_reports_where_gcc_does() {
         super::compile_str_bare_with_diags(src, selectors)
             .warnings
             .iter()
-            .filter(|w| w.code == crate::c5::diag::Code::STRICT_PROTOTYPES)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::STRICT_PROTOTYPES)
             .filter_map(|w| w.loc.as_ref().map(|l| l.line))
             .collect()
     };
@@ -7735,7 +7758,7 @@ fn strict_prototypes_reports_where_gcc_does() {
 /// declaration forms of the second unit each count.
 #[test]
 fn missing_prototypes_and_declarations_report_where_gcc_does() {
-    use crate::c5::diag::Code;
+    use crate::badc_codegen::diag::Code;
     let lines = |src: &str, code: Code| -> Vec<u32> {
         let selectors = ["missing-prototypes", "missing-declarations"];
         super::compile_str_bare_with_diags(src, &selectors)
@@ -7799,7 +7822,7 @@ fn missing_prototypes_and_declarations_report_where_gcc_does() {
 /// Linux; under LLP64 `long` has `int`'s precision, so 26 and 41 match.
 #[test]
 fn cast_function_type_reports_where_gcc_does() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "typedef void (*v_v)(void);\n\
                typedef int (*i_i)(int);\n\
                typedef long (*l_l)(long);\n\
@@ -7852,7 +7875,7 @@ fn cast_function_type_reports_where_gcc_does() {
             .expect("compile")
             .warnings
             .iter()
-            .filter(|w| w.code == crate::c5::diag::Code::CAST_FUNCTION_TYPE)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::CAST_FUNCTION_TYPE)
             .filter_map(|w| w.loc.as_ref().map(|l| l.line))
             .collect()
     };
@@ -7897,7 +7920,7 @@ fn designated_init_reports_a_positional_member() {
     let mut lines: Vec<u32> = super::compile_str_bare(src)
         .warnings
         .iter()
-        .filter(|w| w.code == crate::c5::diag::Code::DESIGNATED_INIT)
+        .filter(|w| w.code == crate::badc_codegen::diag::Code::DESIGNATED_INIT)
         .filter_map(|w| w.loc.as_ref().map(|l| l.line))
         .collect();
     lines.dedup();
@@ -8195,7 +8218,7 @@ fn implicit_fallthrough_reports_where_gcc_does() {
             super::compile_str_bare_with_diags(&src, selectors)
                 .warnings
                 .iter()
-                .filter(|w| w.code == crate::c5::diag::Code::IMPLICIT_FALLTHROUGH)
+                .filter(|w| w.code == crate::badc_codegen::diag::Code::IMPLICIT_FALLTHROUGH)
                 .filter_map(|w| w.loc.as_ref().map(|l| l.line))
                 .collect()
         };
@@ -8235,7 +8258,7 @@ fn vla_larger_than_reports_the_arrays_gcc_does() {
             .expect("compile")
             .warnings
             .iter()
-            .filter(|w| w.code == crate::c5::diag::Code::VLA_LARGER_THAN)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::VLA_LARGER_THAN)
             .filter_map(|w| w.loc.as_ref().map(|l| l.line))
             .collect()
     };
@@ -8282,7 +8305,7 @@ fn unselected_generic_associations_are_checked_not_evaluated() {
         .filter_map(|w| w.loc.as_ref().map(|l| l.line))
         .collect();
     assert_eq!(lines, [4, 7, 8, 9, 10]);
-    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().unwrap(), 0);
 }
 
 /// A diagnostic in an initializer of static storage duration is reported
@@ -8315,12 +8338,15 @@ fn a_static_initializers_diagnostic_is_reported_once() {
             .collect()
     };
     assert_eq!(
-        lines(crate::c5::diag::Code::INT_CONVERSION),
+        lines(crate::badc_codegen::diag::Code::INT_CONVERSION),
         [2, 3, 4, 5, 6]
     );
     // The arithmetic parse reports the compound literal's conversion as the
     // undone one did.
-    assert_eq!(lines(crate::c5::diag::Code::CONSTANT_CONVERSION), [7]);
+    assert_eq!(
+        lines(crate::badc_codegen::diag::Code::CONSTANT_CONVERSION),
+        [7]
+    );
 }
 
 /// An object declared through a variably modified typedef is bounded by
@@ -8346,7 +8372,7 @@ fn vla_larger_than_reads_a_typedef_bound() {
             .expect("compile")
             .warnings
             .iter()
-            .filter(|w| w.code == crate::c5::diag::Code::VLA_LARGER_THAN)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::VLA_LARGER_THAN)
             .filter_map(|w| w.loc.as_ref().map(|l| l.line))
             .collect()
     };
@@ -8367,7 +8393,7 @@ fn vla_larger_than_reads_a_typedef_bound() {
 /// unit on x86-64 and AArch64 Linux; it reports 22 and 23 twice.
 #[test]
 fn enum_conversion_reports_where_gcc_does() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "enum A { A0, A1 };\n\
                enum B { B0, B1 };\n\
                typedef enum B tb;\n\
@@ -8461,7 +8487,7 @@ fn enum_conversion_reports_where_gcc_does() {
             .unwrap_or_else(|e| panic!("{target:?}: {e}"))
             .warnings
             .iter()
-            .filter(|w| w.code == crate::c5::diag::Code::ENUM_CONVERSION)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::ENUM_CONVERSION)
             .filter_map(|w| w.loc.as_ref().map(|l| (l.line, w.text.clone())))
             .collect()
     };

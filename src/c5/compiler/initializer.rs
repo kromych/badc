@@ -12,19 +12,19 @@
 //! storage and runtime stores for a stack local; [`InitTarget`] selects
 //! the leaf store.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::error::C5Error;
 use super::super::lexer::{InitEntry, LexerSnapshot};
-use super::super::softfloat::F128;
 use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::ConstVal;
-use crate::c5::types::AnonMember;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::softfloat::F128;
+use crate::badc_codegen::types::AnonMember;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,
     struct_id_of, struct_ptr_depth, struct_ty_for,
@@ -289,7 +289,7 @@ impl RuntimeInitStores {
 /// holds the list's steps, the range's at index `range_step`.
 pub(super) struct DesignatedSubobject {
     pub offset: i64,
-    pub field: crate::c5::types::StructField,
+    pub field: crate::badc_codegen::types::StructField,
     pub extra: i64,
     pub stride: i64,
     steps: Vec<DesignatorStep>,
@@ -304,7 +304,7 @@ enum DesignatorStep {
     Member { sid: usize, idx: usize, base: i64 },
     /// Element `index` of the array member `array`.
     Element {
-        array: alloc::boxed::Box<crate::c5::types::StructField>,
+        array: alloc::boxed::Box<crate::badc_codegen::types::StructField>,
         index: i64,
         base: i64,
     },
@@ -543,9 +543,9 @@ impl Compiler {
     pub(super) fn reserve_zero_bytes(&mut self, align: usize, bytes: usize) -> i64 {
         // Each object is at most `MAX_OBJECT_BYTES`; a region of 2^15 of
         // them is past what an image holds, and its offsets stay in `i64`.
-        if self.zero_region.len > (crate::c5::types::MAX_OBJECT_BYTES as usize) << 15 {
+        if self.zero_region.len > (crate::badc_codegen::types::MAX_OBJECT_BYTES as usize) << 15 {
             self.size_past.set(true);
-            return crate::c5::layout::ZERO_REGION_BASE;
+            return crate::badc_codegen::layout::ZERO_REGION_BASE;
         }
         self.zero_region.reserve(align, bytes)
     }
@@ -605,7 +605,7 @@ impl Compiler {
         }
         self.tls_data[tls_off..tls_off + bytes].copy_from_slice(&self.data[stage..stage + bytes]);
         let to_tls = |off: u64| off - span.start + tls_off as u64;
-        let staged = |r: &crate::c5::program::DataReloc| span.contains(&r.data_offset);
+        let staged = |r: &crate::badc_codegen::program::DataReloc| span.contains(&r.data_offset);
         let (moved, kept) = core::mem::take(&mut self.data_relocs)
             .into_iter()
             .partition(staged);
@@ -614,7 +614,7 @@ impl Compiler {
             r.data_offset = to_tls(r.data_offset);
             self.tls_data_relocs.push(r);
         }
-        let staged = |r: &crate::c5::program::CodeReloc| span.contains(&r.data_offset);
+        let staged = |r: &crate::badc_codegen::program::CodeReloc| span.contains(&r.data_offset);
         for (mut r, sym) in take_where(&mut self.code_relocs, &mut self.code_reloc_sym_idx, staged)
         {
             r.data_offset = to_tls(r.data_offset);
@@ -654,11 +654,11 @@ impl Compiler {
             return 0;
         }
         let len = self.tls_data.len();
-        let align = crate::c5::layout::tls_image_align(self.tls_align).max(region.align);
+        let align = crate::badc_codegen::layout::tls_image_align(self.tls_align).max(region.align);
         let base = len.next_multiple_of(align) as i64;
         let place = |v: &mut i64| {
-            if crate::c5::layout::in_zero_region(*v) {
-                *v = *v - crate::c5::layout::ZERO_REGION_BASE + base;
+            if crate::badc_codegen::layout::in_zero_region(*v) {
+                *v = *v - crate::badc_codegen::layout::ZERO_REGION_BASE + base;
             }
         };
         for s in &mut self.symbols {
@@ -720,7 +720,7 @@ impl Compiler {
             !(0..first).any(significant),
             "an initialized thread-local byte ahead of the first object"
         );
-        let align = crate::c5::layout::tls_image_align(self.tls_align);
+        let align = crate::badc_codegen::layout::tls_image_align(self.tls_align);
         // (old start, old end, new start), initialized objects first.
         let mut moves: Vec<(usize, usize, usize)> = Vec::with_capacity(starts.len());
         let mut image: Vec<u8> = Vec::with_capacity(len);
@@ -788,8 +788,8 @@ impl Compiler {
     /// narrower integer would need a truncating relocation, and a floating
     /// object takes no address (C99 6.5.4p4).
     pub(super) fn holds_address(&self, ty: i64) -> bool {
-        let floating =
-            crate::c5::types::is_floating_scalar(ty) || crate::c5::types::is_long_double_ty(ty);
+        let floating = crate::badc_codegen::types::is_floating_scalar(ty)
+            || crate::badc_codegen::types::is_long_double_ty(ty);
         is_pointer_ty(ty)
             || (!floating
                 && !is_bool_ty(ty)
@@ -816,7 +816,7 @@ impl Compiler {
             Code::CONSTANT_EXPRESSION,
             format!(
                 "an address constant does not fit an object of type `{}`",
-                crate::c5::types::format_type(ty, &self.structs)
+                crate::badc_codegen::types::format_type(ty, &self.structs)
             ),
         ))
     }
@@ -853,7 +853,7 @@ impl Compiler {
                     let addend = value - self.symbols[sym_idx].val;
                     self.symbols[sym_idx].binding.was_referenced = true;
                     self.extern_data_relocs
-                        .push(crate::c5::program::ExternDataReloc {
+                        .push(crate::badc_codegen::program::ExternDataReloc {
                             data_offset: here as u64,
                             symbol_name: name,
                             addend,
@@ -864,12 +864,13 @@ impl Compiler {
                     Some(sym_idx) => self.symbols[sym_idx].val,
                     None => value,
                 };
-                self.data_relocs.push(crate::c5::program::DataReloc {
-                    data_offset: here as u64,
-                    target_offset: value as u64,
-                    target_anchor: anchor as u64,
-                    target_sym: src_sym.map(|i| i as u32),
-                });
+                self.data_relocs
+                    .push(crate::badc_codegen::program::DataReloc {
+                        data_offset: here as u64,
+                        target_offset: value as u64,
+                        target_anchor: anchor as u64,
+                        target_sym: src_sym.map(|i| i as u32),
+                    });
             }
             InitElemReloc::Code(sym_idx) => {
                 self.note_init_reloc(here);
@@ -1001,10 +1002,10 @@ impl Compiler {
 
     /// The type `__func__` decays to: a pointer to `const char`.
     pub(super) fn func_name_ptr_ty(&self) -> i64 {
-        let c = crate::c5::types::plain_char_ty(self.lex.char_signed);
-        self.ptr_level(crate::c5::types::apply_qual_bits(
+        let c = crate::badc_codegen::types::plain_char_ty(self.lex.char_signed);
+        self.ptr_level(crate::badc_codegen::types::apply_qual_bits(
             c,
-            crate::c5::types::CONST_BIT,
+            crate::badc_codegen::types::CONST_BIT,
         ))
     }
 
@@ -1017,15 +1018,15 @@ impl Compiler {
         let sym_name = alloc::format!("{spelling}.{counter}");
         let new_idx = self.symbols.len();
         let hash = crate::c5::lexer::hash_name(sym_name.as_bytes());
-        self.symbols.push(crate::c5::symbol::Symbol {
+        self.symbols.push(crate::badc_codegen::symbol::Symbol {
             name: sym_name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
-            type_: crate::c5::types::plain_char_ty(self.lex.char_signed),
+            type_: crate::badc_codegen::types::plain_char_ty(self.lex.char_signed),
             val: off,
             data_byte_size: bytes.max(0),
             array_size: bytes.max(0),
-            linkage: crate::c5::symbol::Linkage::Internal,
+            linkage: crate::badc_codegen::symbol::Linkage::Internal,
             defined_here: true,
             has_initializer: true,
             artificial: true,
@@ -1170,7 +1171,7 @@ impl Compiler {
                 "initializer string is too long for an array of {bound} ({} dropped)",
                 lit.chars - bound
             );
-            let at = crate::c5::diag::Site {
+            let at = crate::badc_codegen::diag::Site {
                 line: lit.line,
                 offset: Some(lit.pos as u32),
             };
@@ -1319,7 +1320,7 @@ impl Compiler {
     fn member_excess_err(
         &self,
         struct_id: usize,
-        field: &crate::c5::types::StructField,
+        field: &crate::badc_codegen::types::StructField,
     ) -> C5Error {
         let s = &self.structs[struct_id].name;
         let text = format!("too many initializers for `{s}.{}`", field.name);
@@ -1417,8 +1418,8 @@ impl Compiler {
     /// the bytes between its elements.
     fn array_member_element(
         &self,
-        arr: &crate::c5::types::StructField,
-    ) -> (crate::c5::types::StructField, i64, i64) {
+        arr: &crate::badc_codegen::types::StructField,
+    ) -> (crate::badc_codegen::types::StructField, i64, i64) {
         let dims: Vec<i64> = if arr.array_dims.len() >= 2 {
             arr.array_dims.clone()
         } else {
@@ -1461,7 +1462,7 @@ impl Compiler {
     pub(super) fn collect_array_initializer(
         &mut self,
         elem_ty: i64,
-        elem_fn: Option<(crate::c5::symbol::FnType, i64)>,
+        elem_fn: Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<Vec<(i128, InitElemReloc)>, C5Error> {
         let outer = core::mem::replace(&mut self.array_elem_fn, elem_fn);
         let r = self.with_nesting("initializer", |c| {
@@ -2288,7 +2289,7 @@ impl Compiler {
         &mut self,
         ty: i64,
         bits: u32,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<InitLeaf, C5Error> {
         if self.measuring_init {
             self.skip_init_element_value()?;
@@ -3035,7 +3036,7 @@ impl Compiler {
     /// the subscript paths.
     fn parse_array_compound_literal(
         &mut self,
-        (elem_ty, elem_fn): (i64, Option<(crate::c5::symbol::FnType, i64)>),
+        (elem_ty, elem_fn): (i64, Option<(crate::badc_codegen::symbol::FnType, i64)>),
         base_dims: &[i64],
     ) -> Result<(i128, InitElemReloc, alloc::vec::Vec<i64>), C5Error> {
         // Bracket run, outermost first; only the leading dimension may be
@@ -3125,7 +3126,7 @@ impl Compiler {
     /// constant-expression address path.
     pub(super) fn emit_array_compound_literal_body(
         &mut self,
-        elem: (i64, Option<(crate::c5::symbol::FnType, i64)>),
+        elem: (i64, Option<(crate::badc_codegen::symbol::FnType, i64)>),
         base_dims: &[i64],
     ) -> Result<(i64, usize, alloc::vec::Vec<i64>), C5Error> {
         match self.parse_array_compound_literal(elem, base_dims)? {
@@ -3159,14 +3160,14 @@ impl Compiler {
         let sym_name = alloc::format!("__compound.{counter}");
         let new_idx = self.symbols.len();
         let hash = crate::c5::lexer::hash_name(sym_name.as_bytes());
-        let sym = crate::c5::symbol::Symbol {
+        let sym = crate::badc_codegen::symbol::Symbol {
             name: sym_name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
             type_: ty,
             val: off,
             data_byte_size: bytes.max(0),
-            linkage: crate::c5::symbol::Linkage::Internal,
+            linkage: crate::badc_codegen::symbol::Linkage::Internal,
             defined_here: true,
             has_initializer: true,
             is_compound_literal: true,
@@ -3233,13 +3234,13 @@ impl Compiler {
         &mut self,
         mut cur_offset: i64,
         mut cur_ty: i64,
-        entry_field: Option<crate::c5::types::StructField>,
+        entry_field: Option<crate::badc_codegen::types::StructField>,
     ) -> Result<DesignatedSubobject, C5Error> {
         // `entry_field` seeds the current object so a leading `[N]` step can
         // index an array member the caller already consumed (`.member[i]`,
         // where `.member` was read before this call). A `.member` step
         // overwrites it.
-        let mut last: Option<crate::c5::types::StructField> = entry_field;
+        let mut last: Option<crate::badc_codegen::types::StructField> = entry_field;
         let mut steps: Vec<DesignatorStep> = Vec::new();
         let mut range_step = usize::MAX;
         let mut extra: i64 = 0;
@@ -3366,7 +3367,7 @@ impl Compiler {
     fn fill_member_designator_chain_t(
         &mut self,
         struct_id: usize,
-        entry: &crate::c5::types::StructField,
+        entry: &crate::badc_codegen::types::StructField,
         entry_base: usize,
         target: InitTarget,
     ) -> Result<(), C5Error> {
@@ -3492,7 +3493,7 @@ impl Compiler {
     pub(super) fn flexible_array_member(
         &self,
         struct_id: usize,
-    ) -> Option<&crate::c5::types::StructField> {
+    ) -> Option<&crate::badc_codegen::types::StructField> {
         self.structs[struct_id]
             .fields
             .last()
@@ -3610,7 +3611,7 @@ impl Compiler {
         // their slots are free again; one record per slot, so releasing a
         // popped record's offset cannot release a surviving record's.
         let mut popped = alloc::vec::Vec::new();
-        let off = |r: &crate::c5::program::DataReloc| r.data_offset;
+        let off = |r: &crate::badc_codegen::program::DataReloc| r.data_offset;
         popped.extend(self.data_relocs.iter().skip(cp.data_relocs).map(off));
         popped.extend(
             self.code_relocs
@@ -3810,7 +3811,7 @@ impl Compiler {
         self.next()?;
         let cast = self.lex_is_type_start() && {
             let name = self.parse_const_type_name()?;
-            let to = crate::c5::types::unqualified_object_ty(name.ty);
+            let to = crate::badc_codegen::types::unqualified_object_ty(name.ty);
             self.accept(')')? && self.lex.tk != '{' && to == union_ty
         };
         if !cast {
@@ -4324,7 +4325,7 @@ impl Compiler {
     fn fill_flexible_array_member(
         &mut self,
         field_base: usize,
-        (elem_ty, elem_fn): (i64, Option<(crate::c5::symbol::FnType, i64)>),
+        (elem_ty, elem_fn): (i64, Option<(crate::badc_codegen::symbol::FnType, i64)>),
         inner_dims: &[i64],
     ) -> Result<(), C5Error> {
         let elem_size = self.size_of_type(elem_ty);
@@ -4781,7 +4782,7 @@ impl Compiler {
     fn fill_member_value_t(
         &mut self,
         struct_id: usize,
-        field: &crate::c5::types::StructField,
+        field: &crate::badc_codegen::types::StructField,
         target: InitTarget,
         field_base: usize,
         first_elided: bool,
@@ -4957,7 +4958,7 @@ impl Compiler {
     fn fill_member_value_runtime(
         &mut self,
         struct_id: usize,
-        field: &crate::c5::types::StructField,
+        field: &crate::badc_codegen::types::StructField,
         local_val: i64,
         field_base: i64,
         first_elided: bool,
@@ -5046,7 +5047,7 @@ impl Compiler {
         if field_base > 0 {
             self.ast_psh();
             self.emit_imm(field_base);
-            self.ast_binop(crate::c5::ir::BinOp::Add);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
         }
         self.ast_psh();
         // C99 6.7.9p11: a scalar member's initializer may be enclosed
@@ -5132,7 +5133,7 @@ impl Compiler {
         &mut self,
         target: InitTarget,
         at: i64,
-        leaf: (i64, &Option<(crate::c5::symbol::FnType, i64)>),
+        leaf: (i64, &Option<(crate::badc_codegen::symbol::FnType, i64)>),
     ) -> Result<(), C5Error> {
         let ty = leaf.0;
         // C99 6.7.9p11: a scalar member's initializer may be enclosed
@@ -5156,7 +5157,7 @@ impl Compiler {
         &mut self,
         target: InitTarget,
         at: i64,
-        (ty, target_fn): (i64, &Option<(crate::c5::symbol::FnType, i64)>),
+        (ty, target_fn): (i64, &Option<(crate::badc_codegen::symbol::FnType, i64)>),
     ) -> Result<(), C5Error> {
         match target {
             InitTarget::Data { .. } => {
@@ -5171,7 +5172,7 @@ impl Compiler {
                 if at > 0 {
                     self.ast_psh();
                     self.emit_imm(at);
-                    self.ast_binop(crate::c5::ir::BinOp::Add);
+                    self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
                 }
                 self.ast_psh();
                 // Assignment precedence: a `,` between entries is the
@@ -5379,7 +5380,7 @@ impl Compiler {
         &mut self,
         local_val: i64,
         ty: i64,
-        target_fn: Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<(), C5Error> {
         let init_at = self.site();
         self.emit_lea(local_val);
@@ -5490,7 +5491,7 @@ impl Compiler {
 #[cfg(test)]
 mod parse_mark_tests {
     use super::super::Compiler;
-    use crate::c5::program::DataReloc;
+    use crate::badc_codegen::program::DataReloc;
 
     /// A rewind retires what the parse staged since its mark: the data, an
     /// object start, a function entry, and a relocation record into an

@@ -8,7 +8,7 @@
 //! Rejected initializers are checked by their diagnostic. The cases where
 //! badc and clang disagree are pinned in their own table with the reason.
 
-use crate::c5::linker::relocatable::{EtRel, EtSymRef, parse_et_rel};
+use crate::badc_backend::linker::relocatable::{EtRel, EtSymRef, parse_et_rel};
 use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
 
 /// Where a relocation inside `x` points.
@@ -76,7 +76,7 @@ fn object(src: &str, target: Target) -> Result<EtRel, String> {
         ..Default::default()
     };
     let bytes =
-        crate::c5::emit_native_with_options(&program, target, nopts).map_err(|e| e.to_string())?;
+        crate::emit_native_with_options(&program, target, nopts).map_err(|e| e.to_string())?;
     parse_et_rel(&bytes, "x.o").map_err(|e| e.to_string())
 }
 

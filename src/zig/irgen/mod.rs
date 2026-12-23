@@ -1,4 +1,4 @@
-//! Lowering concrete Zig HIR directly onto `badc::c5::program::Program` SSA IR.
+//! Lowering concrete Zig HIR directly onto `badc::badc_codegen::Program` SSA IR.
 
 pub mod abi;
 pub mod dwarf;
@@ -12,19 +12,21 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::CODE_BASE;
-use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
-use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
-use crate::c5::program::{
+use crate::badc_codegen::CODE_BASE;
+use crate::badc_codegen::ir::{
+    AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
+};
+use crate::badc_codegen::program::{
     AliasBind, CodeReloc, DataReloc, ExportedFunction, ExternDataReloc, FunctionAlias, Program,
     SymVisibility, VariableInfo,
 };
-use crate::c5::program::{Binding, DylibSpec};
-use crate::c5::symbol::SymbolClass;
-use crate::c5::symbol::{Linkage, Symbol};
-use crate::c5::target::{CallConv, StdStream, Target};
-use crate::c5::types::Ty;
-use crate::c5::types::{UNSIGNED_BIT, void_ty};
+use crate::badc_codegen::program::{Binding, DylibSpec};
+use crate::badc_codegen::ssa::build::{CCallee, SsaBuilder};
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::symbol::{Linkage, Symbol};
+use crate::badc_codegen::target::{CallConv, StdStream, Target};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{UNSIGNED_BIT, void_ty};
 
 use crate::zig::diag::ZigError;
 use crate::zig::hir::*;
@@ -147,7 +149,7 @@ impl<'a> ModuleIrGen<'a> {
             dwarf,
             line_maps,
             debug_names: BTreeMap::new(),
-            data: vec![0u8; crate::c5::layout::DATA_GUARD],
+            data: vec![0u8; crate::badc_codegen::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
             data_pad_ranges: Vec::new(),
@@ -1349,7 +1351,7 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
-            dwarf_language: crate::c5::program::DW_LANG_ZIG,
+            dwarf_language: crate::badc_codegen::program::DW_LANG_ZIG,
             debug_names: self.debug_names,
             source_path,
             variables: self.variables,
@@ -1364,13 +1366,13 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
-            x86_features: crate::c5::X86Features::NONE,
+            x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
-            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
-                crate::c5::codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
+            bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
+                crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
             ),
             symbols: self.symbols,
             extern_function_imports: self.extern_function_imports,

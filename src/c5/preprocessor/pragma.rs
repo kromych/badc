@@ -5,11 +5,11 @@ use super::{
     PRAGMA_POP_WITHOUT_PUSH, PRAGMA_SYNTAX, Preprocessor, SavedMacro, Site, UNKNOWN_PRAGMA,
     UNKNOWN_WARNING_OPTION,
 };
-use crate::c5::diag::{Code, Control, Level, Selector, rows};
-use crate::c5::error::C5Error;
+use crate::badc_codegen::diag::{Code, Control, Level, Selector, rows};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::program::{Binding, DylibSpec};
+use crate::badc_codegen::target::Subsystem;
 use crate::c5::ident::{self, Dollar, is_ident};
-use crate::c5::program::{Binding, DylibSpec};
-use crate::c5::target::Subsystem;
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -399,7 +399,7 @@ impl Preprocessor {
         }
         // A warning another compiler defines and badc does not implement is
         // never reported, so ignoring it already holds.
-        if crate::c5::diag::defined_elsewhere(name) {
+        if crate::badc_codegen::diag::defined_elsewhere(name) {
             if action != "ignored" {
                 self.warn(
                     Code::UNIMPLEMENTED_WARNING_OPTION,
@@ -712,7 +712,7 @@ impl Preprocessor {
     /// `#pragma intrinsic("name")` -- tag the named callable
     /// symbol as a compiler-builtin intrinsic. At
     /// declaration time the frontend stamps the matching
-    /// `Symbol::intrinsic` field with the [`Intrinsic`](crate::c5::op::Intrinsic)
+    /// `Symbol::intrinsic` field with the [`Intrinsic`](crate::badc_codegen::op::Intrinsic)
     /// discriminant from `op.rs`, and the call-site lowering
     /// emits an `Inst::Intrinsic` instead of a regular call +
     /// stack-cleanup sequence. The C11 7.17 atomic operations use the
@@ -981,7 +981,7 @@ impl Preprocessor {
         let Some(options) = self.pragma_comment_string(operand, "linker", "options", site) else {
             return;
         };
-        if self.target.binary_format() != crate::c5::target::BinaryFormat::Pe {
+        if self.target.binary_format() != crate::badc_codegen::target::BinaryFormat::Pe {
             self.warn(
                 UNKNOWN_PRAGMA,
                 site,
@@ -1007,7 +1007,7 @@ impl Preprocessor {
             self.warn(PRAGMA_SYNTAX, site, text);
             return;
         }
-        if self.target.binary_format() != crate::c5::target::BinaryFormat::Pe {
+        if self.target.binary_format() != crate::badc_codegen::target::BinaryFormat::Pe {
             let text = "`#pragma detect_mismatch` takes effect in a PE link only -- ignored";
             self.warn(UNKNOWN_PRAGMA, site, text.into());
             return;

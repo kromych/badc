@@ -11,8 +11,8 @@ use alloc::vec::Vec;
 use super::sema::comptime_val::ComptimeVal;
 use super::span::{LineMap, Span};
 use super::types::{CallConvKind, FileId, TypeId, TypeTable};
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::F128;
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::F128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FnId(pub u32);

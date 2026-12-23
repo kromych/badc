@@ -9,7 +9,7 @@
 //! whole fixture corpus and asserts the property holds instruction by
 //! instruction.
 
-use crate::c5::codegen::ssa::emit_common::{MAX_UNPROBED_STACK_STEP, STACK_PROBE_PAGE};
+use crate::badc_codegen::ssa::emit_common::{MAX_UNPROBED_STACK_STEP, STACK_PROBE_PAGE};
 use crate::{Compiler, NativeOptions, Target};
 
 /// One stack-pointer decrement found in emitted text.
@@ -131,7 +131,7 @@ fn text_for(src: &str, target: Target) -> Option<Vec<u8>> {
         optimize: true,
         ..NativeOptions::default()
     };
-    crate::c5::codegen::lower_for(&program, target, opts)
+    crate::badc_codegen::lower_for(&program, target, opts)
         .ok()
         .map(|b| b.text)
 }

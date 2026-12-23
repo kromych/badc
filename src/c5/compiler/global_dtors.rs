@@ -7,11 +7,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Compiler;
-use crate::c5::program::InitFunc;
-use crate::c5::symbol::{FnParams, Linkage};
-use crate::c5::target::BinaryFormat;
+use crate::badc_codegen::program::InitFunc;
+use crate::badc_codegen::symbol::{FnParams, Linkage};
+use crate::badc_codegen::target::BinaryFormat;
+use crate::badc_codegen::types::void_ty;
 use crate::c5::token::Token;
-use crate::c5::types::void_ty;
 
 /// The runtime function that registers a destructor.
 const REGISTRAR: &str = "__c5_register_destructor";
@@ -94,9 +94,9 @@ impl Compiler {
 
     /// Emit each registration: the registrar called with each destructor.
     pub(super) fn emit_destructor_registrations(&mut self, registrations: Vec<Registration>) {
-        use crate::c5::codegen::ssa::build::SsaBuilder;
-        use crate::c5::ir::FpMask;
-        use crate::c5::target::CallConv;
+        use crate::badc_codegen::ir::FpMask;
+        use crate::badc_codegen::ssa::build::SsaBuilder;
+        use crate::badc_codegen::target::CallConv;
         if registrations.is_empty() {
             return;
         }

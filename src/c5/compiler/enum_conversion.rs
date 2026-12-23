@@ -3,9 +3,11 @@
 //! and two conditional arms keep, is another enumerated type than the target.
 
 use super::super::ast::{BitfieldDesc, Expr, ExprId, expr_ty};
-use super::super::diag::Code;
 use super::Compiler;
-use crate::c5::types::{enum_id_of, enum_ty, format_type, ptr_depth_of, unqualified_version_ty};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::types::{
+    enum_id_of, enum_ty, format_type, ptr_depth_of, unqualified_version_ty,
+};
 
 fn is_enum_value_ty(ty: i64) -> bool {
     enum_id_of(ty).is_some() && ptr_depth_of(ty) == 0
@@ -96,7 +98,7 @@ impl Compiler {
         from: Option<i64>,
         to: i64,
         bits: u32,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) {
         let Some(from) = from.filter(|&f| is_enum_value_ty(f)) else {
             return;

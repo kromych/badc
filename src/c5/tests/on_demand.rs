@@ -518,7 +518,7 @@ fn each_on_demand_sources_index_lists_the_names_it_defines() {
         base(),
         define("__BADC_EFI__"),
         define("__BADC_INTERP__"),
-        base().with_code_model(crate::c5::CodeModel::Kernel),
+        base().with_code_model(crate::badc_codegen::CodeModel::Kernel),
         base().with_optimize(true),
         base().with_no_fp_regs(true),
     ];
@@ -636,7 +636,7 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
             let refers = if export.data { name } else { export.symbol };
             bound.push((refers.to_string(), "the C library table"));
         }
-        let pe = target.binary_format() == crate::c5::target::BinaryFormat::Pe;
+        let pe = target.binary_format() == crate::badc_codegen::target::BinaryFormat::Pe;
         for name in crate::runtime::CRT_INTERPOSERS.iter().filter(|_| pe) {
             if !defined.contains_key(*name) {
                 wrong.push(alloc::format!(

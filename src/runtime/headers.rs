@@ -1,10 +1,12 @@
 //! Bindings the bundled C headers declare for each target.
 
+use alloc::collections::BTreeSet;
+
+use crate::badc_backend::linker::target_libc::{HeaderBindings, TargetCLibrary};
+use crate::badc_codegen::program::DylibSpec;
+use crate::badc_codegen::target::Target;
 use crate::c5::headers;
-use crate::c5::linker::target_libc::{HeaderBindings, TargetCLibrary};
 use crate::c5::preprocessor::Preprocessor;
-use crate::c5::program::DylibSpec;
-use crate::c5::target::Target;
 
 struct BundledHeaders;
 
@@ -27,6 +29,36 @@ impl HeaderBindings for BundledHeaders {
 impl TargetCLibrary {
     pub fn new(target: Target) -> Self {
         Self::with_headers(target, &BundledHeaders)
+    }
+
+    /// A unit defining each of `names` the library exports as data,
+    /// with the type its header declares -- the size of a copy of the
+    /// library's object, which the header's data binding makes the image
+    /// take -- aligned as the type and the manifest's placement require.
+    /// `None` when no name is such an object; one no header declares takes
+    /// the shape the manifest records. The type is taken while the name
+    /// still denotes the declaration, or the macro a header puts in its
+    /// place.
+    pub fn copy_definitions(&self, names: &BTreeSet<String>) -> Option<String> {
+        let copies: Vec<_> = names
+            .iter()
+            .filter_map(|name| self.data_binding(name).map(|binding| (name, binding)))
+            .collect();
+        if copies.is_empty() {
+            return None;
+        }
+        let headers: BTreeSet<_> = copies.iter().map(|&(_, (header, _))| header).collect();
+        let mut src = String::from("#define _GNU_SOURCE 1\n");
+        for header in headers {
+            src += &format!("#include <{header}>\n");
+        }
+        for (k, (name, (_, align))) in copies.into_iter().enumerate() {
+            src += &format!(
+                "typedef __typeof__({name}) __badc_copy_{k};\n#undef {name}\n\
+                 _Alignas({align}) _Alignas(__badc_copy_{k}) __badc_copy_{k} {name};\n"
+            );
+        }
+        Some(src)
     }
 }
 

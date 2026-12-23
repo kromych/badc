@@ -1,6 +1,6 @@
 //! Library entry points for object and image emission.
 
-use crate::c5::object;
+use crate::badc_backend::object;
 use crate::{C5Error, NativeEmit, NativeOptions, Program, Target};
 
 pub fn emit_native(program: &Program, target: Target) -> Result<Vec<u8>, C5Error> {
@@ -38,12 +38,12 @@ pub fn emit_native_with_options_named(
     shared_lib_name: Option<&str>,
 ) -> Result<Vec<u8>, C5Error> {
     emit_native_reporting(program, target, options, shared_lib_name).map(|e| {
-        crate::c5::codegen::print_ssa_dump(&e.ssa_dump);
+        crate::badc_codegen::print_ssa_dump(&e.ssa_dump);
         e.image
     })
 }
 
-/// [`emit_native_with_options_named`] handing the lowering's
+/// [`emit_native_with_options_owned`] handing the lowering's
 /// diagnostics to the caller, which prints them at the level each
 /// resolved to. The entries returning the bytes alone drop them: a
 /// caller that supplied no `NativeOptions::diag` has nothing to say

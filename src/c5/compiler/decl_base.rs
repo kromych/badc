@@ -20,16 +20,16 @@ use crate::c5::token::is_decl_modifier;
 use alloc::format;
 use alloc::string::ToString;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
 use super::stmt::StmtAttrs;
-use crate::c5::symbol::Disuse;
-use crate::c5::target::CallConv;
-use crate::c5::types;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::symbol::Disuse;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
     long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
@@ -156,14 +156,14 @@ impl IntModifiers {
     /// Pick the `char` tag: `signed char`, `unsigned char`, or plain
     /// `char`, the third character type of C99 6.2.5p15, whose loads
     /// extend by the target's implementation-defined signedness
-    /// ([`Target::plain_char_signed`](crate::c5::target::Target::plain_char_signed)).
+    /// ([`Target::plain_char_signed`](crate::badc_codegen::target::Target::plain_char_signed)).
     pub fn char_tag(&self, plain_char_signed: bool) -> i64 {
         if self.saw_signed {
             Ty::Char as i64
         } else if self.saw_unsigned {
             unsigned_ty(Ty::Char as i64)
         } else {
-            crate::c5::types::plain_char_ty(plain_char_signed)
+            crate::badc_codegen::types::plain_char_ty(plain_char_signed)
         }
     }
 }
@@ -373,9 +373,9 @@ impl Compiler {
             Some("an array type")
         } else if name.names_function() {
             Some("a function type")
-        } else if crate::c5::types::is_atomic_object_ty(name.ty) {
+        } else if crate::badc_codegen::types::is_atomic_object_ty(name.ty) {
             Some("an atomic type")
-        } else if crate::c5::types::unqualified_version_ty(name.ty) != name.ty {
+        } else if crate::badc_codegen::types::unqualified_version_ty(name.ty) != name.ty {
             Some("a qualified type")
         } else {
             None
@@ -387,7 +387,7 @@ impl Compiler {
             ));
         }
         self.seed_type_name_carriers(&name)?;
-        let atomic = apply_qual_bits(name.ty, crate::c5::types::ATOMIC_BIT);
+        let atomic = apply_qual_bits(name.ty, crate::badc_codegen::types::ATOMIC_BIT);
         self.check_atomic_type(atomic)?;
         Ok(Some(atomic))
     }
@@ -395,10 +395,12 @@ impl Compiler {
     /// Record an `_Atomic` type the unit forms, refusing a qualifier past
     /// the levels the tag records. TODO: those levels.
     pub(super) fn check_atomic_type(&mut self, ty: i64) -> Result<(), C5Error> {
-        if crate::c5::types::is_atomic_object_ty(ty) && !self.atomic_types_formed.contains(&ty) {
+        if crate::badc_codegen::types::is_atomic_object_ty(ty)
+            && !self.atomic_types_formed.contains(&ty)
+        {
             self.atomic_types_formed.push(ty);
         }
-        if crate::c5::types::atomic_unrecorded(ty) {
+        if crate::badc_codegen::types::atomic_unrecorded(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
                 "an `_Atomic` qualifier on a pointer derivation past the fourth is not supported",
@@ -787,14 +789,14 @@ impl Compiler {
         label: alloc::string::String,
     ) -> Result<(), C5Error> {
         let format = self.target.binary_format();
-        let name = crate::c5::asm::asm_symbol_name(format, &label).into_owned();
+        let name = crate::badc_codegen::asm::asm_symbol_name(format, &label).into_owned();
         if let Some(prev) = &self.symbols[id_idx].asm_name
             && *prev != name
         {
             let msg = format!(
                 "conflicting assembler name `{label}` for `{}`, already declared as `{}`",
                 self.symbols[id_idx].name,
-                crate::c5::asm::asm_symbol_spelling(format, prev)
+                crate::badc_codegen::asm::asm_symbol_spelling(format, prev)
             );
             return Err(self.compile_err(Code::INVALID_DECLARATION, msg));
         }
@@ -816,7 +818,7 @@ impl Compiler {
         static_duration: bool,
     ) -> Result<
         (
-            Option<crate::c5::symbol::AsmRegister>,
+            Option<crate::badc_codegen::symbol::AsmRegister>,
             Option<alloc::string::String>,
         ),
         C5Error,
@@ -861,7 +863,7 @@ impl Compiler {
         is_extern: bool,
     ) -> Result<
         (
-            Option<crate::c5::symbol::AsmRegister>,
+            Option<crate::badc_codegen::symbol::AsmRegister>,
             Option<alloc::string::String>,
         ),
         C5Error,
@@ -875,9 +877,9 @@ impl Compiler {
     /// initializer before the declaration parse consumes it.
     pub(super) fn check_register_asm_init(
         &self,
-        reg: Option<crate::c5::symbol::AsmRegister>,
+        reg: Option<crate::badc_codegen::symbol::AsmRegister>,
     ) -> Result<(), C5Error> {
-        use crate::c5::symbol::AsmRegister as R;
+        use crate::badc_codegen::symbol::AsmRegister as R;
         if matches!(reg, Some(R::StackPointer | R::FramePointer)) && self.lex.tk == Token::Assign {
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
@@ -899,7 +901,7 @@ impl Compiler {
         &mut self,
         id_idx: usize,
         ty: i64,
-        reg: crate::c5::symbol::AsmRegister,
+        reg: crate::badc_codegen::symbol::AsmRegister,
     ) -> Result<(), C5Error> {
         // A function block-scope declarations left on the slot is a prior
         // declaration too.
@@ -926,10 +928,10 @@ impl Compiler {
         }
         // The platform register is read at the variable's width, which its
         // 64-bit `x18` and 32-bit `w18` views give an integer or pointer.
-        let fits = !crate::c5::types::is_struct_value_ty(ty)
-            && !crate::c5::types::is_float_ty(ty)
+        let fits = !crate::badc_codegen::types::is_struct_value_ty(ty)
+            && !crate::badc_codegen::types::is_float_ty(ty)
             && matches!(self.size_of_type(ty), 4 | 8);
-        if matches!(reg, crate::c5::symbol::AsmRegister::Gp(_)) && !fits {
+        if matches!(reg, crate::badc_codegen::symbol::AsmRegister::Gp(_)) && !fits {
             return Err(self.compile_err(
                 Code::INVALID_DECLARATION,
                 "size of register `x18` does not match variable size",
@@ -951,7 +953,7 @@ impl Compiler {
         // The binding is the outermost scope: make the saved binding the
         // binding itself so the per-function `Loc` cleanup restore (and any
         // block-scope shadowing) round-trips back to it.
-        sym.outer = crate::c5::symbol::ScopedBinding::of(sym);
+        sym.outer = crate::badc_codegen::symbol::ScopedBinding::of(sym);
         Ok(())
     }
 
@@ -974,8 +976,8 @@ impl Compiler {
         &self,
         name: &str,
         file_scope: bool,
-    ) -> Result<crate::c5::symbol::AsmRegister, C5Error> {
-        use crate::c5::symbol::AsmRegister as R;
+    ) -> Result<crate::badc_codegen::symbol::AsmRegister, C5Error> {
+        use crate::badc_codegen::symbol::AsmRegister as R;
         if self.target.is_wasm() {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
@@ -1150,7 +1152,8 @@ impl Compiler {
             Attr::Weak => f.weak = true,
             // A weak reference on Darwin; ignored on other object formats.
             Attr::WeakImport => {
-                f.weak |= self.target.binary_format() == crate::c5::target::BinaryFormat::MachO
+                f.weak |=
+                    self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO
             }
             Attr::Selectany => f.selectany = true,
             Attr::Used => f.used = true,
@@ -1470,7 +1473,7 @@ impl Compiler {
             // `#pragma GCC visibility` extent.
             self.next()?; // `(`
             let vis = self.parse_attribute_string_operand("visibility")?;
-            let Some(vis) = crate::c5::program::SymVisibility::from_gcc_name(&vis) else {
+            let Some(vis) = crate::badc_codegen::program::SymVisibility::from_gcc_name(&vis) else {
                 return Err(self.compile_err(
                     Code::INVALID_DECLARATION,
                     format!(
@@ -1820,11 +1823,11 @@ impl Compiler {
         &self,
         name: alloc::string::String,
     ) -> Result<alloc::string::String, C5Error> {
-        use crate::c5::target::BinaryFormat;
+        use crate::badc_codegen::target::BinaryFormat;
         if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
             return Ok(name);
         }
-        let spec = crate::c5::mach_o_name::MachOSection::parse(&name).map_err(|why| {
+        let spec = crate::badc_codegen::mach_o_name::MachOSection::parse(&name).map_err(|why| {
             let text = format!(
                 "argument to `section` is not valid for this target: \
                  mach-o section specifier {why}"
@@ -1923,7 +1926,7 @@ impl Compiler {
             // `VOID_BIT` (see `types::void_ty`); `base_was_void` feeds
             // the function-decl path's `returns_void`.
             self.pending.base_was_void = true;
-            crate::c5::types::void_ty()
+            crate::badc_codegen::types::void_ty()
         } else if self.lex.tk == Token::Float {
             self.next()?;
             Ty::Float as i64
@@ -1955,10 +1958,10 @@ impl Compiler {
         match self.symbols[self.lex.curr_id_idx].name.as_str() {
             "volatile" | "__volatile" | "__volatile__" => VOLATILE_BIT,
             "const" | "__const" | "__const__" => CONST_BIT,
-            "_Atomic" => crate::c5::types::ATOMIC_BIT,
+            "_Atomic" => crate::badc_codegen::types::ATOMIC_BIT,
             "__seg_gs" => SEG_GS_BIT,
             "__seg_fs" => SEG_FS_BIT,
-            "__ptr32" => crate::c5::types::PTR32_SPACE,
+            "__ptr32" => crate::badc_codegen::types::PTR32_SPACE,
             _ => 0,
         }
     }
@@ -1975,7 +1978,7 @@ impl Compiler {
         *uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
         let ty = apply_qual_bits(ty, self.lex_qualifier_bits());
         self.check_atomic_type(ty)?;
-        if *uptr && crate::c5::types::is_ptr32_ty(ty) {
+        if *uptr && crate::badc_codegen::types::is_ptr32_ty(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
                 "a zero-extended (`__uptr`) `__ptr32` pointer is not supported",
@@ -1987,7 +1990,7 @@ impl Compiler {
 
     /// C: `__ptr32` follows the `*` of the pointer it narrows.
     pub(super) fn check_ptr32_placement(&self, ty: i64) -> Result<(), C5Error> {
-        match crate::c5::types::ptr32_misplaced(ty) {
+        match crate::badc_codegen::types::ptr32_misplaced(ty) {
             Some(text) => Err(self.compile_err(Code::INVALID_DECLARATION, text)),
             None => Ok(()),
         }
@@ -2026,10 +2029,10 @@ impl Compiler {
     /// once the moment the base type is complete. The second call has
     /// to precede the declarator, which can nest a parse of its own
     /// (an inner parameter list, a `sizeof` in an array bound).
-    pub(super) fn take_base_spelling(&mut self) -> crate::c5::symbol::DeclSpelling {
+    pub(super) fn take_base_spelling(&mut self) -> crate::badc_codegen::symbol::DeclSpelling {
         let (addr_space, addr_space_level) =
             core::mem::take(&mut self.pending.spell_base_addr_space);
-        crate::c5::symbol::DeclSpelling {
+        crate::badc_codegen::symbol::DeclSpelling {
             typedef: self.pending.spell_base_typedef.take(),
             base_const: core::mem::take(&mut self.pending.spell_base_const),
             base_restrict: core::mem::take(&mut self.pending.spell_base_restrict),
@@ -2045,14 +2048,14 @@ impl Compiler {
     /// derivation.
     pub(super) fn decl_spelling(
         &self,
-        base: crate::c5::symbol::DeclSpelling,
-    ) -> crate::c5::symbol::DeclSpelling {
+        base: crate::badc_codegen::symbol::DeclSpelling,
+    ) -> crate::badc_codegen::symbol::DeclSpelling {
         let (addr_space, addr_space_level) = if self.pending.declarator_addr_space.0 != 0 {
             self.pending.declarator_addr_space
         } else {
             (base.addr_space, base.addr_space_level)
         };
-        crate::c5::symbol::DeclSpelling {
+        crate::badc_codegen::symbol::DeclSpelling {
             outer_const: self.pending.declarator_outer_const,
             outer_restrict: self.pending.declarator_outer_restrict,
             addr_space,
@@ -2378,7 +2381,7 @@ impl Compiler {
     pub(super) fn report_implicit_int(
         &mut self,
         what: ImplicitInt,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         let name = |c: &Self, idx: usize| c.symbols[idx].name.clone();
         let text = match what {

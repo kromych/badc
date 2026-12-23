@@ -2,9 +2,9 @@
 //! lowering and the object linker use the same member index.
 
 use super::OnDemandSources;
-use crate::c5::codegen::wasm::Runtime;
-use crate::c5::linker::on_demand::{Member, RuntimeSources, select};
-use crate::c5::linker::wasm_link::{self, LinkRuntime, RuntimeObjects};
+use crate::badc_backend::linker::on_demand::{Member, RuntimeSources, select};
+use crate::badc_backend::linker::wasm_link::{self, LinkRuntime, RuntimeObjects};
+use crate::badc_codegen::wasm::Runtime;
 use crate::{C5Error, CompileOptions, Target, WasmLinkItem, WasmLinkOptions, WasmObject};
 use std::collections::BTreeSet;
 

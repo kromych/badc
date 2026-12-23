@@ -222,12 +222,12 @@ impl Tr<'_> {
             return None;
         }
         let ty = s.type_;
-        let id = match crate::c5::types::enum_id_of(ty) {
+        let id = match crate::badc_codegen::types::enum_id_of(ty) {
             Some(id) => id,
-            None if crate::c5::types::is_struct_ty(ty)
-                && crate::c5::types::struct_ptr_depth(ty) == 0 =>
+            None if crate::badc_codegen::types::is_struct_ty(ty)
+                && crate::badc_codegen::types::struct_ptr_depth(ty) == 0 =>
             {
-                crate::c5::types::struct_id_of(ty)
+                crate::badc_codegen::types::struct_id_of(ty)
             }
             None => return None,
         };
@@ -397,7 +397,7 @@ impl Compiler {
     /// header's stem with `.zig`, in a directory named by the digest of
     /// the text.
     pub fn zig_translation_path(header: &str, text: &str) -> String {
-        let digest = crate::c5::object::sha256::sha256(text.as_bytes());
+        let digest = crate::badc_backend::object::sha256::sha256(text.as_bytes());
         let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
         let file = header.rsplit(['/', '\\']).next().unwrap_or(header);
         let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);

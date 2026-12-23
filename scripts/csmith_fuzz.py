@@ -2154,7 +2154,7 @@ def self_test() -> int:
     )
     check("the reference builds as it is", "--verify-ssa" in build("clang", ["-O0"], "ref0")[0], False)
     ssa_check = (
-        "thread '<unnamed>' (7) panicked at src/c5/codegen/ssa/verify.rs:24:13:\n"
+        "thread '<unnamed>' (7) panicked at src/badc_codegen/ssa/verify.rs:24:13:\n"
         "ICE: SSA check after `passes::copy_elide::run`: `func_34`: v213 reads v236, "
         "defined later in block 8\n"
     )

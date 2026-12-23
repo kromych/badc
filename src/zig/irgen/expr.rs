@@ -7,18 +7,18 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::ssa::float_bits::BinFormat;
-use crate::c5::codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs, return_rides_low_word};
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BitCountOp, BlockId, FpCastKind,
     FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind, ValueId,
 };
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::ssa::float_bits::BinFormat;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs, return_rides_low_word};
 
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::Format;
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::Format;
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::*;
 use crate::zig::sema::comptime_val::{ComptimeVal, int_value, tag_value};
@@ -3155,7 +3155,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         self.b.set_call_arg_widths(call, w);
         self.b
-            .set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
+            .set_call_ret_type_tag(call, Some(crate::badc_codegen::types::void_ty()));
         self.b.unreachable();
     }
 
@@ -3198,7 +3198,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.set_call_extra_arg_widths(call, abi.extra_widths);
         }
         self.b
-            .set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
+            .set_call_ret_type_tag(call, Some(crate::badc_codegen::types::void_ty()));
         if aggs.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call, aggs);
         }
@@ -5553,7 +5553,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         for (idx, out) in outputs.iter().enumerate() {
             names.push(out.name.as_str());
             let is_rw = out.constraint.starts_with('+');
-            let early_clobber = crate::c5::asm::asm_early_clobber(&out.constraint);
+            let early_clobber = crate::badc_codegen::asm::asm_early_clobber(&out.constraint);
             let constraint = crate::zig::asm::constraint_class(target, &out.constraint, true, idx)
                 .unwrap_or(AsmConstraint::Reg);
             let fp_regs = crate::zig::asm::fp_regs(target, constraint, &out.constraint);
@@ -5591,7 +5591,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 crate::zig::asm::constraint_class(target, &inp.constraint, false, outputs.len())
                     .unwrap_or(AsmConstraint::Reg);
             let fp_regs = crate::zig::asm::fp_regs(target, constraint, &inp.constraint);
-            let class = crate::c5::asm::asm_constraint_class(&operands, constraint);
+            let class = crate::badc_codegen::asm::asm_constraint_class(&operands, constraint);
             let (width, scalar_fp) = self.asm_operand_width(&inp.constraint, class, inp.expr.ty);
             let val = if matches!(constraint, AsmConstraint::Mem | AsmConstraint::MemBase) {
                 self.lower_lvalue(&inp.expr)
@@ -5657,7 +5657,7 @@ impl FnIrGen<'_, '_> {
     /// C operand rules give them; sema has reported a type `class` refuses.
     fn asm_operand_width(&self, cstr: &str, class: AsmConstraint, ty: TypeId) -> (u8, bool) {
         let op_ty = crate::zig::asm::operand_type(self.types(), ty);
-        crate::c5::asm::asm_operand_width(self.m.target, cstr, class, op_ty)
+        crate::badc_codegen::asm::asm_operand_width(self.m.target, cstr, class, op_ty)
             .unwrap_or((op_ty.size.clamp(1, 8) as u8, false))
     }
 }
@@ -5690,7 +5690,10 @@ fn substitute_zig_asm_template(template: &[u8], names: &[&str]) -> Vec<u8> {
     out
 }
 
-fn parse_zig_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u32, u32, bool) {
+fn parse_zig_asm_clobbers(
+    target: crate::badc_codegen::Target,
+    clobbers: &[String],
+) -> (u32, u32, bool) {
     let mut clobber_regs = 0u32;
     let mut clobber_fp_regs = 0u32;
     let mut clobber_memory = false;
@@ -5702,7 +5705,7 @@ fn parse_zig_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u3
         if name == "memory" {
             clobber_memory = true;
         } else if name != "cc"
-            && let Some((gpr, fpr)) = crate::c5::codegen::clobber_registers(target, name)
+            && let Some((gpr, fpr)) = crate::badc_codegen::clobber_registers(target, name)
         {
             clobber_regs |= gpr;
             clobber_fp_regs |= fpr;

@@ -21,8 +21,8 @@
 //! [`EMBEDDED_HEADERS`], document the symbols it binds at the top of the
 //! file, and measure its targets with `scripts/measure_header_targets.py`.
 
+use crate::badc_codegen::target::Target;
 use crate::c5::preprocessor::Preprocessor;
-use crate::c5::target::Target;
 use alloc::string::String;
 
 /// A set of targets, one bit per [`Target`].
@@ -1762,7 +1762,7 @@ mod tests {
     /// headers on every target with no redeclaration diagnostic.
     #[test]
     fn standard_redeclarations_compose_with_the_bundled_headers() {
-        use crate::c5::diag::Code;
+        use crate::badc_codegen::diag::Code;
         use crate::{CompileOptions, Compiler, Target};
         const SRC: &str = include_str!("../../tests/fixtures/libc/standard_prototypes.h");
         let mut failures = alloc::vec::Vec::new();
@@ -1788,7 +1788,7 @@ mod tests {
     /// diagnostic on either Windows target.
     #[test]
     fn win32_redeclarations_compose_with_the_bundled_windows_h() {
-        use crate::c5::diag::Code;
+        use crate::badc_codegen::diag::Code;
         use crate::{CompileOptions, Compiler, Target};
         const SRC: &str = include_str!("../../tests/fixtures/libc/win32_prototypes.h");
         let mut failures = alloc::vec::Vec::new();

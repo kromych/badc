@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Write the export list badc bundles for macOS's libSystem from an SDK's text
-stub: `src/c5/linker/dylibs/libSystem.txt`, every symbol `usr/lib/libSystem.tbd`
+stub: `src/badc_backend/linker/dylibs/libSystem.txt`, every symbol `usr/lib/libSystem.tbd`
 exports to an arm64 macOS image, one per line as the image spells it, sorted.
 
 The reading follows badc's `.tbd` reader (`parse_tbd` in
-src/c5/linker/mach_o_shared.rs): the file's first document and the documents
+src/badc_backend/linker/mach_o_shared.rs): the file's first document and the documents
 its `reexported-libraries` name, transitively; the entries for `arm64-macos`
 or `arm64e-macos`; the `symbols`, `weak-symbols` and `thread-local-symbols`
 lists of `exports` and `reexports`, and the Objective-C names spelled as the

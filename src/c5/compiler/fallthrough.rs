@@ -5,8 +5,8 @@
 //! so only level 5 is implemented.
 
 use super::super::ast::{Expr, ExprId, Stmt, StmtId};
-use super::super::diag::Code;
 use super::Compiler;
+use crate::badc_codegen::diag::Code;
 
 /// How control leaves a statement: past its end, only by jumps, returns
 /// and calls that do not return, or through the `fallthrough` annotation.
@@ -29,7 +29,7 @@ impl Compiler {
             let text = "this statement may fall through".into();
             self.warn_at(
                 Code::IMPLICIT_FALLTHROUGH,
-                crate::c5::diag::Site {
+                crate::badc_codegen::diag::Site {
                     line: pos.line as usize,
                     offset: Some(pos.offset),
                 },
@@ -202,7 +202,7 @@ impl Compiler {
         match self.ast.expr(e) {
             Expr::Cast { child, .. } => self.never_returns(*child),
             Expr::Comma { rhs, .. } => self.never_returns(*rhs),
-            Expr::Intrinsic { kind, .. } => crate::c5::op::Intrinsic::is_noreturn(*kind),
+            Expr::Intrinsic { kind, .. } => crate::badc_codegen::op::Intrinsic::is_noreturn(*kind),
             Expr::MsIntrinsic { op, .. } => op.is_noreturn(),
             Expr::Call { callee, .. } => match self.ast.expr(*callee) {
                 Expr::Ident { sym, .. } => self.symbols[*sym as usize].is_noreturn,

@@ -14,7 +14,7 @@ use super::diag::{ErrorKind, ParseError};
 use super::lexer::lex_for_target;
 use super::span::{LineMap, Span};
 use super::token::{Dialect, Pragma, QuoteKind, Token, TokenKind};
-use crate::c5::Target;
+use crate::badc_codegen::Target;
 
 const MAX_PARSE_ERRORS: usize = 64;
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 256;
@@ -293,7 +293,7 @@ impl<'a> Parser<'a> {
     /// than a walk of its tree has stack for is refused.
     fn chain_node(&mut self, span: Span) -> Result<(), ()> {
         self.chain_nodes += 1;
-        let most = crate::c5::expr_depth_limit();
+        let most = crate::depth::expr_depth_limit();
         if self.chain_nodes - self.chain_start > most {
             self.error(
                 ErrorKind::Limit,

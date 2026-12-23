@@ -4,7 +4,7 @@ use super::text::{
     unfold_and_strip, unfold_line_continuations, unfold_ref,
 };
 use super::*;
-use crate::c5::diag::{Config, Level};
+use crate::badc_codegen::diag::{Config, Level};
 
 fn process(source: &str) -> String {
     let mut pp = Preprocessor::new("macos-aarch64", Target::MacOSAarch64, "0.1.0");
@@ -669,7 +669,7 @@ fn lp64_predefined_for_lp64_targets_only() {
 /// and `__BIGGEST_ALIGNMENT__` 32.
 #[test]
 fn x86_extensions_predefine_their_macros() {
-    let mut f = crate::c5::X86Features::NONE;
+    let mut f = crate::badc_codegen::X86Features::NONE;
     f.enable("avx2");
     let mut pp = Preprocessor::new(Target::LinuxX64.id_str(), Target::LinuxX64, "0.1.0");
     pp.set_x86_features(f);
@@ -685,7 +685,7 @@ fn x86_extensions_predefine_their_macros() {
 /// x86-64 baseline ISA (`__MMX__`, `__SSE2__`) with the 64-bit model only.
 #[test]
 fn elf_class_selects_the_data_model_predefines() {
-    use crate::c5::{CodeModel, ElfClass};
+    use crate::{CodeModel, ElfClass};
     let probe = concat!(
         "#ifdef __x86_64__\nx86_64\n#endif\n#ifdef __amd64__\namd64\n#endif\n",
         "#ifdef __i386__\ni386\n#endif\n#ifdef __i386\ni386_bare\n#endif\n",
@@ -748,7 +748,7 @@ fn elf_class_selects_the_data_model_predefines() {
 /// aarch64 targets define none (measured with gcc 16.1.1).
 #[test]
 fn the_code_model_predefine_names_the_selected_model() {
-    use crate::c5::{CodeModel, ElfClass};
+    use crate::{CodeModel, ElfClass};
     let probe = concat!(
         "#ifdef __code_model_32__\ncm32\n#endif\n",
         "#ifdef __code_model_small__\ncmsmall\n#endif\n",
@@ -855,7 +855,7 @@ fn type_size_predefines_match_the_layout_engine() {
 /// `__SIZEOF_WCHAR_T__`, so the pair is the type the unit sees.
 #[test]
 fn short_wchar_moves_the_wchar_predefines() {
-    use crate::c5::{CodeModel, ElfClass};
+    use crate::{CodeModel, ElfClass};
     let probe = "wchar __WCHAR_TYPE__ = __SIZEOF_WCHAR_T__ .\n";
     for (t, wide) in [
         (Target::LinuxX64, "int = 4"),
@@ -2514,7 +2514,7 @@ fn a_produced_defined_is_reported_under_wextra_outside_a_system_header() {
         pp.add_isystem_path(dir.to_str().unwrap());
         if extra {
             let mut config = Config::new();
-            config.enable_group(crate::c5::diag::Groups::EXTRA);
+            config.enable_group(crate::badc_codegen::diag::Groups::EXTRA);
             pp.sink.set_config(config);
         }
         pp.process(src).expect("preprocessor failed");
@@ -4676,7 +4676,10 @@ fn has_builtin_reports_every_accepted_builtin() {
             .iter()
             .map(|(f, _)| format!("__builtin_{f}")),
     );
-    let simd: Vec<&str> = crate::c5::x86_simd::OPS.iter().map(|o| o.name).collect();
+    let simd: Vec<&str> = crate::badc_codegen::x86_simd::OPS
+        .iter()
+        .map(|o| o.name)
+        .collect();
     let mut src = String::new();
     for n in (names.iter().map(String::as_str))
         .chain(simd.iter().copied())
@@ -4805,7 +4808,7 @@ fn every_gcc_atomic_builtin_in_the_table_compiles() {
 #[test]
 fn long_width_builtins_track_the_target() {
     use super::builtins;
-    use crate::c5::op::Intrinsic;
+    use crate::badc_codegen::op::Intrinsic;
     for (target, spec, want) in [
         (Target::MacOSAarch64, "macos-aarch64", Intrinsic::Clzll),
         (Target::WindowsX64, "windows-x64", Intrinsic::Clz),
@@ -6139,7 +6142,7 @@ fn target_predefines_are_locked() {
             "{spec} __SIZEOF_LONG_DOUBLE__"
         );
         // A C identifier's assembler spelling: Mach-O's underscore.
-        let mach_o = target.binary_format() == crate::c5::target::BinaryFormat::MachO;
+        let mach_o = target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO;
         assert_eq!(
             pp.macros.get("__USER_LABEL_PREFIX__").map(String::as_str),
             Some(if mach_o { "_" } else { "" }),
@@ -6163,13 +6166,17 @@ fn preprocessor_codes_are_live_catalog_rows() {
         super::EXPANSION_TO_DEFINED,
         super::IMPORT_DIRECTIVE,
         UNKNOWN_WARNING_OPTION,
-        crate::c5::diag::Code::UNIMPLEMENTED_WARNING_OPTION,
+        crate::badc_codegen::diag::Code::UNIMPLEMENTED_WARNING_OPTION,
     ] {
         let row = code.row().unwrap_or_else(|| panic!("{code} has no row"));
-        assert_eq!(row.status, crate::c5::diag::Status::Live, "{code}");
+        assert_eq!(
+            row.status,
+            crate::badc_codegen::diag::Status::Live,
+            "{code}"
+        );
         assert_eq!(
             row.class,
-            crate::c5::diag::Class::Controllable,
+            crate::badc_codegen::diag::Class::Controllable,
             "{code} must be selectable by a pragma"
         );
     }
@@ -6318,7 +6325,7 @@ fn an_unknown_pragma_selector_is_reported_and_covers_nothing() {
 /// applies.
 #[test]
 fn a_pragma_naming_another_compilers_warning_is_not_unknown() {
-    use crate::c5::diag::Code;
+    use crate::badc_codegen::diag::Code;
     let unimplemented = Code::UNIMPLEMENTED_WARNING_OPTION;
     // gcc only, gcc with a value, clang only, neither, badc.
     let names = [
@@ -6923,7 +6930,7 @@ fn undef_reports_each_evaluated_identifier() {
 /// Windows the widths of badc's own LLP64 types.
 #[test]
 fn width_predefines_follow_the_targets_types() {
-    use crate::c5::{CodeModel, ElfClass};
+    use crate::{CodeModel, ElfClass};
     let probe = concat!(
         "w __SCHAR_WIDTH__ __SHRT_WIDTH__ __INT_WIDTH__ __LONG_WIDTH__ __LONG_LONG_WIDTH__ ",
         "__INTMAX_WIDTH__ __INTPTR_WIDTH__ __PTRDIFF_WIDTH__ __SIZE_WIDTH__ ",
@@ -6959,7 +6966,7 @@ fn width_predefines_follow_the_targets_types() {
 /// 16.
 #[test]
 fn i386_long_double_takes_twelve_bytes() {
-    use crate::c5::{CodeModel, ElfClass};
+    use crate::{CodeModel, ElfClass};
     let probe = "ld __SIZEOF_LONG_DOUBLE__ .\n";
     let mut pp = Preprocessor::new(Target::LinuxX64.id_str(), Target::LinuxX64, "0.1.0");
     assert!(pp.process(probe).unwrap().contains("ld 16 ."));
@@ -7305,7 +7312,7 @@ fn has_attribute_reports_what_the_parser_applies() {
             assert!(has(n), "{target:?}: {n}");
         }
         assert_eq!(has("dllimport"), target.is_windows(), "{target:?}");
-        let mach_o = target.binary_format() == crate::c5::target::BinaryFormat::MachO;
+        let mach_o = target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO;
         assert_eq!(has("availability"), mach_o, "{target:?}");
         assert!(has("unavailable"), "{target:?}");
         for n in ["maybe_unused", "thread", "align", "no_such_attribute"] {

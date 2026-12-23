@@ -5,9 +5,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
+use crate::badc_codegen::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::CallConv;
 
 use super::abi::{C3ReturnAbi, c3_param_agg_desc, c3_passes_by_reference, c3_return_abi};
 use super::stmt::FuncIrGen;
@@ -1946,7 +1946,10 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.set_call_arg_widths(call, widths);
         self.b.set_call_ret_type_tag(
             call,
-            Some((crate::c5::types::Ty::Char as i64) | crate::c5::types::UNSIGNED_BIT),
+            Some(
+                (crate::badc_codegen::types::Ty::Char as i64)
+                    | crate::badc_codegen::types::UNSIGNED_BIT,
+            ),
         );
         if low_word_mask != 0 {
             self.b.set_call_low_word_args(call, low_word_mask);
@@ -2884,7 +2887,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         if ret_ty == TypeId::VOID || ret_abi.is_out_ptr() {
             self.b
-                .set_call_ret_type_tag(res, Some(crate::c5::types::void_ty()));
+                .set_call_ret_type_tag(res, Some(crate::badc_codegen::types::void_ty()));
         } else if matches!(ret_abi, C3ReturnAbi::Scalar)
             && let Some(tag) = super::c5_type_tag(&self.m.typed.types, ret_ty)
         {
@@ -3348,7 +3351,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         if ret_ty == TypeId::VOID || ret_abi.is_out_ptr() {
             self.b
-                .set_call_ret_type_tag(res, Some(crate::c5::types::void_ty()));
+                .set_call_ret_type_tag(res, Some(crate::badc_codegen::types::void_ty()));
         } else if matches!(ret_abi, C3ReturnAbi::Scalar)
             && let Some(tag) = super::c5_type_tag(&self.m.typed.types, ret_ty)
         {

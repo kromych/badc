@@ -10,8 +10,8 @@
 //! 1, from a block outside the region.
 
 use super::*;
+use crate::badc_codegen::ir::ScopeHandler;
 use crate::c5::ast::{SehFunclet, SehHandler};
-use crate::c5::ir::ScopeHandler;
 
 /// An open `__try` body, `__except` body, filter or `__finally` block.
 pub(super) enum SehCtx {
@@ -162,8 +162,8 @@ impl<'a> Walker<'a> {
     fn call_finally(&self, b: &mut SsaBuilder, pc: usize, abnormal: i64) {
         let abnormal = b.imm(abnormal);
         let frame = b.intrinsic(Intrinsic::FuncletFrame as i64, alloc::vec::Vec::new());
-        let conv = crate::c5::target::CallConv::Target;
-        let none = crate::c5::ir::FpMask::EMPTY;
+        let conv = crate::badc_codegen::target::CallConv::Target;
+        let none = crate::badc_codegen::ir::FpMask::EMPTY;
         b.call(pc, alloc::vec![abnormal, frame], 2, false, none, conv);
     }
 
@@ -210,7 +210,7 @@ impl<'a> Walker<'a> {
                 fb.add_region_member(slot, align, size);
             }
         }
-        let void = crate::c5::types::void_ty();
+        let void = crate::badc_codegen::types::void_ty();
         let (ctx, ret_ty, name) = match body {
             FuncletBody::Filter(_) => {
                 (SehCtx::Filter { pointers: first }, Ty::Int as i64, "$filt$")

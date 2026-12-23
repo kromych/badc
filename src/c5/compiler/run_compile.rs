@@ -11,16 +11,16 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
 use super::decl_base;
 use super::initializer::DataStore;
 use super::redeclaration::{DeclaredType, Definition, LinkClaim, Params, Spelled};
-use crate::c5::diag::Site;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, remove_ptr_level, strip_unsigned,
     struct_id_of, struct_ptr_depth,
 };
@@ -36,14 +36,14 @@ struct FileScopeDecl {
     thread_local: bool,
     is_constexpr: bool,
     implicit_int: bool,
-    base_spelling: crate::c5::symbol::DeclSpelling,
+    base_spelling: crate::badc_codegen::symbol::DeclSpelling,
     /// The base type named an enum tag that had no definition yet.
     base_enum_tag: Option<u32>,
     base_type_align: i64,
     base_fn_ptr_indirection: Option<i64>,
     base_fn_ptr_ret_indirection: i64,
     base_is_function_type: bool,
-    base_fn_type: Option<crate::c5::symbol::FnType>,
+    base_fn_type: Option<crate::badc_codegen::symbol::FnType>,
     /// The base type spelled `void`: a declarator that derives nothing from
     /// it is bare `void` (C99 6.7.5.3p10).
     base_was_void: bool,
@@ -68,7 +68,7 @@ struct DeclaratorBinding {
     bare_function_type: bool,
     declarator_transparent: bool,
     /// The calling convention a bare function type's typedef names.
-    base_conv: Option<crate::c5::target::CallConv>,
+    base_conv: Option<crate::badc_codegen::target::CallConv>,
 }
 
 /// What the symbol table held for this name before the declarator bound it.
@@ -77,7 +77,7 @@ struct DeclaratorBinding {
 struct PriorDecl {
     was_sys: bool,
     was_tentative_glo: bool,
-    prior_params: crate::c5::symbol::FnParams,
+    prior_params: crate::badc_codegen::symbol::FnParams,
 }
 
 impl Compiler {
@@ -268,41 +268,41 @@ impl Compiler {
         &mut self,
         text: &str,
         globl_shortcut: bool,
-    ) -> Result<Vec<crate::c5::asm::AsmError>, crate::c5::asm::AsmErrors> {
+    ) -> Result<Vec<crate::badc_codegen::asm::AsmError>, crate::badc_codegen::asm::AsmErrors> {
         if !cfg!(feature = "assembler") {
-            return Err(crate::c5::asm::NO_ASSEMBLER.into());
+            return Err(crate::badc_codegen::asm::NO_ASSEMBLER.into());
         }
         if self.target.is_wasm() {
             if text.trim().is_empty() {
                 return Ok(Vec::new());
             }
-            return Err(crate::c5::asm::AsmErrors::at(
+            return Err(crate::badc_codegen::asm::AsmErrors::at(
                 0,
                 alloc::string::String::from(
                     "file-scope inline assembly is not supported for WebAssembly",
                 ),
             ));
         }
-        use crate::c5::asm::{AsmError, AsmErrors, AsmSectionItem};
+        use crate::badc_codegen::asm::{AsmError, AsmErrors, AsmSectionItem};
         // Comment stripping, assembler macro expansion, and the per-definition
         // rename of redefined numeric labels, once; the stored text is the
         // prepared form so the codegen materialization sees the same
         // statements the validation below does.
         let aarch64 = self.target.is_aarch64();
         let comments = if aarch64 {
-            crate::c5::asm::AsmComments::A64
+            crate::badc_codegen::asm::AsmComments::A64
         } else {
-            crate::c5::asm::AsmComments::X86
+            crate::badc_codegen::asm::AsmComments::X86
         };
-        let crate::c5::asm::AsmPrepared {
+        let crate::badc_codegen::asm::AsmPrepared {
             text: prepared,
             origin,
             mut errors,
-        } = crate::c5::asm::prepare_file_asm_text(text, comments);
+        } = crate::badc_codegen::asm::prepare_file_asm_text(text, comments);
         let text = prepared.as_str();
         // The unit-level names below leave the assembler for the C symbols.
         let format = self.target.binary_format();
-        let sym = |n: &str| crate::c5::asm::asm_symbol_name(format, n).into_owned();
+        let sym = |n: &str| crate::badc_codegen::asm::asm_symbol_name(format, n).into_owned();
         // Errors at lines of the prepared text.
         let mut later = Vec::new();
         // The stream outside pushed sections is either linkage directives only
@@ -312,22 +312,27 @@ impl Compiler {
         // The probe runs the function-scope extractor, which rejects forms
         // only the file-scope one accepts (`.text` switches, `.subsection`),
         // so its error falls through to the file-scope parse.
-        let dialect = crate::c5::asm::AsmDialect::of(aarch64, format);
-        let mut blocks = match crate::c5::asm::extract_asm_sections(text, dialect) {
+        let dialect = crate::badc_codegen::asm::AsmDialect::of(aarch64, format);
+        let mut blocks = match crate::badc_codegen::asm::extract_asm_sections(text, dialect) {
             Ok(Some(ex)) if globl_shortcut && ex.is_linkage_only() => {
                 for name in ex.globl_names() {
                     self.pending_asm_globl.push(sym(name));
                 }
                 ex.blocks
             }
-            _ => crate::c5::asm::extract_file_scope_asm_sections_noting(text, dialect, &mut later),
+            _ => crate::badc_codegen::asm::extract_file_scope_asm_sections_noting(
+                text, dialect, &mut later,
+            ),
         };
         for b in &blocks {
             for li in &b.items {
                 match &li.item {
                     AsmSectionItem::Data { values, .. }
                         if values.iter().any(|v| {
-                            matches!(v, crate::c5::asm::AsmSectionValue::OperandConst(_))
+                            matches!(
+                                v,
+                                crate::badc_codegen::asm::AsmSectionValue::OperandConst(_)
+                            )
                         }) =>
                     {
                         later.push(AsmError::at(
@@ -361,7 +366,7 @@ impl Compiler {
                         }
                     }
                     AsmSectionItem::VariantPcs(name) => {
-                        if format != crate::c5::target::BinaryFormat::Elf {
+                        if format != crate::badc_codegen::target::BinaryFormat::Elf {
                             later.push(AsmError::at(
                                 li.line,
                                 String::from("`.variant_pcs` marks an ELF symbol"),
@@ -386,7 +391,9 @@ impl Compiler {
                     // a label of the owning section instead; the object
                     // writer drops the alias record there.
                     AsmSectionItem::SetExpr { name, expr } => {
-                        if let Some((target, addend)) = crate::c5::asm::asm_sym_offset_expr(expr) {
+                        if let Some((target, addend)) =
+                            crate::badc_codegen::asm::asm_sym_offset_expr(expr)
+                        {
                             let (name, target) = (sym(name), sym(target));
                             Self::set_alias(&mut self.asm_sym_sets, &name, &target, addend);
                         }
@@ -401,7 +408,7 @@ impl Compiler {
         // sections under the emit target's conventions. The sink spans the unit
         // so a template resolves the labels its predecessors defined, matching
         // the codegen materialization, which shares one sink per unit.
-        match crate::c5::codegen::encode_file_asm_section_code(
+        match crate::badc_codegen::encode_file_asm_section_code(
             &mut blocks,
             self.target,
             self.elf_class,
@@ -412,9 +419,9 @@ impl Compiler {
         // The layout reads every statement's size: it needs all of them.
         if !errors.iter().any(|(_, e)| e.is_error())
             && !later.iter().any(AsmError::is_error)
-            && let Err(e) = crate::c5::asm::materialize_asm_sections(
+            && let Err(e) = crate::badc_codegen::asm::materialize_asm_sections(
                 &blocks,
-                &crate::c5::asm::AsmOperandResolver::NONE,
+                &crate::badc_codegen::asm::AsmOperandResolver::NONE,
                 &|_| None,
                 &|_| None,
                 aarch64,
@@ -436,13 +443,13 @@ impl Compiler {
         Ok(warnings)
     }
 
-    /// [`Program::asm_definitions`](crate::c5::program::Program::asm_definitions)
+    /// [`Program::asm_definitions`](crate::badc_codegen::program::Program::asm_definitions)
     /// from what the file-scope asm laid out. A symbol-valued `.set` is an
-    /// alias of [`Program::function_aliases`](crate::c5::program::Program::function_aliases).
+    /// alias of [`Program::function_aliases`](crate::badc_codegen::program::Program::function_aliases).
     pub(super) fn file_scope_asm_definitions(&self) -> BTreeMap<String, bool> {
-        use crate::c5::asm::AsmSymValue;
+        use crate::badc_codegen::asm::AsmSymValue;
         let format = self.target.binary_format();
-        let sym = |n: &str| crate::c5::asm::asm_symbol_name(format, n).into_owned();
+        let sym = |n: &str| crate::badc_codegen::asm::asm_symbol_name(format, n).into_owned();
         let sink = &self.asm_validate_sink;
         let labels = (sink.sections.all().iter()).flat_map(|s| &s.labels);
         let mut defined: BTreeMap<String, bool> = labels.map(|l| (sym(&l.name), false)).collect();
@@ -460,8 +467,8 @@ impl Compiler {
     /// or through its type's own qualifier, which a pointer typedef carries.
     pub(super) fn declared_object_is_const(&self, ty: i64) -> bool {
         self.pending.declarator_outer_const
-            || (self.pending.base_is_const && !crate::c5::types::is_pointer_ty(ty))
-            || crate::c5::types::is_const_object_ty(ty)
+            || (self.pending.base_is_const && !crate::badc_codegen::types::is_pointer_ty(ty))
+            || crate::badc_codegen::types::is_const_object_ty(ty)
     }
 
     /// Clear the state one file-scope declaration owns: the `const` and
@@ -551,7 +558,7 @@ impl Compiler {
         const READ_ONLY: u8 = 1;
         const WRITABLE: u8 = 2;
         const RELRO: u8 = 3;
-        let relocated = |s: &crate::c5::symbol::Symbol| {
+        let relocated = |s: &crate::badc_codegen::symbol::Symbol| {
             let elems = s.array_size.max(1) as u64;
             let bytes = (s.reserved_data_bytes.max(0) as u64)
                 .max(self.size_of_type(s.type_) as u64 * elems);
@@ -787,7 +794,7 @@ impl Compiler {
             self.apply_typedef_array_dims(id_idx);
         }
         if decl.is_constexpr && !own_signature && !is_typedef {
-            ty = crate::c5::types::add_object_const(ty);
+            ty = crate::badc_codegen::types::add_object_const(ty);
         }
         self.ty = ty;
         let prior_array_size = self.symbols[id_idx].array_size;
@@ -805,10 +812,10 @@ impl Compiler {
         self.symbols[id_idx].is_constexpr = decl.is_constexpr;
         self.symbols[id_idx].is_const_qualified = object_const
             && array_size == 0
-            && (crate::c5::types::is_integer_scalar_ty(ty)
+            && (crate::badc_codegen::types::is_integer_scalar_ty(ty)
                 || (decl.is_constexpr
-                    && (crate::c5::types::is_floating_scalar(ty)
-                        || crate::c5::types::is_pointer_ty(ty))));
+                    && (crate::badc_codegen::types::is_floating_scalar(ty)
+                        || crate::badc_codegen::types::is_pointer_ty(ty))));
         // The declared object's own storage is const-qualified (C99
         // 6.7.3p5 then makes modifying it undefined, so its
         // initializer is its value for the whole execution). A
@@ -896,7 +903,7 @@ impl Compiler {
         decl: &FileScopeDecl,
         b: &DeclaratorBinding,
         preconsumed_params: Option<super::function::ParsedParams>,
-        decl_fn: Option<crate::c5::symbol::FnType>,
+        decl_fn: Option<crate::badc_codegen::symbol::FnType>,
     ) -> Result<(), C5Error> {
         let &FileScopeDecl {
             base_type_align,
@@ -984,8 +991,8 @@ impl Compiler {
         self.symbols[id_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
         // `typedef union {...} T __attribute__((transparent_union))`:
         // a declarator-position attribute binds to the aliased union.
-        if declarator_transparent && crate::c5::types::is_struct_value_ty(typedef_ty) {
-            self.mark_transparent_union(crate::c5::types::struct_id_of(typedef_ty));
+        if declarator_transparent && crate::badc_codegen::types::is_struct_value_ty(typedef_ty) {
+            self.mark_transparent_union(crate::badc_codegen::types::struct_id_of(typedef_ty));
         }
         self.symbols[id_idx].is_void_typedef = declarator_is_bare_void;
         self.symbols[id_idx].incomplete_enum_tag = decl.base_enum_tag;
@@ -993,7 +1000,7 @@ impl Compiler {
         // The function type the alias leads to, its convention included
         // (`typedef efi_status_t __efiapi f_t(void);`).
         self.symbols[id_idx].fn_type = match typedef_params {
-            Some(pp) => crate::c5::symbol::FnType {
+            Some(pp) => crate::badc_codegen::symbol::FnType {
                 params: pp.fn_params(),
                 conv: self.pending.attrs.call_conv.unwrap_or_default(),
                 conv_named: self.pending.attrs.call_conv.is_some(),
@@ -1201,7 +1208,7 @@ impl Compiler {
             params.enum_tags = prior_params.enum_tags;
         }
         let prototyped = self.has_prototype(id_idx, &params);
-        let fn_params = crate::c5::symbol::FnParams {
+        let fn_params = crate::badc_codegen::symbol::FnParams {
             prototyped,
             ..params.fn_params()
         };
@@ -1289,7 +1296,7 @@ impl Compiler {
             self.record_function_declaration(id_idx, static_seen, extern_seen);
         }
         let gnu89 = self.symbols[id_idx].is_gnu_inline
-            || self.inline_model == crate::c5::symbol::InlineModel::Gnu89;
+            || self.inline_model == crate::badc_codegen::symbol::InlineModel::Gnu89;
         let def = Definition {
             ret: Spelled {
                 ty,
@@ -1360,9 +1367,9 @@ impl Compiler {
         let internal =
             sym.saw_static_decl || (!sym.saw_noninline_decl && !extern_seen && !sym.is_extern_decl);
         sym.linkage = if internal {
-            crate::c5::symbol::Linkage::Internal
+            crate::badc_codegen::symbol::Linkage::Internal
         } else {
-            crate::c5::symbol::Linkage::External
+            crate::badc_codegen::symbol::Linkage::External
         };
         if extern_seen {
             self.symbols[id_idx].is_extern_decl = true;
@@ -1463,7 +1470,7 @@ impl Compiler {
             let name = self.symbols[id_idx].link_name().into();
             let bind = alias_bind(&self.symbols[id_idx]);
             self.function_aliases
-                .push(crate::c5::program::FunctionAlias {
+                .push(crate::badc_codegen::program::FunctionAlias {
                     name,
                     target,
                     bind,
@@ -1567,7 +1574,7 @@ impl Compiler {
         // or an SVE type (ACLE).
         let ret = self.symbols[id_idx].type_;
         if self.incomplete_aggregate_tag(ret).is_some() && self.sve_type_of(ret).is_none() {
-            let ty = crate::c5::types::format_type(ret, &self.structs);
+            let ty = crate::badc_codegen::types::format_type(ret, &self.structs);
             let name = &self.symbols[id_idx].name;
             return Err(self.compile_err_at(
                 Code::INVALID_DECLARATION,
@@ -1859,7 +1866,7 @@ impl Compiler {
                 );
             }
             let declared = self.symbols[vm.sym].type_;
-            let quals = crate::c5::types::ptr_quals_over_array(declared, 0);
+            let quals = crate::badc_codegen::types::ptr_quals_over_array(declared, 0);
             self.symbols[vm.sym].type_ = self.ptr_levels(vla_ty, vm.levels) | quals;
         }
         self.restore_lex(resume);
@@ -1952,12 +1959,13 @@ impl Compiler {
         // reaches this definition.
         if self.symbols[id_idx].is_constructor || self.symbols[id_idx].is_destructor {
             let is_destructor = self.symbols[id_idx].is_destructor;
-            self.init_funcs.push(crate::c5::program::InitFunc {
-                name: self.symbols[id_idx].name.clone(),
-                ent_pc,
-                priority: self.symbols[id_idx].init_priority,
-                is_destructor,
-            });
+            self.init_funcs
+                .push(crate::badc_codegen::program::InitFunc {
+                    name: self.symbols[id_idx].name.clone(),
+                    ent_pc,
+                    priority: self.symbols[id_idx].init_priority,
+                    is_destructor,
+                });
         }
 
         // A parameter named like the function hides it in the body (C99
@@ -2045,10 +2053,10 @@ impl Compiler {
         // format the body reads. The callee fills it from the image the
         // convention passes; under `ms_abi`, which has no image descriptor,
         // it converts the binary64 the caller passes in one 8-byte cell.
-        if self.target.long_double() != crate::c5::target::LongDoubleKind::F64 {
+        if self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64 {
             for &idx in params.indices.iter() {
                 let pty = self.symbols[idx].type_;
-                if !crate::c5::types::is_long_double_scalar(pty) {
+                if !crate::badc_codegen::types::is_long_double_scalar(pty) {
                     continue;
                 }
                 let slots = self.slots_of_type(pty);
@@ -2251,7 +2259,7 @@ impl Compiler {
         let mut restrict_params = 0u64;
         for (p, &idx) in params.indices.iter().enumerate().take(64) {
             let sym = &self.symbols[idx];
-            if crate::c5::types::is_pointer_ty(sym.type_)
+            if crate::badc_codegen::types::is_pointer_ty(sym.type_)
                 && sym.binding.decl_spelling.outer_restrict
             {
                 restrict_params |= 1u64 << p;
@@ -2346,7 +2354,7 @@ impl Compiler {
         let mut multi_cell: Vec<(i64, i64)> = Vec::new();
         // Stack-protector classification of the same declared
         // objects: what the `-fstack-protector*` modes select on.
-        let mut ssp = crate::c5::ir::SspFacts {
+        let mut ssp = crate::badc_codegen::ir::SspFacts {
             addr_taken: self.func_local_addr_taken,
             dynamic_alloca: self.uses_alloca_in_current_fn,
             ..Default::default()
@@ -2361,7 +2369,7 @@ impl Compiler {
                 // An array of unknown or zero length has no element cells.
                 let array_size = v.array_size.max(0);
                 if array_size == 0
-                    && crate::c5::types::is_vector_ty(&self.structs, v.type_tag)
+                    && crate::badc_codegen::types::is_vector_ty(&self.structs, v.type_tag)
                     && !vector_objects.contains(&v.fp_slot)
                 {
                     vector_objects.push(v.fp_slot);
@@ -2371,7 +2379,7 @@ impl Compiler {
                 if cells > 1 || (cells == 1 && aggregate) {
                     multi_cell.push((v.fp_slot, cells));
                 }
-                let facts = crate::c5::types::ssp_classify(
+                let facts = crate::badc_codegen::types::ssp_classify(
                     &self.structs,
                     v.type_tag,
                     array_size,
@@ -2513,7 +2521,7 @@ impl Compiler {
         // A dllimport object is declared, never defined, here.
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
-                && self.target.binary_format() == crate::c5::target::BinaryFormat::Pe;
+                && self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::Pe;
         let definition = !extern_seen || self.lex.tk == Token::Assign;
         self.zig_note_object(b.id_idx, definition, b.name_at);
         let &DeclaratorBinding {
@@ -2551,7 +2559,8 @@ impl Compiler {
         let dll = super::dllimport::DllImportDecl {
             definition: self.lex.tk == Token::Assign,
             inline: false,
-            internal: self.symbols[id_idx].linkage == crate::c5::symbol::Linkage::Internal,
+            internal: self.symbols[id_idx].linkage
+                == crate::badc_codegen::symbol::Linkage::Internal,
         };
         self.apply_dllimport(id_idx, dll)?;
         if self.bind_object_alias(id_idx, ty)? {
@@ -2561,7 +2570,7 @@ impl Compiler {
         if defines && !thread_local {
             use crate::c5::segment_pragma::SegKind;
             let kind = match self.lex.tk == Token::Assign {
-                true if crate::c5::types::is_const_object_ty(ty) => SegKind::Const,
+                true if crate::badc_codegen::types::is_const_object_ty(ty) => SegKind::Const,
                 true => SegKind::Data,
                 false => SegKind::Bss,
             };
@@ -2606,8 +2615,9 @@ impl Compiler {
             // used before its definition, which the Microsoft targets type
             // `int` until then -- so its storage is sized, and an aggregate
             // left incomplete rejected, once the unit is parsed.
-            let forward_enum = crate::c5::types::enum_id_of(ty)
-                .filter(|&id| !crate::c5::types::is_pointer_ty(ty) && self.is_ms_forward_enum(id));
+            let forward_enum = crate::badc_codegen::types::enum_id_of(ty).filter(|&id| {
+                !crate::badc_codegen::types::is_pointer_ty(ty) && self.is_ms_forward_enum(id)
+            });
             if let Some(tag) = self.incomplete_aggregate_tag(ty).or(forward_enum) {
                 self.pending_incomplete_objects
                     .push((id_idx, tag, signature_line));
@@ -2698,9 +2708,9 @@ impl Compiler {
         // declaration can be distinguished from a
         // tentative definition at link-unit assembly.
         if static_seen {
-            self.symbols[id_idx].linkage = crate::c5::symbol::Linkage::Internal;
-        } else if self.symbols[id_idx].linkage != crate::c5::symbol::Linkage::Internal {
-            self.symbols[id_idx].linkage = crate::c5::symbol::Linkage::External;
+            self.symbols[id_idx].linkage = crate::badc_codegen::symbol::Linkage::Internal;
+        } else if self.symbols[id_idx].linkage != crate::badc_codegen::symbol::Linkage::Internal {
+            self.symbols[id_idx].linkage = crate::badc_codegen::symbol::Linkage::External;
         }
         self.apply_symbol_attributes(id_idx)?;
         Ok(())
@@ -2775,12 +2785,12 @@ impl Compiler {
                 format!("requested alignment {req_align} is not a power of two"),
             ));
         }
-        if req_align > crate::c5::target::MAX_STATIC_ALIGN as i64 {
+        if req_align > crate::badc_codegen::target::MAX_STATIC_ALIGN as i64 {
             return Err(self.compile_err(
                 Code::LIMIT,
                 format!(
                     "requested alignment {req_align} exceeds the supported maximum of {}",
-                    crate::c5::target::MAX_STATIC_ALIGN
+                    crate::badc_codegen::target::MAX_STATIC_ALIGN
                 ),
             ));
         }
@@ -2852,7 +2862,7 @@ impl Compiler {
     /// 16-byte boundary and nothing wider. Reported at the declarator's
     /// `line`.
     fn check_thread_local_align(&self, want_align: usize, line: usize) -> Result<(), C5Error> {
-        use crate::c5::target::Target;
+        use crate::badc_codegen::target::Target;
         let heap_block = matches!(self.target, Target::MacOSAarch64) || self.target.is_windows();
         if heap_block && want_align > 16 {
             return Err(self.compile_err_at(
@@ -2976,7 +2986,7 @@ impl Compiler {
         let off = if was_tentative_glo
             && aligned <= self.symbols[id_idx].reserved_data_bytes
             && self.symbols[id_idx].val % obj_align == 0
-            && !crate::c5::layout::in_zero_region(self.symbols[id_idx].val)
+            && !crate::badc_codegen::layout::in_zero_region(self.symbols[id_idx].val)
         {
             self.symbols[id_idx].val
         } else {
@@ -3099,7 +3109,7 @@ impl Compiler {
         let off = if was_tentative_glo
             && needed <= self.symbols[id_idx].reserved_data_bytes
             && self.symbols[id_idx].val % obj_align == 0
-            && !crate::c5::layout::in_zero_region(self.symbols[id_idx].val)
+            && !crate::badc_codegen::layout::in_zero_region(self.symbols[id_idx].val)
         {
             self.symbols[id_idx].val
         } else {
@@ -3191,7 +3201,7 @@ impl Compiler {
         // references already emitted are rebased onto it.
         // A zero-region slot serves only an object that still takes the
         // region: an initializer, `const` or a section puts it in `.data`.
-        let prior_zero = crate::c5::layout::in_zero_region(self.symbols[id_idx].val);
+        let prior_zero = crate::badc_codegen::layout::in_zero_region(self.symbols[id_idx].val);
         let reuse_prior_storage = reuse_eligible
             && self.symbols[id_idx].val % obj_align == 0
             && bytes <= self.symbols[id_idx].reserved_data_bytes
@@ -3236,7 +3246,7 @@ impl Compiler {
             // own, which the image drops when the declaration binds elsewhere.
             if was_extern_only_decl
                 && !self.symbols[id_idx].defined_here
-                && !crate::c5::layout::in_zero_region(off)
+                && !crate::badc_codegen::layout::in_zero_region(off)
             {
                 self.data_object_starts.push(off);
             }
@@ -3253,7 +3263,7 @@ impl Compiler {
             if reuse_eligible
                 && prior.1 > 0
                 && !prior_zero
-                && !crate::c5::layout::in_zero_region(off)
+                && !crate::badc_codegen::layout::in_zero_region(off)
             {
                 let n = prior.1.min(bytes) as usize;
                 for k in 0..n {
@@ -3458,7 +3468,7 @@ impl Compiler {
         for name in core::mem::take(&mut self.pending_asm_globl) {
             for s in self.symbols.iter_mut() {
                 if s.name == name && s.defined_here {
-                    s.linkage = crate::c5::symbol::Linkage::External;
+                    s.linkage = crate::badc_codegen::symbol::Linkage::External;
                 }
             }
         }
@@ -3466,7 +3476,7 @@ impl Compiler {
 
     /// `#pragma weak`: a name binds weak as `.weak` does; `name = target` is a weak alias.
     fn apply_pragma_weak(&mut self) -> Result<(), C5Error> {
-        use crate::c5::symbol::Linkage;
+        use crate::badc_codegen::symbol::Linkage;
         for (name, target) in core::mem::take(&mut self.pragma_weak) {
             if self.asm_bound_names[0].insert(name.clone()) {
                 self.asm_weak_names.push(name.clone());
@@ -3499,7 +3509,9 @@ impl Compiler {
     fn resolve_file_scope_asm_weak(&mut self) {
         for name in &self.asm_weak_names {
             for s in self.symbols.iter_mut() {
-                if s.linkage == crate::c5::symbol::Linkage::External && s.link_name() == name {
+                if s.linkage == crate::badc_codegen::symbol::Linkage::External
+                    && s.link_name() == name
+                {
                     s.is_weak = true;
                 }
             }
@@ -3528,10 +3540,10 @@ impl Compiler {
             if !is_object && self.symbols[id_idx].is_weak {
                 let name = self.symbols[id_idx].link_name().into();
                 self.function_aliases
-                    .push(crate::c5::program::FunctionAlias {
+                    .push(crate::badc_codegen::program::FunctionAlias {
                         name,
                         target,
-                        bind: crate::c5::program::AliasBind::Weak,
+                        bind: crate::badc_codegen::program::AliasBind::Weak,
                         addend: 0,
                     });
                 continue;
@@ -3547,7 +3559,7 @@ impl Compiler {
                 let name = self.symbols[id_idx].link_name().into();
                 let bind = alias_bind(&self.symbols[id_idx]);
                 self.function_aliases
-                    .push(crate::c5::program::FunctionAlias {
+                    .push(crate::badc_codegen::program::FunctionAlias {
                         name,
                         target,
                         bind,
@@ -3599,7 +3611,7 @@ impl Compiler {
     /// `-fvisibility=` for each external definition whose visibility no
     /// attribute or pragma states; declarations keep default.
     fn apply_default_visibility(&mut self) {
-        use crate::c5::symbol::Linkage;
+        use crate::badc_codegen::symbol::Linkage;
         let Some(vis) = self.default_visibility else {
             return;
         };
@@ -3649,7 +3661,7 @@ impl Compiler {
     /// emitted by each unit that references it as an `IMAGE_COMDAT_SELECT_ANY`
     /// definition, kept unreferenced only when a declaration says `extern`.
     fn resolve_inline_linkage(&mut self) {
-        use crate::c5::symbol::{Linkage, inline_definition};
+        use crate::badc_codegen::symbol::{Linkage, inline_definition};
         let model = self.inline_model;
         let microsoft = self.target.ms_extensions();
         for sym in self.symbols.iter_mut() {
@@ -3700,7 +3712,7 @@ impl Compiler {
     /// `static` `main` is no program entry, so it is reported like any
     /// other.
     fn warn_unused_static_functions(&mut self) {
-        use crate::c5::symbol::Linkage;
+        use crate::badc_codegen::symbol::Linkage;
         // A `__attribute__((constructor))` / `((destructor))` function
         // has no in-source call site but runs at startup / exit, so it is
         // not unused.
@@ -3758,7 +3770,7 @@ impl Compiler {
             let s = &self.symbols[id_idx];
             let internal = match s.class == Token::Fun as i64 {
                 true => s.saw_static_decl,
-                false => s.linkage == crate::c5::symbol::Linkage::Internal,
+                false => s.linkage == crate::badc_codegen::symbol::Linkage::Internal,
             };
             if internal {
                 return Err(self.weak_not_public(&s.name.clone()));
@@ -3851,11 +3863,13 @@ impl Compiler {
 
 /// Binding a `__attribute__((alias))` declarator's symbol takes: its own
 /// linkage, `__attribute__((weak))` overriding.
-fn alias_bind(sym: &crate::c5::symbol::Symbol) -> crate::c5::program::AliasBind {
-    use crate::c5::program::AliasBind;
+fn alias_bind(
+    sym: &crate::badc_codegen::symbol::Symbol,
+) -> crate::badc_codegen::program::AliasBind {
+    use crate::badc_codegen::program::AliasBind;
     if sym.is_weak {
         AliasBind::Weak
-    } else if sym.linkage == crate::c5::symbol::Linkage::Internal {
+    } else if sym.linkage == crate::badc_codegen::symbol::Linkage::Internal {
         AliasBind::Local
     } else {
         AliasBind::Global

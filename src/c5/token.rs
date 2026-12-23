@@ -1,4 +1,4 @@
-use crate::c5::symbol::SymbolClass;
+use crate::badc_codegen::symbol::SymbolClass;
 
 /// Runtime token identity as stored by the lexer.
 ///
@@ -350,7 +350,7 @@ pub(crate) enum Token {
     /// that band) and carries `types::VOID_BIT`, which
     /// `types::is_void_ty` tests; the parser also tracks the
     /// spelling in `pending.base_was_void`
-    /// and [`super::symbol::Symbol::returns_void`].
+    /// and [`crate::badc_codegen::symbol::Symbol::returns_void`].
     Void,
     /// `typeof` and `typeof_unqual` (C23 6.7.2.5) and their double-underscore
     /// `__typeof__` / `__typeof` / `__typeof_unqual__` / `__typeof_unqual`

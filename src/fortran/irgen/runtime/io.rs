@@ -1,12 +1,12 @@
 //! On-demand SSA runtime helpers for Fortran unit I/O, token parsing, and namelist scanning.
 
-use crate::c5::debug_info::VOID_PTR;
+use crate::badc_backend::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, BlockId, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::target::CallConv;
-use crate::c5::types::Ty;
+use crate::badc_codegen::ir::{BinOp, BlockId, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
 
 use super::super::ModuleIrGen;
 use super::{begin_helper, emit_unit_to_slot_idx, finish_helper};

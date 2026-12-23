@@ -1,7 +1,7 @@
 //! SSA lowering of Fortran inquiry intrinsics (`ALLOCATED`, `ASSOCIATED`, `PRESENT`,
 //! `LEN`, `SIZE`, `SHAPE`, `LBOUND`, `UBOUND`, `RANK`, `STORAGE_SIZE`).
 
-use crate::c5::ir::{BinOp, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, LoadKind, StoreKind, ValueId};
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;

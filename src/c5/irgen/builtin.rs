@@ -7,8 +7,8 @@ use super::access::{
 };
 use super::types::type_size_bytes;
 use super::*;
+use crate::badc_codegen::ir::BitCountOp;
 use crate::c5::ast::expr_ty;
-use crate::c5::ir::BitCountOp;
 
 /// How deep a check's failure flag is folded over constant operands
 /// ([`SsaBuilder::peek_const`]); a signed left shift's nests six operations.
@@ -468,7 +468,7 @@ impl<'a> Walker<'a> {
         if type_size_bytes(ty, self.target) < 8 {
             let narrowed = self.extend_atomic_result(b, raw, ty);
             b.binop(BinOp::Ne, raw, narrowed)
-        } else if crate::c5::types::is_unsigned_ty(ty) {
+        } else if crate::badc_codegen::types::is_unsigned_ty(ty) {
             unsigned_overflow64(b, op, va, vb, raw)
         } else {
             signed_overflow64(b, op, va, vb, raw)
@@ -509,7 +509,7 @@ impl<'a> Walker<'a> {
                     BinOp::FgtQuiet
                 };
                 let (above, below) = if wide {
-                    use crate::c5::softfloat::F128;
+                    use crate::badc_codegen::softfloat::F128;
                     let lo = self.ld_const(b, F128::from_f64(f64::from_bits(lo)));
                     let hi = self.ld_const(b, F128::from_f64(f64::from_bits(hi)));
                     let above = self.ld_binop(b, above_op, value, lo);
@@ -531,7 +531,7 @@ impl<'a> Walker<'a> {
                 // value's address as it is.
                 self.report_failed_check_with(b, check.check, flag, |b| {
                     alloc::vec![match b.is_fp(value) {
-                        true => b.fp_cast(crate::c5::ir::FpCastKind::FpBits, value),
+                        true => b.fp_cast(crate::badc_codegen::ir::FpCastKind::FpBits, value),
                         false => value,
                     }]
                 });
@@ -568,7 +568,7 @@ impl<'a> Walker<'a> {
                 return;
             }
             ValueTest::FunctionType { hash } => {
-                use crate::c5::op::{FUNCTION_PREFIX_SIGNATURE, Intrinsic};
+                use crate::badc_codegen::op::{FUNCTION_PREFIX_SIGNATURE, Intrinsic};
                 let (read, join) = (b.new_block(), b.new_block());
                 b.branch_zero(value, join, read);
                 b.switch_to(read);
@@ -652,8 +652,8 @@ impl<'a> Walker<'a> {
         let mut args = alloc::vec![site];
         args.extend_from_slice(values);
         let n = args.len();
-        let conv = crate::c5::target::CallConv::Target;
-        let mask = crate::c5::ir::FpMask::EMPTY;
+        let conv = crate::badc_codegen::target::CallConv::Target;
+        let mask = crate::badc_codegen::ir::FpMask::EMPTY;
         // The handler's import placeholder, as a library call's.
         match crate::c5::irgen::live_fun_val(self.symbols, sym, 0) {
             0 => b.call_extern(sym, args, n, false, mask, conv),
@@ -873,7 +873,10 @@ impl<'a> Walker<'a> {
                 _ => 0,
             };
             if !self.optimize {
-                return Ok(b.imm(crate::c5::ir::object_size_fallback(ty, self.target)));
+                return Ok(b.imm(crate::badc_codegen::ir::object_size_fallback(
+                    ty,
+                    self.target,
+                )));
             }
             let v = self.walk_expr_rvalue(b, args[0])?;
             let t = b.imm(ty);
@@ -900,7 +903,7 @@ impl<'a> Walker<'a> {
         // the System V spelling of `__va_list_self(ap)` is a bare deref
         // whose rvalue would load the list's first eightbyte, so the
         // deref's lvalue -- the pointer itself -- is what is wanted.
-        use crate::c5::op::Intrinsic as VaI;
+        use crate::badc_codegen::op::Intrinsic as VaI;
         let va_addr_operand = |i: usize| match VaI::from_i64(kind) {
             Some(VaI::VaStart) | Some(VaI::VaArg) | Some(VaI::VaEnd) => i == 0,
             Some(VaI::VaCopy) => i == 0 || i == 1,
@@ -939,7 +942,7 @@ impl<'a> Walker<'a> {
         if let Some(i) = Intrinsic::from_i64(kind)
             && i.is_int_bit_unary()
         {
-            use crate::c5::op::Intrinsic as I;
+            use crate::badc_codegen::op::Intrinsic as I;
             let x = arg_vals[0];
             let width = if i.is_bit_unary_64() { 8 } else { 4 };
             return Ok(match i {
@@ -959,7 +962,7 @@ impl<'a> Walker<'a> {
         if let Some(i) = Intrinsic::from_i64(kind)
             && i.is_bswap()
         {
-            use crate::c5::op::Intrinsic as I;
+            use crate::badc_codegen::op::Intrinsic as I;
             let width = match i {
                 I::Bswap16 => 2,
                 I::Bswap64 => 8,
@@ -992,7 +995,7 @@ impl<'a> Walker<'a> {
         for (&e, op) in asm.operand_exprs.iter().zip(&asm.block.operands) {
             // A bound operand is its register; reading it keeps the frame record.
             args.push(match op.constraint {
-                crate::c5::ir::AsmConstraint::Bound(_) if self.naked => NO_VALUE,
+                crate::badc_codegen::ir::AsmConstraint::Bound(_) if self.naked => NO_VALUE,
                 _ => self.walk_expr_rvalue(b, e)?,
             });
         }

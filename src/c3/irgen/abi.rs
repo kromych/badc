@@ -1,6 +1,6 @@
 //! Host C ABI classification for C3 aggregate parameters and return values.
 //!
-//! Builds `c5::ir::AggDesc` descriptors matching `badc`'s native backends
+//! Builds `badc_codegen::ir::AggDesc` descriptors matching `badc`'s native backends
 //! (AAPCS64, System V AMD64, and Microsoft x64) so C3 `extern fn` calls,
 //! `@export` / `@cname` definitions, internal functions, and function pointers
 //! share the platform C ABI uniformly across VM, JIT, and native codegen.
@@ -8,10 +8,10 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::abi_classify::{
+use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::c5::ir::AggDesc;
+use crate::badc_codegen::ir::AggDesc;
 
 use crate::c3::types::{TypeId, TypeKind, TypeTable};
 

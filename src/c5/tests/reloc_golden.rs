@@ -226,7 +226,7 @@ fn reloc_object_bytes_are_byte_stable_across_runs() {
 
 #[test]
 fn reloc_object_bytes_match_golden() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // The table is pinned at the default register file. The `codegen_test`
         // pressure knobs (BADC_MAX_GPR / BADC_MAX_FPR) force extra spills and
         // legitimately change the emitted bytes; under a forced-pressure run the

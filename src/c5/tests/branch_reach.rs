@@ -386,7 +386,7 @@ fn generated_loop_body_over_the_reach_compiles() {
 /// the line rows and the data runs of the text stream stay ascending.
 #[test]
 fn reemission_leaves_no_rows_of_the_discarded_pass() {
-    use crate::c5::codegen::{LowerMode, ResolvedImports, aarch64};
+    use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64};
     use crate::{CompileOptions, Compiler, NativeOptions};
     let (_, src, _) = far_sources().into_iter().next().unwrap();
     let src = format!("{src}\nint after(int x) {{ return x + 1; }}\n");
@@ -400,7 +400,7 @@ fn reemission_leaves_no_rows_of_the_discarded_pass() {
     .expect("compile");
     let imports = ResolvedImports::resolve(&program).expect("imports");
     let build = aarch64::lower(
-        crate::c5::vm::run_ctfe_call,
+        crate::badc_backend::vm::run_ctfe_call,
         &program,
         target,
         NativeOptions::new(),

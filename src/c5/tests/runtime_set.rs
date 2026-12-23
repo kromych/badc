@@ -2,7 +2,7 @@
 //! and reads back only into a build of the same sources, target, level and
 //! pool.
 
-use crate::c5::{RuntimeSet, Target, generate_runtime_set, runtime_variants};
+use crate::{RuntimeSet, Target, generate_runtime_set, runtime_variants};
 use std::sync::OnceLock;
 
 /// The sets of every target at both levels, generated once per test run.
@@ -12,7 +12,7 @@ fn sets() -> &'static [(Target, bool, Vec<u8>)] {
         let jobs: Vec<(Target, bool)> = (Target::NATIVE.iter())
             .flat_map(|&t| [(t, false), (t, true)])
             .collect();
-        let sets = crate::c5::map_concurrently(&jobs, |&(t, optimize)| {
+        let sets = crate::badc_backend::map_concurrently(&jobs, |&(t, optimize)| {
             generate_runtime_set(t, optimize).expect("generate the set")
         });
         (jobs.into_iter().zip(sets))

@@ -6,12 +6,12 @@
 //! checked against the code rather than asserted; a last test reads the
 //! optimized SSA for the treatment the passes owe an atomic access.
 
-use crate::c5::ir::CallOperands;
+use crate::badc_codegen::ir::CallOperands;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::perf_codegen::x64_insns;
-use crate::c5::ir::MemOrder;
+use crate::badc_codegen::ir::MemOrder;
 use crate::{
     CompileOptions, Compiler, NativeOptions, NativeSymSection, OutputKind, Target,
     emit_native_with_options, parse_native_elf,
@@ -744,7 +744,7 @@ fn optimized_dump(src: &str, name: &str) -> Dump {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize().with_dump_ssa()
     };
-    let text = crate::c5::codegen::lower_for(&program, Target::LinuxX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, Target::LinuxX64, nopts)
         .expect("lower")
         .ssa_dump;
     let head = alloc::format!("; name={name}\n");
@@ -1164,7 +1164,7 @@ fn atomic_operators_on_sixteen_bytes_take_the_paired_compare_exchange() {
 /// freestanding unit).
 #[test]
 fn atomic_layout_follows_the_system_compiler() {
-    use crate::c5::types::{AtomicAccess, atomic_layout};
+    use crate::badc_codegen::types::{AtomicAccess, atomic_layout};
     let inline = |n: u8| (n as usize, n as usize, AtomicAccess::Inline(n));
     let lock = |size: usize, at: usize| (size, 4, AtomicAccess::LockWord(at));
     let gcc = [
@@ -1292,7 +1292,7 @@ fn atomic_init_and_fresh_objects_take_no_lock() {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::default().with_dump_ssa()
         };
-        let text = crate::c5::codegen::lower_for(&program, target, nopts)
+        let text = crate::badc_codegen::lower_for(&program, target, nopts)
             .expect("lower")
             .ssa_dump;
         let body = |name: &str| ssa_body(&text, name);
@@ -1328,7 +1328,7 @@ fn automatic_lock_words_start_clear() {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::default().with_dump_ssa()
     };
-    let text = crate::c5::codegen::lower_for(&program, Target::WindowsX64, nopts)
+    let text = crate::badc_codegen::lower_for(&program, Target::WindowsX64, nopts)
         .expect("lower")
         .ssa_dump;
     let body = |name: &str| ssa_body(&text, name);
@@ -1402,7 +1402,7 @@ fn atomic_operators_yield_their_values_under_the_interpreter() {
                  return 0;\n\
                }\n";
     let program = Compiler::new(String::from(src)).compile().expect("compile");
-    assert_eq!(crate::c5::Vm::new(program).run().expect("run"), 0);
+    assert_eq!(crate::badc_backend::Vm::new(program).run().expect("run"), 0);
 }
 
 /// gcc's generic `__atomic_load` and `__atomic_store` on an object of a
@@ -1410,7 +1410,7 @@ fn atomic_operators_yield_their_values_under_the_interpreter() {
 /// the size and the order; Windows, whose runtime has none, refuses them.
 #[test]
 fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     let src = "struct s3 { char c[3]; } x, y;\n\
         void f(void) { __atomic_load(&x, &y, 2); __atomic_store(&x, &y, 3); }\n\
         int main(void) { f(); return 0; }\n";
@@ -1419,7 +1419,7 @@ fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let f = funcs.iter().find(|f| f.name == "f").expect("f");
         let imm = |v: u32| match f.insts[v as usize] {
@@ -1444,9 +1444,9 @@ fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
     let err = Compiler::with_target(src.into(), Target::WindowsX64)
         .compile()
         .and_then(|p| {
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&p, Target::WindowsX64, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&p, Target::WindowsX64, false, true)
                 .map(|_| ())
-                .map_err(|e| crate::c5::C5Error::Runtime(alloc::format!("{e:?}")))
+                .map_err(|e| crate::badc_codegen::C5Error::Runtime(alloc::format!("{e:?}")))
         });
     assert!(err.is_err(), "Windows has no generic atomic runtime");
 }

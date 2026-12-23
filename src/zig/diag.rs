@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::span::{LineMap, Span};
-use crate::c5::diag::{Code, Diagnostic, Level, Loc};
+use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc};
 
 /// A file a diagnostic points into: its name, its text, and its line map.
 pub type SourceRef<'a> = (&'a str, &'a str, &'a LineMap);

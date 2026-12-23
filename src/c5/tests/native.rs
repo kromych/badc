@@ -73,7 +73,11 @@ fn build_and_run_outcome_bare(src: &str, stem: &str) -> RunOutcome {
 }
 
 /// Emit `program` for macOS arm64, write, ad-hoc-sign, exec, classify.
-fn emit_sign_run(program: &crate::c5::Program, stem: &str, opts: NativeOptions) -> RunOutcome {
+fn emit_sign_run(
+    program: &crate::badc_codegen::Program,
+    stem: &str,
+    opts: NativeOptions,
+) -> RunOutcome {
     match emit_native_with_options(program, Target::MacOSAarch64, opts) {
         Ok(bytes) => sign_run(&bytes, stem),
         Err(e) => RunOutcome::BuildError(format!("emit_native: {e}")),
@@ -82,7 +86,11 @@ fn emit_sign_run(program: &crate::c5::Program, stem: &str, opts: NativeOptions) 
 
 /// [`emit_sign_run`] through the link the driver runs, which joins the
 /// on-demand runtime sources a fixture's library calls may need.
-fn link_sign_run(program: &crate::c5::Program, stem: &str, opts: NativeOptions) -> RunOutcome {
+fn link_sign_run(
+    program: &crate::badc_codegen::Program,
+    stem: &str,
+    opts: NativeOptions,
+) -> RunOutcome {
     match super::link_executable_with_runtime(program, Target::MacOSAarch64, opts) {
         Ok(bytes) => sign_run(&bytes, stem),
         Err(e) => RunOutcome::BuildError(format!("link: {e}")),

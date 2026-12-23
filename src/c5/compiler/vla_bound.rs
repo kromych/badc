@@ -5,9 +5,9 @@
 //! TODO: a bound only a dominating condition proves (`if (n > 50) return;`).
 
 use super::super::ast::{Expr, ExprId, UnOp};
-use super::super::diag::Code;
 use super::Compiler;
-use crate::c5::ir::BinOp;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::ir::BinOp;
 
 /// The values an expression may take, both ends included.
 type Range = (i128, i128);
@@ -47,11 +47,11 @@ impl Compiler {
 
     /// The values of the integer type `ty`.
     fn type_range(&self, ty: i64) -> Option<Range> {
-        use crate::c5::types::{is_integer_scalar_ty, is_unsigned_ty, strip_unsigned};
+        use crate::badc_codegen::types::{is_integer_scalar_ty, is_unsigned_ty, strip_unsigned};
         if !is_integer_scalar_ty(ty) {
             return None;
         }
-        if strip_unsigned(ty) == crate::c5::types::Ty::Bool as i64 {
+        if strip_unsigned(ty) == crate::badc_codegen::types::Ty::Bool as i64 {
             return Some((0, 1));
         }
         let bits = 8 * self.size_of_type(ty) as u32;

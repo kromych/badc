@@ -521,7 +521,7 @@ fn no_test_is_repeated_without_optimization() {
 /// bottom test's row names: both hold the same instructions.
 #[test]
 fn repeated_test_keeps_its_source_line() {
-    use crate::c5::codegen::{LowerMode, ResolvedImports, aarch64};
+    use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64};
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
     let src = "long sum(const int *a, int n) {\n\
                long s = 0;\n\
@@ -544,7 +544,7 @@ fn repeated_test_keeps_its_source_line() {
     let imports = ResolvedImports::resolve(&program).expect("imports");
     let opts = NativeOptions::new().with_optimize();
     let build = aarch64::lower(
-        crate::c5::vm::run_ctfe_call,
+        crate::badc_backend::vm::run_ctfe_call,
         &program,
         target,
         opts,
@@ -585,7 +585,7 @@ fn repeated_test_keeps_its_source_line() {
 /// no address, on either target and at either level.
 #[test]
 fn a_block_left_out_has_no_line_row() {
-    use crate::c5::codegen::{LowerMode, ResolvedImports, aarch64, x86_64};
+    use crate::badc_codegen::{LowerMode, ResolvedImports, aarch64, x86_64};
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
     let src = "int f(const int *p, int n) {\n\
                int s = 0;\n\
@@ -615,7 +615,7 @@ fn a_block_left_out_has_no_line_row() {
             let rows = match target {
                 Target::LinuxX64 => {
                     x86_64::lower(
-                        crate::c5::vm::run_ctfe_call,
+                        crate::badc_backend::vm::run_ctfe_call,
                         &program,
                         target,
                         opts,
@@ -628,7 +628,7 @@ fn a_block_left_out_has_no_line_row() {
                 }
                 _ => {
                     aarch64::lower(
-                        crate::c5::vm::run_ctfe_call,
+                        crate::badc_backend::vm::run_ctfe_call,
                         &program,
                         target,
                         opts,

@@ -4,7 +4,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::target::Target;
+use crate::badc_codegen::target::Target;
 
 use super::arith;
 use super::ast::IntentKind;

@@ -5,8 +5,8 @@
 //! its 16-byte image in memory.
 
 use super::*;
-use crate::c5::softfloat::F128;
-use crate::c5::types::Ty;
+use crate::badc_codegen::softfloat::F128;
+use crate::badc_codegen::types::Ty;
 use crate::zig::irgen::c5_type_tag;
 use crate::zig::rt_routines::{RtOp, conversion, routine};
 

@@ -7,11 +7,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
-use crate::c5::program::{TypedefLayout, VariableInfo};
-use crate::c5::types::Ty;
-use crate::c5::types::{EnumDef, StructDef, StructField};
-use crate::c5::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
+use crate::badc_backend::debug_info::{
+    FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag,
+};
+use crate::badc_codegen::program::{TypedefLayout, VariableInfo};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
+use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use crate::c3::hir::TypedFn;
 use crate::c3::types::{TypeId, TypeKind, TypeTable};

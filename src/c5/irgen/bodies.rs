@@ -1,20 +1,20 @@
 //! The C function bodies as the backend reads them: the functions and
 //! data objects each names, and their lowering to SSA.
 
-use crate::c5::ast::{Expr, ExprId, FinishedFunction};
-use crate::c5::codegen::ssa::bodies::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::FunctionSsa;
+use crate::badc_codegen::layout::{DataOffsets, DataRemap};
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::bodies::{
     BodyOptions, FunctionBodies, Head, ssa_imports, synthetic_body_edges,
 };
-use crate::c5::codegen::ssa::shadow::{Node, ReachGraph};
-use crate::c5::diag::Code;
-use crate::c5::error::C5Error;
-use crate::c5::ir::FunctionSsa;
+use crate::badc_codegen::ssa::shadow::{Node, ReachGraph};
+use crate::badc_codegen::symbol::Symbol;
+use crate::c5::ast::{Expr, ExprId, FinishedFunction};
 use crate::c5::irgen::{
     GloAddr, binding_defined_here, bound_later, glo_ident_addr, live_fun_addr_val, live_fun_val,
 };
-use crate::c5::layout::{DataOffsets, DataRemap};
-use crate::c5::program::Program;
-use crate::c5::symbol::Symbol;
 use crate::c5::token::Token;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -119,7 +119,7 @@ fn no_stack_protector_names(program: &Program) -> alloc::collections::BTreeSet<&
 
 fn defined_function_names(
     program: &Program,
-    marked: impl Fn(&crate::c5::symbol::Symbol) -> bool,
+    marked: impl Fn(&crate::badc_codegen::symbol::Symbol) -> bool,
 ) -> alloc::collections::BTreeSet<&str> {
     use crate::c5::token::Token;
     program
@@ -140,7 +140,9 @@ fn renamed_functions(
     symbols.iter().filter_map(function_rename).collect()
 }
 
-fn function_rename(s: &crate::c5::symbol::Symbol) -> Option<(&str, &alloc::string::String)> {
+fn function_rename(
+    s: &crate::badc_codegen::symbol::Symbol,
+) -> Option<(&str, &alloc::string::String)> {
     use crate::c5::token::Token;
     if s.class != Token::Fun as i64 || s.name.is_empty() {
         return None;
@@ -163,7 +165,7 @@ fn emitted_name<'p>(
 
 /// Names of function definitions with internal linkage (C99 6.2.2).
 fn internal_function_names(program: &Program) -> alloc::collections::BTreeSet<&str> {
-    use crate::c5::symbol::Linkage;
+    use crate::badc_codegen::symbol::Linkage;
     use crate::c5::token::Token;
     program
         .symbols
@@ -277,7 +279,7 @@ impl FunctionBodies for CBodies {
                 target,
                 optimize,
                 jump_tables,
-                crate::c5::codegen::NamedRefs::of(program),
+                crate::badc_codegen::NamedRefs::of(program),
                 program.freestanding,
                 (
                     program.x86_features,
@@ -376,8 +378,8 @@ impl FunctionBodies for CBodies {
         // and relocations against symbols the program never references.
         // The fixed point also resolves a merge phi that a pruned branch
         // collapses to one incoming. The -O pipeline reruns this post-inline.
-        crate::c5::codegen::passes::noreturn::run(&mut out, program, false);
-        crate::c5::codegen::passes::simplify_branches::run(&mut out);
+        crate::badc_codegen::passes::noreturn::run(&mut out, program, false);
+        crate::badc_codegen::passes::simplify_branches::run(&mut out);
         (out, failed)
     }
 
@@ -432,7 +434,7 @@ impl FunctionBodies for CBodies {
 /// count -- a declared-but-unused param is dropped so the frame
 /// matches the body's actual reads.
 fn walker_param_count(func: &FunctionSsa) -> usize {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     let mut max_seen: Option<i64> = None;
     for inst in &func.insts {
         let slot = match inst {

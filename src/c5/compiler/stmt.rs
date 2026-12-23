@@ -24,16 +24,16 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::asm;
 use super::super::attr::Attr;
-use super::super::diag::{Code, Site};
-use super::super::error::C5Error;
 use super::super::token::{Tok, Token};
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::diag::Category;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::asm;
+use crate::badc_codegen::diag::{Code, Site};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
     narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,
 };
@@ -95,7 +95,7 @@ pub(super) struct SwitchLabels {
 /// A binding a block-scope declaration hides, restored at the block's exit.
 pub(super) struct BlockShadow {
     pub(super) idx: usize,
-    outer: crate::c5::symbol::ScopedBinding,
+    outer: crate::badc_codegen::symbol::ScopedBinding,
 }
 
 /// The fields of a name's slot that make it a function entity.
@@ -105,7 +105,7 @@ pub(super) struct FnEntity {
     pub(super) type_: i64,
     pub(super) incomplete_enum_tag: Option<u32>,
     pub(super) val: i64,
-    pub(super) fn_type: crate::c5::symbol::FnType,
+    pub(super) fn_type: crate::badc_codegen::symbol::FnType,
     pub(super) lineage: (i64, i64),
     pub(super) is_extern_decl: bool,
     pub(super) asm_name: Option<alloc::string::String>,
@@ -117,16 +117,16 @@ impl BlockShadow {
         self.outer.complete_enum(c);
     }
 
-    pub(super) fn outer(&self) -> &crate::c5::symbol::ScopedBinding {
+    pub(super) fn outer(&self) -> &crate::badc_codegen::symbol::ScopedBinding {
         &self.outer
     }
 
-    pub(super) fn outer_mut(&mut self) -> &mut crate::c5::symbol::ScopedBinding {
+    pub(super) fn outer_mut(&mut self) -> &mut crate::badc_codegen::symbol::ScopedBinding {
         &mut self.outer
     }
 }
 
-impl crate::c5::symbol::ScopedBinding {
+impl crate::badc_codegen::symbol::ScopedBinding {
     /// Rewrite the binding's types an enum definition completes.
     pub(super) fn complete_enum(&mut self, c: &super::enum_decl::EnumCompletion) {
         c.ty(&mut self.type_, &mut self.incomplete_enum_tag);
@@ -208,17 +208,17 @@ impl Compiler {
     /// `vla_slots`: a local has no frame cell of its own and takes `fp_slot`
     /// 0, an SVE parameter keeps the pointer slot its symbol holds.
     pub(super) fn local_var_info(
-        sym: &crate::c5::symbol::Symbol,
+        sym: &crate::badc_codegen::symbol::Symbol,
         function_bc_pc: u64,
         is_parameter: bool,
         scope_end_line: u32,
-    ) -> Option<crate::c5::program::VariableInfo> {
+    ) -> Option<crate::badc_codegen::program::VariableInfo> {
         let fp_slot = if sym.is_vla && !is_parameter {
             0
         } else {
             sym.val
         };
-        let mut v = crate::c5::program::VariableInfo::new(
+        let mut v = crate::badc_codegen::program::VariableInfo::new(
             function_bc_pc,
             sym.name.clone(),
             sym.type_,
@@ -290,7 +290,7 @@ impl Compiler {
         let sym = &self.symbols[idx];
         let addressed = sym.binding.address_escaped
             || sym.array_size != 0
-            || crate::c5::types::is_struct_value_ty(sym.type_);
+            || crate::badc_codegen::types::is_struct_value_ty(sym.type_);
         (sym.class == Token::Loc as i64 && sym.val < 0 && !sym.is_vla && addressed)
             .then_some(sym.val)
     }
@@ -306,7 +306,7 @@ impl Compiler {
         let Stmt::Expr(e) = self.ast.stmt(last) else {
             return false;
         };
-        crate::c5::types::is_struct_value_ty(self.ast.expr_value_ty(*e))
+        crate::badc_codegen::types::is_struct_value_ty(self.ast.expr_value_ty(*e))
     }
 
     /// `for (init; cond; step) body`. The body is emitted between the
@@ -622,14 +622,14 @@ impl Compiler {
     /// type marks a deliberate integer.
     fn has_boolean_value(&self, e: Option<super::super::ast::ExprId>, ty: i64) -> bool {
         use super::super::ast::Expr;
-        if crate::c5::types::is_bool_ty(unqualified_version_ty(ty)) {
+        if crate::badc_codegen::types::is_bool_ty(unqualified_version_ty(ty)) {
             return true;
         }
         let mut e = e;
         while let Some(id) = e {
             match self.ast.expr(id) {
                 Expr::Comma { rhs, .. } => e = Some(*rhs),
-                Expr::Binary { op, .. } => return crate::c5::ir::is_comparison_op(*op),
+                Expr::Binary { op, .. } => return crate::badc_codegen::ir::is_comparison_op(*op),
                 Expr::ShortCircuit { .. } => return true,
                 _ => return false,
             }
@@ -643,7 +643,7 @@ impl Compiler {
     /// empty GNU range, which is dropped with a warning.
     fn case_label_range(
         &mut self,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
         lo: ConstVal,
         hi: Option<ConstVal>,
     ) -> Result<Option<(i128, i128)>, C5Error> {
@@ -856,7 +856,7 @@ impl Compiler {
                 self.pending.parsing_fn_ptr_proto = saved;
                 // An attribute may trail the list (`typedef T f(void) a;`).
                 self.skip_attribute_specifiers()?;
-                let f = crate::c5::symbol::FnType {
+                let f = crate::badc_codegen::symbol::FnType {
                     params: pp.fn_params(),
                     conv: self.pending.attrs.call_conv.unwrap_or_default(),
                     conv_named: self.pending.attrs.call_conv.is_some(),
@@ -897,8 +897,9 @@ impl Compiler {
             self.symbols[id_idx].incomplete_enum_tag = base_enum_tag;
             // A declarator-position `transparent_union` binds to the
             // aliased union, as at file scope.
-            if declarator_transparent && crate::c5::types::is_struct_value_ty(typedef_ty) {
-                self.mark_transparent_union(crate::c5::types::struct_id_of(typedef_ty));
+            if declarator_transparent && crate::badc_codegen::types::is_struct_value_ty(typedef_ty)
+            {
+                self.mark_transparent_union(crate::badc_codegen::types::struct_id_of(typedef_ty));
             }
             // GNU `aligned(N)` type attribute on the alias (its own
             // attribute, else propagated from an aligned typedef base).
@@ -1142,13 +1143,13 @@ impl Compiler {
         // The saved binding mirrors the live one so the function-exit
         // `restore_shadowed_symbol` leaves this compiler-generated local
         // a `Loc`, rather than resetting its class to the zero default.
-        let mut temp = crate::c5::symbol::Symbol {
+        let mut temp = crate::badc_codegen::symbol::Symbol {
             class: Token::Loc as i64,
             type_: ty,
             val: slot,
             ..Default::default()
         };
-        temp.outer = crate::c5::symbol::ScopedBinding::of(&temp);
+        temp.outer = crate::badc_codegen::symbol::ScopedBinding::of(&temp);
         self.symbols.push(temp);
         // The symbol index runs a hash array in lockstep with `symbols`;
         // a push without a matching `record` desyncs it and the next
@@ -1543,7 +1544,9 @@ impl Compiler {
     /// statement (GCC manual, "Statements and Declarations in Expressions").
     fn stmt_expr_result_ty(&self, block: super::super::ast::StmtId, value_item: u32) -> i64 {
         self.stmt_expr_value(block, value_item)
-            .map_or(crate::c5::types::void_ty(), |e| self.ast.expr_value_ty(e))
+            .map_or(crate::badc_codegen::types::void_ty(), |e| {
+                self.ast.expr_value_ty(e)
+            })
     }
 
     /// The value expression of a statement expression: the expression
@@ -1609,7 +1612,7 @@ impl Compiler {
             if self.lex.tk == Token::Goto {
                 is_goto = true;
             } else if self.lex.tk == Token::TypeQual
-                && self.lex_qualifier_bits() & crate::c5::types::VOLATILE_BIT != 0
+                && self.lex_qualifier_bits() & crate::badc_codegen::types::VOLATILE_BIT != 0
             {
                 is_volatile = true;
             }
@@ -1642,7 +1645,9 @@ impl Compiler {
     /// Operand constraints and other instructions are rejected.
     fn parse_asm_stmt(&mut self) -> Result<(), C5Error> {
         if !cfg!(feature = "inline-asm") {
-            return Err(self.compile_err(Code::UNSUPPORTED, crate::c5::asm::NO_INLINE_ASM));
+            return Err(
+                self.compile_err(Code::UNSUPPORTED, crate::badc_codegen::asm::NO_INLINE_ASM)
+            );
         }
         let at = self.site();
         let (template, tstart, is_goto, is_volatile) = self.parse_asm_head()?;
@@ -1683,7 +1688,7 @@ impl Compiler {
             let pos = self.ast_src_pos();
             let id = self.ast.push_expr(
                 super::super::ast::Expr::Intrinsic {
-                    kind: super::super::op::Intrinsic::CpuRelax as i64,
+                    kind: crate::badc_codegen::op::Intrinsic::CpuRelax as i64,
                     args: alloc::vec::Vec::new(),
                     ty: Ty::Int as i64,
                 },
@@ -1739,11 +1744,11 @@ impl Compiler {
         template: alloc::vec::Vec<u8>,
         is_goto: bool,
         is_volatile: bool,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         use super::super::ast::{AsmBlockAst, Expr};
-        use super::super::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
-        use crate::c5::types::{Segment, segment_of_object_ty};
+        use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
+        use crate::badc_codegen::types::{Segment, segment_of_object_ty};
         if self.target.is_wasm() && !template.trim_ascii().is_empty() {
             return Err(self.compile_err_at(
                 Code::UNSUPPORTED,
@@ -1893,14 +1898,14 @@ impl Compiler {
                 (true, Some(Segment::Fs)) => AsmSeg::Fs,
                 _ => AsmSeg::None,
             };
-            let volatile_object = crate::c5::types::is_volatile_object_ty(self.ty);
+            let volatile_object = crate::badc_codegen::types::is_volatile_object_ty(self.ty);
             let op_ty = asm::AsmOperandType {
                 size: self.size_of_type(self.ty) as u64,
-                floating: crate::c5::types::is_floating_scalar(self.ty),
-                scalar: crate::c5::types::is_floating_scalar(self.ty)
-                    || crate::c5::types::is_integer_scalar_ty(self.ty)
-                    || crate::c5::types::is_pointer_ty(self.ty),
-                vector: crate::c5::types::is_vector_ty(&self.structs, self.ty),
+                floating: crate::badc_codegen::types::is_floating_scalar(self.ty),
+                scalar: crate::badc_codegen::types::is_floating_scalar(self.ty)
+                    || crate::badc_codegen::types::is_integer_scalar_ty(self.ty)
+                    || crate::badc_codegen::types::is_pointer_ty(self.ty),
+                vector: crate::badc_codegen::types::is_vector_ty(&self.structs, self.ty),
             };
             let (width, scalar_fp) = match asm::asm_operand_width(self.target, cstr, class, op_ty) {
                 Ok(w) => w,
@@ -1917,7 +1922,7 @@ impl Compiler {
             let simd_reg = if let AsmConstraint::Fp = constraint
                 && let Some(Expr::Ident { sym, .. }) = self.ast_acc.map(|a| self.ast.expr(a))
                 && self.symbols[*sym as usize].class == Token::Loc as i64
-                && let Some(crate::c5::symbol::AsmRegister::Simd(r)) =
+                && let Some(crate::badc_codegen::symbol::AsmRegister::Simd(r)) =
                     self.symbols[*sym as usize].asm_register
             {
                 Some(r)
@@ -1927,7 +1932,7 @@ impl Compiler {
             let constraint = if let AsmConstraint::Reg = constraint
                 && let Some(Expr::Ident { sym, .. }) = self.ast_acc.map(|a| self.ast.expr(a))
                 && self.symbols[*sym as usize].class == Token::Loc as i64
-                && let Some(crate::c5::symbol::AsmRegister::Gp(r)) =
+                && let Some(crate::badc_codegen::symbol::AsmRegister::Gp(r)) =
                     self.symbols[*sym as usize].asm_register
             {
                 // A register variable with storage keeps its slot; the
@@ -1988,7 +1993,7 @@ impl Compiler {
                 && matches!(class, AsmConstraint::Fp)
                 && !is_output
                 && width == 8
-                && crate::c5::types::is_vector_ty(&self.structs, self.ty)
+                && crate::badc_codegen::types::is_vector_ty(&self.structs, self.ty)
             {
                 self.ast_node(Expr::Cast {
                     child: e,
@@ -2271,7 +2276,7 @@ impl Compiler {
     /// A register variable with storage is not reported here; it keeps
     /// its slot and is pinned through `AsmConstraint::Fixed`.
     fn asm_operand_bound_register(&mut self) -> Result<Option<u8>, C5Error> {
-        use crate::c5::symbol::AsmRegister as R;
+        use crate::badc_codegen::symbol::AsmRegister as R;
         if self.lex.tk != Token::Id {
             return Ok(None);
         }
@@ -2308,7 +2313,7 @@ impl Compiler {
             Some(R::FramePointer) => "rbp",
             _ => return Ok(None),
         };
-        Ok(super::super::codegen::x86_64::asm::reg_by_name(name).map(|(r, _)| r))
+        Ok(crate::badc_codegen::x86_64::asm::reg_by_name(name).map(|(r, _)| r))
     }
 
     /// Check the token at `pos` in an asm operand list; return the next position.
@@ -2393,7 +2398,7 @@ impl Compiler {
                 if !is_void_ty(self.ty) {
                     // Lowered, the value is evaluated and discarded
                     // like a void-typed operand.
-                    let got = crate::c5::types::format_type(self.ty, &self.structs);
+                    let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
                     self.report_at(
                         Code::RETURN_MISMATCH,
                         at,
@@ -2439,8 +2444,8 @@ impl Compiler {
                 if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
                     .filter(|_| !int128_from_scalar)
                 {
-                    let want = crate::c5::types::format_type(ret_ty, &self.structs);
-                    let got = crate::c5::types::format_type(self.ty, &self.structs);
+                    let want = crate::badc_codegen::types::format_type(ret_ty, &self.structs);
+                    let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
                     let text = format!("{} in return (declared={want}, returned={got})", m.reason);
                     if m.no_conversion {
                         return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
@@ -2495,7 +2500,7 @@ impl Compiler {
                 self.convert_assign_rhs(ret_ty);
                 return_value = self.ast_acc;
                 if let (Some(attr), Some(value)) = (self.current_func_returns_nonnull, return_value)
-                    && crate::c5::types::is_pointer_ty(ret_ty)
+                    && crate::badc_codegen::types::is_pointer_ty(ret_ty)
                 {
                     let pos = at
                         .offset

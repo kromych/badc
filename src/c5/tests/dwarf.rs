@@ -746,7 +746,7 @@ fn lldb_steps_out_of_a_return_ahead_of_the_frame() {
         .with_debug_info(true)
         .with_optimize();
     let build =
-        crate::c5::codegen::lower_for(&program, Target::MacOSAarch64, options).expect("lower");
+        crate::badc_codegen::lower_for(&program, Target::MacOSAarch64, options).expect("lower");
     let [early] = build.early_returns[..] else {
         panic!(
             "fib alone returns ahead of its frame: {:?}",

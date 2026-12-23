@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::diag::{Code, Level};
+use crate::badc_codegen::diag::{Code, Level};
 use crate::{CompileOptions, Compiler, Target};
 
 struct Case<'a> {

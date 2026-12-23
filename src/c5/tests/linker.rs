@@ -8,8 +8,8 @@
 //! the final image written by `write_native_image_from_merged`.
 
 use super::TEST_PRELUDE;
+use crate::badc_backend::object::elf_abi::STT_FILE;
 use crate::c5::Compiler;
-use crate::c5::object::elf_abi::STT_FILE;
 
 #[test]
 fn transitively_dead_static_chain_is_dropped_from_object() {
@@ -20,7 +20,7 @@ fn transitively_dead_static_chain_is_dropped_from_object() {
     // reference is set when `a`'s body is parsed); the codegen's
     // transitive reachability pass over `Inst::Call` /
     // `Inst::ImmCode` recovers the dead status.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(
         "\
          static int dead_leaf(int x) { return x + 1; }\n\
@@ -45,7 +45,7 @@ fn transitively_dead_static_chain_is_dropped_from_object() {
 /// separator the path spells, as a Windows host gives it `\`.
 #[test]
 fn a_units_file_symbol_is_the_base_name_under_either_separator() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for path in [
         "dir/sub/defs.c",
         "C:\\dir\\sub\\defs.c",
@@ -59,7 +59,7 @@ fn a_units_file_symbol_is_the_base_name_under_either_separator() {
             ..Default::default()
         };
         let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-        let obj = crate::c5::linker::object::parse_native_elf(&bytes).expect("parse");
+        let obj = crate::badc_backend::linker::object::parse_native_elf(&bytes).expect("parse");
         let files: Vec<&str> = obj
             .symbols
             .iter()
@@ -76,7 +76,7 @@ fn address_taken_static_survives_dce() {
     // function-pointer table must survive DCE: the table entry
     // becomes a `program.code_relocs` root. Mirrors the vtable
     // pattern (`static const VTable v = { .fp = doubled };`).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(
         "\
          static int doubled(int n) { return n + n; }\n\
@@ -117,8 +117,8 @@ fn overaligned_source() -> String {
 
 /// Emitted text of `src` as a relocatable object for `target`.
 #[cfg(test)]
-fn overaligned_text(src: &str, target: crate::c5::Target) -> Vec<u8> {
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+fn overaligned_text(src: &str, target: crate::badc_codegen::Target) -> Vec<u8> {
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let program = Compiler::with_target(src.to_string(), target)
         .compile()
         .expect("compile");
@@ -136,7 +136,7 @@ fn overaligned_automatic_at_16_stays_on_the_static_frame() {
     // emitted (`and rsp, -16` is 48 83 E4 F0; `and sp, x16, #-16` is the
     // word 0x927CEE1F). Both targets rely on the ABI's sp-at-call
     // alignment for it.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = overaligned_source_at(16);
     let x64 = overaligned_text(&src, Target::LinuxX64);
     assert!(
@@ -155,7 +155,7 @@ fn overaligned_automatic_x64_realigns_prologue() {
     // The x86_64 prologue aligns rsp down to the object's 64-byte boundary:
     // `and rsp, -64` encodes as 48 83 E4 C0. A function without an over-aligned
     // object emits no such instruction (verified by the snapshot suite).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(overaligned_source())
         .compile()
         .expect("compile");
@@ -175,7 +175,7 @@ fn overaligned_automatic_aarch64_realigns_prologue() {
     // The aarch64 prologue stages sp through x16 and aligns down:
     // `and sp, x16, #-64` encodes as the word 0x927AE61F (little-endian bytes
     // 1F E6 7A 92).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(overaligned_source())
         .compile()
         .expect("compile");
@@ -197,7 +197,7 @@ fn overaligned_automatic_aarch64_realigns_prologue() {
 /// moves the base to r12; without `alloca` sp stays put and no base is set.
 #[test]
 fn overaligned_automatic_beside_alloca_keeps_a_region_base() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = |asm: &str| {
         alloc::format!(
             "int use(void *, void *);\n\
@@ -262,7 +262,7 @@ fn overaligned_automatic_beside_alloca_keeps_a_region_base() {
 /// AArch64.
 #[test]
 fn a_statement_that_writes_the_region_base_saves_it() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = |zero: &str, clobbers: &str| {
         alloc::format!(
             "int use(void *, void *);\n\
@@ -319,9 +319,9 @@ fn inline_asm_macro_sysreg_read_encodes_numeric_mrs() {
     // independent. In the sysreg field, a read of sys_reg(3,0,0,0,0)
     // (midr_el1) is 0xd538_0000 | Rt and of sys_reg(3,0,0,4,0)
     // (id_aa64pfr0_el1) is 0xd538_0400 | Rt.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 #define STR_1(x...) #x
 #define STR(x...)   STR_1(x)
@@ -386,8 +386,8 @@ fn inline_asm_inst_operand_folds_prefix_logical_not() {
     // ((!!x) << 8)` mixes `|`, `<<`, and prefix `!!` over constants. Prefix
     // `!` (C99 6.5.3.3) yields 1/0, so `!!(0)` clears the imm field and
     // `!!(1)` sets it: 0xd500409f and 0xd500419f.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void inst_neg_zero(void) {
     __asm__ volatile(".inst (0xd500401f | ((0) << 16 | (4) << 5) | ((!!(0)) << 8))");
@@ -432,9 +432,9 @@ fn inline_asm_lse_arch_extension_directive_is_accepted() {
     // two operands) and the load-return form (`ldaddal`, three) must still
     // encode: `stadd Ws, [Xn]` is 0xB820_001F and `ldaddal Ws, Wt, [Xn]` is
     // 0xB8E0_0000, register fields aside.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 typedef struct { int counter; } atomic_t;
 void lse_add(int i, atomic_t *v) {
@@ -494,8 +494,8 @@ fn inline_asm_prfm_q_operand_in_macro_block_encodes_memory_form() {
     // `[xN]` -- otherwise `prfm` (and `ldxr`/`stlxr`) see a bare register and
     // reject it. `prfm pstl1strm, [xN]` is 0xf9800011 (Rn aside), the prefetch
     // op 17 in the Rt slot.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 int futex_op(int oparg, unsigned int *uaddr) {
     unsigned int loops = 128;
@@ -551,8 +551,8 @@ fn inline_asm_ldr_q_operand_in_macro_block_encodes_memory_form() {
     // before the parse. Rendered as a bare register, `ldr Xt, xN` has no A64
     // encoding; rendered as the `Q` memory reference `[xN]` it is the plain
     // load 0xf9400000 (Rn/Rt aside).
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 unsigned long load_zeropad(const void *addr) {
     unsigned long ret;
@@ -595,8 +595,8 @@ fn inline_asm_memory_offset_folds_constant_expression() {
     // literal: the arm64 `__const_memcpy_toio` blocks write `str %w, [%r, #4 *
     // N]`. Fold the `#4 * N` offset -- `#4 * 3` scales to 12 in `str Wt, [Xn,
     // #12]`, encoded 0xb9000c00 (Rn/Rt aside).
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void store2(volatile unsigned *to, const unsigned *from) {
     __asm__ volatile(
@@ -636,8 +636,8 @@ fn inline_asm_rept_in_main_stream_expands_nop_padding() {
     // text, as the deferred `.subsection` replacement path already does. A
     // standalone `.rept 8; nop; .endr` padding block left unexpanded reaches
     // the instruction parse and has no encoding. Each `nop` is 0xd503201f.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void nop_pad(void) { __asm__ volatile(".rept 8\nnop\n.endr\n"); }
 int main(void) { nop_pad(); return 0; }
@@ -668,9 +668,9 @@ fn inline_asm_dot_branch_target_encodes_zero_displacement() {
     // target is the branch instruction itself, so the encoded displacement is
     // zero. `cbnz x0, .` is 0xB500_0000 (Rt field aside) and `b .` is
     // 0x1400_0000.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 unsigned long io_ar(unsigned long v) {
     unsigned long tmp;
@@ -719,8 +719,8 @@ fn inline_asm_x86_debug_register_mov_encodes_0f21_0f23() {
     // `dr0..dr7`). `mov %dbN, r64` is 0F 21 /r and `mov r64, %dbN` is 0F 23 /r;
     // the ModRM reg field selects DRn. The rm field (the GP register) is
     // allocator-chosen and masked out.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 unsigned long read_db7(void) { unsigned long v; __asm__ volatile("mov %%db7, %0" : "=r"(v)); return v; }
 void write_db7(unsigned long v) { __asm__ volatile("mov %0, %%db7" : : "r"(v)); }
@@ -758,8 +758,8 @@ fn inline_asm_lar_lsl_r32_from_r16_source_encode_0f02_0f03() {
     // `r32,r/m32` forms both miss. `lar %bx,%eax` encodes as
     // `0F 02 C3` (no `66` prefix, the 32-bit destination sets the operand
     // size); `lsl` is `0F 03 /r`.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 unsigned lar_ss(unsigned short ss){ unsigned ar; __asm__ volatile("lar %[s], %[a]" : [a]"=r"(ar) : [s]"rm"((unsigned short)ss)); return ar; }
 unsigned lsl_ss(unsigned short ss){ unsigned lim; __asm__ volatile("lsl %[s], %[l]" : [l]"=r"(lim) : [s]"rm"((unsigned short)ss)); return lim; }
@@ -798,8 +798,8 @@ fn inline_asm_svm_vmsave_vmload_take_implicit_rax_operand() {
     // may spell the operand out (`vmsave %0` with `"a"(pa)`). `vmsave %rax`
     // encodes as `0F 01 DB` and `vmload %rax` as `0F 01 DA`, `rax` unnamed in
     // the opcode.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void do_vmsave(unsigned long pa){ __asm__ volatile("vmsave %0" : : "a"(pa) : "memory"); }
 void do_vmload(unsigned long pa){ __asm__ volatile("vmload %0" : : "a"(pa) : "memory"); }
@@ -832,8 +832,8 @@ fn inline_asm_svm_invlpga_takes_implicit_rax_ecx_operands() {
     // (ASID); a template may spell both out (`invlpga %1, %0` with `"a"(addr)`,
     // `"c"(asid)`). `invlpga %rax, %ecx` encodes as `0F 01 DF`, both
     // registers unnamed in the opcode.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void do_invlpga(unsigned long addr, unsigned int asid){
     __asm__ volatile("invlpga %1, %0" : : "c"(asid), "a"(addr) : "memory");
@@ -862,8 +862,8 @@ fn inline_asm_umonitor_and_skinit_encode() {
     // size: a 64-bit one as written, a 32-bit one (`%k0`) under 0x67. `skinit`
     // (0F 01 DE) takes its SLB address in an implicit `eax`, which a template
     // may spell out.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void arm(void *p){ __asm__ volatile("umonitor %0" : : "a"(p) : "memory"); }
 void arm32(void *p){ __asm__ volatile("umonitor %k0" : : "c"(p) : "memory"); }
@@ -904,7 +904,7 @@ fn inline_asm_section_operand_constant_survives_unpromoted_function() {
     // reaching definition and emit it, as a table entry written through the
     // operand (`.word %c<flags>`) requires. The `do {} while (0)` adds a
     // macro's dead back edge, which the recovery follows through.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // A distinctive constant, unlikely to occur by chance in the object.
     let src = r#"
 int f(int x){
@@ -942,8 +942,8 @@ fn inline_asm_more_than_eight_register_operands() {
     // registers must still allocate: the callee-saved r12..r15 join the pool,
     // saved and restored in the frame's asm scratch region. Eleven register
     // operands (one output, ten inputs) force r12..r15 into use.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 long sum(long a,long b,long c,long d,long e,long f,long g,long h,long i,long j){
     long out;
@@ -981,8 +981,8 @@ fn parenthesized_bitfield_lvalue_assigns_as_a_store() {
     // parentheses (a macro wrapping `(...->f)`) hid the following `=` and the
     // assignment was rejected as a bad lvalue. `(p->f) = v` must emit the
     // read-clear-shift-or-store sequence, byte-identical to `p->f = v`.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let text_of = |src: &str| -> alloc::vec::Vec<u8> {
         let program = Compiler::with_target(String::from(src), Target::LinuxX64)
             .compile()
@@ -1024,8 +1024,8 @@ fn bool_bitfield_store_converts_before_masking() {
     // x with bit 2 set. Masking the raw value to the field's width
     // instead makes `(x & 4) & 1` a constant 0, which the folder then
     // turns into an unconditional clear of the field.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let text_of = |body: &str| -> alloc::vec::Vec<u8> {
         let src = alloc::format!(
             "struct s {{ _Bool a:1; _Bool b:1; unsigned c:6; }};\n             void set_b(struct s *p, unsigned x){{ {body} }}\n             int main(void){{ return 0; }}\n"
@@ -1060,8 +1060,8 @@ fn parenthesized_bitfield_lvalue_post_inc_and_compound_assign() {
     // unparenthesized forms. Parentheses hid the trailing `++` / `OP=` from the
     // member parser, which committed to a read; the post-increment and compound-
     // assignment paths recover the bitfield member from that read node.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let text_of = |src: &str| -> alloc::vec::Vec<u8> {
         let program = Compiler::with_target(String::from(src), Target::LinuxX64)
             .compile()
@@ -1111,8 +1111,8 @@ fn seg_qualified_direct_access_rides_a_segment_prefix() {
     // first, so it emits the register-indirect form of the same instruction.
     // Scan for the override byte followed by a REX.W and the 64-bit mov
     // opcode -- allocator register choice independent.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let text_of = |src: &str| -> alloc::vec::Vec<u8> {
         let program = Compiler::with_target(String::from(src), Target::LinuxX64)
             .compile()
@@ -1192,9 +1192,9 @@ fn block_scope_externs_emit_distinct_undef_symbols() {
     // `linkage=External`, so `live_glo_addr` fell back to the tentative
     // `val` (0) and every `&name` collapsed onto the same `.data` base.
     // Each distinct extern must surface as its own undefined symbol.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "void use3(char *a, char *b, char *c);\n\
          int main(void) {\n\
@@ -1216,7 +1216,7 @@ fn block_scope_externs_emit_distinct_undef_symbols() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-    use crate::c5::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::object::NativeSymSection;
     for name in ["g1", "g2", "g3"] {
         let found = obj
             .symbols
@@ -1235,10 +1235,10 @@ fn nested_block_externs_emit_distinct_undef_symbols() {
     // nested `{ }`. That path consumed `extern` as a no-op and allocated
     // a local for the declarator; it must instead register an external
     // reference so the address resolves to the defining unit's object.
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "void use3(char *a, char *b, char *c);\n\
          int main(void) {\n\
@@ -1282,9 +1282,9 @@ fn cross_tu_thread_local_resolves_by_symbol() {
     // per-unit copy), and its Mach-O TLV descriptor must be keyed by the
     // variable name so the linker fills the per-thread offset from the
     // defining unit. macOS arm64 uses the TLV descriptor model.
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
@@ -1356,10 +1356,10 @@ fn cross_tu_thread_local_resolves_by_symbol_windows_aarch64() {
     // offset in the merged TLS block -- no thread-pointer bias, unlike the
     // variant-1 ELF path's `+16` -- so the patched immediate equals the
     // merged offset directly.
+    use crate::badc_backend::linker::object::ElfTpoffTarget;
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::ElfTpoffTarget;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
@@ -1448,10 +1448,10 @@ fn pointer_to_extern_data_resolves_cross_tu() {
     // undefined data symbol, not against this unit's `.data` section, so
     // the link resolves it to the defining unit's storage. Before the
     // fix the slot held this unit's `.data` base.
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
@@ -1513,10 +1513,10 @@ fn extern_data_address_in_struct_initializer_resolves_cross_tu() {
     // symbol, the same as the scalar `T *p = &g;` path. Before the fix
     // it resolved against this unit's `.data` section + the extern's
     // permissive local fallback offset, pointing into the wrong unit.
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
@@ -1571,9 +1571,9 @@ fn file_scope_asm_globl_gives_external_linkage() {
     // STB_GLOBAL: a `static` function so named
     // leaves the unit's local-function list and becomes a definition the
     // merge resolves by name.
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let unit = |directive: &str| {
         let program = Compiler::with_options(
             alloc::format!(
@@ -1593,8 +1593,9 @@ fn file_scope_asm_globl_gives_external_linkage() {
         let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
         link_native_objects(&[parse_native_elf(&bytes).expect("parse")]).expect("link")
     };
-    let is_local =
-        |m: &crate::c5::linker::MergedNative| m.local_funcs.iter().any(|(n, _)| n == "hidden");
+    let is_local = |m: &crate::badc_backend::linker::MergedNative| {
+        m.local_funcs.iter().any(|(n, _)| n == "hidden")
+    };
     // Control: without the directive the static function stays local.
     assert!(
         is_local(&unit("")),
@@ -1633,9 +1634,9 @@ fn file_scope_asm_type_size_set_symbol_type_and_size() {
     // @function` and `.size name, . - name`. badc must emit STT_FUNC with
     // st_size = the trampoline's byte length (FUNC / GLOBAL / size 8). Both
     // 64-bit ELF targets share the symbol path, so both are checked.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_FUNC};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STT_FUNC};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".pushsection .static_call.text, \"ax\"\n"
     ".globl tramp\n"
     "tramp:\n"
@@ -1683,9 +1684,9 @@ fn file_scope_asm_type_space_form_and_set_location_size() {
     // whose value is a location difference takes that value where it is
     // written, and `.size` then consumes the symbol: FUNC / GLOBAL / size 5
     // for this section.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_abi::STT_FUNC;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_backend::object::elf_abi::STT_FUNC;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".pushsection .text.spaceform, \"ax\"\n"
     ".globl spaced\n"
     ".type spaced STT_FUNC\n"
@@ -1728,8 +1729,8 @@ fn file_scope_asm_set_takes_a_location_value() {
     // gives a section-relative symbol, and a field referencing it
     // takes a relocation against the section: `locptr` local at
     // `.rodata.locval + 6`, the `.long` relocated there.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".pushsection .rodata.locval, \"a\"\n"
     ".globl locbase\n"
     "locbase:\n"
@@ -1758,7 +1759,7 @@ int main(void) { return 0; }
     assert!(
         matches!(
             sym.section,
-            crate::c5::linker::object::NativeSymSection::RelRo
+            crate::badc_backend::linker::object::NativeSymSection::RelRo
         ),
         "`locptr` must be defined in its read-only section: {:?}",
         sym.section
@@ -1775,7 +1776,7 @@ int main(void) { return 0; }
 /// calls it and loads `ext.val`.
 #[test]
 fn a_quoted_symbol_name_is_defined_and_referenced_from_asm() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     for (target, ret_size, body, clobber) in [
         (
             Target::LinuxX64,
@@ -1820,9 +1821,9 @@ fn a_quoted_symbol_name_is_defined_and_referenced_from_asm() {
 /// import itself on every target, and carry no forwarding body to merge.
 #[test]
 fn libc_address_tables_in_two_units_name_the_import() {
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::WindowsX64, Target::LinuxX64, Target::MacOSAarch64] {
         let unit = |table: &str, extra: &str| {
             let program = Compiler::with_options(
@@ -1874,8 +1875,8 @@ fn libc_address_tables_in_two_units_name_the_import() {
 /// from the GOT: a call through the entry reads no table.
 #[test]
 fn a_const_table_entry_naming_a_libc_function_folds_to_the_import() {
-    use crate::c5::Target;
-    use crate::c5::linker::{object::NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{object::NativeSymSection, parse_native_elf};
+    use crate::badc_codegen::Target;
     let src = "#include <stdio.h>\n#include <stdlib.h>\n\
                static int (*const t[])(const char *) = { puts, atoi };\n\
                int f(const char *s) { return t[0](s) + t[1](s); }\n";
@@ -1905,7 +1906,7 @@ fn unreferenced_static_function_is_dropped_from_object() {
     // codegen also drops the body so the resulting object
     // doesn't carry dead code. Verifies the
     // reachability prune ahead of the walk.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          static int unused_helper(int x) {{ return x * 2; }}\n\
@@ -1937,19 +1938,19 @@ fn unreferenced_static_function_is_dropped_from_object() {
 /// Relocatable-emit options for an entry-less TU, the `-c` shape the
 /// dead-static tests below exercise.
 #[cfg(test)]
-fn reloc_tu(src: &str, target: crate::c5::Target, optimize: bool) -> alloc::vec::Vec<u8> {
+fn reloc_tu(src: &str, target: crate::badc_codegen::Target, optimize: bool) -> alloc::vec::Vec<u8> {
     reloc_tu_with(src, target, optimize, None)
 }
 
 /// [`reloc_tu`] with `-fomit-frame-pointer` set as `omit_frame_pointer` says.
 fn reloc_tu_with(
     src: &str,
-    target: crate::c5::Target,
+    target: crate::badc_codegen::Target,
     optimize: bool,
     omit_frame_pointer: Option<bool>,
 ) -> alloc::vec::Vec<u8> {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let copts = CompileOptions {
         no_entry_point: true,
         gnu: true,
@@ -1987,7 +1988,10 @@ fn a_static_function_called_once_is_spliced_past_the_size_cap() {
          int api(int n) {{ return once_big(n) + twice_big(n) + twice_big(n + 1) \
              + extern_big(n) + taken(n); }}\n"
     );
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let has =
             |bytes: &[u8], name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
         let unoptimized = reloc_tu(&src, target, false);
@@ -2013,8 +2017,8 @@ fn dead_static_data_with_extern_relocs_drops_reloc_and_undef() {
     // their relocation slots, and the undefined reference drop; a
     // relocation slot must not root its own object, or an
     // isolated link consuming the object fails on the undefined name.
-    use crate::c5::Target;
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_codegen::Target;
     let src = "\
         extern int ext_key;\n\
         static int *dead_tab[2] = { &ext_key, &ext_key };\n\
@@ -2045,7 +2049,7 @@ fn a_variadic_callee_that_ignores_its_tail_is_inlined_away() {
     // object, as an empty format-checking helper called from every
     // diagnostic site is. A body that does walk its tail stays out of
     // line: the intrinsics read the callee's own incoming-argument area.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "\
         static inline void validate(const char *fmt, ...) { (void)fmt; }\n\
         static inline int walks_tail(int n, ...) {\n\
@@ -2081,7 +2085,7 @@ fn noinline_binds_to_the_function_its_declaration_names() {
     // declaration names: a prototype carrying it holds the later
     // definition out of line, and the next declaration in the file is
     // unaffected.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "\
         static __attribute__((noinline)) int marked(int x);\n\
         static int wrapper(int x) { return x - 1; }\n\
@@ -2106,7 +2110,7 @@ fn a_definition_and_the_declarations_in_its_body_keep_their_own_noinline() {
     // declares (`fnt inner;`); a `noinline` on a declaration in the body
     // names `far_fn`, not the enclosing `wrapper`. Both `inner` and
     // `wrapper` are inlined and dropped.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "\
         static int inner(int x);\n\
         static __attribute__((noinline)) int outer(int x) {\n\
@@ -2134,8 +2138,8 @@ fn an_attribute_after_a_declarator_binds_to_it_alone() {
     // applies to every declarator, one after a declarator to that
     // declarator: `wv` binds weak and `hv` hidden, `helper2` and `helper3`
     // stay global and default, and `w1` and `w2` bind weak.
-    use crate::c5::Target;
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::Target;
     let src = "\
         extern int wv __attribute__((weak)), helper2(int);\n\
         extern int hv __attribute__((visibility(\"hidden\"))), helper3(int);\n\
@@ -2164,8 +2168,8 @@ fn a_block_scope_prototype_takes_the_attributes_a_file_scope_one_does() {
     // `weak`, leading a later declarator of the list too, an asm label
     // followed by an attribute, the hidden extent of a `#pragma GCC
     // visibility`, and `constructor`.
-    use crate::c5::Target;
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::Target;
     let src = "\
         int lists(void) {\n\
             __attribute__((weak)) extern int wfn(void);\n\
@@ -2204,8 +2208,8 @@ fn a_block_scope_extern_object_keeps_its_attributes_past_its_scope() {
     // the scope ends; a later declarator of the
     // declaration takes no trailing attribute of an earlier one. A local of
     // the same name around the block keeps its own binding.
-    use crate::c5::Target;
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::Target;
     let src = "\
         int f(void) { extern int bw __attribute__((weak)); return bw; }\n\
         int g(void) { extern int bh __attribute__((visibility(\"hidden\"))); return bh; }\n\
@@ -2242,8 +2246,8 @@ fn a_block_scope_function_outlives_a_file_scope_binding_without_linkage() {
     // replace, in either order. Each call, address, static initializer and
     // cleanup relocates against the undefined function, weak and renamed as
     // its attributes say.
-    use crate::c5::Target;
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_codegen::Target;
     // (source, symbol, STB_*, a `.data` relocation rather than a `.text` one)
     let rows: &[(&str, &str, u8, bool)] = &[
         (
@@ -2372,8 +2376,8 @@ fn a_block_scope_extern_objects_address_initializes_a_static() {
     // which another unit defines: the slot relocates against the symbol, in a
     // brace list (in `.data.rel.ro` for a `const` table) and with an offset
     // too.
-    use crate::c5::Target;
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_codegen::Target;
     // (source, addend of the data relocation against `cell`)
     let rows: &[(&str, i64)] = &[
         (
@@ -2422,8 +2426,8 @@ fn dead_static_fnptr_table_drops_table_and_callee() {
     // unreferenced, function-pointer table: the table's relocation is
     // not a root, so the table, the callee, and the callee's extern
     // reference all drop.
-    use crate::c5::Target;
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_codegen::Target;
     let src = "\
         extern int missing_ext(int);\n\
         static int helper(int x) { return missing_ext(x) + 1; }\n\
@@ -2452,7 +2456,7 @@ fn static_fnptr_table_read_by_live_code_keeps_callee() {
         static int helper(int x) { return x + 1; }\n\
         static int (*const tbl[1])(int) = { helper };\n\
         int keep(int x) { return tbl[0](x); }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, false);
     assert!(
         bytes.windows(6).any(|w| w == b"helper"),
         "callee reachable through a live table's relocation must survive"
@@ -2469,7 +2473,7 @@ fn asm_named_statics_survive_dce() {
     let src = "\
         static int asm_fn(int x) { return x + 2; }\n\
         void keep(void) { __asm__ volatile(\"bl asm_fn\" ::: \"memory\"); }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxAarch64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxAarch64, false);
     assert!(
         bytes.windows(6).any(|w| w == b"asm_fn"),
         "static named in a live function's asm template must survive"
@@ -2490,7 +2494,7 @@ fn a_static_named_only_in_file_scope_asm_is_dropped_unless_used() {
         static long asm_blob[2] = { 0x1122334455667788L, 0 };\n\
         asm(\".pushsection .keepme,\\\"a\\\"\\n.quad asm_blob\\n.popsection\");\n\
         int keep(void) { return 0; }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxAarch64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxAarch64, false);
     assert!(
         !bytes.windows(8).any(|w| w == blob),
         "a name only a file-scope template spells does not keep the object"
@@ -2499,7 +2503,7 @@ fn a_static_named_only_in_file_scope_asm_is_dropped_unless_used() {
         __attribute__((used)) static long asm_blob[2] = { 0x1122334455667788L, 0 };\n\
         asm(\".pushsection .keepme,\\\"a\\\"\\n.quad asm_blob\\n.popsection\");\n\
         int keep(void) { return 0; }\n";
-    let bytes = reloc_tu(used, crate::c5::Target::LinuxAarch64, false);
+    let bytes = reloc_tu(used, crate::badc_codegen::Target::LinuxAarch64, false);
     assert!(
         bytes.windows(8).any(|w| w == blob),
         "`used` asks for the definition and keeps its bytes"
@@ -2513,8 +2517,8 @@ fn a_used_block_static_survives_its_owner_being_inlined_away() {
     // otherwise leaves undefined. gcc 16.2.1 -O2 emits the object once the
     // owner is reached, whether or not its out-of-line body survives
     // inlining, and drops it for a helper nothing calls.
-    use crate::c5::Target;
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_codegen::Target;
     let src = "\
         extern int reached_key;\n\
         extern int unreached_key;\n\
@@ -2581,7 +2585,10 @@ fn noinline_holds_a_body_out_of_line() {
         static __attribute__((noinline)) int held_out_of_line(int x) { return x + 1; }\n\
         static inline int spliced_away(int x) { return x + 2; }\n\
         int caller(int x) { return held_out_of_line(x) + spliced_away(x); }\n";
-    for target in [crate::c5::Target::LinuxAarch64, crate::c5::Target::LinuxX64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxAarch64,
+        crate::badc_codegen::Target::LinuxX64,
+    ] {
         let bytes = reloc_tu(src, target, true);
         assert!(
             bytes.windows(16).any(|w| w == b"held_out_of_line"),
@@ -2607,7 +2614,7 @@ fn used_retains_a_static_and_a_named_section_does_not() {
         static long sect_obj __attribute__((section(\".keep2\"))) = 0x33445566778899aaL;\n\
         static __attribute__((section(\".text.keepf\"))) int sect_fn(int x) { return x; }\n\
         int keep(int x) { return x; }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, false);
     assert!(
         bytes
             .windows(8)
@@ -2632,7 +2639,7 @@ fn unreferenced_static_data_drops_from_object() {
     let src = "\
         static long dead_obj[2] = { 0x445566778899aabbL, 0x5566778899aabbccL };\n\
         int keep(int x) { return x; }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, false);
     assert!(
         !bytes
             .windows(8)
@@ -2649,7 +2656,7 @@ fn block_static_lives_and_dies_with_its_function() {
     // owner survives; with the owner dead, the object, its section,
     // and its extern relocation all drop, as a toolchain that never
     // instantiates the inline body emits nothing.
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
     let dead = "\
         extern int ext_key;\n\
         static inline void helper(void) {\n\
@@ -2657,7 +2664,7 @@ fn block_static_lives_and_dies_with_its_function() {
              __attribute__((__section__(\".discard.addressable\"))) rec = (void *)&ext_key;\n\
         }\n\
         int keep(int x) { return x; }\n";
-    let bytes = reloc_tu(dead, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(dead, crate::badc_codegen::Target::LinuxX64, false);
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
     assert!(
         !obj.symbols
@@ -2677,7 +2684,7 @@ fn block_static_lives_and_dies_with_its_function() {
              __attribute__((__section__(\".discard.addressable\"))) rec = (void *)&ext_key;\n\
         }\n\
         int keep(int x) { helper(); return x; }\n";
-    let bytes = reloc_tu(live, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(live, crate::badc_codegen::Target::LinuxX64, false);
     assert!(
         bytes.windows(20).any(|w| w == b".discard.addressable"),
         "a live owner's section-attributed block static goes to its section"
@@ -2690,14 +2697,14 @@ fn dead_block_static_pointer_array_drops_with_literals() {
     // helper: the emission record gives the array its own object
     // boundary and every literal start is recorded at lex time, so the
     // table, its relocations, and the string bytes all drop.
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
     let src = "\
         static inline const char *name_of(int a) {\n\
             static const char *const name_of[] = { \"qq-init\", \"qq-apply\" };\n\
             return name_of[a];\n\
         }\n\
         int keep(int x) { return x; }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, false);
     assert!(
         !bytes.windows(7).any(|w| w == b"qq-init"),
         "a dead table's string literals must drop"
@@ -2730,7 +2737,10 @@ fn block_static_struct_array_extent_matches_reservation() {
         }\n\
         static int aligned_tail __attribute__((aligned(64))) = 0x11223344;\n\
         int h(void) { return use(&aligned_tail); }\n";
-    for target in [crate::c5::Target::LinuxAarch64, crate::c5::Target::LinuxX64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxAarch64,
+        crate::badc_codegen::Target::LinuxX64,
+    ] {
         let bytes = reloc_tu(src, target, true);
         assert!(
             bytes.windows(9).any(|w| w == b"a\0\0b\0\0c\0\0"),
@@ -2755,7 +2765,7 @@ fn automatic_initializer_materializes_addresses_without_data_relocs() {
     // code, not baked into a staged template as an absolute data
     // relocation. An abs-reloc-free link (vDSO, firmware stub) rejects
     // such template relocations.
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
     let src = "\
         struct dp { unsigned short limit; unsigned long base; } __attribute__((packed));\n\
         static const unsigned long gdt[3] = { 0, 1, 2 };\n\
@@ -2767,7 +2777,7 @@ fn automatic_initializer_materializes_addresses_without_data_relocs() {
             take((const struct dp *)(void *)s.fp((int)s.p[0]));\n\
         }\n";
     for optimize in [false, true] {
-        let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, optimize);
+        let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, optimize);
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
         assert!(
             obj.data_relocs.is_empty(),
@@ -2783,7 +2793,7 @@ fn fam_struct_definition_survives_extern_redeclaration() {
     // object; the definition stands. The incomplete-struct extern arm
     // used to flip the symbol undefined, dropping the definition and
     // its initializer relocations from the object.
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
     let src = "\
         struct SK { struct SK *next; };\n\
         struct Q { void (*fn)(void); struct SK gso; long priv[]; };\n\
@@ -2791,7 +2801,7 @@ fn fam_struct_definition_survives_extern_redeclaration() {
         struct Q nq = { .fn = noop_fn, .gso = { .next = (struct SK *)&nq.gso } };\n\
         extern struct Q nq;\n\
         int keep(int x) { return x; }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, false);
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
     assert!(
         obj.symbols.iter().any(|s| s.name == "nq"
@@ -2812,7 +2822,7 @@ fn zero_sized_static_keeps_a_distinct_start() {
     // start would be attributed to it -- here, an address-taken key
     // would follow a section-attributed record into its carved
     // section, dangling once a link discards that section.
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
     let src = "\
         typedef unsigned long uintptr_t;\n\
         extern int ext_key;\n\
@@ -2827,7 +2837,7 @@ fn zero_sized_static_keeps_a_distinct_start() {
             return consume(&key1, &key2) + v;\n\
         }\n\
         int keep(int x) { return helper(x); }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, false);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, false);
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
     // Each key occupies its own wholly-zero slot, so both references
     // resolve against `.bss`. A zero-size key sharing the record's
@@ -2839,7 +2849,7 @@ fn zero_sized_static_keeps_a_distinct_start() {
         .filter(|r| {
             obj.symbols
                 .get(r.sym_idx)
-                .is_some_and(|s| s.section == crate::c5::linker::NativeSymSection::Bss)
+                .is_some_and(|s| s.section == crate::badc_backend::linker::NativeSymSection::Bss)
         })
         .count();
     assert!(
@@ -2856,7 +2866,7 @@ fn underscore_prefixed_static_drops_after_inline() {
     let src = "\
         static int __only_call(int x) { return x + 3; }\n\
         int keep(int x) { return __only_call(x); }\n";
-    let bytes = reloc_tu(src, crate::c5::Target::LinuxX64, true);
+    let bytes = reloc_tu(src, crate::badc_codegen::Target::LinuxX64, true);
     assert!(
         !bytes.windows(11).any(|w| w == b"__only_call"),
         "underscore-prefixed static must drop once its only call is inlined"
@@ -2872,9 +2882,9 @@ fn always_inline_immediate_asm_operand_drops_standalone_body() {
     // The `_`-prefix static-DCE retention kept such a body even after the
     // caller inlined it, and its out-of-line emit then failed on the
     // non-constant immediate. It must drop; the caller keeps the folded imm.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern unsigned char cap[64];\n\
         static __attribute__((always_inline)) inline void _touch_bit(unsigned short bit) {\n\
@@ -2935,10 +2945,10 @@ fn always_inline_large_struct_return_folds_on_both_return_conventions() {
     // bank caps truncate). Assert the fold only where the budget admits
     // the promotion; the values themselves are checked by the JIT test at
     // whatever budget is in effect.
-    use crate::c5::codegen::ssa::reg_alloc::usable_gpr_count;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::ssa::reg_alloc::usable_gpr_count;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // `struct state`'s flattened leaf fields: base, table, span, off,
     // level, idx, kind.
     const STATE_FIELDS: usize = 7;
@@ -3007,8 +3017,8 @@ fn asm_replacement_mem_operand_resolves_nested_global_offset() {
     // `F6 05 <disp32> <imm8>` with a PC32 relocation against the symbol,
     // the addend folding the whole offset chain less the 4-byte PC skew
     // and the trailing immediate.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     let src = r#"
         struct s { int a; long b; unsigned int cap[24]; };
@@ -3076,7 +3086,7 @@ fn asm_replacement_lea_of_mem_operand_uses_register_indirect() {
     // Before the fix the section encoder resolved the `m` operand to a bare
     // register and rejected `lea` (a register source has no `lea` encoding),
     // so a successful emit carrying an `8D` ModRM is the guard.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let replacement = |operand: &str| {
         let src = alloc::format!(
             r#"
@@ -3148,7 +3158,7 @@ fn asm_replacement_seg_qualified_mem_operand_keeps_prefix() {
     // A `__seg_gs`-qualified `m` operand inside a replacement section keeps
     // its segment override: the 0x65 prefix precedes the encoded body, as in
     // the main code stream.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         static unsigned long __seg_gs *gp;
         unsigned long f(void) {
@@ -3198,8 +3208,8 @@ fn asm_main_stream_reference_binds_label_in_pushed_section() {
     // `6:` sits 3 bytes into the section, so the addend is `3 - 4 == -1`.
     // Before the fix the reference reported the label undefined, so the emit
     // succeeding is itself part of the guard.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     let src = r#"
         void f(void) {
@@ -3257,8 +3267,8 @@ fn asm_label_difference_in_a_function_body_stream() {
     // backward difference is a value when the
     // instruction is assembled and takes the narrow field, a forward one
     // keeps the wide field the encoding chose.
-    use crate::c5::Target;
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::Target;
     let src = r#"
         void f(void) {
             __asm__ volatile(
@@ -3309,8 +3319,8 @@ fn asm_label_difference_in_an_aarch64_function_body_stream() {
     // instruction's immediate both take the difference, forward or backward.
     // The immediate field is the encoding's either way, so only the value
     // waits on the layout.
-    use crate::c5::Target;
-    use crate::c5::linker::parse_native_elf;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::Target;
     let src = r#"
         void f(void) {
             __asm__ volatile(
@@ -3359,8 +3369,8 @@ fn asm_label_address_immediate_relocates_absolute() {
     // immediate: it encodes as `68 <imm32>` (push imm32, never the imm8
     // form, which has no room for the address) and relocates the field as
     // `R_X86_64_32S` against `.text` with the label's offset as addend.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_32S: u32 = 11;
     let src = r#"
         void f(void) {
@@ -3423,8 +3433,8 @@ fn asm_label_address_immediate_into_register_relocates_absolute() {
     // (`48 C7 C0+r`) with the field relocated `R_X86_64_32S`; the label may
     // sit in a pushed section, in which case the reference binds that
     // section's symbol instead of `.text`.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_32S: u32 = 11;
     let src = r#"
         const void *f(void) {
@@ -3478,7 +3488,7 @@ fn asm_label_address_immediate_into_register_relocates_absolute() {
 #[test]
 fn file_scope_asm_variant_pcs_marks_the_symbol() {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const SRC: &str = "__asm__(\".text\\n.globl f\\n.variant_pcs f\\n.type f, @function\\n\
         f: bl g\\n ret\\n.variant_pcs g\\n.variant_pcs h\\n.hidden h\\n\
         .variant_pcs l\\nl: ret\\n.globl plain\\nplain: ret\\n\");\n";
@@ -3522,7 +3532,7 @@ fn file_scope_asm_variant_pcs_marks_the_symbol() {
 #[test]
 fn sve_pcs_functions_are_marked_variant_pcs() {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const SRC: &str = "#include <arm_sve.h>\n\
         svint32_t g(svint32_t);\n\
         void __attribute__((aarch64_sve_pcs)) h(void);\n\
@@ -3561,7 +3571,7 @@ fn elf_symbol_st_other(bytes: &[u8], want: &str) -> u8 {
     let e_shoff = rd64(0x28) as usize;
     let e_shentsize = rd16(0x3a) as usize;
     let e_shnum = rd16(0x3c) as usize;
-    use crate::c5::object::elf_abi::SHT_SYMTAB;
+    use crate::badc_backend::object::elf_abi::SHT_SYMTAB;
     for i in 0..e_shnum {
         let sh = e_shoff + i * e_shentsize;
         if rd32(sh + 4) != SHT_SYMTAB {
@@ -3597,13 +3607,13 @@ fn weak_hidden_undef_addressof_is_pc_relative_direct() {
     // the undefined weak to 0 with an empty GOT. Check that reloc form plus
     // STB_WEAK binding and STV_HIDDEN visibility on both ELF targets.
     use crate::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
     const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
-    use crate::c5::object::elf_abi::{STB_WEAK, STV_HIDDEN};
+    use crate::badc_backend::object::elf_abi::{STB_WEAK, STV_HIDDEN};
     let src = "extern int probe(void);\n\
                #define weak_addr(x) \
                ({ extern typeof(x) x __attribute__((weak, visibility(\"hidden\"))); &(x); })\n\
@@ -3675,11 +3685,11 @@ fn pragma_gcc_visibility_extent_sets_symbol_visibility() {
     // an absolute immediate. Locks the three verdicts: inside the extent,
     // an explicit attribute overriding it, and after the matching pop.
     use crate::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     const R_X86_64_REX_GOTPCRELX: u32 = 42;
-    use crate::c5::object::elf_abi::{STV_DEFAULT, STV_HIDDEN};
+    use crate::badc_backend::object::elf_abi::{STV_DEFAULT, STV_HIDDEN};
     let src = "#pragma GCC visibility push(hidden)\n\
                extern unsigned long in_extent;\n\
                extern unsigned long stated_default __attribute__((visibility(\"default\")));\n\
@@ -3743,7 +3753,7 @@ fn file_scope_asm_assembles_instructions_in_rodata() {
     // reported an unsupported directive. A `.rodata` given without explicit
     // flags is allocatable, the gABI's attributes for the name.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(
         ".pushsection .rodata\n"
         "tmpl:\n"
@@ -3774,7 +3784,7 @@ fn file_scope_asm_assembles_instructions_in_rodata() {
         bytes.windows(4).any(|w| w == [0x6a, 0x18, 0x54, 0x9c]),
         "the trampoline body must assemble to bytes in the object"
     );
-    use crate::c5::object::elf_abi::SHF_ALLOC;
+    use crate::badc_backend::object::elf_abi::SHF_ALLOC;
     assert_eq!(
         elf_section_flags(&bytes, b".rodata") & SHF_ALLOC,
         SHF_ALLOC,
@@ -3788,7 +3798,7 @@ fn file_scope_asm_ignores_debug_line_directives() {
     // deposit no bytes; a hand-written assembly unit may lead with `.file`.
     // Written case-folded: directives and mnemonics match in any case.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(
         ".file \"unit.S\"\n"
         ".text\n"
@@ -3821,9 +3831,9 @@ fn file_scope_asm_assembles_a_trampoline_body() {
     // instructions, and `.size` -- is assembled as a `.text` section, not
     // rejected as linkage-only. The symbol carries STT_FUNC / STB_GLOBAL and
     // the `.size` byte span, matching `gcc -O2 -c`.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_FUNC};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STT_FUNC};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         asm(".global handler\n\t"
             ".type handler, @function\n\t"
@@ -3857,8 +3867,8 @@ fn file_scope_asm_push_symbol_address_relocates_32s() {
     // an absolute immediate: `68 <imm32>` with an `R_X86_64_32S` relocation
     // against the symbol, byte-identical to gcc. The `.text` shorthand opens the
     // section and `call sym` relocates as `PLT32`.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_32S: u32 = 11;
     let src = r#"
         extern void cb(void);
@@ -3910,8 +3920,8 @@ fn file_scope_asm_symbol_displacement_memory_relocates_32s() {
     // in their disp32 field, byte-identical to gcc:
     //   48 8b 04 fd <disp32>    mov sym(,%rdi,8),%rax
     //   80 b8 <disp32> 00       cmpb $0, 16+sym(%rax)
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_32S: u32 = 11;
     let src = super::load_fixture("file_scope_asm_sym_mem.c");
     let program = Compiler::with_target(src, Target::LinuxX64)
@@ -3959,8 +3969,8 @@ fn file_scope_asm_symbol_riprel_displacement_relocates_pc32() {
     //   65 ff 05 <disp32>          incl %gs:sym(%rip)             sym - 4
     //   48 8b 0d <disp32>          movq sym+8(%rip), %rcx         sym + 4
     //   48 8d 15 <disp32>          leaq (sym - 8)(%rip), %rdx     sym - 12
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     let src = super::load_fixture("file_scope_asm_sym_riprel.c");
     let program = Compiler::with_target(src, Target::LinuxX64)
@@ -4012,7 +4022,7 @@ fn single_tu_image_binds_asm_symbol_riprel_to_defined_data() {
     // undefined reference before the fix. The image finalizer runs only
     // on the executable path, so the object-path tests do not cover it;
     // the fixture-parity suites execute the image on matching hosts.
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     let src = super::load_fixture("inline_asm_x64_sym_riprel.c");
     for optimize in [false, true] {
         let program = Compiler::with_target(src.clone(), Target::LinuxX64)
@@ -4032,7 +4042,7 @@ fn asm_data_directive_quoted_symbol_matches_bare() {
     // `.quad "name"` -- a double-quoted symbol name in a data
     // directive: the same absolute relocation as the bare spelling, not
     // string data.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = super::load_fixture("inline_asm_quoted_symbol_data.c");
     for (target, abs64) in [(Target::LinuxX64, 1u32), (Target::LinuxAarch64, 257u32)] {
         let program = Compiler::with_target(src.clone(), target)
@@ -4079,8 +4089,8 @@ fn file_scope_asm_jcc_to_section_label_and_lock_prefix() {
     // later in the same section: resolved at assembly with no relocation,
     // and at the `75` rel8 width the two-byte displacement fits. The
     // `lock cmpxchg` line keeps the `f0` prefix.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = super::load_fixture("file_scope_asm_local_label_branch.c");
     let program = Compiler::with_target(src, Target::LinuxX64)
         .compile()
@@ -4128,8 +4138,8 @@ fn replacement_padding_sizes_against_the_branch_form_the_section_takes() {
     // layout settles on and the offsets the layout starts each block at.
     // Two statements with an alignment inside the replacement, so the
     // second block's length depends on where the first left the section.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 #define ALT(n) \
     ".pushsection .alt.repl, \"ax\"\n" \
@@ -4204,8 +4214,8 @@ fn file_scope_asm_reference_to_global_or_weak_keeps_its_relocation() {
     // its relocation so the link binds the definition that wins: PC32 for a
     // data-class reference (`lea`), PLT32 for `call`, PC8 for a rel8-only
     // branch (`loop`), which has no relaxable form.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 asm(".text\n"
     ".weak wsym\n"
@@ -4265,8 +4275,8 @@ fn aarch64_asm_branch_to_global_or_weak_keeps_its_relocation() {
     // The same rule on AArch64: `bl` / `b` to a `.globl` or `.weak` name
     // defined in the same section keep CALL26 / JUMP26 relocations; a
     // numeric label is local and its branch word resolves in place.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 asm(".text\n"
     ".globl gsym\n"
@@ -4326,8 +4336,8 @@ fn i386_asm_branch_to_global_keeps_a_pc32_relocation() {
     // `R_386_PC32 memcpy` (REL, the -4 addend lives in the field) and the
     // `jmp` relaxes in place, the same split as in long mode; the numeric
     // label resolves in place too.
-    use crate::c5::linker::parse_lds_object;
-    use crate::c5::{
+    use crate::badc_backend::linker::parse_lds_object;
+    use crate::{
         CompileOptions, ElfClass, NativeOptions, OutputKind, Target, emit_native_with_options,
     };
     let src = "\t.code32\n\
@@ -4350,7 +4360,7 @@ fn i386_asm_branch_to_global_keeps_a_pc32_relocation() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
     let obj = parse_lds_object("a.o", bytes).expect("parse ET_REL");
-    use crate::c5::object::elf_abi::EM_386;
+    use crate::badc_backend::object::elf_abi::EM_386;
     const R_386_PC32: u32 = 2;
     assert_eq!(obj.machine, EM_386);
     // The writer emits its fixed empty `.text` first; the assembled unit's
@@ -4393,7 +4403,7 @@ fn assembler_macro_register_arguments_separate_on_whitespace() {
     // Each `%`-led operand is its own argument (`\a \b` is two), so the
     // inner body encodes; binding both to one parameter produced `mov
     // %cr3, %r8 %r9`, which no source spells.
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = ".macro switch_scratch scratch_reg:req scratch_reg2:req\n\
                \tmov\t%cr3, \\scratch_reg\n\
                \tmovq\t\\scratch_reg, \\scratch_reg2\n\
@@ -4427,7 +4437,7 @@ fn assembler_macro_invocation_in_a_substituted_argument_expands() {
     // the expansion is re-scanned, so the embedded keyword invocation is
     // recognized as a macro rather than reaching the encoder as `annotate
     // type=2`.
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = ".macro annotate type\n\
                \t.pushsection .note.ann, \"a\"\n\
                \t.byte \\type\n\
@@ -4477,8 +4487,8 @@ fn asm_lsl_encodes_32bit_destination_form() {
     // uniform-width `r/m` model omits that `r32/m16` form, so the encoder
     // reported no encoding; the 32-bit form is `0F 03 /r` (no operand-size
     // prefix, no REX.W).
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         unsigned f(unsigned sel) {
             unsigned lim;
@@ -4517,8 +4527,8 @@ fn thread_local_storage_round_trips_through_et_rel() {
     // them back into `tls_data` / `tls_bss_size`. Verifies the
     // bytes survive the write -> parse round-trip; the link-time
     // PT_TLS layout is guarded separately until it lands.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          _Thread_local int counter = 7;\n\
@@ -4562,8 +4572,8 @@ fn thread_local_macho_relocatable_records_libsystem() {
     // an `exit` (or any) `#pragma binding`. The ET_REL `.badc.dylibs`
     // note carries the path the linker's `__tlv_bootstrap` ordinal
     // lookup matches on.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::string::String::from(
         "_Thread_local int t = 5;\nint main(void) { return t; }\n",
     ))
@@ -4591,10 +4601,10 @@ fn thread_local_storage_links_into_pt_tls_executable() {
     // merged TLS block keeps the source's size: `link_native_objects`
     // carries the single unit's `tls_data` / `tls_init_size` forward
     // and `write_native_image_from_merged` lays out PT_TLS from them.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          _Thread_local int counter = 7;\n\
@@ -4639,7 +4649,7 @@ fn thread_local_storage_links_into_pt_tls_executable() {
     let phoff = u64::from_le_bytes(exe[0x20..0x28].try_into().unwrap()) as usize;
     let phentsize = u16::from_le_bytes(exe[0x36..0x38].try_into().unwrap()) as usize;
     let phnum = u16::from_le_bytes(exe[0x38..0x3a].try_into().unwrap()) as usize;
-    use crate::c5::object::elf_abi::PT_TLS;
+    use crate::badc_backend::object::elf_abi::PT_TLS;
     let pt_tls = (0..phnum).find_map(|i| {
         let base = phoff + i * phentsize;
         let p_type = u32::from_le_bytes(exe[base..base + 4].try_into().unwrap());
@@ -4672,12 +4682,12 @@ fn thread_local_storage_links_into_pt_tls_executable() {
 /// is rewritten to local-exec and nothing is imported.
 #[test]
 fn an_extern_thread_local_is_read_from_a_got_slot_unless_the_link_defines_it() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         SharedLibrary, emit_aarch64_plt, emit_x86_64_plt, link_native_objects,
         link_native_objects_with_shared_libs, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeMachine, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeMachine, NativeOptions, OutputKind, Target, emit_native_with_options};
     const READER: &str = "extern _Thread_local int counter;\n\
                           int main(void) { return counter; }\n";
     const DEFINER: &str = "_Thread_local int counter = 5;\n";
@@ -4720,7 +4730,7 @@ fn an_extern_thread_local_is_read_from_a_got_slot_unless_the_link_defines_it() {
             let bytes = emit_native_with_options(&program, target, opts).expect("emit");
             parse_native_elf(&bytes).expect("parse ET_REL")
         };
-        let image = |mut merged: crate::c5::linker::MergedNative| {
+        let image = |mut merged: crate::badc_backend::linker::MergedNative| {
             let plt = match merged.machine {
                 NativeMachine::X86_64 => emit_x86_64_plt(&mut merged, crate::DataImportSlots::Stub),
                 NativeMachine::Aarch64 => {
@@ -4844,9 +4854,9 @@ fn an_extern_thread_local_is_read_from_a_got_slot_unless_the_link_defines_it() {
 /// its end, on every target.
 #[test]
 fn a_partly_initialized_thread_local_is_initialized_data_whole() {
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [
         Target::LinuxX64,
         Target::LinuxAarch64,
@@ -4892,11 +4902,11 @@ fn a_partly_initialized_thread_local_is_initialized_data_whole() {
 /// address, on both ELF machines.
 #[test]
 fn thread_local_blocks_merge_on_their_alignment() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const UNIT_MAIN: &str = "typedef struct __attribute__((aligned(16))) { long a, b; } S16;\n\
          _Thread_local S16 wa;\n\
          _Thread_local char a;\n\
@@ -5007,14 +5017,14 @@ fn thread_local_blocks_merge_on_their_alignment() {
 /// another unit's thread-local is stated by its relocations alone.
 #[test]
 fn every_local_exec_relocation_of_a_badc_object_has_its_note_fixup() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeReloc;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::object::NativeReloc;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC,
         R_X86_64_GOTTPOFF, aarch64_is_tls, x86_64_is_tls,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const UNIT: &str = "static _Thread_local int tl = 5;\n\
          _Thread_local long long tg = 7;\n\
          _Thread_local char tz[40];\n\
@@ -5077,8 +5087,8 @@ fn macho_tlv_descriptors_round_trip_through_et_rel() {
     // records. parse_native_elf recovers them and link_native_objects
     // rebases the fixups into the merged `.text`, so the Mach-O writer
     // materializes the `__thread_vars` descriptors.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         alloc::format!(
             "{TEST_PRELUDE}\
@@ -5115,8 +5125,8 @@ fn macho_tlv_descriptors_round_trip_through_et_rel() {
 /// a record from before the half was recorded reads as the whole pair.
 #[test]
 fn a_tlv_fixup_note_record_carries_the_patched_half() {
-    use crate::c5::codegen::MachoTlvFixup;
-    use crate::c5::codegen::aarch64::patch::AddrPart;
+    use crate::badc_codegen::MachoTlvFixup;
+    use crate::badc_codegen::aarch64::patch::AddrPart;
     for part in [AddrPart::Whole, AddrPart::Page, AddrPart::InPage] {
         let fx = MachoTlvFixup {
             offset: 0x40,
@@ -5140,8 +5150,8 @@ fn win64_tls_index_fixups_round_trip_through_et_rel() {
     // NT_BADC_TLS_INDEX record. parse_native_elf recovers the byte
     // offsets and link_native_objects rebases them into the merged
     // `.text`, so the PE writer can patch each site.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         alloc::format!(
             "{TEST_PRELUDE}\
@@ -5179,10 +5189,10 @@ fn pragma_export_round_trips_into_shared_library() {
     // `link_native_objects` unions it, and the shared-library writer
     // promotes only the exported name. A symbol not named by the
     // pragma stays private.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          #pragma export(exported_fn)\n\
@@ -5241,8 +5251,8 @@ fn pragma_export_round_trips_into_shared_library() {
 /// libc dependency and ends in `exit_group`.
 #[test]
 fn single_elf_image_returns_from_main_through_libc_exit() {
-    use crate::c5::linker::object::read_dynamic_symbol_names;
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::badc_backend::linker::object::read_dynamic_symbol_names;
+    use crate::{NativeOptions, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let names = |src: &str| {
             let program = Compiler::with_target(src.to_string(), target)
@@ -5266,11 +5276,11 @@ fn export_all_executable_exposes_dynamic_symbols() {
     // symbols from the global scope. An `--export-all` executable is
     // ET_EXEC and carries its exported symbol name; an ordinary
     // executable does not export it.
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let build_exe = |export_all: bool| -> alloc::vec::Vec<u8> {
         let copts = CompileOptions::default().with_export_all_functions(export_all);
         let program = Compiler::with_options(
@@ -5306,7 +5316,7 @@ fn export_all_executable_exposes_dynamic_symbols() {
     // `.symtab` carries `host_api` in every executable; only a
     // `.dynsym` entry is visible to a `dlopen`'d module, so read the
     // dynamic table through the linker's ELF record reader.
-    use crate::c5::linker::object::{read_dynamic_symbol_names, read_elf_header};
+    use crate::badc_backend::linker::object::{read_dynamic_symbol_names, read_elf_header};
     let exported = build_exe(true);
     assert_eq!(
         read_elf_header(&exported).expect("read header").e_type,
@@ -5336,11 +5346,11 @@ fn export_data_exposes_data_globals_in_dynsym() {
     // the data half of `-rdynamic`, which `--export-all` (functions
     // only) cannot reach. An exported data-object global is the motivating
     // case. An executable without the flag exports no data symbol.
-    use crate::c5::linker::object::read_dynamic_symbol_names;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::object::read_dynamic_symbol_names;
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged_ex,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let build_exe = |export_data: bool| -> alloc::vec::Vec<u8> {
         let program = Compiler::new(alloc::format!(
             "{TEST_PRELUDE}\
@@ -5365,7 +5375,7 @@ fn export_data_exposes_data_globals_in_dynsym() {
             OutputKind::Executable,
             Target::LinuxX64,
             None,
-            &crate::c5::ImageOptions {
+            &crate::badc_backend::ImageOptions {
                 export_data,
                 ..Default::default()
             },
@@ -5475,15 +5485,15 @@ fn dynamic_symbol_relocs(image: &[u8]) -> (Vec<(String, u32)>, Vec<String>) {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_shared_librarys_exported_definitions_bind_through_its_dynamic_symbols() {
-    use crate::c5::codegen::ElfImageOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         ImageOptions, LinkOptions, Preemption, emit_plt_for, link_native_objects_with,
         parse_native_elf, write_native_image_from_merged_ex,
     };
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_codegen::ElfImageOptions;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ABS64, R_AARCH64_GLOB_DAT, R_X86_64_64, R_X86_64_GLOB_DAT,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let units = [
         "int lib_value(void) { return 1; }\nint lib_var = 1;\n",
         "int lib_value(void);\nextern int lib_var;\n\
@@ -5598,11 +5608,11 @@ fn a_shared_librarys_exported_definitions_bind_through_its_dynamic_symbols() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn link_defined_bounds_are_hidden_or_protected() {
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         ImageOptions, LinkOptions, Preemption, emit_plt_for, link_native_objects_with,
         parse_native_elf, write_native_image_from_merged_ex,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let units = [
         "__attribute__((section(\"mytab\"), used)) int tab_entry = 1;\n",
         "extern int __start_mytab[], __stop_mytab[];\n\
@@ -5686,12 +5696,12 @@ fn link_defined_bounds_are_hidden_or_protected() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_dllimport_reference_reads_the_import_address_slot() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{emit_plt_for, link_native_objects, parse_native_elf};
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::{emit_plt_for, link_native_objects, parse_native_elf};
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_LDST64_ABS_LO12_NC, R_X86_64_PC32,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let unit = |src: &str, target: Target| {
         let options = CompileOptions::default().with_no_entry_point(true);
         let program = Compiler::with_options(src.to_string(), target, options)
@@ -5742,7 +5752,8 @@ fn a_dllimport_reference_reads_the_import_address_slot() {
         let mut merged = link_native_objects(&[user.clone(), defs]).expect("link");
         let warned = |name: &str| {
             (merged.warnings.iter()).any(|(c, t)| {
-                *c == crate::c5::diag::Code::LOCAL_IMPORT && t.contains(&format!("`__imp_{name}`"))
+                *c == crate::badc_codegen::diag::Code::LOCAL_IMPORT
+                    && t.contains(&format!("`__imp_{name}`"))
             })
         };
         assert!(
@@ -5782,11 +5793,11 @@ fn a_dllimport_reference_reads_the_import_address_slot() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_renaming_binding_that_a_definition_satisfies_draws_a_warning() {
+    use crate::badc_backend::linker::relocatable::{RelinkOptions, link_relocatable, parse_et_rel};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::badc_codegen::diag::Code;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::diag::Code;
-    use crate::c5::linker::relocatable::{RelinkOptions, link_relocatable, parse_et_rel};
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let unit = |src: &str, target: Target| {
         let options = CompileOptions::default().with_no_entry_point(true);
         let program = Compiler::with_options(src.to_string(), target, options)
@@ -5865,10 +5876,10 @@ fn a_renaming_binding_that_a_definition_satisfies_draws_a_warning() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_pe_image_takes_a_function_imports_address_from_its_stub() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
-        use crate::c5::linker::link::MergedTarget;
-        use crate::c5::linker::{emit_plt_for, link_native_objects, parse_native_elf};
-        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::badc_backend::linker::link::MergedTarget;
+        use crate::badc_backend::linker::{emit_plt_for, link_native_objects, parse_native_elf};
+        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
             let program = Compiler::with_target(
                 String::from(
@@ -5958,12 +5969,12 @@ fn a_pe_image_takes_a_function_imports_address_from_its_stub() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn an_import_only_addressed_keeps_its_function_type() {
-    use crate::c5::codegen::ExecForm;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         ImageOptions, NativeMachine, SharedLibrary, emit_plt_for,
         link_native_objects_with_shared_libs, parse_native_elf, write_native_image_from_merged_ex,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_codegen::ExecForm;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for (target, machine) in [
         (Target::LinuxX64, NativeMachine::X86_64),
         (Target::LinuxAarch64, NativeMachine::Aarch64),
@@ -6061,12 +6072,12 @@ fn an_import_only_addressed_keeps_its_function_type() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn an_absolute_import_address_in_code_takes_the_canonical_stub() {
-    use crate::c5::codegen::ExecForm;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         ImageOptions, emit_plt_for, link_native_objects, parse_native_elf,
         write_native_image_from_merged_ex,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_codegen::ExecForm;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let target = Target::LinuxX64;
     let program = Compiler::with_target(
         String::from(
@@ -6141,10 +6152,10 @@ fn dynamic_exports_carry_section_size_binding_and_visibility() {
     //   * every data object carries its real `st_size`;
     //   * a `STB_WEAK` definition stays weak;
     //   * a non-default-visibility definition never enters the table.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged_ex,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          int initialized_global = 7;\n\
@@ -6175,7 +6186,7 @@ fn dynamic_exports_carry_section_size_binding_and_visibility() {
         OutputKind::Executable,
         Target::LinuxX64,
         None,
-        &crate::c5::ImageOptions {
+        &crate::badc_backend::ImageOptions {
             export_all: true,
             export_data: true,
             ..Default::default()
@@ -6229,10 +6240,10 @@ fn macho_executable_exports_globals_through_dyld_info_trie() {
     // entry is invisible to it -- so a text, a data and a zero-init
     // global must all resolve through the trie at their symtab
     // addresses.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_plt_for, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         alloc::format!(
             "{TEST_PRELUDE}\
@@ -6397,8 +6408,8 @@ fn macho_executable_exports_globals_through_dyld_info_trie() {
 /// resolves it against the merged `.data`.
 #[test]
 fn thread_local_address_initializer_survives_the_object_round_trip() {
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "static int g = 7;\n\
          __thread int *p = &g;\n\
@@ -6441,8 +6452,8 @@ fn thread_local_address_initializer_survives_the_object_round_trip() {
 fn a_local_exec_thread_local_access_is_refused_in_a_shared_object() {
     // An offset from the thread pointer holds only in the executable's
     // static block, so a shared object refuses it and the error advises -fPIC.
-    use crate::c5::linker::{LinkOptions, link_native_objects_with, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{LinkOptions, link_native_objects_with, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "_Thread_local int counter = 7;\n\
          int bump(void) { counter += 1; return counter; }\n"
@@ -6476,10 +6487,10 @@ fn a_local_exec_thread_local_access_is_refused_in_a_shared_object() {
 /// gives each descriptor a GOT entry.
 #[test]
 fn pic_thread_locals_take_descriptors_and_a_shared_link_their_got_entries() {
-    use crate::c5::codegen::{TlsGotEntry, TlsGotKind, TlsGotTarget};
-    use crate::c5::linker::{LinkOptions, link_native_objects_with, parse_native_elf};
-    use crate::c5::object::elf_reloc_types as rt;
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{LinkOptions, link_native_objects_with, parse_native_elf};
+    use crate::badc_codegen::elf_reloc_types as rt;
+    use crate::badc_codegen::{TlsGotEntry, TlsGotKind, TlsGotTarget};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let cases = [
         (
             Target::LinuxX64,
@@ -6569,11 +6580,11 @@ fn shared_object_relocates_internal_data_pointers() {
     // base (C: a `static const` table of pointers in a dlopen'd module);
     // an executable maps at a fixed base and needs none. Without it the
     // table holds link-time addresses and dereferences garbage at load.
-    use crate::c5::linker::object::count_dynamic_relocs_of_type;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::object::count_dynamic_relocs_of_type;
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_RELATIVE: u32 = 8;
     let program = Compiler::with_target(
         alloc::format!(
@@ -6638,11 +6649,11 @@ fn export_all_round_trips_into_shared_library() {
     // ride the same `.note.badc` NT_BADC_EXPORTS record through emit ->
     // parse -> link and the shared-library writer promotes them; a
     // `static` function keeps internal linkage and is omitted.
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let copts = CompileOptions::default().with_export_all_functions(true);
     let program = Compiler::with_options(
         alloc::format!(
@@ -6710,10 +6721,10 @@ fn win64_dll_records_requested_name() {
     // demos, which link the embedded runtime.) No prelude: the host's
     // headers would carry host-OS data bindings into this PE-target
     // link, which the linker rejects as binding/definition collisions.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(
         "#pragma export(api_fn)\n\
          int api_fn(int x) { return x + 1; }\n"
@@ -6759,8 +6770,8 @@ fn win64_dll_without_imports_leaves_import_and_iat_dirs_empty() {
     // Windows loader (ERROR_INVALID_PARAMETER) at LoadLibrary time,
     // though wine tolerates it. The writer must leave both directories
     // empty (RVA = 0, size = 0) in that case.
-    use crate::c5::{NativeOptions, Target};
     use crate::emit::emit_native_with_options_named;
+    use crate::{NativeOptions, Target};
     let src = "#pragma export(answer)\nint answer(void) { return 42; }\n";
     for target in [Target::WindowsX64, Target::WindowsAarch64] {
         // Compile for the same target the writer lowers for, so the
@@ -6806,7 +6817,7 @@ fn windows_hypotf_imports_underscored_ucrtbase_export() {
     // at process start (STATUS_ENTRYPOINT_NOT_FOUND, 0xc0000139). The
     // import-name string in the PE must therefore be `_hypotf` on both
     // Windows targets.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "#include <math.h>\n\
                #pragma export(use_hypotf)\n\
                float use_hypotf(float a, float b) { return hypotf(a, b); }\n";
@@ -6823,7 +6834,7 @@ fn windows_hypotf_imports_underscored_ucrtbase_export() {
             },
         )
         .expect("emit object");
-        let obj = crate::c5::linker::parse_native_elf(&obj).expect("parse");
+        let obj = crate::badc_backend::linker::parse_native_elf(&obj).expect("parse");
         let undefined = |name: &str| {
             (obj.symbols.iter())
                 .any(|s| s.name == name && s.section == crate::NativeSymSection::Undef)
@@ -6845,7 +6856,7 @@ fn windows_hypotf_imports_underscored_ucrtbase_export() {
 /// names on both Windows targets.
 #[test]
 fn windows_ucrt_classification_functions_import_from_ucrtbase() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let names = [
         "_dclass", "_fdclass", "_ldclass", "_dsign", "_fdsign", "_ldsign", "_dpcomp", "_fdpcomp",
         "_ldpcomp", "_dtest", "_fdtest", "_ldtest",
@@ -6866,7 +6877,7 @@ fn windows_ucrt_classification_functions_import_from_ucrtbase() {
             ..Default::default()
         };
         let obj = emit_native_with_options(&program, target, options).expect("emit object");
-        let obj = crate::c5::linker::parse_native_elf(&obj).expect("parse");
+        let obj = crate::badc_backend::linker::parse_native_elf(&obj).expect("parse");
         for name in names {
             let dylib = (obj.import_dylib_map.iter())
                 .find(|(n, _)| n == name)
@@ -6886,7 +6897,7 @@ fn windows_ucrt_classification_functions_import_from_ucrtbase() {
 /// unit defines none of them.
 #[test]
 fn long_double_math_binds_the_platform_entry_points() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "#include <math.h>\n\
                #pragma export(use_l)\n\
                long double use_l(long double x, int e)\n\
@@ -6903,7 +6914,7 @@ fn long_double_math_binds_the_platform_entry_points() {
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         assert!(
             funcs.iter().all(|f| f.name == "use_l"),
@@ -6940,7 +6951,7 @@ fn wdm_driver_demo_builds_as_native_subsystem_pe() {
     // no user-mode `exit` import -- `msvcrt!exit` is unsatisfiable in
     // kernel mode. The skeleton imports nothing, so the import data
     // directory is empty.
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("demos");
     path.push("wdm_driver");
@@ -6987,8 +6998,8 @@ fn cross_tu_call_into_secondary_dylib_keeps_routing() {
     // (libutil); unit B references only the shared first dylib
     // (libc). The merge must keep A's libutil import routed to
     // libutil even though B contributes no libutil entry.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
@@ -7062,9 +7073,9 @@ fn out_of_range_text_reloc_offset_is_diagnostic_not_panic() {
     // r_offset must yield a diagnostic, not a slice-index panic. x86_64
     // PC32/PLT32 is the path whose only prior guard was the displacement
     // fit check, which an out-of-bounds offset passes.
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let reloc = || NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
@@ -7099,8 +7110,8 @@ fn out_of_range_text_reloc_offset_is_diagnostic_not_panic() {
 fn wrapping_section_size_is_diagnostic_not_panic() {
     // A malformed object whose section sh_offset + sh_size wraps must be
     // rejected, not abort the linker on the slice bound.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new("int g = 5;\nint main(void){ return g; }\n".to_string())
         .compile()
         .expect("compile");
@@ -7150,10 +7161,10 @@ fn inline_linkage_follows_c99_6_7_4p7() {
     // A single non-inline declaration (a prototype) or `extern inline`
     // makes the definition external, so a unit that only references the
     // function resolves against it.
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     fn binding_of(src: &str, name: &str) -> u8 {
         let program = Compiler::with_options(src.to_string(), Target::LinuxX64, Default::default())
@@ -7231,13 +7242,13 @@ fn inline_linkage_follows_c99_6_7_4p7() {
 
 #[test]
 fn cpuid_xgetbv_asm_emit_for_x86_64() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // The `cpuid` / `xgetbv` inline-asm forms (a common CPU feature
         // probe) lower to dedicated intrinsics on x86_64: the `cpuid` (0F A2)
         // and `xgetbv` (0F 01 D0) opcodes appear, and rbx, which `cpuid`
         // writes and System V makes callee-saved, is pushed by the prologue
         // and popped ahead of the frame teardown.
-        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
         let program = Compiler::with_target(
             "static void cpuid(unsigned f, unsigned s, unsigned o[4]) {\n\
              __asm__ __volatile__(\"cpuid\" : \"=a\"(o[0]),\"=b\"(o[1]),\"=c\"(o[2]),\"=d\"(o[3]) : \"a\"(f),\"c\"(s));\n\
@@ -7269,7 +7280,7 @@ fn cpuid_xgetbv_asm_emit_for_x86_64() {
         );
         let code = super::codegen::function_bytes(&bytes, "cpuid");
         let n = code.len() as u32;
-        let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
+        let uw = crate::badc_codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
         assert!(!uw.leaf, "{code:02x?}");
         // `push rbx` directly after the frame allocation.
         let saves_at = uw.steps.last().map_or(0, |s| s.0) as usize;
@@ -7291,7 +7302,7 @@ fn cpuid_matching_constraint_x86_64() {
     // with the matching constraint `"0"(function)` rather than `"a"(function)`.
     // The digit constraint resolves to that output's register (eax) and
     // lowers to the same `cpuid` (0F A2) intrinsic.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_target(
         "void host_cpuid(unsigned function, unsigned count,\n\
          unsigned *eax, unsigned *ebx, unsigned *ecx, unsigned *edx) {\n\
@@ -7325,7 +7336,7 @@ fn cpuid_read_write_a_constraint_supplies_leaf_x86_64() {
     // result back into the same variable. The `+` modifier makes the operand
     // an input as well; without recognizing it the leaf input was reported
     // missing. Lowers to the same cpuid (0F A2).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_target(
         "unsigned d_of_leaf(unsigned level) {\n\
          unsigned d;\n\
@@ -7355,7 +7366,7 @@ fn cpuid_partial_outputs_with_clobbers_x86_64() {
     // listed as clobbers (a common max-leaf probe): the clobbered
     // registers are saved around the statement and no subleaf input is
     // required.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_target(
         "static unsigned leaf_max(void) {\n\
          unsigned m;\n\
@@ -7384,7 +7395,7 @@ fn cpuid_uncovered_implicit_output_accepted() {
     // An implicit output register that is neither an output operand nor a
     // clobber is the user's contract violation, not a parse error, so the
     // generic extended-asm path accepts the statement.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_target(
         "static unsigned leaf_max(void) {\n\
          unsigned m;\n\
@@ -7414,8 +7425,8 @@ fn same_named_statics_keep_their_own_prologue_anchor() {
     // entry offset. Name-keying handed a later unit's same-named
     // static the first unit's anchor, describing a framed function as
     // frameless in the Win-x64 .pdata / DWARF CFA output.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let compile = |src: &str| {
         let program = Compiler::with_options(
             src.to_string(),
@@ -7470,14 +7481,17 @@ fn assembler_local_labels_stay_out_of_the_symbol_table() {
     // table -- a downstream `objcopy --prefix-symbols` renames them into the
     // final image. The post-prologue anchors the linker needs ride the
     // `.note.badc` record instead, so nothing is lost by dropping them.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     let src = "\
         __asm__(\".pushsection .altinstructions,\\\"a\\\"\\n\
                  .Lalt_entry:\\n\\t.long 0\\n\\t.popsection\\n\");\n\
         static int helper(int x) { int buf[8]; buf[0] = x; return buf[0] + 1; }\n\
         int leaf(int x) { return x; }\n\
         int call(int x) { return helper(x) + leaf(x); }\n";
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let bytes = reloc_tu(src, target, false);
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
         let leaked: alloc::vec::Vec<&str> = obj
@@ -7517,10 +7531,10 @@ fn assembler_local_labels_stay_out_of_the_symbol_table() {
 /// lowering built.
 #[test]
 fn a_frame_past_an_early_return_decodes_from_its_anchor() {
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     let src = "long fib(int n) { if (n < 2) return n; return fib(n - 1) + fib(n - 2); }\n";
     for omit in [false, true] {
-        let tu = reloc_tu_with(src, crate::c5::Target::LinuxX64, true, Some(omit));
+        let tu = reloc_tu_with(src, crate::badc_codegen::Target::LinuxX64, true, Some(omit));
         let obj = parse_native_elf(&tu).expect("parse");
         assert_eq!(obj.early_returns.len(), 1, "{:x?}", obj.early_returns);
         let merged = link_native_objects(&[obj]).expect("link");
@@ -7545,7 +7559,7 @@ fn a_frame_past_an_early_return_decodes_from_its_anchor() {
         };
         let n = text.len() as u32;
         let decode = |frame_start| {
-            crate::c5::codegen::decode_x86_64_prologue_unwind(
+            crate::badc_codegen::decode_x86_64_prologue_unwind(
                 text,
                 entry as u32,
                 n,
@@ -7565,8 +7579,8 @@ fn a_frame_past_an_early_return_decodes_from_its_anchor() {
 /// and a record with an unknown kind or step, or cut short, reads as none.
 #[test]
 fn unwind_step_records_round_trip() {
-    use crate::c5::codegen::{A64Exit, A64Step, PrologueStep as P, UnwindSteps};
-    use crate::c5::codegen::{X64Exit, X64ExitStep as E, X64Save};
+    use crate::badc_codegen::{A64Exit, A64Step, PrologueStep as P, UnwindSteps};
+    use crate::badc_codegen::{X64Exit, X64ExitStep as E, X64Save};
     let records = [
         UnwindSteps::X64 {
             leaf: false,
@@ -7639,14 +7653,14 @@ fn unwind_step_records_round_trip() {
                 },
             ],
             saves: alloc::vec![
-                crate::c5::codegen::A64Save {
+                crate::badc_codegen::A64Save {
                     at: 24,
                     fp: false,
                     reg: 21,
                     reg2: Some(22),
                     below_fp: 48,
                 },
-                crate::c5::codegen::A64Save {
+                crate::badc_codegen::A64Save {
                     at: 28,
                     fp: true,
                     reg: 9,
@@ -7679,8 +7693,8 @@ fn unwind_step_records_round_trip() {
 #[cfg(feature = "linker")]
 #[test]
 fn the_pe_link_takes_the_recorded_unwind_steps() {
-    use crate::c5::codegen::UnwindSteps;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::badc_codegen::UnwindSteps;
     use crate::{OutputKind, write_native_image_from_merged};
     let src = "long g(long a) { return a * 3; }\n\
                long f(long a, long b) { char buf[64]; buf[a & 63] = 1; return g(a) + b + buf[b & 63]; }\n\
@@ -7736,7 +7750,7 @@ fn typed_local_label_leaves_the_symbol_table_and_its_reference_reduces() {
     // leave the relocation with nothing to name. `--keep-locals` restores
     // the entry without moving the relocation, as `as -L` does.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         __asm__(\".pushsection .lltext,\\\"ax\\\"\\n\
                  .globl ll_entry\\n\
@@ -7819,14 +7833,14 @@ fn typed_local_label_leaves_the_symbol_table_and_its_reference_reduces() {
 /// A hand-built one-unit [`NativeObject`] with only the fields the
 /// resolution tests below exercise populated.
 fn minimal_native_object(
-    machine: crate::c5::linker::NativeMachine,
+    machine: crate::badc_backend::linker::NativeMachine,
     text: Vec<u8>,
     data: Vec<u8>,
-    symbols: Vec<crate::c5::linker::object::NativeSymbol>,
-    text_relocs: Vec<crate::c5::linker::object::NativeReloc>,
-    data_relocs: Vec<crate::c5::linker::object::NativeReloc>,
-) -> crate::c5::linker::NativeObject {
-    crate::c5::linker::NativeObject {
+    symbols: Vec<crate::badc_backend::linker::object::NativeSymbol>,
+    text_relocs: Vec<crate::badc_backend::linker::object::NativeReloc>,
+    data_relocs: Vec<crate::badc_backend::linker::object::NativeReloc>,
+) -> crate::badc_backend::linker::NativeObject {
+    crate::badc_backend::linker::NativeObject {
         unique: Default::default(),
         source: alloc::string::String::new(),
         sections: alloc::vec::Vec::new(),
@@ -7899,8 +7913,8 @@ fn unrouted_weak_undef_resolves_to_zero() {
     // satisfies resolves to address 0 -- not a required import
     // against the first dylib. The call becomes a no-op, the
     // address-of reads null, and a pointer initializer slot holds 0.
-    use crate::c5::linker::object::{NativeReloc, NativeSymbol};
-    use crate::c5::linker::{NativeMachine, NativeSymSection, link_native_objects};
+    use crate::badc_backend::linker::object::{NativeReloc, NativeSymbol};
+    use crate::badc_backend::linker::{NativeMachine, NativeSymSection, link_native_objects};
     let null_sym = || NativeSymbol {
         name: String::new(),
         section: NativeSymSection::Undef,
@@ -8029,8 +8043,8 @@ fn weak_undef_binds_against_a_shared_library_export() {
     // line supplies the name. With a `-l` shared library exporting it,
     // the weak reference binds as a load-time import like a strong one
     // -- both the call site and a `.data` pointer slot.
-    use crate::c5::linker::object::{NativeReloc, NativeSymbol};
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::object::{NativeReloc, NativeSymbol};
+    use crate::badc_backend::linker::{
         NativeMachine, NativeSymSection, SharedLibrary, link_native_objects_with_shared_libs,
     };
     let sym = |name: &str, binding: u8| NativeSymbol {
@@ -8125,8 +8139,8 @@ const AARCH64_LO12_PAIRS: &[(u32, u32, u32)] = &[
 fn aarch64_data_ref_object(
     words: &[u32],
     relocs: &[(u64, u32)],
-) -> crate::c5::linker::NativeObject {
-    use crate::c5::linker::NativeSymSection;
+) -> crate::badc_backend::linker::NativeObject {
+    use crate::badc_backend::linker::NativeSymSection;
     let relocs: alloc::vec::Vec<(u64, u32, u32)> =
         relocs.iter().map(|(o, t)| (*o, *t, 1)).collect();
     aarch64_data_ref_object_ex(words, &relocs, &[("blob", NativeSymSection::Data, 16)], 64)
@@ -8138,11 +8152,11 @@ fn aarch64_data_ref_object(
 fn aarch64_data_ref_object_ex(
     words: &[u32],
     relocs: &[(u64, u32, u32)],
-    syms: &[(&str, crate::c5::linker::NativeSymSection, u64)],
+    syms: &[(&str, crate::badc_backend::linker::NativeSymSection, u64)],
     data_len: usize,
-) -> crate::c5::linker::NativeObject {
-    use crate::c5::linker::object::{NativeReloc, NativeSymbol};
-    use crate::c5::linker::{NativeMachine, NativeSymSection};
+) -> crate::badc_backend::linker::NativeObject {
+    use crate::badc_backend::linker::object::{NativeReloc, NativeSymbol};
+    use crate::badc_backend::linker::{NativeMachine, NativeSymSection};
 
     let mut text = alloc::vec::Vec::new();
     for w in words {
@@ -8171,7 +8185,7 @@ fn aarch64_data_ref_object_ex(
         visibility: 0,
         input_section: None,
     };
-    crate::c5::linker::NativeObject {
+    crate::badc_backend::linker::NativeObject {
         unique: Default::default(),
         source: alloc::string::String::new(),
         sections: alloc::vec::Vec::new(),
@@ -8256,7 +8270,7 @@ fn aarch64_data_ref_object_ex(
 
 /// The object [`AARCH64_LO12_PAIRS`] describes, laid out as
 /// consecutive 8-byte `adrp` + low-12 pairs against `blob`.
-fn aarch64_lo12_object() -> crate::c5::linker::NativeObject {
+fn aarch64_lo12_object() -> crate::badc_backend::linker::NativeObject {
     const R_ADR_PREL_PG_HI21: u32 = 275;
     let mut words = alloc::vec::Vec::new();
     let mut relocs = alloc::vec::Vec::new();
@@ -8314,10 +8328,10 @@ fn aarch64_lo12_relocations_all_reach_the_same_target() {
     // byte. A relocation matched under a neighboring type's arm is
     // left unpatched or scaled by the wrong size, and this comparison
     // catches both.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_aarch64_plt, link_native_objects, write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     let mut merged = link_native_objects(&[aarch64_lo12_object()]).expect("link");
     let plt = emit_aarch64_plt(&mut merged, crate::DataImportSlots::Stub).expect("plt");
     let exe = write_native_image_from_merged(
@@ -8390,10 +8404,10 @@ fn unhandled_relocation_type_is_a_link_error_naming_it() {
     // one slot past `R_AARCH64_LDST64_ABS_LO12_NC` (286) in the ABI
     // table, so a table copied one row short accepted it under the
     // load/store arm and dropped the fixup with no diagnostic.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_aarch64_plt, link_native_objects, write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     const MOVZ_X2: u32 = 0xd280_0002;
     const R_AARCH64_MOVW_PREL_G0: u32 = 287;
     let obj = aarch64_data_ref_object(&[MOVZ_X2], &[(0, R_AARCH64_MOVW_PREL_G0)]);
@@ -8429,7 +8443,7 @@ fn aarch64_lo12_relocations_link_through_the_elf64_image_writer() {
     // `write_executable_elf64` patches each parked low-12 relocation
     // on its own rather than through the paired ADRP fixup, so it
     // needs the same ABI numbering and the same access-size scaling.
-    use crate::c5::linker::{link_native_objects, write_executable_elf64};
+    use crate::badc_backend::linker::{link_native_objects, write_executable_elf64};
     let merged = link_native_objects(&[aarch64_lo12_object()]).expect("link");
     let exe = write_executable_elf64(&merged, "_start")
         .expect("an object using the ABI's low-12 forms must link");
@@ -8447,9 +8461,9 @@ fn aarch64_lo12_relocations_link_through_the_elf64_image_writer() {
 
 /// An aarch64 object with every stream empty, for a test to fill in
 /// the two or three fields it exercises.
-fn blank_aarch64_object() -> crate::c5::linker::NativeObject {
-    use crate::c5::linker::NativeMachine;
-    crate::c5::linker::NativeObject {
+fn blank_aarch64_object() -> crate::badc_backend::linker::NativeObject {
+    use crate::badc_backend::linker::NativeMachine;
+    crate::badc_backend::linker::NativeObject {
         unique: Default::default(),
         source: alloc::string::String::new(),
         sections: alloc::vec::Vec::new(),
@@ -8523,9 +8537,9 @@ fn aarch64_pcrel_object(
     text: alloc::vec::Vec<u8>,
     relocs: &[(u64, u32)],
     gfar_here: bool,
-) -> crate::c5::linker::NativeObject {
-    use crate::c5::linker::object::{NativeReloc, NativeSymbol};
-    use crate::c5::linker::{NativeMachine, NativeSymSection};
+) -> crate::badc_backend::linker::NativeObject {
+    use crate::badc_backend::linker::object::{NativeReloc, NativeSymbol};
+    use crate::badc_backend::linker::{NativeMachine, NativeSymSection};
     let sym = |name: &str, section, value| NativeSymbol {
         name: name.to_string(),
         section,
@@ -8536,7 +8550,7 @@ fn aarch64_pcrel_object(
         visibility: 0,
         input_section: None,
     };
-    crate::c5::linker::NativeObject {
+    crate::badc_backend::linker::NativeObject {
         unique: Default::default(),
         source: "reloc_ref.o".to_string(),
         machine: NativeMachine::Aarch64,
@@ -8576,8 +8590,8 @@ fn aarch64_pcrel_relocations_reproduce_gnu_ld_bytes() {
     // at 0x400010 into the words below (`objdump -s -j .text`). The
     // displacements are PC-relative, so the merged-text offsets here
     // reproduce them exactly.
-    use crate::c5::linker::link_native_objects;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::link_native_objects;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_CALL26, R_AARCH64_CONDBR19, R_AARCH64_LD_PREL_LO19, R_AARCH64_TSTBR14,
     };
     let unpatched: [u32; 4] = [0x5400_0000, 0x5800_0000, 0x3618_0001, 0x9400_0000];
@@ -8627,10 +8641,10 @@ fn aarch64_absolute_text_relocations_take_the_image_base() {
     // against the symbol's runtime address. The value depends on
     // the load address, so the merge pass parks them and the ET_EXEC
     // writer materializes them.
-    use crate::c5::linker::object::{NativeReloc, NativeSymbol};
-    use crate::c5::linker::{NativeMachine, NativeSymSection};
-    use crate::c5::linker::{link_native_objects, write_executable_elf64};
-    use crate::c5::object::elf_reloc_types::{R_AARCH64_ABS32, R_AARCH64_ABS64};
+    use crate::badc_backend::linker::object::{NativeReloc, NativeSymbol};
+    use crate::badc_backend::linker::{NativeMachine, NativeSymSection};
+    use crate::badc_backend::linker::{link_native_objects, write_executable_elf64};
+    use crate::badc_codegen::elf_reloc_types::{R_AARCH64_ABS32, R_AARCH64_ABS64};
     let mut text = alloc::vec![0u8; 16];
     text.extend_from_slice(TEXT_MARKER);
     let sym = |name: &str, section, value| NativeSymbol {
@@ -8643,7 +8657,7 @@ fn aarch64_absolute_text_relocations_take_the_image_base() {
         visibility: 0,
         input_section: None,
     };
-    let obj = crate::c5::linker::NativeObject {
+    let obj = crate::badc_backend::linker::NativeObject {
         unique: Default::default(),
         source: "abs_in_text.o".to_string(),
         machine: NativeMachine::Aarch64,
@@ -8707,10 +8721,10 @@ const SHARED_ADRP_BLOB_OFFSET: u64 = 0xd0;
 /// [`SHARED_ADRP_BLOB_OFFSET`] through the synthesizer path and return
 /// the patched instruction words.
 fn aarch64_shared_adrp_link(words: &[u32], relocs: &[(u64, u32)]) -> alloc::vec::Vec<u32> {
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         NativeSymSection, emit_aarch64_plt, link_native_objects, write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     let relocs: alloc::vec::Vec<(u64, u32, u32)> =
         relocs.iter().map(|(o, t)| (*o, *t, 1)).collect();
     let obj = aarch64_data_ref_object_ex(
@@ -8853,10 +8867,10 @@ fn aarch64_pairs_for_symbols_on_distinct_pages_stay_independent() {
     // Two references sharing neither page nor `adrp`. Patching each
     // site on its own must not couple them: the GNU ld link of the
     // same object resolves one pair at 0x30 and the other at 0x58.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         NativeSymSection, emit_aarch64_plt, link_native_objects, write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     const R_ADR_PREL_PG_HI21: u32 = 275;
     const R_ADD_ABS_LO12_NC: u32 = 277;
     let words = [
@@ -8916,11 +8930,11 @@ fn aarch64_got_low12_sites_sharing_one_adrp_all_load_the_slot() {
     // `adrp x1, :got:sym`. The slot fixup keyed on the `adrp` reached
     // only the first `ldr`; the second kept offset 0 and read whatever
     // the GOT page starts with.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         NativeSymSection, emit_aarch64_plt, link_native_objects_with_options,
         write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     const R_ADR_GOT_PAGE: u32 = 311;
     const R_LD64_GOT_LO12_NC: u32 = 312;
     let words = [0x9000_0001, 0xf940_0022, 0xf940_0023, 0xd65f_03c0];
@@ -8975,10 +8989,10 @@ fn elf_section_offsets_respect_their_claimed_alignment() {
     // `.hash` / `.gnu.version` misaligned; the check runs over every
     // section so any future layout drift is caught. Version sections
     // only appear when the build host's libc yields versioned imports.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_aarch64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_target(
         alloc::format!(
             "{TEST_PRELUDE}\
@@ -9010,7 +9024,7 @@ fn elf_section_offsets_respect_their_claimed_alignment() {
     let shentsize = u16::from_le_bytes(exe[0x3a..0x3c].try_into().unwrap()) as usize;
     let shnum = u16::from_le_bytes(exe[0x3c..0x3e].try_into().unwrap()) as usize;
     assert!(shnum > 0, "executable must carry section headers");
-    use crate::c5::object::elf_abi::SHT_NOBITS;
+    use crate::badc_backend::object::elf_abi::SHT_NOBITS;
     for i in 0..shnum {
         let base = shoff + i * shentsize;
         let sh_type = u32::from_le_bytes(exe[base + 4..base + 8].try_into().unwrap());
@@ -9041,8 +9055,8 @@ fn extern_redeclaration_keeps_the_tentative_definition() {
     // tentative definition (the extern redeclaration refers to the
     // same object), so the TU's object defines `x`. The same holds
     // for the array form and for an initialized definition.
-    use crate::c5::linker::{NativeSymSection, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{NativeSymSection, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let defined_sections = |src: &str, names: &[&str]| -> alloc::vec::Vec<bool> {
         let program = Compiler::with_options(
             src.to_string(),
@@ -9090,8 +9104,8 @@ fn alignas_places_objects_at_requested_alignment() {
     // unit records `data_align` so the linker and image writers keep the
     // base congruent. Static objects honor power-of-two requests up to a
     // page; automatic objects and non-power-of-two requests are diagnostics.
-    use crate::c5::linker::{NativeSymSection, link_native_objects, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{NativeSymSection, link_native_objects, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let compile = |src: &str| {
         let program = Compiler::with_options(
             src.to_string(),
@@ -9211,8 +9225,8 @@ fn variable_aligned_sets_where_alignas_only_raises() {
     // object's alignment, replacing the one its type declares, so it may
     // lower it. C11 6.7.5p4 makes the same request spelled `_Alignas` a
     // constraint violation when it is weaker than the type requires.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let unit = |src: &str| {
         Compiler::with_options(
             src.to_string(),
@@ -9299,7 +9313,7 @@ fn windows_x64_tz_globals_bind_to_msvcrt_data_exports() {
     // `_daylight`; the x64 image must import them as data (the
     // `environ` treatment) instead of resolving the externs to local
     // zero-filled slots `_tzset` never writes.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "#include <time.h>\n\
                #include <stdio.h>\n\
                #pragma export(use_tz)\n\
@@ -9353,8 +9367,8 @@ fn dead_libc_bindings_fail_at_build_not_at_load() {
             "fexecve",
         ),
     ];
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let link_one = |src: &str| {
         let program = Compiler::with_options(
             src.to_string(),
@@ -9396,10 +9410,10 @@ fn macho_data_import_gets_no_bogus_local_text_symbol() {
     // mislabeling backtraces and breakpoints. Only imports that actually
     // have a trampoline get a local text symbol; a data import keeps just
     // its undefined entry.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_plt_for, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "#include <unistd.h>\n\
          #include <string.h>\n\
@@ -9486,8 +9500,8 @@ fn init_array_round_trips_through_object() {
     // target function's `.text` offset. Static (internal-linkage) init
     // functions -- what `type_init`-style macros generate -- must resolve
     // too, so use `static`.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let program = Compiler::with_target(
             "static int g;\n\
@@ -9505,7 +9519,7 @@ fn init_array_round_trips_through_object() {
         };
         let bytes = emit_native_with_options(&program, target, opts).expect("emit");
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-        use crate::c5::linker::object::{InitTable, InitTarget};
+        use crate::badc_backend::linker::object::{InitTable, InitTarget};
         let ctors: alloc::vec::Vec<_> = (obj.init_funcs.iter())
             .filter(|f| matches!(f.table, InitTable::Init(_)))
             .collect();
@@ -9544,7 +9558,7 @@ fn constructor_links_into_executable_with_runtime() {
     // and the init array is laid out. Execution is covered by the
     // native_elf / native_elf_x64 suites on Linux.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, Target};
+    use crate::{NativeOptions, Target};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let program = Compiler::with_options(
             "static int g;\n\
@@ -9574,7 +9588,7 @@ fn dead_arm_switch_and_noreturn_tail_drop_their_callees() {
     //     are owned by the dropped dispatch, so they don't pin it);
     //   * the tail behind a statement-level call to a `noreturn`
     //     function (C11 6.7.4p8), in each accepted spelling.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          __attribute__((noreturn)) extern void die_attr(void);\n\
@@ -9631,8 +9645,8 @@ fn init_array_stays_strictly_inside_data_at_bss_boundary() {
     // 8-byte `.data` datum, so the single init_array slot ends 16-aligned at
     // the `.data` length, and `t` forces the `.tbss` gap: exactly that
     // boundary. The linker must keep the array strictly inside `.data`.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // Sweep the `.data` size a byte at a time so one size lands the sole
     // init_array slot 16-aligned exactly at the `.data` length -- the case the
     // fix guards. Every size must keep the array strictly inside `.data`.
@@ -9676,10 +9690,10 @@ fn init_and_fini_fragments_form_one_function_each_around_the_arrays() {
     // closes, in input order. DT_INIT runs before the init array and
     // DT_FINI after the fini array. A `.section .init` without flags is
     // placed by name.
+    use crate::badc_backend::linker::link::MergedTarget;
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::link::MergedTarget;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let x64: (&[u8], &[u8]) = (&[0x48, 0x83, 0xec, 0x08], &[0x48, 0x83, 0xc4, 0x08, 0xc3]);
     let a64: (&[u8], &[u8]) = (
         &[0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91],
@@ -9776,7 +9790,7 @@ fn divmod_constant_branch_drops_its_dead_callee() {
     // `__builtin_constant_p(K) ? <chain keyed on K> : <runtime fallback>`
     // where the chain's conditions divide, and the final chain arm is a
     // diagnostic stub; `guarded` is a bare `%`-controlled `if`.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          extern long build_bug_never_defined(void);\n\
@@ -9826,7 +9840,7 @@ fn constant_p_inline_param_folds_assert_call_at_o() {
     // away entirely at `-O` so the undefined reference never reaches
     // the object; without `-O` the early conservative 0 keeps the
     // reference.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          extern void compiletime_assert_11(void);\n\
@@ -9893,7 +9907,7 @@ fn later_address_escape_folds_assert_call_at_o() {
     // extern-call one (its escape analysis is flow-insensitive); the
     // ordering argument does not depend on the callee, so all three
     // fold here. Without -O the reference stays.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let shapes = [
         (
             "const call",
@@ -9959,7 +9973,7 @@ fn const_array_copy_member_folds_assert_calls_at_o() {
     // copy's bytes are the initializer's, so every guard folds and the
     // calls never reach the object; the copy from a mutable array keeps its
     // call at every level.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::new(alloc::format!(
         "{TEST_PRELUDE}\
          struct pf {{ unsigned char startbit, endbit, offset, size; }};\n\
@@ -10060,7 +10074,7 @@ fn asm_template_longer_identifier_keeps_ipa_ranges() {
     // escaping -- its call sites stay the only entries and the sign
     // canary folds at -O. A template naming `direct_sz` itself does
     // escape it, so that canary survives.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let body = |err: &str| {
         alloc::format!(
             "long acc = 0;\n\
@@ -10124,7 +10138,7 @@ fn minmax_signedness_check_folds_for_signed_operands_at_o() {
     // once the resolved zeros forward through the staging slot. With
     // one unsigned 64-bit operand the classes are disjoint and the
     // call must survive.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let check = |x: &str, y: &str, err: &str| {
         alloc::format!(
             "do {{ if (!(!(!(\n\
@@ -10188,7 +10202,7 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
     // signed argument, `escaped`'s address leaves the unit, and `ext`
     // has external linkage, so in each case a call the pass cannot see
     // the arguments of may pass a negative value.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let body = |err: &str| {
         alloc::format!(
             "long acc = 0;\n\
@@ -10269,7 +10283,7 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
 /// keep theirs.
 #[test]
 fn interprocedural_param_range_reads_computed_and_forwarded_arguments() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let canary = |err: &str| {
         alloc::format!(
             "if (!(__builtin_constant_p((long long)(p + 1) >= 0) && ((long long)(p + 1) >= 0)))\n\
@@ -10323,9 +10337,9 @@ fn interprocedural_param_range_reads_computed_and_forwarded_arguments() {
 /// out after every lower-numbered one, as `.subsection N` does.
 #[test]
 fn a_section_directives_operand_is_the_subsection() {
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "asm(\".text\\n.globl f\\nf:\\n\\tnop\\n\"\n\
                \".text 1\\n.globl r\\nr:\\n\\tnop\\n\"\n\
                \".text\\n.globl g\\ng:\\n\\tnop\\n\"\n\
@@ -10357,9 +10371,9 @@ fn a_section_directives_operand_is_the_subsection() {
 /// undefined name is a reference to that name.
 #[test]
 fn a_call_to_a_weak_alias_relocates_against_the_alias() {
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for (target, call, ret) in [
         (Target::LinuxX64, "call", "ret"),
         (Target::LinuxAarch64, "bl", "ret"),
@@ -10398,10 +10412,10 @@ fn weak_alias_used_bindings_in_relocatable() {
     // `weak` binds STB_WEAK on definitions and declarations;
     // `alias("target")` emits an additional symbol at the target's
     // address; `used` keeps an unreferenced static in the object.
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "int real_fn(void) { return 41; }\n\
          int alias_fn(void) __attribute__((weak, alias(\"real_fn\")));\n\
@@ -10461,12 +10475,12 @@ fn interposable_call_keeps_relocation_under_optimize() {
     // so a call through the interposable name stays out of line under
     // -O and relocates against that name, never against the target's
     // body. A call naming the (strong) target directly still inlines.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PLT32: u32 = 4;
     const R_AARCH64_CALL26: u32 = 283;
-    use crate::c5::object::elf_abi::STB_WEAK;
+    use crate::badc_backend::object::elf_abi::STB_WEAK;
     let src = "int real_fn(void) { return 41; }\n\
                int alias_fn(void) __attribute__((weak, alias(\"real_fn\")));\n\
                int caller(void) { return alias_fn() + 1; }\n\
@@ -10518,11 +10532,9 @@ fn strong_definition_overrides_weak_at_link() {
     // ELF weak semantics in the native linker: a strong STB_GLOBAL
     // definition wins over a weak one with no multiple-definition
     // error; a weak definition alone satisfies references.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{
-        NativeOptions, OutputKind, Target, emit_native_with_options, link_native_objects,
-    };
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options, link_native_objects};
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
@@ -10565,7 +10577,7 @@ fn section_attribute_places_symbols_in_named_sections() {
     // direct; the cross-section call from `use_cfg` applies in
     // `.text`).
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "__attribute__((section(\".init.text\"))) static int boot_step(int x) { return x + 3; }\n\
          __attribute__((section(\".init.text\"))) int boot(void) { return boot_step(4); }\n\
@@ -10605,7 +10617,9 @@ fn section_attribute_places_symbols_in_named_sections() {
     for i in 0..shnum {
         idx_of.insert(name_at(u32le(shdr(i)) as usize).to_string(), i);
     }
-    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_PROGBITS, SHT_RELA};
+    use crate::badc_backend::object::elf_abi::{
+        SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_PROGBITS, SHT_RELA,
+    };
 
     let init_i = *idx_of.get(".init.text").expect(".init.text present");
     assert_eq!(u32le(shdr(init_i) + 4), SHT_PROGBITS);
@@ -10727,7 +10741,7 @@ fn elf_layout(bytes: &[u8]) -> (ElfSectionMap, ElfSymbolMap) {
 #[cfg(feature = "native-emit")]
 fn emit_reloc_for(src: &str) -> alloc::vec::Vec<u8> {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         src.to_string(),
         Target::LinuxX64,
@@ -10814,7 +10828,7 @@ fn named_section_members_pack_in_declaration_order() {
 fn a_named_group_starts_on_its_widest_member() {
     // An 8-aligned and a 16384-aligned contribution, the stream short of
     // 16384 before them: the group starts on the wider one.
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     let unit = |src: &str| parse_native_elf(&emit_reloc_for(src)).expect("parse");
     let merged = link_native_objects(&[
         unit("__attribute__((section(\"ngrp\"))) long a1 = 1;\n"),
@@ -10844,7 +10858,7 @@ fn named_section_object_keeps_its_flexible_array_tail() {
     // for head / tail / table, and 0x48 from the tail object's start to
     // the next object's; the tail object's 65 bytes are the same.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         struct over { unsigned long v; };\n\
         struct desc {\n\
@@ -10911,7 +10925,7 @@ fn bss_family_named_section_is_nobits() {
     // A zero object under a non-`.bss` name stays SHT_PROGBITS. Types,
     // sizes, and alignments match `gcc -c` on the same source.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern unsigned long ezp[512];\n\
         unsigned long ezp[512] __attribute__((__section__(\".bss..page_aligned\")))\n\
@@ -10977,7 +10991,7 @@ fn nonzero_initializer_in_bss_family_section_is_rejected() {
     // A non-zero initializer or a relocated pointer slot cannot land in
     // a `.bss`-family named section.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for src in [
         "static char b[32] __attribute__((section(\".bss..p\"))) = {1};\n\
          char use_b(int i) { return b[i]; }\n",
@@ -11081,7 +11095,7 @@ fn file_scope_asm_pushsection_lands_in_relocatable_object() {
     // section of the `-c` object exactly as an in-function block does:
     // constants and strings laid out, a C symbol reference emitted as a
     // named-symbol relocation.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int export_me(void) { return 42; }\n\
         __asm__(\".pushsection .export_tab,\\\"a\\\"\\n\"\n\
@@ -11186,7 +11200,7 @@ fn single_tu_image_folds_called_asm_section_code() {
     // body must be present in the image, and its inner call must be
     // resolved to a nonzero displacement. The execution round-trip is
     // covered by the ELF fixture-parity suites on a matching host.
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     let src = "\
         int cs_inner(int x);\n\
         __asm__(\".pushsection .spinlock.text, \\\"ax\\\"\\n\"\n\
@@ -11235,7 +11249,7 @@ fn single_tu_image_folds_called_asm_section_code() {
 /// file and in a function's asm on both targets.
 #[test]
 fn string_directive_operands_are_data_not_labels() {
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let data = r#".ascii "a 5: b"
 .ascii "c 5: d"
 .ascii "e\" 5: 1b"
@@ -11280,8 +11294,13 @@ fn string_directive_operands_are_data_not_labels() {
 
 /// The bytes of section `name` in the ELF relocatable `target` emits for C
 /// source `src`, or for assembler source `src` when `assemble` is set.
-fn emitted_section(src: &str, target: crate::c5::Target, assemble: bool, name: &str) -> Vec<u8> {
-    use crate::c5::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
+fn emitted_section(
+    src: &str,
+    target: crate::badc_codegen::Target,
+    assemble: bool,
+    name: &str,
+) -> Vec<u8> {
+    use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
     let program = if assemble {
         let copts = CompileOptions::default().with_no_entry_point(true);
         Compiler::assemble(src, target, copts).expect("assemble")
@@ -11309,7 +11328,7 @@ fn emitted_section(src: &str, target: crate::c5::Target, assemble: bool, name: &
 /// `%%` stays two, with or without a `.set` for the macro expansion to fold.
 #[test]
 fn percent_is_an_ordinary_character_outside_an_extended_template() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         for set in ["", ".set x, 1\n"] {
             let file = format!("{set}.section .str,\"a\"\n.ascii \"a%%b\"\n");
@@ -11329,7 +11348,7 @@ fn percent_is_an_ordinary_character_outside_an_extended_template() {
 /// `%%k1` opmask register, as it is in a template without them.
 #[test]
 fn a_directive_name_inside_a_symbol_or_string_does_not_start_the_expansion() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let template = |sym: &str, word: &str, code: &str| {
         format!(
             "void f(int a) {{ __asm__ volatile(\".pushsection .x,\\\"ax\\\"\\n{code}\
@@ -11356,7 +11375,7 @@ fn a_directive_name_inside_a_symbol_or_string_does_not_start_the_expansion() {
 /// `%w1` and `%c2`.
 #[test]
 fn an_extended_template_reads_percent_alike_whether_or_not_it_expands() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let x86_ext = r#"void f(int a, int b) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov %%eax, %%ecx\n kmovw %%k1, %%eax\n mov %k1, %%edx\n .ascii \"%%|%k1|%c2\"\n .popsection" : : "D"(a), "S"(b), "i"(5)); }"#;
     let x86_basic = r#"void f(void) { __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov %eax, %ecx\n kmovw %k1, %eax\n .ascii \"%%|%k1\"\n .popsection"); }"#;
     let a64_ext = r#"void f(long a, long v) { register long b __asm__("x5") = v; __asm__ volatile(SET ".pushsection .x,\"ax\"\n mov w2, %w1\n .ascii \"%%|%w1|%c2\"\n .popsection" : : "r"(a), "r"(b), "i"(5)); }"#;
@@ -11405,7 +11424,7 @@ fn file_scope_asm_numeric_labels_bind_per_definition() {
     // across a nested pushed section. Each definition gets its own
     // per-instance local symbol, so the two table entries relocate
     // against distinct labels at their own offsets.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         asm(\".pushsection .tbl,\\\"a\\\"\\n\"\n\
             \"10: .byte 1\\n\"\n\
@@ -11467,7 +11486,7 @@ fn file_scope_asm_weak_and_set_emit_weak_symbols() {
     // the target's value and size. `.weak` on a section label binds the label
     // weak; `.weak` of a name the unit neither defines nor references
     // yields no entry at all.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         long ni_syscall(void) { return -38; }\n\
         asm(\".weak sys_alias\\n\\t.set  sys_alias,ni_syscall\");\n\
@@ -11492,7 +11511,7 @@ fn file_scope_asm_weak_and_set_emit_weak_symbols() {
                 .find(|s| s.0 == n)
                 .unwrap_or_else(|| panic!("{target:?}: symbol `{n}` missing"))
         };
-        use crate::c5::object::elf_abi::{STB_WEAK, STT_FUNC};
+        use crate::badc_backend::object::elf_abi::{STB_WEAK, STT_FUNC};
         let tgt = by_name("ni_syscall");
         let alias = by_name("sys_alias");
         assert_eq!(
@@ -11521,7 +11540,7 @@ fn self_referential_global_stays_defined_in_object() {
     // in the relocatable object -- never an undefined reference, never
     // dropped -- with `st_size` = sizeof (the flexible array member
     // contributes nothing).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         struct queue;\n\
         struct sched {\n\
@@ -11555,7 +11574,7 @@ fn self_referential_global_stays_defined_in_object() {
             "{target:?}: one `s_obj` symbol, no import twin"
         );
         let s = entries[0];
-        use crate::c5::object::elf_abi::{STB_GLOBAL, STT_OBJECT};
+        use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STT_OBJECT};
         assert_eq!(
             s.1,
             (STB_GLOBAL << 4) | STT_OBJECT,
@@ -11572,7 +11591,7 @@ fn file_scope_asm_incbin_embeds_file_bytes() {
     // section image; the path resolves against the
     // working directory (an absolute path here, so the test is
     // cwd-independent). A missing file is a compile error naming the path.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let payload = b"\x00\x01binary\xffpayload";
     let path = super::unique_temp_path("badc-incbin", "payload", ".bin");
     std::fs::write(&path, payload).expect("write payload");
@@ -11618,7 +11637,7 @@ fn inline_asm_pushsection_lands_in_relocatable_object() {
     // A `.pushsection` data block must appear as a named section of the
     // `-c` object, with its constants resolved and its label references
     // emitted as relocations against `.text`.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int f(int *p) {\n\
             int r;\n\
@@ -11675,7 +11694,7 @@ fn asm_section_align_fill_byte() {
     // byte, except that a code-section fill equal to the one-byte NOP selects
     // the NOP-sequence path instead of repeating the byte. Both operands are
     // exercised: 0x90 takes the NOP run, 0xcc is applied literally.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int f(void) {\n\
             __asm__ volatile(\".pushsection .exec_align_probe,\\\"ax\\\"\\n\"\n\
@@ -11730,7 +11749,7 @@ fn asm_section_space_and_fill_family() {
     // are the same directive, `.zero` fixes the fill at zero, and
     // `.fill repeat, size, value` repeats the low `size` bytes of the value
     // zero-extended to eight.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int f(void) {\n\
             __asm__ volatile(\".pushsection .fill_probe,\\\"a\\\"\\n\"\n\
@@ -11782,7 +11801,7 @@ fn asm_section_local_binding_and_elf_type_spelling() {
     // `.type` takes the ELF constant spellings (`STT_OBJECT`) alongside
     // `@object`. A `.zero`-sized object declared this way must come
     // out as a local `STT_OBJECT` symbol of the stated size.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int f(void) {\n\
             __asm__ volatile(\".pushsection .idlist,\\\"a\\\"\\n\"\n\
@@ -11809,13 +11828,13 @@ fn asm_section_local_binding_and_elf_type_spelling() {
         .find(|(n, _, _, _)| n == ".idlist")
         .expect(".idlist section missing");
     assert_eq!(sec.3, vec![0u8; 4], "`.zero 4` must emit four zero bytes");
-    let obj = crate::c5::linker::parse_native_elf(&bytes).expect("parse ET_REL");
+    let obj = crate::badc_backend::linker::parse_native_elf(&bytes).expect("parse ET_REL");
     let sym = obj
         .symbols
         .iter()
         .find(|s| s.name == "probe_id")
         .expect("`probe_id` must be a symbol");
-    use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
+    use crate::badc_backend::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     assert_eq!(sym.kind, STT_OBJECT, "`STT_OBJECT` spelling honored");
     assert_eq!(sym.binding, STB_LOCAL, "`.local` keeps local binding");
     assert_eq!(sym.size, 4, "`.size` applies to the local object");
@@ -11829,7 +11848,7 @@ fn asm_section_const_local_folds_with_alloca_present() {
     // function, leaving the local in a frame slot the section-data
     // emit could not read (`non-constant section data value`). `flags`
     // is `(1<<0)|((1<<3)|((9)<<8))` == 2313.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(int *p, int n) {\n\
             int r;\n\
@@ -11883,7 +11902,7 @@ fn always_inline_trap_accessor_folds_section_operand() {
     // inliner now admits a non-frame-bound intrinsic, so both accessors
     // inline at the constant call site, the datum folds, and the
     // out-of-line bodies drop.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         static __attribute__((always_inline)) inline int\n\
         emit_tag(const unsigned long c) {\n\
@@ -11940,7 +11959,7 @@ fn inline_asm_numeric_label_defined_twice_binds_nearest() {
     // each binds to a different pair -- the first spans definitions 1..2 (4
     // bytes), the second spans 2..3 (2 bytes). A position-agnostic binding
     // would give one value for both.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int main(void) {\n\
             __asm__ volatile(\n\
@@ -11991,7 +12010,7 @@ fn inline_asm_multidef_numeric_labels_bind_by_position() {
     // replacement. Every reference must bind to its own arm's definitions by
     // source position; a position-agnostic binding would use
     // the last definition for both arms (a silent miscompile).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int main(void) {\n\
             __asm__ volatile(\n\
@@ -12066,7 +12085,7 @@ fn asm_section_is_not_duplicated_by_branch_relaxation() {
     // once per relaxation pass. The section sink merges by name and is
     // restored before each re-emit; without that restore a second pass
     // appends a duplicate entry (a silent miscompile).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int loopy(int n) {\n\
             __asm__ volatile(\"1: nop\\n\"\n\
@@ -12108,7 +12127,7 @@ fn asm_section_numeric_labels_are_per_instance_unique() {
     // string in `.bstr`, a distinct per-instance symbol. Without unique
     // identities the second `14472:` is a duplicate-label error, or both
     // entries point at one string (a silent miscompile).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let entry = |file: &str| {
         format!(
             "__asm__ volatile(\
@@ -12184,7 +12203,7 @@ fn asm_section_org_pads_to_label_plus_operand() {
     // `.org 2b + %c0` (a table entry's size) pads to a section-local
     // label's offset plus an `i`-class operand constant. Two instances of the
     // numeric label `2` stay independent.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let entry = "__asm__ volatile(\
         \"1:\\tnop\\n\"\
         \".pushsection .otab,\\\"aw\\\"\\n\"\
@@ -12233,8 +12252,8 @@ fn asm_hidden_and_reloc_directives_reach_the_object() {
     // addend` places a relocation of the named type at a section-relative
     // offset with no field to derive it from. The nVHE hyp relocation table
     // is built entirely out of the latter.
-    use crate::c5::object::elf_abi::STV_HIDDEN;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::STV_HIDDEN;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for (target, rtype, spelling) in [
         (Target::LinuxX64, 2u32, "R_X86_64_PC32"),
         (Target::LinuxAarch64, 261u32, "R_AARCH64_PREL32"),
@@ -12289,7 +12308,7 @@ fn asm_hidden_and_reloc_directives_reach_the_object() {
 fn asm_visibility_directives_set_st_other() {
     // `.hidden` / `.internal` / `.protected` each name an `st_other`
     // visibility; a name no directive covers keeps STV_DEFAULT.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let cases = [
         ("vh", ".hidden", 2u8),
         ("vi", ".internal", 1),
@@ -12332,7 +12351,7 @@ fn asm_visibility_directives_set_st_other() {
 fn asm_section_org_fills_with_the_named_byte() {
     // `.org new-lc, fill` pads with `fill` rather than zero, and the origin
     // may be a label, a constant or the location counter.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "void a(void) { __asm__ volatile(\
         \".pushsection .otab,\\\"aw\\\"\\n\"\
         \"2:\\t.byte 1\\n\"\
@@ -12374,7 +12393,7 @@ fn inline_asm_label_glued_section_directive_balances() {
     // statements. The section-stack tracker must recognize
     // the directive after the label; otherwise the matching `.popsection`
     // underflows and is wrongly rejected as unbalanced.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 int f(int *p) {
     int r;
@@ -12418,7 +12437,7 @@ fn inline_asm_macro_register_number_encodes() {
     // no-match. The body emits one `.long type + (regnr << 8)`. Binding the
     // operand to `rbx` (register number 3) makes the value deterministic:
     // 0x11 + (3 << 8) = 0x311.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 int f(int x) {
     register int r asm("rbx") = x;
@@ -12470,7 +12489,7 @@ fn inline_asm_parenthesized_goto_label_reloc() {
     // subtract the field's own position (`.long (%l[out]) - .`). The operand
     // relocation must be recognized through the paren; otherwise the value is
     // rejected as a bad section value.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 int f(int *p, int v) {
     __asm__ volatile goto("1:\tmovl %1, %0\n"
@@ -12512,7 +12531,7 @@ fn inline_asm_symbol_minus_label_is_pc_relative() {
     // `.long %c0 - 2b` four bytes past `2:` in the section being assembled
     // (a table entry relative to a label): PC-relative against the
     // operand's symbol, the field's distance from the label its addend.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
 void f(void) {
     __asm__ volatile("1:\tnop\n"
@@ -12575,7 +12594,7 @@ fn asm_string_operand_data_is_emitted() {
     // to an `ImmData` at that offset. The bytes must survive into the object;
     // the operand parse used to truncate the buffer on the way out, leaving
     // the reference dangling past the image.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(void) {\n\
             __asm__ volatile(\"\" : : \"i\"(\"asm_operand_marker\"));\n\
@@ -12605,7 +12624,7 @@ fn asm_section_operand_symbol_relocates_to_data() {
     // while lexing the operand and referenced only by the section field. A
     // second field adds a constant operand to the base (`.quad %c1 + %c2 - .`,
     // a patch-site entry's key).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(void) {\n\
             __asm__ volatile(\n\
@@ -12679,7 +12698,7 @@ fn asm_section_operand_extern_symbol_relocates_to_symbol() {
     // `%c0 + %c1` or folded into the operand (`&sym + n`). The checks cover
     // the referenced symbol, the PC-relative type by field width, and the
     // addend.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         struct sk { int x; };\n\
         extern struct sk extkey;\n\
@@ -12774,13 +12793,16 @@ fn elf_image_section(bytes: &[u8], name: &str) -> Option<(u64, alloc::vec::Vec<u
 /// Self-link the operand-symbol section shape and return
 /// `(image, merged)` for the field-value checks below.
 fn self_link_operand_symbol_shape(
-    target: crate::c5::Target,
+    target: crate::badc_codegen::Target,
     flags: &str,
-) -> (alloc::vec::Vec<u8>, crate::c5::linker::MergedNative) {
-    use crate::c5::linker::{
+) -> (
+    alloc::vec::Vec<u8>,
+    crate::badc_backend::linker::MergedNative,
+) {
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let src = alloc::format!(
         "struct sk {{ int x; }};\n\
          struct sk key = {{ 42 }};\n\
@@ -12831,8 +12853,8 @@ fn asm_section_operand_symbol_self_link_matches_ld() {
     // must resolve to `S + A - P` against the operand string and
     // `&key + 4`. The merge used to
     // patch these pc-relative words as 8-byte absolutes, corrupting the fields.
-    use crate::c5::Target;
-    use crate::c5::linker::NativeSymSection;
+    use crate::badc_backend::linker::NativeSymSection;
+    use crate::badc_codegen::Target;
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let (image, merged) = self_link_operand_symbol_shape(target, "aw");
         let optab = merged.defined.get("optab").expect("optab in merged");
@@ -12900,8 +12922,8 @@ fn asm_section_operand_symbol_in_exec_section_self_links() {
     // the merged text, the data-target pc-relative words park, and the image
     // writer resolves each plain field to `S + A - P`.
     // These used to be declined as unsupported relocations.
-    use crate::c5::Target;
-    use crate::c5::linker::NativeSymSection;
+    use crate::badc_backend::linker::NativeSymSection;
+    use crate::badc_codegen::Target;
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let (image, merged) = self_link_operand_symbol_shape(target, "ax");
         let optab = merged.defined.get("optab").expect("optab in merged");
@@ -13027,13 +13049,19 @@ impl PeImage {
 /// the Windows targets take the library output kind, whose image the
 /// same writer produces without a stub.
 fn self_link_text_absolute_shape(
-    target: crate::c5::Target,
+    target: crate::badc_codegen::Target,
     words: &str,
-) -> Result<(alloc::vec::Vec<u8>, crate::c5::linker::MergedNative), crate::c5::error::C5Error> {
-    use crate::c5::linker::{
+) -> Result<
+    (
+        alloc::vec::Vec<u8>,
+        crate::badc_backend::linker::MergedNative,
+    ),
+    crate::badc_codegen::error::C5Error,
+> {
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let src = alloc::format!(
         "struct sk {{ int x; }};\n\
          struct sk key = {{ 42 }};\n\
@@ -13087,7 +13115,7 @@ fn text_absolute_field_self_links_into_a_pe_image() {
     // PE rebases every section
     // through `.reloc`, so each field takes its preferred VA plus one
     // `IMAGE_REL_BASED_DIR64` entry.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     const IMAGE_REL_BASED_DIR64: u16 = 10;
     for target in [Target::WindowsX64, Target::WindowsAarch64] {
         let (image, merged) = self_link_text_absolute_shape(target, ".quad %c0\\n\\t.quad 1b\\n")
@@ -13134,9 +13162,9 @@ fn text_absolute_field_self_links_into_a_pe_image() {
 /// first's, and both units' references, to the discarded copy too, reach it.
 #[test]
 fn every_reference_reaches_the_comdat_copy_the_link_keeps() {
-    use crate::c5::linker::coff_object::build::{object, sec, section_aux, sym};
-    use crate::c5::linker::link::MergedTarget;
-    use crate::c5::linker::{LinkOptions, link_native_objects_with, parse_native_coff};
+    use crate::badc_backend::linker::coff_object::build::{object, sec, section_aux, sym};
+    use crate::badc_backend::linker::link::MergedTarget;
+    use crate::badc_backend::linker::{LinkOptions, link_native_objects_with, parse_native_coff};
     let (addr64, external, stat) = (1u16, 2u8, 3u8);
     let unit = |value: u8| {
         let mut def = sym(".data", 0, 1, stat);
@@ -13153,7 +13181,7 @@ fn every_reference_reaches_the_comdat_copy_the_link_keeps() {
     let opts = LinkOptions {
         allow_undefined: true,
         shared: true,
-        format: crate::c5::target::BinaryFormat::Pe,
+        format: crate::badc_codegen::target::BinaryFormat::Pe,
         ..Default::default()
     };
     let merged = link_native_objects_with(&[unit(1), unit(2)], &[], &opts).expect("link");
@@ -13174,11 +13202,11 @@ fn every_reference_reaches_the_comdat_copy_the_link_keeps() {
 /// describes no unwind data for takes one of the writer's.
 #[test]
 fn a_coff_inputs_unwind_entries_join_the_exception_directory() {
-    use crate::c5::linker::coff_object::build::{object, sec, section_aux, sym};
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::coff_object::build::{object, sec, section_aux, sym};
+    use crate::badc_backend::linker::{
         LinkOptions, link_native_objects_with, parse_native_coff, write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     let (addr32nb, external, stat) = (3u16, 2u8, 3u8);
     // `f`: a marker and a `ret`, 16 bytes; `g` after it, with no entry.
     let mut code = b"UnWiNdMk".to_vec();
@@ -13216,7 +13244,7 @@ fn a_coff_inputs_unwind_entries_join_the_exception_directory() {
     let opts = LinkOptions {
         allow_undefined: true,
         shared: true,
-        format: crate::c5::target::BinaryFormat::Pe,
+        format: crate::badc_codegen::target::BinaryFormat::Pe,
         ..Default::default()
     };
     let mut merged = link_native_objects_with(&[obj], &[], &opts).expect("link");
@@ -13276,11 +13304,11 @@ fn a_coff_inputs_unwind_entries_join_the_exception_directory() {
 /// slide.
 #[test]
 fn coff_image_relative_addresses_take_their_rvas() {
-    use crate::c5::linker::coff_object::build::{object, sec, section_aux, sym};
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::coff_object::build::{object, sec, section_aux, sym};
+    use crate::badc_backend::linker::{
         LinkOptions, link_native_objects_with, parse_native_coff, write_native_image_from_merged,
     };
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
     const TEXT: u32 = 0x6050_0020;
     const RDATA: u32 = 0x4040_0040;
     const DATA: u32 = 0xC040_0040;
@@ -13323,7 +13351,7 @@ fn coff_image_relative_addresses_take_their_rvas() {
     let opts = LinkOptions {
         allow_undefined: true,
         shared: true,
-        format: crate::c5::target::BinaryFormat::Pe,
+        format: crate::badc_codegen::target::BinaryFormat::Pe,
         ..Default::default()
     };
     let mut merged = link_native_objects_with(&[obj], &[], &opts).expect("link");
@@ -13386,10 +13414,11 @@ fn narrow_text_absolute_field_reports_truncation() {
     // past 2^32, so `R_X86_64_32` cannot hold one. The writer reports
     // it rather than storing the low half, as `write_abs_field` does on
     // the ET_EXEC path.
-    let err = self_link_text_absolute_shape(crate::c5::Target::WindowsX64, ".long %c0\\n")
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
+    let err =
+        self_link_text_absolute_shape(crate::badc_codegen::Target::WindowsX64, ".long %c0\\n")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
     assert!(err.contains("relocation truncated to fit"), "{err}");
 }
 
@@ -13399,7 +13428,7 @@ fn text_absolute_field_stays_refused_in_a_position_independent_image() {
     // admits no relocation against an executable section, so `S + A`
     // has no value to write. The reference is declined at the
     // synthesizer, naming the output kind.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let err = self_link_text_absolute_shape(target, ".quad %c0\\n")
             .err()
@@ -13419,7 +13448,7 @@ fn asm_section_pcrel_extern_with_addend_relocates() {
     // `.long` is a PC-relative relocation against `func` with the inner `+ 4`
     // folded into the addend: R_X86_64_PC32 against `func`, addend -4, at the
     // field's own offset (past the 0xe9 opcode).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern void extfn(void);\n\
         int probe(void) {\n\
@@ -13473,7 +13502,7 @@ fn asm_section_pcrel_label_minus_operand_const_relocates() {
     // operand constant `%c2` (`sizeof(long)`, 8) folded into the addend.
     // Contrast a plain `.long 1b - .`: the same PC-relative reloc against the
     // same text base, its addend lighter by 8.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned long probe(void) {\n\
             unsigned long r;\n\
@@ -13540,7 +13569,7 @@ fn asm_section_goto_label_relocates_to_block() {
     // and is rewritten after layout. The label ref lands in `.text`, alongside
     // the template's own `1b`, while the operand address (`%c0`) targets the
     // data image.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         static int key;\n\
         int probe(void) {\n\
@@ -13609,7 +13638,7 @@ fn aarch64_asm_replacement_branch_resolves_to_in_region_label() {
     // label defined inside the same out-of-line region. The displacement is
     // region-relative (target minus branch within the region), so it holds
     // wherever the region is placed: `b 1f` two words ahead encodes 0x14000002.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         void f(void) {
             __asm__ volatile(
@@ -13656,8 +13685,8 @@ fn aarch64_asm_replacement_branch_to_symbol_relocates_out_of_line() {
     // A `.subsection` replacement sequence that branches to a symbol: the
     // out-of-line site takes a call relocation, exactly as a main-stream
     // template branch does.
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         extern void helper(void);
         long probe(long x) {
@@ -13685,7 +13714,7 @@ fn aarch64_asm_replacement_branch_to_symbol_relocates_out_of_line() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxAarch64, opts).expect("emit");
     let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-    let sites: alloc::vec::Vec<&crate::c5::linker::NativeReloc> = obj
+    let sites: alloc::vec::Vec<&crate::badc_backend::linker::NativeReloc> = obj
         .text_relocs
         .iter()
         .filter(|r| obj.symbols[r.sym_idx].name == "helper")
@@ -13720,7 +13749,7 @@ fn aarch64_clobbered_callee_saved_register_is_saved_around_the_block() {
     // destroys the caller's value. It rides the prologue's save list, which
     // holds on every path out of the function -- a save at the site does
     // not, and is a form no unwinder can express.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         long sink(long);
         long f(long a) {
@@ -13788,7 +13817,7 @@ fn aarch64_fixed_operand_outside_the_pool_is_saved_and_restored() {
     // A register-asm variable names its own register, which need not be in the
     // allocatable pool. The block saves and restores it like any other operand
     // register; only the emitter's scratch pair is off limits.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         long strip(long p) {
             register long v __asm__("x30") = p;
@@ -13843,7 +13872,7 @@ fn aarch64_fixed_operand_outside_the_pool_is_saved_and_restored() {
 fn aarch64_file_scope_section_assembles_instructions() {
     // A file-scope `.pushsection .text,"ax"` block of register-concrete
     // instructions is assembled into the named section.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         __asm__(".pushsection .text.stub, \"ax\", @progbits\n"
                 ".global stub\n"
@@ -13888,7 +13917,7 @@ fn aarch64_asm_replacement_goto_branch_targets_label_block() {
     // branches to a C label (`%l[...]`). The branch leaves the out-of-line
     // region for the label's block; with no operand frame to restore it
     // targets the block directly, as a plain out-of-line branch would.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"
         int f(void) {
             __asm__ goto(
@@ -13948,7 +13977,7 @@ fn asm_goto_branch_and_section_field_name_one_address() {
     // template's own branch to it, so the two must already agree. Decode the
     // branch at the recorded `1b` and check it reaches the recorded label
     // address, as the patcher's own comparison does.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for (target, jump) in [(Target::LinuxX64, "jmp"), (Target::LinuxAarch64, "b")] {
         let src = alloc::format!(
             "static inline __attribute__((always_inline)) int probe(int b) {{\n\
@@ -14015,7 +14044,7 @@ fn aarch64_framed_asm_goto_branch_and_section_field_share_the_trampoline() {
     // forces a store-back the label edge must run, so the template branch
     // leaves through the exit trampoline -- and the section field must name
     // that same address, or a patched-in branch would skip the store-back.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "static int probe(int b) {\n\
              int o = 0;\n\
              __asm__ goto(\"1:\\tb %l[l_yes]\\n\"\n\
@@ -14079,7 +14108,7 @@ fn x64_asm_m_operand_on_a_global_is_rip_relative() {
     // PC-relative relocation, the form an indirect-call patcher recognizes.
     // The addend is the field's offset in the object less the 4-byte end
     // skew.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         struct ops { long pad; void (*fn)(void); };\n\
         extern struct ops o;\n\
@@ -14129,7 +14158,7 @@ fn asm_goto_section_reloc_survives_branch_relaxation() {
     // the section sink is restored before each re-emit, so the entry is not
     // duplicated, and the goto reloc is rewritten to the label block's FINAL
     // offset after layout. Exercises the restore + goto-resolve interaction.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(int n) {\n\
             __asm__ goto(\"1:\\tnop\\n\"\n\
@@ -14177,7 +14206,7 @@ fn asm_section_values_fold_constant_expressions() {
     // A named section's data value may be an integer constant expression,
     // not just a literal; the folded value is what lands in the section.
     // Byte-for-byte identical to gcc for the same template.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(void) {\n\
             __asm__(\".pushsection .cexpr,\\\"a\\\"\\n\"\n\
@@ -14239,7 +14268,7 @@ fn asm_section_operand_expression_and_parenthesised_label() {
     // reference (`.long (1b) - .`, an exception-table entry): 0x8000 | 37 =
     // 0x8025, followed by a 4-byte PC-relative field. The `.hword` / `.long`
     // widths are the same on both targets, so the layout is too.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int probe(void) {\n\
             __asm__ volatile(\"1:\\tnop\\n\"\n\
@@ -14274,7 +14303,7 @@ fn asm_section_double_parenthesised_label_relocates() {
     // an outer paren: `.long ((insn) - .)`. It must relocate exactly like the
     // single-paren form: a 4-byte PC-relative field per label, no folded
     // constant.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int load_ex(int *p) {\n\
             int r = 0;\n\
@@ -14329,7 +14358,7 @@ fn asm_section_label_difference_is_a_constant() {
     // the labels is 1 byte on x86-64 and 4 bytes on aarch64, so the diffs are
     // those constants; `.long 661b - .` stays a PC-relative relocation and is
     // the section's only reloc.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         void f(void) {\n\
             __asm__ volatile(\"661:\\n\\tnop\\n662:\\n\"\n\
@@ -14380,7 +14409,7 @@ fn asm_section_local_label_difference_is_a_constant() {
     // labels: `.byte sb - sa` is 3 (the three data bytes between them), and
     // `.long 1b - .` stays the section's one PC-relative relocation.
     // Target-independent -- the distance is section data, not emitted code.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         void f(void) {\n\
             __asm__ volatile(\"1: nop\\n\"\n\
@@ -14431,7 +14460,7 @@ fn x86_data_replacement_pads_and_relocates() {
     // PC-relative relocations aim the entry at the old site and at the
     // replacement. x86-only: `.skip` sizing against the replacement length is
     // an x86 main-stream directive.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         void clac(void) {\n\
             __asm__ volatile(\n\
@@ -14490,7 +14519,7 @@ fn x86_call_replacement_encodes_and_relocates() {
     // callee. The empty old site is padded to the 5-byte replacement length
     // by `.skip`, and the table section records both lengths as 5. Contrast
     // the data-only replacement above.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern void repfn(void);\n\
         void f(void) {\n\
@@ -14560,7 +14589,7 @@ fn x86_call_replacement_encodes_and_relocates() {
 
 #[test]
 fn x86_replacement_goto_branch_relocates_to_block() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // An `asm goto` places a `jnz %l[t_yes]` / `jmp %l[t_no]` in a pushed
         // executable section. Each `asm goto` branch encodes to the
         // rel32 form (`0F 85` / `E9` with a zero displacement) and a `R_X86_64_PC32`
@@ -14569,7 +14598,7 @@ fn x86_replacement_goto_branch_relocates_to_block() {
         // as cross-section branch. The same `.jtab` field (`.long %l - .`, the
         // known-good data path) targets the same blocks; a rel32 branch's addend is
         // the field's less 4 (the rel32 is measured from the byte after it).
-        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
         let src = "\
             int probe(int n) {\n\
                 __asm__ goto(\n\
@@ -14672,7 +14701,7 @@ fn x86_memory_operand_replacement_encodes_and_relocates() {
     // the disp32 field against `cap` with addend `2 - 5` (the operand offset
     // less the PC-relative end skew and the trailing imm8). The two goto
     // branches encode as before.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern const char cap[64];\n\
         int probe(void) {\n\
@@ -14750,7 +14779,7 @@ fn x86_register_and_memory_replacement_encodes() {
     // with a register-indirect memory operand (`movb $0, (%rdi)`) encode
     // through the table with no relocation.
     // `popcntl %edi, %eax` = `F3 0F B8 C7`; `movb $0, (%rdi)` = `C6 07 00`.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned hw(unsigned w) {\n\
             unsigned res;\n\
@@ -14807,7 +14836,7 @@ fn x86_file_scope_asm_section_near_return_encodes() {
     // encoder runs at file scope with an empty operand context, so a
     // self-contained instruction like `ret` still assembles.
     // `with_target` selects the x86-64 encoder for the compile-time check.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         __asm__(\".pushsection .text.f, \\\"ax\\\"\\n\"\n\
                 \"ret\\n\"\n\
@@ -14840,7 +14869,7 @@ fn x86_file_scope_asm_section_near_return_encodes() {
 /// replacement binds it on either side: `cbz` skips the barrier that follows.
 #[test]
 fn aarch64_subsection_replacement_binds_a_forward_named_label() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned long f(unsigned long x) {\n\
             __asm__(\"661:\\n\\tnop\\n\\tnop\\n662:\\n\"\n\
@@ -14882,7 +14911,7 @@ fn aarch64_subsection_replacement_defers_and_relocates() {
     // `.word 663f - .` relocates against the replacement's final text offset,
     // `.word 661b - .` against the original, both R_AARCH64_PREL32. Equal
     // `.byte` lengths make the `.org` a no-op.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned long f(void) {\n\
             unsigned long off;\n\
@@ -14964,7 +14993,7 @@ fn aarch64_chained_replacements_defer_each_in_order() {
     // after the first. gcc 16.2.1 (-O2 -c) places this function's `.text` as
     // nop, ldr, ret, dmb osh, ldar and relocates the four PREL32 fields
     // against .text+0, +0xc, +4 and +0x10.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let alt = |old: &str, new: &str, cap: &str| {
         alloc::format!(
             "\".if 1 == 1\\n661:\\n\\t{old}\\n662:\\n\"\n\
@@ -15056,7 +15085,7 @@ fn aarch64_multi_instruction_replacement_defers_and_asserts_length() {
     // local backward branch (`cbnz .., 1b`) resolves within the main sequence,
     // and the equal `.byte` lengths (five 4-byte instructions each) make the
     // `.org` a no-op. The table entry records both lengths as 20.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned char f(unsigned char x, volatile void *ptr) {\n\
             unsigned char ret; unsigned long tmp;\n\
@@ -15119,7 +15148,7 @@ fn aarch64_replacement_rept_nop_padding_expands_to_repeated_instructions() {
     // the four-instruction LL/SC original, recording both lengths as 16. A
     // rejected or mis-counted `.rept` would leave the replacement short and
     // the length byte and `.org` wrong.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned char f(unsigned char x, volatile void *ptr) {\n\
             unsigned char ret; unsigned long tmp;\n\
@@ -15178,7 +15207,7 @@ fn aarch64_replacement_rept_nonconstant_count_is_rejected() {
     // A `.rept` count is an assemble-time constant. A count naming a label
     // (unknown until layout) cannot be expanded here and is rejected rather
     // than mis-counted, which would leave the replacement the wrong length.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned long f(void) {\n\
             unsigned long off;\n\
@@ -15207,7 +15236,7 @@ fn aarch64_replacement_length_mismatch_is_rejected() {
     // same length, as `.org` cannot move backwards. A replacement one
     // instruction longer than the original is
     // rejected rather than emitted at the wrong length.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         unsigned long f(void) {\n\
             unsigned long off;\n\
@@ -15237,7 +15266,7 @@ fn attribute_and_asm_pushsection_merge_into_one_section() {
     // section: the attribute content first, the asm payload after it
     // at its `.balign`, and both sides' relocations in the single
     // `.rela` companion.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         int marker __attribute__((section(\".mix\"))) = 77;\n\
         int probe(void) {\n\
@@ -15335,15 +15364,15 @@ fn attribute_and_asm_pushsection_merge_into_one_section() {
 /// `.rela.text` entries whose symbol matches `name`.
 fn relocs_against(
     src: &str,
-    target: crate::c5::Target,
+    target: crate::badc_codegen::Target,
     name: &str,
 ) -> (
-    crate::c5::linker::object::NativeObject,
-    Vec<crate::c5::linker::object::NativeReloc>,
+    crate::badc_backend::linker::object::NativeObject,
+    Vec<crate::badc_backend::linker::object::NativeReloc>,
 ) {
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let program = Compiler::with_options(
         src.to_string(),
         target,
@@ -15377,7 +15406,7 @@ fn extern_data_ref_is_relaxable_got_load_x86_64() {
     // `REX mov reg, [rip+disp32]` so a linker resolving the symbol in
     // the image relaxes the load to `lea` and a fully static link ends
     // with an empty GOT; plain `R_X86_64_GOTPCREL` is never relaxed.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let (obj, relocs) = relocs_against(EXTERN_DATA_SRC, Target::LinuxX64, "ext_var");
     assert!(!relocs.is_empty(), "extern data refs must reloc `ext_var`");
     for r in &relocs {
@@ -15407,7 +15436,7 @@ fn extern_data_ref_is_direct_pair_aarch64() {
     // `adrp + add` pair (`ADR_PREL_PG_HI21` + `ADD_ABS_LO12_NC`): the
     // definition is guaranteed, so the pair resolves within any image
     // and keeps the GOT empty. The weak case takes the GOT pair below.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let (obj, relocs) = relocs_against(EXTERN_DATA_SRC, Target::LinuxAarch64, "ext_var");
     assert!(!relocs.is_empty(), "extern data refs must reloc `ext_var`");
     for r in &relocs {
@@ -15440,7 +15469,7 @@ fn weak_extern_data_ref_is_got_pair_aarch64() {
     // the page-relative pair cannot encode, so its address goes through
     // the GOT (`ADR_GOT_PAGE` + `LD64_GOT_LO12_NC`) and the lo12 site is
     // the `ldr`, not an `add`.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let (obj, relocs) = relocs_against(WEAK_EXTERN_DATA_SRC, Target::LinuxAarch64, "weak_var");
     assert!(!relocs.is_empty(), "&weak_var must reloc `weak_var`");
     for r in &relocs {
@@ -15469,13 +15498,13 @@ fn weak_extern_data_ref_is_got_pair_aarch64() {
 /// the GOT. A weak name the unit does not define stays on the GOT.
 #[test]
 fn an_aarch64_weak_definition_binds_through_the_page_pair() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_ADR_PREL_PG_HI21,
         R_AARCH64_LD64_GOT_LO12_NC,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "__attribute__((weak)) int wdef;\n__attribute__((weak)) int wini = 3;\n\
                extern __attribute__((weak)) int wund;\n\
                int *f(void) { return &wdef; }\nint *g(void) { return &wini; }\n\
@@ -15521,13 +15550,13 @@ fn an_aarch64_weak_definition_binds_through_the_page_pair() {
 /// target's, keep the page pair badc's link reads from its note.
 #[test]
 fn a_pic_aarch64_elf_object_reaches_external_data_through_the_got() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE, R_AARCH64_ADR_PREL_PG_HI21,
         R_AARCH64_LD64_GOT_LO12_NC,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src =
         "extern int ext;\nint get_ext(void) { return ext; }\nint *addr(void) { return &ext; }\n";
     let forms = |target: Target, pic_link: bool| -> alloc::collections::BTreeSet<u32> {
@@ -15557,14 +15586,14 @@ fn a_pic_aarch64_elf_object_reaches_external_data_through_the_got() {
 
 #[test]
 fn a_pie_elf_object_binds_its_own_definitions_directly() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADR_GOT_PAGE, R_AARCH64_TLSDESC_ADR_PAGE21, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
         R_AARCH64_TLSLE_ADD_TPREL_HI12, R_X86_64_GOTPC32_TLSDESC, R_X86_64_GOTTPOFF,
         R_X86_64_REX_GOTPCRELX, R_X86_64_TPOFF32,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "int g = 1;\nextern int ext;\n__thread int tl;\nextern __thread int etl;\n\
                int get(void) { return g + ext; }\nint get_t(void) { return tl + etl; }\n";
     let relocs = |target: Target, pie: bool| -> alloc::vec::Vec<(alloc::string::String, u32)> {
@@ -15627,7 +15656,7 @@ fn import_address_keeps_got_pair_aarch64() {
     // Address-taking a dylib-routed import stays GOT-indirect: the
     // symbol binds against a shared object at load time, so a direct
     // pair would force a copy relocation / canonical PLT entry.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = alloc::format!(
         "{TEST_PRELUDE}\
          typedef int (*cmp_t)(const char *, const char *);\n\
@@ -15649,7 +15678,7 @@ fn import_address_is_relaxable_got_load_x86_64() {
     // Same site on x86_64: the GOT load carries the relaxable marking,
     // so a static link of a defined `strcmp` relaxes to `lea` and a
     // dynamic link keeps the indirection.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = alloc::format!(
         "{TEST_PRELUDE}\
          typedef int (*cmp_t)(const char *, const char *);\n\
@@ -15670,9 +15699,9 @@ fn two_tu_extern_data_links_through_own_linker() {
     // Consumption side: badc's linker must resolve both the relaxable
     // x86_64 GOT load (rewritten back to `lea`) and the direct aarch64
     // pair against the defining unit.
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let tu2 = "int ext_var = 20;\n\
                int main(void) { extern int use_it(void); return use_it(); }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
@@ -15714,12 +15743,12 @@ fn two_tu_extern_data_links_through_own_linker() {
 /// relocation outlives the PLT pass).
 #[test]
 fn imported_function_called_and_address_taken_links_through_own_linker() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         SharedLibrary, link_native_objects_with_shared_libs, parse_native_elf,
         write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // Declared by the source rather than pulled from a header, so both
     // references take the cross-TU channels a user extern uses; a
     // shared library exporting the name supplies it at load time, as
@@ -15823,7 +15852,7 @@ fn imported_function_called_and_address_taken_links_through_own_linker() {
 /// skips the call.
 #[test]
 fn undefined_weak_reference_in_single_tu_image_reads_as_null() {
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     const SRC: &str = "\
          extern void optional_hook(void) __attribute__((weak));\n\
          int main(void) {\n\
@@ -15868,7 +15897,7 @@ fn undefined_weak_reference_in_single_tu_image_reads_as_null() {
 /// the call site with no build-time signal.
 #[test]
 fn undefined_strong_reference_in_single_tu_image_is_diagnosed() {
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     const SRC: &str = "extern void absent(void);\nint main(void) { absent(); return 0; }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let program =
@@ -15887,7 +15916,7 @@ fn undefined_strong_reference_in_single_tu_image_is_diagnosed() {
 /// A never-defined `static` function is undefined in a single-file image.
 #[test]
 fn a_static_function_no_body_defines_is_undefined_in_a_single_tu_image() {
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     for src in [
         "static long g(void);\nint main(void) { return g() == 0; }\n",
         "static long g(void);\nint main(void) { long (*p)(void) = g; return p != 0; }\n",
@@ -15913,7 +15942,7 @@ fn a_static_function_no_body_defines_is_undefined_in_a_single_tu_image() {
 /// the address its import placeholder happens to index.
 #[test]
 fn an_initializer_naming_an_undefined_function_in_a_single_tu_image_is_diagnosed() {
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     const SRC: &str = "int svd(void);\nint svx(void);\nint (*gsd)(void) = svd;\n\
                        int helper(void) { return 3; }\nint main(void) { return gsd(); }\n";
     for target in [
@@ -15939,9 +15968,9 @@ fn an_initializer_naming_an_undefined_function_in_a_single_tu_image_is_diagnosed
 /// definition emitted several allocation runs earlier is still a relocation.
 #[test]
 fn a_call_to_a_weak_definition_in_an_earlier_run_is_a_relocation() {
-    use crate::c5::codegen::ssa::emit_common::ALLOCATION_RUN;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::badc_codegen::ssa::emit_common::ALLOCATION_RUN;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let mut src =
         String::from("int pick(void) __attribute__((weak));\nint pick(void) { return 1; }\n");
     for i in 0..2 * ALLOCATION_RUN {
@@ -15972,8 +16001,8 @@ fn a_call_to_a_weak_definition_in_an_earlier_run_is_a_relocation() {
 /// definition rather than this unit's own copy (ELF STB_WEAK).
 #[test]
 fn call_to_weak_definition_resolves_to_the_strong_sibling() {
-    use crate::c5::linker::{link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::{link_native_objects, parse_native_elf};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const WEAK_UNIT: &str = "\
          int pick(void) __attribute__((weak));\n\
          int pick(void) { return 1; }\n\
@@ -16044,7 +16073,7 @@ fn call_to_weak_definition_resolves_to_the_strong_sibling() {
 /// symbol landed in.
 #[cfg(feature = "linker")]
 fn merged_weak_text_len(bytes: &[u8]) -> usize {
-    crate::c5::linker::parse_native_elf(bytes)
+    crate::badc_backend::linker::parse_native_elf(bytes)
         .expect("parse ET_REL")
         .text
         .len()
@@ -16058,8 +16087,8 @@ fn merged_weak_text_len(bytes: &[u8]) -> usize {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_to_undefined_symbol_emits_a_call_relocation() {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16092,7 +16121,7 @@ fn inline_asm_branch_to_undefined_symbol_emits_a_call_relocation() {
             };
             let bytes = emit_native_with_options(&program, target, opts).expect("emit");
             let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-            let sites: Vec<&crate::c5::linker::NativeReloc> = obj
+            let sites: Vec<&crate::badc_backend::linker::NativeReloc> = obj
                 .text_relocs
                 .iter()
                 .filter(|r| obj.symbols[r.sym_idx].name == "helper")
@@ -16125,10 +16154,10 @@ fn inline_asm_branch_to_undefined_symbol_emits_a_call_relocation() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_reads_the_got_base() {
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         // The import gives the image a GOT to name; without one there
         // is no table and no symbol either.
@@ -16192,7 +16221,7 @@ fn inline_asm_reads_the_got_base() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn single_tu_image_resolves_the_got_base() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         // The import gives the image a GOT to name; without one there
         // is no table and the symbol table carries no entry either.
@@ -16296,7 +16325,7 @@ fn single_tu_image_resolves_the_got_base() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_to_undefined_symbol_in_final_image_is_diagnosed() {
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16324,8 +16353,8 @@ fn inline_asm_branch_to_undefined_symbol_in_final_image_is_diagnosed() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_to_local_definition_stays_local() {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16365,8 +16394,8 @@ fn inline_asm_branch_to_local_definition_stays_local() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_target_substitutes_a_constant_operand() {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16396,7 +16425,7 @@ fn inline_asm_branch_target_substitutes_a_constant_operand() {
             };
             let bytes = emit_native_with_options(&program, target, opts).expect("emit");
             let obj = parse_native_elf(&bytes).expect("parse ET_REL");
-            let sites: Vec<&crate::c5::linker::NativeReloc> = obj
+            let sites: Vec<&crate::badc_backend::linker::NativeReloc> = obj
                 .text_relocs
                 .iter()
                 .filter(|r| obj.symbols[r.sym_idx].name == "__get_user_4")
@@ -16423,8 +16452,8 @@ fn inline_asm_branch_target_substitutes_a_constant_operand() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_target_substitutes_every_reference_position() {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16467,8 +16496,8 @@ fn inline_asm_branch_target_substitutes_every_reference_position() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_substituted_branch_target_resolves_a_local_definition() {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16508,7 +16537,7 @@ fn inline_asm_substituted_branch_target_resolves_a_local_definition() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_target_requires_a_bare_operand_reference() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for (target, branch, modifier, accepted) in [
         (Target::LinuxX64, "call", "c", true),
         (Target::LinuxX64, "call", "P", true),
@@ -16555,7 +16584,7 @@ fn inline_asm_branch_target_requires_a_bare_operand_reference() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_branch_target_with_a_non_constant_operand_is_diagnosed() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let branch = if target == Target::LinuxX64 {
             "call"
@@ -16628,7 +16657,7 @@ fn inline_asm_section_label_defines_a_symbol() {
     // A label written inside a file-scope `asm()` named section defines a
     // symbol in that section at its offset within it:
     // undecorated labels bind locally, `.globl` promotes to external.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"int foo = 7;
 asm(".section \".export_symbol\",\"a\"\n"
     "__export_symbol_foo:\n"
@@ -16692,7 +16721,7 @@ fn empty_and_flexible_arrays_decay_in_static_initializers() {
     // (`u8 none[] = {}`) and a flexible array member
     // (`fontdata.data`) still decay to addresses, C99 6.3.2.1p3 / GNU
     // zero-length arrays; only bare non-array scalars are values.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"typedef unsigned char u8;
 static const u8 none[] = {};
 static const u8 md5[] = {1, 2};
@@ -16740,7 +16769,7 @@ fn sectioned_callee_stays_out_of_line_across_sections() {
     // out of that section. A sectioned callee stays out of line unless
     // the caller is placed the same; a callee without a section inlines
     // anywhere.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"extern void sink(int);
 static __attribute__((section(".ref.text"))) void ref_helper(int x) { sink(x + 1); }
 static int plain_helper(int x) { return x + 3; }
@@ -16811,7 +16840,7 @@ fn const_scalar_chain_initializer_folds_to_values() {
     // an 8-byte ABS64-relocated slot over a 4-byte u32, overlapping the
     // next object. The address form still requires `&` or an array's
     // decay.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"typedef unsigned u32;
 static const u32 image_data_size = 64 * 6;
 static const u32 output_offset = (image_data_size + 63) & ~63u;
@@ -16864,7 +16893,7 @@ fn inline_asm_string_directives_assemble() {
     // `.ascii ns "\0"` where `ns` is a (possibly empty) literal --
     // first-to-last-quote parsing turned the empty form into the 3 bytes
     // `" "` and poisoned every export's namespace.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".section \"strs\",\"a\"\n"
     "\t.asciz \"GPL\"\n"
     "\t.ascii \"\" \"\\0\"\n"
@@ -16901,7 +16930,7 @@ fn inline_asm_section_label_is_relocation_target() {
     // label is local and untyped, so the reference reduces to the
     // section symbol with the label's offset in the addend: `.tbl + 8` for
     // this input.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"asm(".section \".tbl\",\"a\"\n"
     "\t.quad 0\n"
     "anchor:\n"
@@ -16950,8 +16979,8 @@ fn asm_section_pointer_to_global_object_names_the_object_symbol() {
     // the reference to section+addend presents the definition to a reader as
     // local. An internal-linkage object has no such symbol and stays
     // section-relative, matching how an assembler reduces a local name.
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_SECTION};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_SECTION};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = r#"int plain_obj = 1;
 const int const_obj = 2;
 int placed_obj __attribute__((section(".placed"))) = 3;
@@ -17018,7 +17047,7 @@ fn asm_address_constraint_renders_as_a_memory_reference() {
     // The `p` constraint takes its operand as an address in a general
     // register; `%a` renders that register as an address reference, so the
     // instruction encodes a memory operand rather than a register-direct one.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let opts = || NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
@@ -17063,7 +17092,7 @@ fn asm_prfm_accepts_a_bare_q_operand_reference() {
     // `%N` reference (`prfm pstl1strm, %2`), not `%aN`. The operand's address
     // register renders as `[xN]`, the base-register form, and prfm/ldxr/stxr
     // on the same operand must all address that register.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
@@ -17133,9 +17162,9 @@ fn x86_percpu_seg_a_operand_uses_a_direct_pcrel_reloc() {
     // access rides the symbol's link-time value. Verify the encoding and the
     // reloc for both a zero and a non-zero folded field offset, with a
     // negative control that no relaxable GOT reloc lands on the same access.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     // psABI x86_64 reloc types.
     const R_X86_64_PC32: u32 = 2;
@@ -17232,9 +17261,9 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
     // no GOT load. A consumer that applies the relocations itself and
     // accepts only NONE/64/32/32S/PC32/PLT32/PC64 rejects the GOT form the
     // small model emits.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
 
     const R_X86_64_PC32: u32 = 2;
     const R_X86_64_GOTPCREL: u32 = 9;
@@ -17297,9 +17326,9 @@ fn x86_kernel_model_extern_addresses_are_sign_extended_abs32() {
 
 #[test]
 fn x86_kernel_model_seg_access_uses_pc_rel() {
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
 
     const R_X86_64_PC32: u32 = 2;
 
@@ -17356,9 +17385,9 @@ fn x86_kernel_model_seg_access_uses_pc_rel() {
 
 #[test]
 fn x86_kernel_model_struct_array_folds_base_offset_into_abs32_addend() {
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{CodeModel, NativeOptions, OutputKind, Target, emit_native_with_options};
 
     const R_X86_64_32S: u32 = 11;
 
@@ -17408,9 +17437,9 @@ fn x86_small_model_extern_addresses_keep_the_relaxable_got_load() {
     // Default (small) model, same source: every external address rides
     // the relaxable GOT load, R_X86_64_REX_GOTPCRELX at the disp32 of
     // `mov reg, [rip+disp32]`, and no absolute form reaches the object.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     const R_X86_64_32S: u32 = 11;
     const R_X86_64_REX_GOTPCRELX: u32 = 42;
@@ -17450,9 +17479,9 @@ fn x86_rip_relative_lea_with_a_literal_displacement_has_no_reloc() {
     // `<REX.W> 8d <modrm=..000.101> <disp32>` (mod=00 rm=101) carrying the
     // literal displacement and NO relocation.
     // Emitting a relocation here, or a wrong disp32, is a silent miscompile.
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
@@ -17505,10 +17534,10 @@ fn c_reference_binds_to_an_asm_defined_label_in_the_same_unit() {
     // and a direct relocation per reference; three definition sites must
     // behave alike -- a pushed section, plain file-scope asm in `.text`, and
     // a named label in a function body's asm stream.
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern void fn_in_section(void);\n\
         __asm__(\".pushsection .init.text,\\\"ax\\\",@progbits\\n\"\n\
@@ -17540,7 +17569,7 @@ fn c_reference_binds_to_an_asm_defined_label_in_the_same_unit() {
         let bytes = emit_native_with_options(&program, target, opts).expect("emit");
         let obj = parse_native_elf(&bytes).expect("parse ET_REL");
         for name in ["fn_in_section", "plain_text_fn", "label_in_text"] {
-            let hits: alloc::vec::Vec<&crate::c5::linker::object::NativeSymbol> =
+            let hits: alloc::vec::Vec<&crate::badc_backend::linker::object::NativeSymbol> =
                 obj.symbols.iter().filter(|s| s.name == name).collect();
             assert_eq!(
                 hits.len(),
@@ -17579,10 +17608,10 @@ fn addr_null_compare_folds_only_for_defined_nonweak() {
     // from the `-O` object for those, and survives -- as an undefined
     // symbol -- for an extern, a weak reference, and a weak definition,
     // whose addresses the link may still bind to zero or replace.
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         extern void gone_static_fn(void);\n\
         extern void gone_static_obj(void);\n\
@@ -17663,8 +17692,8 @@ fn addr_null_compare_folds_only_for_defined_nonweak() {
 /// binding is what a reader needs from it.
 #[test]
 fn asm_section_local_label_reloc_reduces_to_section_symbol() {
-    use crate::c5::object::elf_abi::STT_SECTION;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::STT_SECTION;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "int probe(int v) {\n\
         \t__asm__(\"1: nop\\n\"\n\
         \t\t\".pushsection .discard.holder,\\\"a\\\"\\n\"\n\
@@ -17736,7 +17765,7 @@ fn asm_section_local_label_reloc_reduces_to_section_symbol() {
 pub(super) fn elf_data_objects(
     bytes: &[u8],
 ) -> alloc::collections::BTreeMap<String, (String, u8, u64, u64)> {
-    use crate::c5::object::elf_abi::STT_OBJECT;
+    use crate::badc_backend::object::elf_abi::STT_OBJECT;
     let sections = elf_sections(bytes);
     elf_symbols(bytes)
         .into_iter()
@@ -17765,8 +17794,11 @@ fn internal_linkage_data_objects_get_local_symbols() {
         int g_open = 9;\n\
         int bump(void) { static int seen = 1; return seen++ + counter + tab[0] + g_open; }\n\
         int again(void) { static int seen = 2; return seen++; }\n";
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let objs = elf_data_objects(&reloc_tu(src, target, false));
         let get = |n: &str| -> &(String, u8, u64, u64) {
             objs.get(n)
@@ -17798,8 +17830,11 @@ fn local_symbols_precede_globals_in_symtab() {
         static const int tab[2] = {1,2};\n\
         int g = 3;\n\
         int use(void) { return tab[0] + g; }\n";
-    use crate::c5::object::elf_abi::STB_LOCAL;
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    use crate::badc_backend::object::elf_abi::STB_LOCAL;
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let bytes = reloc_tu(src, target, false);
         let symbols = elf_symbols(&bytes);
         let first_global = symbols
@@ -17845,7 +17880,10 @@ fn const_storage_lands_in_rodata() {
         static int mut_z[4] = {0,0,0,0};\n\
         const int g_ro = 5;\n\
         int use(void) { return nz[0]+z[1]+tentative[2]+mut_nz[0]+mut_z[1]+g_ro; }\n";
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let objs = elf_data_objects(&reloc_tu(src, target, false));
         let sec = |n: &str| -> &str {
             objs.get(n)
@@ -17871,7 +17909,7 @@ fn relocated_const_storage_follows_the_pic_model() {
     // takes a load-time fixup and needs a writable page until it is
     // applied, which is what `.data.rel.ro` denotes.
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let src = "\
         static int probe(void) { return 1; }\n\
         struct ops { int (*p)(void); const char *n; };\n\
@@ -17879,8 +17917,11 @@ fn relocated_const_storage_follows_the_pic_model() {
         static const int plain[2] = {1,2};\n\
         const struct ops *get(void) { return &tbl; }\n\
         int use(void) { return plain[0]; }\n";
-    use crate::c5::object::elf_abi::SHF_WRITE;
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    use crate::badc_backend::object::elf_abi::SHF_WRITE;
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         for pic in [false, true] {
             let copts = CompileOptions {
                 no_entry_point: true,
@@ -17962,12 +18003,12 @@ fn relro_stream_separates_relocated_const_from_read_only() {
     // with `.dynamic` and `.got` by PT_GNU_RELRO, whose end falls on
     // the max-page boundary so the loader's re-protection holds under
     // every runtime page size.
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::object::elf_abi::{PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::{PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src_clean = "const char clean_tab[16] = \"CLEANTBLCLEANTB\";\n";
     let src_mixed = "\
         extern const char clean_tab[16];\n\
@@ -17981,7 +18022,10 @@ fn relro_stream_separates_relocated_const_from_read_only() {
         output_kind: OutputKind::Relocatable,
         ..Default::default()
     };
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let unit = |src: &str, entry: bool| {
             let copts = if entry {
                 CompileOptions::default()
@@ -18117,17 +18161,20 @@ fn relro_segment_covers_dynamic_and_got_without_relro_content() {
     // With no relocated const anywhere, unwind tables included, the relro
     // stream is empty, but PT_GNU_RELRO still protects `.dynamic` and
     // `.got`, as ld does.
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::object::elf_abi::{PT_DYNAMIC, PT_GNU_RELRO};
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::{PT_DYNAMIC, PT_GNU_RELRO};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         unwind_tables: false,
         ..Default::default()
     };
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let program = Compiler::with_target("int main(void){return 0;}".to_string(), target)
             .compile()
             .expect("compile");
@@ -18174,7 +18221,7 @@ fn label_addr_table_is_relocated_read_only_data() {
     // The section-attributed spelling keeps its relocations in the named
     // section, which a
     // guard-and-stores scheme could not express.
-    use crate::c5::object::elf_abi::SHF_WRITE;
+    use crate::badc_backend::object::elf_abi::SHF_WRITE;
     let src = "\
         int a(void) { static const void *const t[2] = {&&L0, &&L1};\n\
           goto *t[0]; L0: return 1; L1: return 2; }\n\
@@ -18188,12 +18235,15 @@ fn label_addr_table_is_relocated_read_only_data() {
           goto *t[k]; J0: return 10; J1: return 11; J2: return 12; J3: return 13; }\n\
         static const int ro[2] = {7, 8};\n\
         int d(void) { return ro[1]; }\n";
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let bytes = reloc_tu(src, target, false);
         let sections = elf_sections(&bytes);
         let objs = elf_data_objects(&bytes);
         let abs64: u64 = match target {
-            crate::c5::Target::LinuxX64 => 1,
+            crate::badc_codegen::Target::LinuxX64 => 1,
             _ => 257,
         };
         let sec_of = |name: &str| {
@@ -18284,7 +18334,7 @@ fn label_addr_table_is_relocated_read_only_data() {
         // x86_64 materializes an address with one `lea`, aarch64 with an
         // `adrp` + `add` pair, so each site costs one or two rows.
         let per_site = match target {
-            crate::c5::Target::LinuxX64 => 1,
+            crate::badc_codegen::Target::LinuxX64 => 1,
             _ => 2,
         };
         assert_eq!(
@@ -18311,12 +18361,15 @@ fn runtime_initialized_const_storage_stays_writable() {
     // `const` spelling may put it on a read-only page -- and its trailing
     // once-guard byte sits past the symbol's extent, so a carve would
     // separate the two.
-    use crate::c5::object::elf_abi::SHF_WRITE;
+    use crate::badc_backend::object::elf_abi::SHF_WRITE;
     let src = "\
         void *runtime_target(void);\n\
         int a(int k) { static const void *const t[2] = {&&L0, (void *)runtime_target()};\n\
           goto *t[k]; L0: return 1; }\n";
-    for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
+    for target in [
+        crate::badc_codegen::Target::LinuxX64,
+        crate::badc_codegen::Target::LinuxAarch64,
+    ] {
         let bytes = reloc_tu(src, target, false);
         let sections = elf_sections(&bytes);
         let objs = elf_data_objects(&bytes);
@@ -18342,7 +18395,7 @@ fn runtime_initialized_const_storage_stays_writable() {
 /// that agreement is the property, not any particular layout.
 #[test]
 fn pushed_asm_section_labels_bind_the_same_on_both_emit_paths() {
-    use crate::c5::{NativeOptions, Target, emit_native_with_options};
+    use crate::{NativeOptions, Target, emit_native_with_options};
     let src = super::load_fixture("file_scope_asm_section_placement.c");
     // The three payload words the fixture reads back, in the order the
     // template defines them: read-only, writable, executable.
@@ -18395,7 +18448,7 @@ fn pushed_asm_section_labels_bind_the_same_on_both_emit_paths() {
 /// the same form as a relocation and links.
 #[test]
 fn absolute_asm_label_immediate_is_refused_in_a_single_file_image() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let src =
         "int main(void) { asm volatile(\"pushq $1f\\n\\taddq $8, %rsp\\n1:\\n\"); return 0; }";
     let target = Target::LinuxX64;
@@ -18481,11 +18534,11 @@ fn link_map_reports_contributions_symbols_and_archive_members() {
     // forces a PLT pool and the writer's `.symtab`, letting the map's
     // symbol rows be checked against the image's own addresses, and
     // `__c5_entry` brings the entry adapter the map lists as `.stub`.
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         ArchiveInclusion, emit_x86_64_plt, link_native_objects, parse_native_elf, render_link_map,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     use alloc::string::{String, ToString};
     let target = Target::LinuxX64;
     let opts = NativeOptions {
@@ -18732,8 +18785,8 @@ fn mapping_symbols(bytes: &[u8]) -> alloc::vec::Vec<(String, u64, String)> {
 /// assembled unit carries only the note its source names.
 #[test]
 fn a_compiled_object_states_a_non_executable_stack() {
-    use crate::c5::Target;
-    use crate::c5::object::elf_abi::{SHF_EXECINSTR, SHT_PROGBITS};
+    use crate::badc_backend::object::elf_abi::{SHF_EXECINSTR, SHT_PROGBITS};
+    use crate::badc_codegen::Target;
     let note = |bytes: &[u8]| {
         elf_sections(bytes)
             .into_iter()
@@ -18769,9 +18822,9 @@ fn a_compiled_object_states_a_non_executable_stack() {
 }
 
 /// `-c` object bytes for an assembled unit.
-fn asm_reloc_tu(src: &str, target: crate::c5::Target) -> alloc::vec::Vec<u8> {
+fn asm_reloc_tu(src: &str, target: crate::badc_codegen::Target) -> alloc::vec::Vec<u8> {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, emit_native_with_options};
     let copts = CompileOptions {
         no_entry_point: true,
         gnu: true,
@@ -18850,7 +18903,7 @@ fn mergeable_sections_carry_their_alignment_entsize_and_own_labels() {
     // reducing to `section + addend`, which the pc-relative -4 would
     // turn into an offset no entry covers. A plain section still takes
     // the reduction.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "\
         .section .rodata.cst16.k1, \"aM\", @progbits, 16\n\
         .align 16\n\
@@ -18869,7 +18922,7 @@ fn mergeable_sections_carry_their_alignment_entsize_and_own_labels() {
         \tmovdqa .Lp1(%rip), %xmm2\n\
         \tret\n";
     let bytes = asm_reloc_tu(src, Target::LinuxX64);
-    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_MERGE};
+    use crate::badc_backend::object::elf_abi::{SHF_ALLOC, SHF_MERGE};
     for (name, align, entsize, merge) in [
         (".rodata.cst16.k1", 16u64, 16u64, true),
         (".rodata.cst32.k2", 32, 32, true),
@@ -18911,9 +18964,9 @@ fn assembled_mergeable_constants_link_to_aligned_addresses() {
     // link pools. Each `movdqa` must reach a 16-byte-aligned address
     // holding its own constant, and the two identical constants must
     // share one entry.
-    use crate::c5::Target;
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
     // `sec` holds `body`, and `f` loads its head. K1 recurs across the
     // two units, so the pool folds the second copy into the first.
     const K1: &str = "\t.quad 0x0504070601000302\n\t.quad 0x0D0C0F0E09080B0A\n";
@@ -18988,7 +19041,7 @@ fn aarch64_assembled_shapes_carry_their_mapping_symbols() {
     // `$x` opens a run of A64 instructions and `$d` a run of data, each
     // reaching the next mapping symbol or the end of its section. x86_64 has
     // no mapping symbols, so a unit of it carries none.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     /// A shape: what it is, its source, and its mapping symbols as
     /// `(section, offset, name)`.
     type Shape = (
@@ -19111,7 +19164,7 @@ fn aarch64_mapping_symbols_open_on_the_class_not_the_frag() {
     // as `udf` and badc's as data. In a section that is not executable only
     // `llvm-objdump -D` reads the symbol at all, and there the frag placement
     // decodes the first data byte as an instruction.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     /// A shape, its source, badc's mapping symbols, and the frag placement's.
     type Shape = (
         &'static str,
@@ -19175,7 +19228,7 @@ fn aarch64_literal_pool_is_per_subsection() {
     // A patch site that puts its replacement sequence in subsection 1 is
     // where a unit mixing it with `ldr Rt, =value` depends on the
     // placement.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let words =
         |ws: &[u32]| -> alloc::vec::Vec<u8> { ws.iter().flat_map(|w| w.to_le_bytes()).collect() };
     /// A shape: what it is, its source, and `.text`'s bytes.
@@ -19254,7 +19307,7 @@ fn aarch64_code_section_alignment_assembles() {
     // after one of those is not realigned. An alignment of one moves
     // nothing. A section that is not executable pads with zeros only and
     // never realigns.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     const NOP: &str = "1f2003d5";
     /// A shape: what it is, its source, the section it lays out, that
     /// section's bytes and alignment, the value of `after`, and the
@@ -19473,7 +19526,7 @@ fn aarch64_function_body_asm_realigns_after_data() {
     // the counter to the instruction boundary first, the gap pads with
     // zeros, and the padding belongs to the data run. The block's exit work
     // is instructions, so a template ending in data pads too.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     const NOP: &str = "1f2003d5";
     /// A shape: what it is, the template, the bytes it lays down, and the
     /// `.text` mapping symbols.
@@ -19630,11 +19683,11 @@ fn aarch64_function_body_asm_realigns_after_data() {
     .compile()
     .ok()
     .and_then(|p| {
-        crate::c5::emit_native_with_options(
+        crate::emit_native_with_options(
             &p,
             Target::LinuxAarch64,
-            crate::c5::NativeOptions {
-                output_kind: crate::c5::OutputKind::Relocatable,
+            crate::badc_codegen::NativeOptions {
+                output_kind: crate::badc_codegen::OutputKind::Relocatable,
                 ..Default::default()
             },
         )
@@ -19656,7 +19709,7 @@ fn aarch64_compiled_objects_mark_their_code_and_data() {
     // it lands in `.rodata` and leaves no `$d` run in code. A data run
     // embedded in code is marked where it does
     // occur -- an inline-asm `.byte` run, covered above.
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let mut src = String::from("int g(int x){switch(x){");
     for i in 1..25 {
         src.push_str(&alloc::format!("case {i}:return {};", i * 7));
@@ -19690,9 +19743,9 @@ fn aarch64_compiled_objects_mark_their_code_and_data() {
 /// functions in sections of their own, only the one nothing calls goes.
 #[test]
 fn gc_sections_keeps_the_default_entry_and_what_it_reaches() {
-    use crate::c5::Target;
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
     let src = "__attribute__((section(\".text.helper\"))) int helper(void) { return 7; }\n\
                __attribute__((section(\".text.dead\"))) int dead(void) { return 9; }\n\
                __attribute__((section(\".text.start\"))) void _start(void) { helper(); }\n";
@@ -19718,9 +19771,9 @@ fn gc_sections_keeps_the_default_entry_and_what_it_reaches() {
 /// their bounds, and the tail after it although `.data`'s pattern matches it.
 #[test]
 fn an_insert_script_adds_its_sections_to_the_default_script() {
-    use crate::c5::Target;
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
     let src = "extern char __hooks_start[], __hooks_end[];\n\
                __attribute__((section(\".data.hooks\"))) long hook_a = 1;\n\
                __attribute__((section(\".data.hooks\"))) long hook_b = 2;\n\
@@ -19772,12 +19825,12 @@ fn an_insert_script_adds_its_sections_to_the_default_script() {
 /// `.tdata`.
 #[test]
 fn a_script_link_lays_out_thread_local_storage() {
-    use crate::c5::Target;
-    use crate::c5::linker::default_script::default_script;
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
-    use crate::c5::object::elf_abi::PT_TLS;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::default_script::default_script;
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::object::elf_abi::PT_TLS;
+    use crate::badc_codegen::Target;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_TLSLE_ADD_TPREL_HI12, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32,
     };
     let src = "_Thread_local int counter = 5;\n\
@@ -19890,10 +19943,10 @@ fn a_script_link_lays_out_thread_local_storage() {
 /// linker places the image and then fails on the raised level.
 #[test]
 fn a_selector_raises_a_link_warning_to_an_error() {
-    use crate::c5::Target;
-    use crate::c5::diag::{Code, Config};
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
+    use crate::badc_codegen::diag::{Code, Config};
     let script =
         parse_linker_script("ENTRY(nosuch) SECTIONS { . = 0x400000; .text : { *(.text*) } }")
             .expect("parses");
@@ -19916,10 +19969,10 @@ fn a_selector_raises_a_link_warning_to_an_error() {
 /// and reports nothing.
 #[test]
 fn a_selector_silences_a_link_warning() {
-    use crate::c5::Target;
-    use crate::c5::diag::{Code, Config, Level};
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
+    use crate::badc_codegen::diag::{Code, Config, Level};
     let script =
         parse_linker_script("ENTRY(nosuch) SECTIONS { . = 0x400000; .text : { *(.text*) } }")
             .expect("parses");
@@ -19949,10 +20002,10 @@ fn a_selector_silences_a_link_warning() {
 /// silencing its row nor `-w` moves it.
 #[test]
 fn no_option_moves_a_hard_link_error() {
-    use crate::c5::Target;
-    use crate::c5::diag::{Code, Config, Level};
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
+    use crate::badc_codegen::diag::{Code, Config, Level};
     let script =
         parse_linker_script("SECTIONS { . = 0x400000; .text : { *(.text*) } }").expect("parses");
     let src = ".text\n.globl f\nf:\n\tcall absent\n\tret\n";
@@ -19989,15 +20042,15 @@ fn no_option_moves_a_hard_link_error() {
 /// and writes the same image. Set, it leaves a `-w` the levels carry.
 #[test]
 fn a_link_with_warnings_off_reports_none() {
-    use crate::c5::Target;
-    use crate::c5::linker::lds::parse_linker_script;
-    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_backend::linker::lds::parse_linker_script;
+    use crate::badc_backend::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::badc_codegen::Target;
     let script =
         parse_linker_script("ENTRY(nosuch) SECTIONS { . = 0x400000; .text : { *(.text*) } }")
             .expect("parses");
     let obj = asm_reloc_tu(".text\n.globl f\nf:\n\tret\n", Target::LinuxX64);
     let build = |emit_warnings: bool, dash_w: bool| {
-        let mut diag = crate::c5::diag::Config::new();
+        let mut diag = crate::badc_codegen::diag::Config::new();
         diag.inhibit_warnings(dash_w);
         let opts = LdsOptions {
             emit_warnings,
@@ -20022,7 +20075,7 @@ fn a_link_with_warnings_off_reports_none() {
 /// ahead of `e`, must not shift `e` off the access width.
 #[test]
 fn a_packed_object_behind_carved_const_data_keeps_its_access_alignment() {
-    use crate::c5::{NativeOptions, Target};
+    use crate::{NativeOptions, Target};
     let src = "#pragma pack(1)\nstruct inner { int b; };\n#pragma pack()\n\
         const int k[3] = {1, 2, 3};\nstruct inner e = {9};\nint g;\n\
         void read_member(void) { int *i = &e.b; g = *i; }\n\
@@ -20051,12 +20104,12 @@ fn a_packed_object_behind_carved_const_data_keeps_its_access_alignment() {
 /// holds it, by the addresses the writer gave the streams.
 #[test]
 fn link_map_places_pe_and_mach_o_streams_in_their_sections() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_aarch64_plt, emit_x86_64_plt, link_native_objects, parse_native_object,
         render_link_map,
     };
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::c5::compiler::CompileOptions;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     for (target, format, text) in [
         (Target::WindowsX64, "pei-x86-64", ".text"),
         (Target::WindowsAarch64, "pei-aarch64-little", ".text"),
@@ -20167,7 +20220,7 @@ fn link_map_places_pe_and_mach_o_streams_in_their_sections() {
 #[test]
 fn both_link_readers_reject_the_same_damaged_object() {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     let program = Compiler::with_options(
         "extern int g; int f(void) { return g; }\n".to_string(),
         Target::LinuxX64,
@@ -20202,10 +20255,10 @@ fn both_link_readers_reject_the_same_damaged_object() {
         (bad_entsize, ".symtab entry size mismatch"),
         (bad_symbol, "names symbol 65535"),
     ] {
-        let relocatable = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o")
+        let relocatable = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o")
             .err()
             .map(|e| e.to_string());
-        let script = crate::c5::linker::parse_lds_object("a.o", bytes)
+        let script = crate::badc_backend::linker::parse_lds_object("a.o", bytes)
             .err()
             .map(|e| e.to_string());
         for (path, err) in [("relocatable", relocatable), ("script", script)] {
@@ -20217,9 +20270,9 @@ fn both_link_readers_reject_the_same_damaged_object() {
 
 /// One linux-aarch64 unit whose `main` calls `far_fn` across 129 MiB of
 /// code, beyond the 128 MiB a `bl` reaches.
-fn far_call_unit() -> crate::c5::linker::NativeObject {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+fn far_call_unit() -> crate::badc_backend::linker::NativeObject {
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
 
     let src = "int far_fn(int);\n\
                int main(void) { return far_fn(41); }\n\
@@ -20239,7 +20292,7 @@ fn far_call_unit() -> crate::c5::linker::NativeObject {
 
 #[test]
 fn a_call_beyond_branch_reach_is_left_a_relocation() {
-    use crate::c5::object::elf_reloc_types::R_AARCH64_CALL26;
+    use crate::badc_codegen::elf_reloc_types::R_AARCH64_CALL26;
     let obj = far_call_unit();
     let value = |name: &str| {
         obj.symbols
@@ -20260,7 +20313,7 @@ fn a_call_beyond_branch_reach_is_left_a_relocation() {
 
 #[test]
 fn a_call_beyond_branch_reach_links_through_a_thunk() {
-    let merged = crate::c5::linker::link_native_objects(&[far_call_unit()])
+    let merged = crate::badc_backend::linker::link_native_objects(&[far_call_unit()])
         .expect("the link reaches `far_fn` through a thunk");
     let at = |name: &str| merged.defined[name].value as usize;
     let word = |o: usize| u32::from_le_bytes(merged.text[o..o + 4].try_into().unwrap());
@@ -20271,7 +20324,7 @@ fn a_call_beyond_branch_reach_links_through_a_thunk() {
     let thunk = (call as i64 + (((word(call) << 6) as i32 >> 6) as i64) * 4) as usize;
     assert_ne!(thunk, at("far_fn"), "a `bl` cannot reach `far_fn` directly");
     assert_eq!(
-        crate::c5::linker::thunks::tests::thunk_target(&merged.text, thunk),
+        crate::badc_backend::linker::thunks::tests::thunk_target(&merged.text, thunk),
         at("far_fn") as i64
     );
 }

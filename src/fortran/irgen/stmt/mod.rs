@@ -5,19 +5,19 @@ mod array_ctrl;
 mod assign;
 mod intrinsic_sub;
 
-use crate::c5::debug_info::VOID_PTR;
+use crate::badc_backend::debug_info::VOID_PTR;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::compiler::AggArg;
-use crate::c5::ir::{
+use crate::badc_codegen::aggregate::AggArg;
+use crate::badc_codegen::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, InstSrc, LoadKind, StoreKind, ValueId,
 };
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
-use crate::c5::types::Ty;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;
@@ -274,7 +274,7 @@ pub(crate) fn src_at(
     })
 }
 
-/// Lower one defined [`HirProc`] into a [`FunctionSsa`](crate::c5::ir::FunctionSsa) and push it to `m.ssa_funcs`.
+/// Lower one defined [`HirProc`] into a [`FunctionSsa`](crate::badc_codegen::ir::FunctionSsa) and push it to `m.ssa_funcs`.
 pub(crate) fn lower_proc<'a>(m: &mut ModuleIrGen<'a>, pid: ProcId) {
     let proc: &'a HirProc = &m.hir.procs[pid.0 as usize];
     if let Some(HirEntry::Thunk { master, selector }) = proc.entry {

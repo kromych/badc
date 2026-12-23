@@ -21,7 +21,7 @@ use super::hir::{
 use super::span::{LineMap, Span};
 use super::stdlib::STDLIB_UNIT;
 use super::token::{Dialect, Pragma};
-use crate::c5::Target;
+use crate::badc_codegen::Target;
 
 mod asm;
 mod fold;
@@ -2591,7 +2591,7 @@ impl Sema {
                             "alignment of array elements is greater than element size",
                         );
                     }
-                    let most = crate::c5::types::MAX_OBJECT_BYTES as u64;
+                    let most = crate::badc_codegen::types::MAX_OBJECT_BYTES as u64;
                     let stride = esz.checked_next_multiple_of(eal).unwrap_or(u64::MAX);
                     let total = match stride.checked_mul(len) {
                         Some(t) if t <= most => t,

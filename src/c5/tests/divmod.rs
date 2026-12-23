@@ -1,7 +1,7 @@
 //! Integer division and remainder: the operand width and conversions the
 //! walker gives them, read off the SSA it builds.
 
-use crate::c5::ir::{BinOp, FunctionSsa, Inst};
+use crate::badc_codegen::ir::{BinOp, FunctionSsa, Inst};
 use crate::{CompileOptions, Compiler, Target};
 
 const TARGETS: [Target; 5] = [
@@ -14,7 +14,7 @@ const TARGETS: [Target; 5] = [
 
 /// The walker's SSA for `name`, before any pass.
 fn walked(src: &str, name: &str, target: Target, optimize: bool) -> FunctionSsa {
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let opts = CompileOptions::default()
         .with_no_entry_point(true)
         .with_optimize(optimize);

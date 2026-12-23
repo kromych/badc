@@ -6,14 +6,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::symbol::FnType;
-use super::super::types::Ty;
 use super::Compiler;
 use super::function::{ParamForm, ParsedParams};
-use crate::c5::target::CallConv;
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::symbol::FnType;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     fn_type_spelling, format_signature, format_type, is_void_ty, rebase_enum_placeholder,
     strip_object_const, strip_unsigned, unqualified_version_ty, volatile_levels, without_volatile,
 };
@@ -94,7 +94,7 @@ pub(super) struct Definition {
     pub(super) ret: Spelled,
     pub(super) ret_fn: FnSig,
     pub(super) conv: Option<CallConv>,
-    pub(super) at: crate::c5::diag::Site,
+    pub(super) at: crate::badc_codegen::diag::Site,
     pub(super) implicit_int: bool,
     pub(super) extern_inline: bool,
     pub(super) claim: LinkClaim,

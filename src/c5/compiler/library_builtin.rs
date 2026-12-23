@@ -6,10 +6,10 @@ use alloc::vec::Vec;
 use super::super::preprocessor::builtins::library_prototype;
 use super::super::token::Token;
 use super::Compiler;
-use crate::c5::symbol::FnParams;
-use crate::c5::types::Ty;
-use crate::c5::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
-use crate::c5::types::{
+use crate::badc_codegen::symbol::FnParams;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
+use crate::badc_codegen::types::{
     is_struct_value_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
 };
 
@@ -36,7 +36,7 @@ impl Compiler {
             sym.set_fn_params(params);
             sym.is_noreturn = noreturn;
             sym.asm_name = Some(name.into());
-            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.linkage = crate::badc_codegen::symbol::Linkage::External;
             sym.defined_here = false;
         }
         Some(slot)
@@ -44,19 +44,22 @@ impl Compiler {
 
     /// Declare the generic `__atomic_*` functions of the libatomic runtime,
     /// through which an `_Atomic` object no instruction covers is
-    /// accessed ([`crate::c5::types::AtomicAccess::Library`]), when the unit
+    /// accessed ([`crate::badc_codegen::types::AtomicAccess::Library`]), when the unit
     /// formed such a type. Each takes a slot no source name reaches; the
     /// walker finds it by [`ATOMIC_LIBCALLS`]' slot name.
     pub(super) fn declare_atomic_libcalls(&mut self) {
         let formed = core::mem::take(&mut self.atomic_types_formed);
         let complete = |ty: i64| {
             !is_struct_value_ty(ty)
-                || (self.structs.get(crate::c5::types::struct_id_of(ty)))
-                    .is_some_and(|s| s.is_complete)
+                || (self
+                    .structs
+                    .get(crate::badc_codegen::types::struct_id_of(ty)))
+                .is_some_and(|s| s.is_complete)
         };
         let library = formed.iter().any(|&ty| {
             complete(ty)
-                && self.atomic_layout_of(ty).access == crate::c5::types::AtomicAccess::Library
+                && self.atomic_layout_of(ty).access
+                    == crate::badc_codegen::types::AtomicAccess::Library
         });
         if !library && !self.atomic_generic_libcalls {
             return;
@@ -72,7 +75,7 @@ impl Compiler {
             sym.type_ = ret;
             sym.set_fn_params(params);
             sym.asm_name = Some(name.into());
-            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.linkage = crate::badc_codegen::symbol::Linkage::External;
             sym.defined_here = false;
         }
     }
@@ -85,7 +88,7 @@ impl Compiler {
         if !kind.computes_wide() {
             return;
         }
-        let x87 = kind == crate::c5::target::LongDoubleKind::X87;
+        let x87 = kind == crate::badc_codegen::target::LongDoubleKind::X87;
         let int128 = self.structs.iter().any(|s| s.name == "__int128");
         for &(tf, xf, proto) in LONG_DOUBLE_LIBCALLS {
             let slot = self.resolve_symbol_named(&alloc::format!("{tf}.libcall"));
@@ -98,7 +101,7 @@ impl Compiler {
             sym.type_ = ret;
             sym.set_fn_params(params);
             sym.asm_name = Some(if x87 { xf } else { tf }.into());
-            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.linkage = crate::badc_codegen::symbol::Linkage::External;
             sym.defined_here = false;
         }
     }
@@ -185,7 +188,7 @@ impl Compiler {
                 .expect("wchar_t"),
             // The platform C library's, as <wchar.h> declares it.
             "wint_t" => {
-                use crate::c5::target::Target;
+                use crate::badc_codegen::target::Target;
                 match self.target {
                     Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
                     Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),

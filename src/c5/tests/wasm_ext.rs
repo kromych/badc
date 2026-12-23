@@ -8,10 +8,10 @@ use std::sync::OnceLock;
 use super::node::{CallResult, NodeWorker, Unsupported, WasiRunResult};
 use super::wasm32::{object_reloc_types, read_u32_leb};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
-use crate::c5::codegen::{NativeOptions, OutputKind};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::target::Target;
+use crate::badc_codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
-use crate::c5::diag::Code;
-use crate::c5::target::Target;
 use crate::runtime::embedded_runtime;
 use crate::{NativeEmit, emit_native_reporting};
 use crate::{
@@ -34,7 +34,7 @@ fn compile_emit_wasm(
     target: Target,
     output_kind: OutputKind,
     flags: WasmExtFlags,
-) -> Result<NativeEmit, crate::c5::C5Error> {
+) -> Result<NativeEmit, crate::badc_codegen::C5Error> {
     let copts = CompileOptions {
         freestanding: !target.is_wasi(),
         no_entry_point: true,
@@ -154,7 +154,7 @@ fn wasi64_crt1_obj() -> &'static WasmObject {
     })
 }
 
-fn link_wasi64(objs: Vec<WasmObject>) -> Result<Vec<u8>, crate::c5::C5Error> {
+fn link_wasi64(objs: Vec<WasmObject>) -> Result<Vec<u8>, crate::badc_codegen::C5Error> {
     let mut items = Vec::with_capacity(objs.len() + 1);
     items.push(WasmLinkItem::Object(Box::new(wasi64_crt1_obj().clone())));
     for o in objs {

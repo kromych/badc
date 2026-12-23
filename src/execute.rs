@@ -3,8 +3,8 @@
 
 #[cfg(feature = "std")]
 use crate::StdHost;
-use crate::c5::codegen::jit;
-use crate::c5::diag::Diagnostic;
+use crate::badc_backend::jit;
+use crate::badc_codegen::diag::Diagnostic;
 use crate::{C5Error, Host, JitModule, NativeOptions, Program, Vm, VmDebugger};
 #[cfg(feature = "linker")]
 use crate::{CompileOptions, JitProcess, OnDemandSources, Target};

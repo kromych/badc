@@ -12,18 +12,18 @@ mod string;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
-use crate::c5::debug_info::{VOID_PTR, VOID_TAG};
-use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
-use crate::c5::symbol::Linkage;
-use crate::c5::symbol::SymbolClass;
-use crate::c5::target::CallConv;
-use crate::c5::types::Ty;
+use crate::badc_backend::debug_info::{VOID_PTR, VOID_TAG};
+use crate::badc_codegen::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::Linkage;
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::{ArgPlacement, plan_param_regs_aggs};
 
 use super::{ModuleIrGen, NEWUNIT_BASE, NEWUNIT_SLOTS, USER_UNIT_SLOTS};
-use crate::c5::symbol::Symbol;
+use crate::badc_codegen::symbol::Symbol;
 
 pub(crate) use self::direct::{
     ensure_io_direct_flush, ensure_io_direct_read, ensure_io_direct_seek,

@@ -7,12 +7,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Compiler;
+use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::symbol::{DeclSpelling, FnParams};
+use crate::badc_codegen::types;
 use crate::c5::ast::{CaseLabel, FinishedFunction, LocalInit};
-use crate::c5::diag::Site;
 use crate::c5::lexer::LexerSnapshot;
 use crate::c5::preprocessor::MacroDef;
-use crate::c5::symbol::{DeclSpelling, FnParams};
-use crate::c5::types;
 
 /// File, line and column.
 pub(crate) type SrcAt = (String, u32, u32);
@@ -421,7 +421,11 @@ impl Compiler {
         bytes_agree && slots.all(|o| want[o] == Some(None))
     }
 
-    fn zig_init_walk(&mut self, idx: usize, ty: i64) -> Result<(), crate::c5::error::C5Error> {
+    fn zig_init_walk(
+        &mut self,
+        idx: usize,
+        ty: i64,
+    ) -> Result<(), crate::badc_codegen::error::C5Error> {
         let (size, inner) = (self.symbols[idx].array_size, self.inner_dims_of(idx));
         let name = self.symbols[idx].name.clone();
         self.next()?;
@@ -635,8 +639,8 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::super::Compiler;
+    use crate::badc_codegen::types::Ty;
     use crate::c5::ast::{Expr, LocalInit, RuntimeInitElement, RuntimeInitValue};
-    use crate::c5::types::Ty;
 
     /// A file-scope initializer's elements are kept for its translation
     /// only where they give the bytes the object's own parse wrote.
@@ -674,7 +678,7 @@ mod tests {
             },
             pos,
         );
-        c.data_relocs.push(crate::c5::program::DataReloc {
+        c.data_relocs.push(crate::badc_codegen::program::DataReloc {
             data_offset: 4,
             target_offset: 0,
             target_anchor: 0,

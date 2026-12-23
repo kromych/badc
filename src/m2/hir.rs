@@ -223,7 +223,7 @@ pub enum TypedStmtKind {
 /// An ASM statement's template, classified operands and clobbers, as
 /// `Inst::InlineAsm` takes them.
 #[derive(Debug, Clone)]
-pub struct AsmCode(pub(crate) Box<crate::c5::ir::AsmBlock>);
+pub struct AsmCode(pub(crate) Box<crate::badc_codegen::ir::AsmBlock>);
 
 /// An ASM operand: the address of an output or a memory operand, the value
 /// of any other input.

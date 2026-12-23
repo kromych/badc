@@ -2,21 +2,21 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
-use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
-use crate::c5::compiler::{AggArg, StructReturnAbi};
-use crate::c5::ir::{
+use crate::badc_codegen::aggregate::{AggArg, StructReturnAbi};
+use crate::badc_codegen::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
     ValueId,
 };
-use crate::c5::op::Intrinsic;
-use crate::c5::program::{Binding, DylibSpec};
-use crate::c5::program::{Program, VariableInfo};
-use crate::c5::symbol::SymbolClass;
-use crate::c5::symbol::{Linkage, Symbol};
-use crate::c5::target::{CallConv, StdStream, Target};
-use crate::c5::types::Ty;
-use crate::c5::types::UNSIGNED_BIT;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::program::{Binding, DylibSpec};
+use crate::badc_codegen::program::{Program, VariableInfo};
+use crate::badc_codegen::ssa::build::{CCallee, SsaBuilder};
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::symbol::{Linkage, Symbol};
+use crate::badc_codegen::target::{CallConv, StdStream, Target};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::UNSIGNED_BIT;
+use crate::badc_codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 
 use super::abi::AbiTypes;
 use super::dwarf::M2DwarfBuilder;
@@ -79,7 +79,7 @@ impl AbiSig {
 
     /// The layout of a result returned in registers or through the
     /// indirect-result register.
-    fn ret_agg(&self) -> Option<&crate::c5::ir::AggDesc> {
+    fn ret_agg(&self) -> Option<&crate::badc_codegen::ir::AggDesc> {
         match &self.ret {
             StructReturnAbi::Regs(d) | StructReturnAbi::Indirect(d) => Some(d),
             _ => None,
@@ -195,7 +195,7 @@ struct ModuleIrGen<'a> {
     data_pad_ranges: Vec<(i64, i64)>,
     data_align_marks: Vec<(i64, i64)>,
     /// The variables, zero-filled storage whose bytes are never materialized.
-    zero: crate::c5::layout::ZeroRegion,
+    zero: crate::badc_codegen::layout::ZeroRegion,
     global_offsets: Vec<Option<i64>>,
     /// The undefined symbol of each variable another unit defines.
     global_externs: Vec<Option<u32>>,
@@ -227,7 +227,7 @@ impl<'a> ModuleIrGen<'a> {
             target,
             runtime_checks,
             hosted: true,
-            data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
+            data: alloc::vec![0u8; crate::badc_codegen::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
             data_pad_ranges: Vec::new(),
@@ -1016,7 +1016,7 @@ impl<'a> ModuleIrGen<'a> {
                         }
                         ParamStorage::Aggregate(slot) => {
                             if matches!(form, Some(AggArg::Copy)) {
-                                b.add_owned_param(crate::c5::ir::OwnedParam {
+                                b.add_owned_param(crate::badc_codegen::ir::OwnedParam {
                                     base: slot,
                                     cells: (t.size as i64 + 7) / 8,
                                     cell: 2 + ai as i64,
@@ -1094,7 +1094,7 @@ impl<'a> ModuleIrGen<'a> {
             for &init_pid in &self.typed.init_procs {
                 let pc = Self::ent_pc_of(init_pid);
                 let c = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-                b.set_call_ret_type_tag(c, Some(crate::c5::types::void_ty()));
+                b.set_call_ret_type_tag(c, Some(crate::badc_codegen::types::void_ty()));
                 if let Some(es) = exc_state {
                     let act_addr = b.imm_data(es.active);
                     let act = b.load(act_addr, LoadKind::U8);
@@ -1266,7 +1266,7 @@ impl<'a> ModuleIrGen<'a> {
             None => {
                 let mut ifs = Vec::new();
                 for &pid in &self.typed.init_procs {
-                    ifs.push(crate::c5::program::InitFunc {
+                    ifs.push(crate::badc_codegen::program::InitFunc {
                         name: self.typed.procs[pid.index()].name.clone(),
                         ent_pc: Self::ent_pc_of(pid),
                         priority: None,
@@ -1274,7 +1274,7 @@ impl<'a> ModuleIrGen<'a> {
                     });
                 }
                 for &pid in &self.typed.finally_procs {
-                    ifs.push(crate::c5::program::InitFunc {
+                    ifs.push(crate::badc_codegen::program::InitFunc {
                         name: self.typed.procs[pid.index()].name.clone(),
                         ent_pc: Self::ent_pc_of(pid),
                         priority: None,
@@ -1348,7 +1348,7 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files: self.files.table,
-            dwarf_language: crate::c5::program::DW_LANG_C99,
+            dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
             debug_names: alloc::collections::BTreeMap::new(),
             source_path: self.files.path,
             variables: self.variables,
@@ -1363,13 +1363,13 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
-            x86_features: crate::c5::X86Features::NONE,
+            x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
-            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
-                crate::c5::codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
+            bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
+                crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
             ),
             symbols: self.symbols,
             extern_function_imports: self.extern_function_imports,
@@ -1563,7 +1563,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 .b
                 .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
             self.b
-                .set_call_ret_type_tag(c, Some(crate::c5::types::void_ty()));
+                .set_call_ret_type_tag(c, Some(crate::badc_codegen::types::void_ty()));
             if let Some(es) = self.module.exc_state {
                 let a_addr = self.b.imm_data(es.active);
                 let act = self.b.load(a_addr, LoadKind::U8);
@@ -5619,7 +5619,7 @@ fn build_sig_abi_ex(
         }
     }
 
-    let void = Some(crate::c5::types::void_ty());
+    let void = Some(crate::badc_codegen::types::void_ty());
     let (ret_is_fp, ret_is_f32, ret_c5_tag) = match sig.return_type {
         Some(rt) if types.is_aggregate(rt) => (false, false, agg_abi.c_type(types, rt).or(void)),
         Some(rt) => match types.real_width(rt) {

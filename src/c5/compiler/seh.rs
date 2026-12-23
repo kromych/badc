@@ -6,13 +6,13 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::super::ast::{SehFunclet, SehHandler, Stmt, StmtId};
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::super::ms_intrinsic::Op;
 use super::super::token::Token;
 use super::Compiler;
 use super::diag::Category;
 use super::stmt::Cleanup;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
 
 /// The filter value that runs the `__except` body.
 const EXCEPTION_EXECUTE_HANDLER: i64 = 1;

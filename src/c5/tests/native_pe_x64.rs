@@ -549,7 +549,7 @@ fn windows_crt_open_flags_defined() {
 
 #[test]
 fn cross_unit_thread_local_rebased() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // A cross-unit `extern _Thread_local` on Windows/x86_64 reads the
         // variable at its offset within the merged TLS block. When a padding
         // unit's TLS precedes the definer's, the definer's vars move past
@@ -692,8 +692,8 @@ fn build_pe_bytes(src: &str) -> Vec<u8> {
     // Byte-exact assertions hold only with the full register file; pin
     // the allocator to the full pool so the codegen_test pressure knobs
     // (BADC_MAX_GPR / BADC_MAX_FPR) do not perturb the encoding.
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-        crate::c5::object::emit_native_single_tu_for_test(
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::WindowsX64,
             NativeOptions::default(),

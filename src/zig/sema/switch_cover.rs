@@ -14,7 +14,7 @@ use crate::zig::types::{TypeId, TypeKind};
 use super::body::FnAnalyzer;
 use super::comptime_val::tag_value;
 use super::eval::EvalEnv;
-use crate::c5::bigint::BigInt;
+use crate::badc_codegen::bigint::BigInt;
 
 /// The values a `switch` operand type takes, as the validation sees them.
 enum Domain {

@@ -3,7 +3,7 @@
 //! object's width, and its value is converted to and from that integer.
 
 use super::{FnIrGen, IrVal};
-use crate::c5::ir::{AtomicRmwOp, BinOp, LoadKind, MemOrder, StoreKind, ValueId};
+use crate::badc_codegen::ir::{AtomicRmwOp, BinOp, LoadKind, MemOrder, StoreKind, ValueId};
 use crate::zig::hir::{HirAtomicRmwOp, HirBinOp, HirBuiltinOp, HirExpr};
 use crate::zig::irgen::wide_int::normalize_int;
 use crate::zig::irgen::{load_kind_for, store_kind_for};

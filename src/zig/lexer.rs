@@ -8,7 +8,7 @@ use super::diag::{Phase, ZigError, ZigNote};
 use super::number_literal::{self, Number};
 use super::span::Span;
 use super::token::{KEYWORDS, PUNCTUATION, Token, TokenKind};
-use crate::c5::softfloat::{F128, Format};
+use crate::badc_codegen::softfloat::{F128, Format};
 
 pub fn lex(source: &str) -> Result<Vec<Token>, Vec<ZigError>> {
     let mut l = Lexer::new(source);

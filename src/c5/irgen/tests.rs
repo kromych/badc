@@ -1,8 +1,8 @@
 use super::super::ast::{Ast, SrcPos};
-use super::super::ir::{BinOp, Inst};
-use super::super::symbol::Symbol;
 use super::super::token::Token;
 use super::*;
+use crate::badc_codegen::ir::{BinOp, Inst};
+use crate::badc_codegen::symbol::Symbol;
 
 fn empty_symbols() -> alloc::vec::Vec<Symbol> {
     alloc::vec::Vec::new()
@@ -30,7 +30,7 @@ fn walk(
         true,
         Default::default(),
         false,
-        (crate::c5::X86Features::NONE, false, false),
+        (crate::badc_codegen::X86Features::NONE, false, false),
     )
     .map(|(func, _)| func)
 }

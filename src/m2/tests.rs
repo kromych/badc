@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::diag::{Code, Level};
+use crate::badc_codegen::diag::{Code, Level};
 
 use super::*;
 
@@ -1201,7 +1201,7 @@ END SbpAndXds.
 #[test]
 fn a_long_operator_chain_is_refused_not_walked() {
     use super::sema::analyze_unit;
-    let most = crate::c5::expr_depth_limit() as usize;
+    let most = crate::depth::expr_depth_limit() as usize;
     let module =
         |rhs: String| format!("MODULE P;\nVAR x: INTEGER; b: BOOLEAN;\nBEGIN\n  {rhs}\nEND P.\n");
     for (lhs, term, op) in [("x", "x", " + "), ("x", "x", " * "), ("b", "b", " OR ")] {
@@ -1651,7 +1651,7 @@ fn gm2_asm_statement_reads_its_operand_lists() {
 #[cfg(feature = "inline-asm")]
 #[test]
 fn gm2_asm_statement_errors_follow_cs_operand_rules() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let decls = "CONST K = 3; TYPE R = RECORD a, b: INTEGER END; \
                  VAR x, y: LONGCARD; i: INTEGER; r: R;";
     let check = |target: Target, stmt: &str| -> Result<(), String> {
@@ -1765,7 +1765,7 @@ fn gm2_asm_statement_errors_follow_cs_operand_rules() {
 /// no target names none.
 #[test]
 fn pragmas_name_the_target_through_xds_equations() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let selected = |options: ParseOptions, cond: &str| -> bool {
         let src =
             alloc::format!("MODULE M; <* IF {cond} THEN *> VAR yes: INTEGER; <* END *> END M.");

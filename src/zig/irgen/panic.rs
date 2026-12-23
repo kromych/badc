@@ -7,12 +7,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::ModuleIrGen;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgPlacement, plan_param_regs_aggs};
-use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::symbol::Linkage;
-use crate::c5::symbol::Symbol;
-use crate::c5::symbol::SymbolClass;
+use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::Linkage;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::{ArgPlacement, plan_param_regs_aggs};
 use crate::zig::diag::{Phase, ZigError, ZigNote};
 use crate::zig::hir::{FnId, HirReloc};
 use crate::zig::sema::comptime_val::tag_value;
@@ -145,7 +145,7 @@ impl ModuleIrGen<'_> {
         sym.class = SymbolClass::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = true;
-        sym.type_ = crate::c5::types::void_ty();
+        sym.type_ = crate::badc_codegen::types::void_ty();
         sym.linkage = Linkage::Internal;
         sym.artificial = true;
         self.symbols.push(sym);
@@ -158,8 +158,8 @@ impl ModuleIrGen<'_> {
                 widths.set(i, 8);
             }
             b.set_param_widths(widths);
-            b.set_ret_type_tag(crate::c5::types::void_ty(), self.target);
-            let _ = b.intrinsic(crate::c5::op::Intrinsic::Trap as i64, Vec::new());
+            b.set_ret_type_tag(crate::badc_codegen::types::void_ty(), self.target);
+            let _ = b.intrinsic(crate::badc_codegen::op::Intrinsic::Trap as i64, Vec::new());
             b.unreachable();
             b.place_region_members();
             b.set_end_pc(pc + 1);
@@ -196,7 +196,7 @@ impl ModuleIrGen<'_> {
             widths.set(i, 8);
         }
         b.set_param_widths(widths);
-        b.set_ret_type_tag(crate::c5::types::void_ty(), self.target);
+        b.set_ret_type_tag(crate::badc_codegen::types::void_ty(), self.target);
         let aggs = [const { None }; PANIC_ARGS];
         let plan =
             plan_param_regs_aggs(PANIC_ARGS, &FpMask::EMPTY, self.target.abi(), &aggs, widths);

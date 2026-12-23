@@ -805,8 +805,8 @@ impl<'a> Exp<'a> {
             if self.ar.too_large || out.len() + rest.len() > most {
                 if !self.ar.too_large {
                     self.ar.too_large = true;
-                    pp.record_pp_error(crate::c5::error::C5Error::at(
-                        crate::c5::diag::Code::LIMIT,
+                    pp.record_pp_error(crate::badc_codegen::error::C5Error::at(
+                        crate::badc_codegen::diag::Code::LIMIT,
                         self.filename,
                         self.src_line(),
                         format!("a macro expands to more than {most} tokens"),
@@ -1711,8 +1711,8 @@ impl Preprocessor {
                 plural(want)
             )
         };
-        self.record_pp_error(crate::c5::error::C5Error::at(
-            crate::c5::diag::Code::MACRO,
+        self.record_pp_error(crate::badc_codegen::error::C5Error::at(
+            crate::badc_codegen::diag::Code::MACRO,
             filename,
             line_no,
             &msg,
@@ -1746,8 +1746,8 @@ impl Preprocessor {
             return;
         }
         let msg = format!("`##` cannot appear at either end of the replacement list of `{name}`");
-        self.record_pp_error(crate::c5::error::C5Error::at(
-            crate::c5::diag::Code::MACRO,
+        self.record_pp_error(crate::badc_codegen::error::C5Error::at(
+            crate::badc_codegen::diag::Code::MACRO,
             filename,
             line_no,
             &msg,

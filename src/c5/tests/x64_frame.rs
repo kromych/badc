@@ -17,7 +17,7 @@
 
 use super::codegen::{elf_func_symbols, function_bytes, text_relocs};
 use super::perf_codegen::{X64Insn, x64_insns};
-use crate::c5::codegen::PrologueStep;
+use crate::badc_codegen::PrologueStep;
 use crate::{
     Hardening, NativeOptions, PatchableEntry, Profiling, StackProtect, StackProtector, Target,
 };
@@ -48,7 +48,7 @@ fn object(
         optimize,
         ..opts
     };
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
         emit_native_with_options(&program, target, opts)
     })
     .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"))
@@ -624,7 +624,7 @@ fn only_a_parameter_read_from_memory_keeps_a_cell() {
         frame_larger_than: Some(0),
         ..NativeOptions::new().with_optimize()
     };
-    let build = crate::c5::codegen::lower_for(&program, target, opts).expect("lower");
+    let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
     let report = (build.diagnostics.iter())
         .find(|d| d.text.contains("function `six`"))
         .expect("a frame report");
@@ -1025,10 +1025,10 @@ fn a_returned_aggregate_is_read_ahead_of_the_epilogue() {
 
 /// The link path's decoder over `name` of `obj`, with the window the
 /// structured record implies.
-fn decoded(obj: &[u8], name: &str) -> (crate::c5::codegen::FnUnwind, Vec<u8>) {
+fn decoded(obj: &[u8], name: &str) -> (crate::badc_codegen::FnUnwind, Vec<u8>) {
     let code = function_bytes(obj, name);
     let n = code.len() as u32;
-    let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
+    let uw = crate::badc_codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
     (uw, code)
 }
 

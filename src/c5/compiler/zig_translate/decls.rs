@@ -9,8 +9,8 @@ use super::super::zig_record::{ParamSpelling, SrcAt};
 use super::bodies::{self, Param};
 use super::types::{Proto, ProtoList, ProtoParts, R, View, field_dims, sym_dims, tag_id};
 use super::{Container, Node, Tr, builtin_typedef, names};
-use crate::c5::symbol::Linkage;
-use crate::c5::types as ct;
+use crate::badc_codegen::symbol::Linkage;
+use crate::badc_codegen::types as ct;
 
 /// An enumerator: its name, its Zig type and its value.
 pub(super) type Enumerator = (String, String, String);
@@ -18,7 +18,7 @@ pub(super) type Enumerator = (String, String, String);
 /// A member of a record as declared: a named field, or an anonymous
 /// struct or union whose members the record's field list holds promoted.
 struct Member<'a> {
-    field: Option<&'a crate::c5::types::StructField>,
+    field: Option<&'a crate::badc_codegen::types::StructField>,
     anon: Option<usize>,
     /// The position of the member's first entry in the record's fields.
     index: usize,
@@ -640,7 +640,7 @@ impl<'c> Tr<'c> {
 
     /// Note function `name` as a member of the record its first parameter
     /// is or points to.
-    fn add_member_fn(&mut self, f: &crate::c5::symbol::FnType, name: &str) {
+    fn add_member_fn(&mut self, f: &crate::badc_codegen::symbol::FnType, name: &str) {
         let Some(&ty) = f.params.types.first() else {
             return;
         };
@@ -716,7 +716,9 @@ impl<'c> Tr<'c> {
                     ty = typed;
                     x
                 }
-                (true, Some(crate::c5::symbol::ConstObjectValue::Int(n))) if depth == 0 => {
+                (true, Some(crate::badc_codegen::symbol::ConstObjectValue::Int(n)))
+                    if depth == 0 =>
+                {
                     n.to_string()
                 }
                 _ => {
@@ -725,7 +727,7 @@ impl<'c> Tr<'c> {
                 }
             };
             let export = match s.linkage {
-                crate::c5::symbol::Linkage::Internal => "",
+                crate::badc_codegen::symbol::Linkage::Internal => "",
                 _ if s.is_weak => "",
                 _ => "export ",
             };

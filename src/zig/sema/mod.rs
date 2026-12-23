@@ -25,7 +25,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::target::Target;
+use crate::badc_codegen::target::Target;
 
 use super::ast::*;
 use super::diag::{Phase, ZigError, ZigNote};
@@ -38,8 +38,8 @@ use self::comptime_val::{
     serialize_comptime,
 };
 use self::eval::{EvalEnv, const_env};
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::F128;
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::F128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildMode {

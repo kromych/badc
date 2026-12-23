@@ -4,10 +4,10 @@
 use super::access::{load_kind_for, store_kind_for};
 use super::types::{is_bool_scalar, is_floating_scalar, type_size_bytes};
 use super::*;
-use crate::c5::ast::expr_ty;
-use crate::c5::types::{
+use crate::badc_codegen::types::{
     ATOMIC_LIBCALLS, AtomicAccess, AtomicLayout, atomic_layout, is_atomic_object_ty, non_atomic_ty,
 };
+use crate::c5::ast::expr_ty;
 
 const SEQ_CST: MemOrder = MemOrder::SeqCst;
 
@@ -163,15 +163,15 @@ impl<'a> Walker<'a> {
         let sym = sym as u32;
         let target_pc = live_fun_val(self.symbols, sym, 0);
         let n = args.len();
-        let conv = crate::c5::target::CallConv::Target;
-        let mask = crate::c5::ir::FpMask::EMPTY;
+        let conv = crate::badc_codegen::target::CallConv::Target;
+        let mask = crate::badc_codegen::ir::FpMask::EMPTY;
         let call = if target_pc == 0 {
             b.call_extern(sym, args, n, false, mask, conv)
         } else {
             b.call(target_pc as usize, args, n, false, mask, conv)
         };
         let pw = self.target.ptr_width_bytes() as u32;
-        let mut widths = crate::c5::ir::ArgWidths::default();
+        let mut widths = crate::badc_codegen::ir::ArgWidths::default();
         widths.set(0, pw);
         widths.set(1, pw);
         widths.set(2, pw);
@@ -179,14 +179,14 @@ impl<'a> Walker<'a> {
             widths.set(3, pw);
             widths.set(4, 4);
             widths.set(5, 4);
-            b.set_call_ret_type_tag(call, Some(crate::c5::types::Ty::Bool as i64));
+            b.set_call_ret_type_tag(call, Some(crate::badc_codegen::types::Ty::Bool as i64));
         } else if name == "__atomic_exchange" {
             widths.set(3, pw);
             widths.set(4, 4);
-            b.set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
+            b.set_call_ret_type_tag(call, Some(crate::badc_codegen::types::void_ty()));
         } else {
             widths.set(3, 4);
-            b.set_call_ret_type_tag(call, Some(crate::c5::types::void_ty()));
+            b.set_call_ret_type_tag(call, Some(crate::badc_codegen::types::void_ty()));
         }
         b.set_call_arg_widths(call, widths);
         Ok(call)

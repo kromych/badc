@@ -4,8 +4,8 @@
 
 use super::super::types::{is_bool_scalar, is_float_ty, is_floating_scalar};
 use super::*;
-use crate::c5::softfloat::F128;
-use crate::c5::types::{LONG_DOUBLE_LIBCALLS, long_double_ty};
+use crate::badc_codegen::softfloat::F128;
+use crate::badc_codegen::types::{LONG_DOUBLE_LIBCALLS, long_double_ty};
 
 impl<'a> Walker<'a> {
     /// Whether a value of `ty` is a `long double` held as its image.
@@ -46,7 +46,7 @@ impl<'a> Walker<'a> {
     pub(in super::super) fn ld_step(&mut self, b: &mut SsaBuilder, v: ValueId, by: i64) -> ValueId {
         let step = self.ld_const(
             b,
-            F128::from_i128(by.into(), crate::c5::softfloat::Format::F128),
+            F128::from_i128(by.into(), crate::badc_codegen::softfloat::Format::F128),
         );
         self.ld_binop(b, BinOp::Fadd, v, step)
     }
@@ -91,8 +91,8 @@ impl<'a> Walker<'a> {
             Expr::FloatLit { bits, ty } => match self.ast.long_double_lits.get(&id) {
                 Some(&c) => F128::from_bits(c),
                 None if is_float_ty(*ty) => {
-                    let single = crate::c5::softfp::f64_to_f32(*bits);
-                    F128::from_image(single.into(), crate::c5::softfloat::Format::F32)
+                    let single = crate::badc_codegen::softfp::f64_to_f32(*bits);
+                    F128::from_image(single.into(), crate::badc_codegen::softfloat::Format::F32)
                 }
                 None => F128::from_f64(f64::from_bits(*bits)),
             },
@@ -131,7 +131,7 @@ impl<'a> Walker<'a> {
         id: ExprId,
         to: i64,
     ) -> Option<ValueId> {
-        use crate::c5::softfloat::Format;
+        use crate::badc_codegen::softfloat::Format;
         let v = self.ld_fold(id)?.quieted();
         if is_bool_scalar(to) {
             return Some(b.imm(i64::from(!v.is_zero())));
@@ -199,9 +199,9 @@ impl<'a> Walker<'a> {
         let slot = alloc::format!("{name}.libcall");
         let sym = (self.symbols.iter().position(|s| s.name == slot))
             .unwrap_or_else(|| panic!("the compiler declares `{slot}`")) as u32;
-        let conv = crate::c5::target::CallConv::Target;
+        let conv = crate::badc_codegen::target::CallConv::Target;
         let (mut vals, mut aggs) = (alloc::vec::Vec::new(), alloc::vec::Vec::new());
-        let mut mask = crate::c5::ir::FpMask::EMPTY;
+        let mut mask = crate::badc_codegen::ir::FpMask::EMPTY;
         for (i, &(v, ty)) in args.iter().enumerate() {
             let desc =
                 crate::c5::compiler::host_abi_agg_desc_conv(self.structs, self.target, conv, ty);
@@ -211,7 +211,7 @@ impl<'a> Walker<'a> {
             aggs.push(desc.map(|d| b.intern_agg_desc(d)));
             vals.push(v);
         }
-        let mut widths = crate::c5::ir::ArgWidths::default();
+        let mut widths = crate::badc_codegen::ir::ArgWidths::default();
         if self.returns_through_out_ptr(conv, ret) {
             let (result_slot, out_arg) = self.out_ptr_arg(b, ret);
             let mut all_vals = alloc::vec::Vec::with_capacity(vals.len() + 1);

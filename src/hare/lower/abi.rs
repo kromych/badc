@@ -3,13 +3,13 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::abi_classify::{
+use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, RegClass, ScalarKind, arg_align, classify_aggregate,
     register_slots,
 };
-use crate::c5::ir::{AggDesc, LoadKind, StoreKind};
-use crate::c5::op::VaArgDesc;
-use crate::c5::target::CallConv;
+use crate::badc_codegen::ir::{AggDesc, LoadKind, StoreKind};
+use crate::badc_codegen::op::VaArgDesc;
+use crate::badc_codegen::target::CallConv;
 
 use super::super::ast::PrimType;
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId, TypeStore};
@@ -105,8 +105,8 @@ pub(crate) fn ptr_store_kind(ts: &TypeStore) -> StoreKind {
 }
 
 pub(crate) fn hare_c_type_tag(ts: &TypeStore, ty: TypeId) -> i64 {
-    use crate::c5::types::Ty;
-    use crate::c5::types::{UNSIGNED_BIT, void_ty};
+    use crate::badc_codegen::types::Ty;
+    use crate::badc_codegen::types::{UNSIGNED_BIT, void_ty};
     if is_zero_sized(ts, ty) {
         return void_ty();
     }

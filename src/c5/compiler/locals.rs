@@ -9,15 +9,15 @@
 //! runtime stores standing in for constant bytes where an element's
 //! value is not known until the program runs.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
 use super::initializer::{DataStore, DesignatorRule, InitTarget};
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     apply_qual_bits, is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty,
     is_struct_value_ty, is_vector_ty, remove_ptr_level, struct_id_of,
 };
@@ -53,8 +53,8 @@ pub(super) struct DeclAlign {
 pub(super) struct BlockFunction {
     pub(super) ret: super::redeclaration::Spelled,
     pub(super) params: super::function::ParsedParams,
-    pub(super) ret_fn: Option<(alloc::boxed::Box<crate::c5::symbol::FnType>, i64)>,
-    pub(super) conv: Option<crate::c5::target::CallConv>,
+    pub(super) ret_fn: Option<(alloc::boxed::Box<crate::badc_codegen::symbol::FnType>, i64)>,
+    pub(super) conv: Option<crate::badc_codegen::target::CallConv>,
     pub(super) lineage: (i64, i64),
 }
 
@@ -89,8 +89,8 @@ struct LocalDeclarator {
     /// The declarator carries `__attribute__((uninitialized))`, which opts
     /// the object out of `-ftrivial-auto-var-init`.
     uninitialized: bool,
-    asm_reg: Option<crate::c5::symbol::AsmRegister>,
-    base_spelling: crate::c5::symbol::DeclSpelling,
+    asm_reg: Option<crate::badc_codegen::symbol::AsmRegister>,
+    base_spelling: crate::badc_codegen::symbol::DeclSpelling,
     /// `None` for a block-scope `extern`, which reserves no storage.
     decl_align: Option<DeclAlign>,
 }
@@ -259,13 +259,13 @@ impl Compiler {
         }
         // A static local, or the pointee alignment a type-position attribute
         // carries, is placed like a file-scope object.
-        if req_align.max(type_align) > crate::c5::target::MAX_STATIC_ALIGN as i64 {
+        if req_align.max(type_align) > crate::badc_codegen::target::MAX_STATIC_ALIGN as i64 {
             return Err(self.compile_err(
                 Code::LIMIT,
                 format!(
                     "requested alignment {} exceeds the supported maximum of {}",
                     req_align.max(type_align),
-                    crate::c5::target::MAX_STATIC_ALIGN
+                    crate::badc_codegen::target::MAX_STATIC_ALIGN
                 ),
             ));
         }
@@ -412,12 +412,15 @@ impl Compiler {
 
     pub(super) fn record_multi_cell_temp(&mut self, slot: i64, cells: i64, ty: i64) {
         self.multi_cell_temps.push((slot, cells));
-        let facts =
-            crate::c5::types::ssp_classify(&self.structs, ty, 0, false, &|t| self.size_of_type(t));
+        let facts = crate::badc_codegen::types::ssp_classify(&self.structs, ty, 0, false, &|t| {
+            self.size_of_type(t)
+        });
         if facts.has_array && !self.array_temps.contains(&slot) {
             self.array_temps.push(slot);
         }
-        if crate::c5::types::is_vector_ty(&self.structs, ty) && !self.vector_temps.contains(&slot) {
+        if crate::badc_codegen::types::is_vector_ty(&self.structs, ty)
+            && !self.vector_temps.contains(&slot)
+        {
             self.vector_temps.push(slot);
         }
     }
@@ -482,7 +485,7 @@ impl Compiler {
         // A dllimport object is declared, never defined, here.
         if self.pending.attrs.dllimport
             && !is_static
-            && self.target.binary_format() == crate::c5::target::BinaryFormat::Pe
+            && self.target.binary_format() == crate::badc_codegen::target::BinaryFormat::Pe
         {
             is_extern = true;
         }
@@ -547,7 +550,7 @@ impl Compiler {
             let (mut ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;
             array_size = array_size_vla;
             if is_constexpr {
-                ty = crate::c5::types::add_object_const(ty);
+                ty = crate::badc_codegen::types::add_object_const(ty);
             }
             if implicit_int {
                 let what = super::decl_base::ImplicitInt::Declarator(loc_idx);
@@ -820,10 +823,10 @@ impl Compiler {
             self.symbols[d.loc_idx].is_constexpr = d.is_constexpr;
             self.symbols[d.loc_idx].is_const_qualified = object_const
                 && d.array_size == 0
-                && (crate::c5::types::is_integer_scalar_ty(d.ty)
+                && (crate::badc_codegen::types::is_integer_scalar_ty(d.ty)
                     || (d.is_constexpr
-                        && (crate::c5::types::is_floating_scalar(d.ty)
-                            || crate::c5::types::is_pointer_ty(d.ty))));
+                        && (crate::badc_codegen::types::is_floating_scalar(d.ty)
+                            || crate::badc_codegen::types::is_pointer_ty(d.ty))));
             self.symbols[d.loc_idx].storage_is_const = object_const;
             if d.is_constexpr {
                 let restrict_qual = d.base_spelling.base_restrict || d.base_spelling.outer_restrict;
@@ -872,7 +875,7 @@ impl Compiler {
             // TR 18037 5.1.2 (GNU C named address spaces): an object
             // in `__seg_gs` / `__seg_fs` needs static storage; a
             // frame slot has no segment.
-            if crate::c5::types::segment_of_object_ty(d.ty).is_some() {
+            if crate::badc_codegen::types::segment_of_object_ty(d.ty).is_some() {
                 return Err(self.compile_err(
                     Code::INVALID_DECLARATION,
                     "a named address space requires static storage",
@@ -914,10 +917,10 @@ impl Compiler {
                     ));
                 }
                 if d.array_size == 0
-                    && !crate::c5::types::is_struct_value_ty(d.ty)
-                    && (crate::c5::types::is_integer_scalar_ty(d.ty)
-                        || crate::c5::types::is_floating_scalar(d.ty)
-                        || crate::c5::types::is_pointer_ty(d.ty))
+                    && !crate::badc_codegen::types::is_struct_value_ty(d.ty)
+                    && (crate::badc_codegen::types::is_integer_scalar_ty(d.ty)
+                        || crate::badc_codegen::types::is_floating_scalar(d.ty)
+                        || crate::badc_codegen::types::is_pointer_ty(d.ty))
                 {
                     self.symbols[d.loc_idx].const_object_value =
                         Some(self.fold_constexpr_local_scalar(d.ty)?);
@@ -925,9 +928,9 @@ impl Compiler {
             } else if self.declared_object_is_const(d.ty)
                 && d.array_size == 0
                 && d.asm_reg.is_none()
-                && !crate::c5::types::is_volatile_ty(d.ty)
-                && (crate::c5::types::is_integer_scalar_ty(d.ty)
-                    || crate::c5::types::is_floating_scalar(d.ty))
+                && !crate::badc_codegen::types::is_volatile_ty(d.ty)
+                && (crate::badc_codegen::types::is_integer_scalar_ty(d.ty)
+                    || crate::badc_codegen::types::is_floating_scalar(d.ty))
                 && self.lex.tk == Token::Assign
             {
                 self.symbols[d.loc_idx].const_object_value =
@@ -953,7 +956,7 @@ impl Compiler {
             }
             let r = if r.is_ok()
                 && d.is_constexpr
-                && (d.array_size != 0 || crate::c5::types::is_struct_value_ty(d.ty))
+                && (d.array_size != 0 || crate::badc_codegen::types::is_struct_value_ty(d.ty))
             {
                 if !self.pending_local_runtime_elements.is_empty() {
                     Err(self.compile_err(
@@ -1115,7 +1118,7 @@ impl Compiler {
             type_: f.ret.ty,
             incomplete_enum_tag: f.ret.enum_tag,
             val: 0,
-            fn_type: crate::c5::symbol::FnType {
+            fn_type: crate::badc_codegen::symbol::FnType {
                 params: f.params.fn_params(),
                 conv,
                 conv_named,
@@ -1246,7 +1249,7 @@ impl Compiler {
     fn fresh_name_slot(&mut self, idx: usize) -> usize {
         let name = self.symbols[idx].name.clone();
         let hash = crate::c5::lexer::hash_name(name.as_bytes());
-        self.symbols.push(crate::c5::symbol::Symbol {
+        self.symbols.push(crate::badc_codegen::symbol::Symbol {
             name,
             token: Token::Id as i64,
             ..Default::default()
@@ -1274,9 +1277,9 @@ impl Compiler {
         let sym = &mut self.symbols[idx];
         sym.scoped_fn_decl = true;
         sym.linkage = if is_static {
-            crate::c5::symbol::Linkage::Internal
+            crate::badc_codegen::symbol::Linkage::Internal
         } else {
-            crate::c5::symbol::Linkage::External
+            crate::badc_codegen::symbol::Linkage::External
         };
     }
 
@@ -1350,7 +1353,11 @@ impl Compiler {
     }
 
     /// The binding of `idx` saved at `at`; `None` for the live slot.
-    fn saved_binding(&self, idx: usize, at: SavedAt) -> Option<&crate::c5::symbol::ScopedBinding> {
+    fn saved_binding(
+        &self,
+        idx: usize,
+        at: SavedAt,
+    ) -> Option<&crate::badc_codegen::symbol::ScopedBinding> {
         match at {
             SavedAt::Top => Some(&self.symbols[idx].outer),
             SavedAt::Block(level, at) => Some(self.block_scopes[level][at].outer()),
@@ -1362,7 +1369,7 @@ impl Compiler {
         &mut self,
         idx: usize,
         at: SavedAt,
-    ) -> Option<&mut crate::c5::symbol::ScopedBinding> {
+    ) -> Option<&mut crate::badc_codegen::symbol::ScopedBinding> {
         match at {
             SavedAt::Top => Some(&mut self.symbols[idx].outer),
             SavedAt::Block(level, at) => Some(self.block_scopes[level][at].outer_mut()),
@@ -1492,7 +1499,7 @@ impl Compiler {
         let hash = crate::c5::lexer::hash_name(name.as_bytes());
         let record_idx = self.symbols.len();
         let src = &self.symbols[loc_idx];
-        self.symbols.push(crate::c5::symbol::Symbol {
+        self.symbols.push(crate::badc_codegen::symbol::Symbol {
             name,
             token: Token::Id as i64,
             class: Token::Glo as i64,
@@ -1504,7 +1511,7 @@ impl Compiler {
             fam_init_bytes: fam_tail,
             data_align: src.data_align,
             is_thread_local: src.is_thread_local,
-            linkage: crate::c5::symbol::Linkage::Internal,
+            linkage: crate::badc_codegen::symbol::Linkage::Internal,
             defined_here: true,
             has_initializer: true,
             implicit_zero: !initialized,
@@ -1512,8 +1519,8 @@ impl Compiler {
             storage_is_const: src.storage_is_const,
             // Declaration shape and debug facts, so an `Expr::Ident`
             // routed to the record reads what the binding declared.
-            fn_type: crate::c5::symbol::FnType {
-                params: crate::c5::symbol::FnParams {
+            fn_type: crate::badc_codegen::symbol::FnType {
+                params: crate::badc_codegen::symbol::FnParams {
                     types: src.params().to_vec(),
                     variadic: src.is_variadic(),
                     ..Default::default()
@@ -1528,7 +1535,7 @@ impl Compiler {
             is_const_qualified: src.is_const_qualified,
             const_object_value: src.const_object_value,
             is_constexpr: src.is_constexpr,
-            binding: crate::c5::symbol::BindingInfo {
+            binding: crate::badc_codegen::symbol::BindingInfo {
                 decl_spelling: src.binding.decl_spelling,
                 decl_line: src.binding.decl_line,
                 decl_file: src.binding.decl_file,
@@ -1998,14 +2005,14 @@ impl Compiler {
             self.pending.vla_dim_expr = Some(self.ast.push_expr(count, pos));
             return Ok((ty, super::VLA_ARRAY_SIZE));
         }
-        let elem = self.structs[crate::c5::types::struct_id_of(ty)].fields[0].ty;
+        let elem = self.structs[crate::badc_codegen::types::struct_id_of(ty)].fields[0].ty;
         let size_t = self.size_t_ty();
         let pos = self.ast_src_pos();
         let bytes = self.ast.push_expr(Expr::VlaSizeof { size_slot: slot }, pos);
         let elem_size = self.element_bytes(elem);
         let count = self.ast.push_expr(
             Expr::Binary {
-                op: crate::c5::ir::BinOp::Divu,
+                op: crate::badc_codegen::ir::BinOp::Divu,
                 lhs: bytes,
                 rhs: elem_size,
                 ty: size_t,
@@ -2053,7 +2060,7 @@ impl Compiler {
                 let bytes = self.element_bytes(elem_ty);
                 let ty = self.size_t_ty();
                 let pos = self.ast_src_pos();
-                let op = crate::c5::ir::BinOp::Mul;
+                let op = crate::badc_codegen::ir::BinOp::Mul;
                 let mul = super::super::ast::Expr::Binary {
                     op,
                     lhs: dim,
@@ -2099,15 +2106,15 @@ impl Compiler {
         &mut self,
         loc_idx: usize,
         ty: i64,
-        sve: crate::c5::types::SveType,
+        sve: crate::badc_codegen::types::SveType,
     ) -> Result<(), C5Error> {
         use super::super::ast::Expr;
-        use crate::c5::op::Intrinsic;
+        use crate::badc_codegen::op::Intrinsic;
         let ptr_slot = self.reserve_slots(1);
         let size_slot = self.reserve_slots(1);
         let kind = match sve {
-            crate::c5::types::SveType::Predicate => Intrinsic::SvePlBytes,
-            crate::c5::types::SveType::Vector { .. } => Intrinsic::SveVlBytes,
+            crate::badc_codegen::types::SveType::Predicate => Intrinsic::SvePlBytes,
+            crate::badc_codegen::types::SveType::Vector { .. } => Intrinsic::SveVlBytes,
         };
         let pos = self.ast_src_pos();
         let size_ty = self.size_t_ty();
@@ -2215,9 +2222,9 @@ impl Compiler {
     fn try_fold_const_object_init(
         &mut self,
         ty: i64,
-    ) -> Result<Option<crate::c5::symbol::ConstObjectValue>, C5Error> {
+    ) -> Result<Option<crate::badc_codegen::symbol::ConstObjectValue>, C5Error> {
         use super::const_expr::ConstVal;
-        use crate::c5::symbol::ConstObjectValue;
+        use crate::badc_codegen::symbol::ConstObjectValue;
         let cp = self.mark_parse();
         self.next()?; // `=`
         // C99 6.7.8p11: a scalar initializer may be brace-wrapped.
@@ -2244,18 +2251,21 @@ impl Compiler {
                 // (a string literal's data offset), not a value.
                 ConstVal::Int { ty: vty, .. } if is_pointer_ty(vty) => None,
                 ConstVal::Int { .. } | ConstVal::Float { .. } => {
-                    if crate::c5::types::is_floating_scalar(ty) {
+                    if crate::badc_codegen::types::is_floating_scalar(ty) {
                         Some(ConstObjectValue::FloatBits(self.float_image(val, ty)))
                     } else {
                         // Convert to the declared type (C99 6.7.8p11).
                         let bytes = self.size_of_type(ty);
-                        let is_bool = crate::c5::types::strip_unsigned(ty) == Ty::Bool as i64;
-                        Some(ConstObjectValue::Int(crate::c5::types::narrow_const_int(
-                            bytes,
-                            crate::c5::types::is_unsigned_ty(ty),
-                            is_bool,
-                            val.as_i128(),
-                        ) as i64))
+                        let is_bool =
+                            crate::badc_codegen::types::strip_unsigned(ty) == Ty::Bool as i64;
+                        Some(ConstObjectValue::Int(
+                            crate::badc_codegen::types::narrow_const_int(
+                                bytes,
+                                crate::badc_codegen::types::is_unsigned_ty(ty),
+                                is_bool,
+                                val.as_i128(),
+                            ) as i64,
+                        ))
                     }
                 }
                 _ => None,
@@ -2274,8 +2284,8 @@ impl Compiler {
     fn fold_constexpr_local_scalar(
         &mut self,
         ty: i64,
-    ) -> Result<crate::c5::symbol::ConstObjectValue, C5Error> {
-        use crate::c5::symbol::ConstObjectValue;
+    ) -> Result<crate::badc_codegen::symbol::ConstObjectValue, C5Error> {
+        use crate::badc_codegen::symbol::ConstObjectValue;
         let cp = self.mark_parse();
         self.next()?; // `=`
         let braced = self.lex.tk == '{';
@@ -2318,14 +2328,14 @@ impl Compiler {
         }
         let rec = if is_pointer_ty(ty) {
             ConstObjectValue::Int(0)
-        } else if crate::c5::types::is_floating_scalar(ty) {
+        } else if crate::badc_codegen::types::is_floating_scalar(ty) {
             ConstObjectValue::FloatBits(self.float_image(val, ty))
         } else {
             let bytes = self.size_of_type(ty);
-            let is_bool = crate::c5::types::strip_unsigned(ty) == Ty::Bool as i64;
-            ConstObjectValue::Int(crate::c5::types::narrow_const_int(
+            let is_bool = crate::badc_codegen::types::strip_unsigned(ty) == Ty::Bool as i64;
+            ConstObjectValue::Int(crate::badc_codegen::types::narrow_const_int(
                 bytes,
-                crate::c5::types::is_unsigned_ty(ty),
+                crate::badc_codegen::types::is_unsigned_ty(ty),
                 is_bool,
                 val.as_i128(),
             ) as i64)
@@ -2764,7 +2774,7 @@ impl Compiler {
         let repeat =
             |width: i64| -> u64 { (0..width).fold(0u64, |acc, _| (acc << 8) | u64::from(byte)) };
         let wide_long_double = is_long_double_ty(ty)
-            && self.target.long_double() != crate::c5::target::LongDoubleKind::F64;
+            && self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64;
         let scalar = !is_array
             && size <= 8
             && !is_struct_value_ty(ty)
@@ -2812,7 +2822,7 @@ impl Compiler {
     #[allow(clippy::needless_late_init)]
     pub(super) fn parse_block_compound_literal(
         &mut self,
-        (t, elem_fn): (i64, Option<(crate::c5::symbol::FnType, i64)>),
+        (t, elem_fn): (i64, Option<(crate::badc_codegen::symbol::FnType, i64)>),
         array_dims: &[i64],
     ) -> Result<(), C5Error> {
         // A compound literal reuses the three pending-init carriers as
@@ -3065,7 +3075,7 @@ impl Compiler {
     pub(super) fn union_cast_literal(
         &mut self,
         t: i64,
-        m: crate::c5::types::StructField,
+        m: crate::badc_codegen::types::StructField,
     ) -> Result<(), C5Error> {
         use super::super::ast::{
             LocalInit, LocalInitPrelude, RuntimeInitElement, RuntimeInitValue,
@@ -3332,7 +3342,7 @@ impl Compiler {
         &mut self,
         local_val: i64,
         base: i64,
-        elem: (i64, Option<(crate::c5::symbol::FnType, i64)>),
+        elem: (i64, Option<(crate::badc_codegen::symbol::FnType, i64)>),
         total_count: i64,
         inner_dims: &[i64],
         var_name: &str,
@@ -3555,7 +3565,7 @@ impl Compiler {
             // (C99 6.7.8p20), its braces elided too.
             let row = rows.filter(|&r| r > 0 && k % r == 0);
             if self.is_traversable_aggregate_ty(ty) {
-                let sid = crate::c5::types::struct_id_of(ty);
+                let sid = crate::badc_codegen::types::struct_id_of(ty);
                 self.emit_struct_array_element_runtime(local_val, base + k * elem_size, sid)?;
                 k += 1;
             } else if let Some(row) = row

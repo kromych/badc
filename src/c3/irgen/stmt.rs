@@ -4,11 +4,11 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BlockId, FpMask, InstSrc, ValueId,
 };
-use crate::c5::op::Intrinsic;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
 
 use super::abi::C3ReturnAbi;
 use super::{ModuleIrGen, store_kind_for};
@@ -345,7 +345,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     parse_c3_asm_clobbers(self.m.target, clobbers);
                 if *block {
                     let (gpr, fpr) =
-                        crate::c5::codegen::asm_template_writes(self.m.target, template);
+                        crate::badc_codegen::asm_template_writes(self.m.target, template);
                     clobber_regs |= gpr;
                     clobber_fp_regs |= fpr;
                 }
@@ -1033,7 +1033,10 @@ fn parse_c3_asm_constraint(s: &str, is_aarch64: bool) -> AsmConstraint {
     }
 }
 
-fn parse_c3_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u32, u32, bool) {
+fn parse_c3_asm_clobbers(
+    target: crate::badc_codegen::Target,
+    clobbers: &[String],
+) -> (u32, u32, bool) {
     let mut clobber_regs = 0u32;
     let mut clobber_fp_regs = 0u32;
     let mut clobber_memory = false;
@@ -1045,7 +1048,7 @@ fn parse_c3_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u32
         if name == "memory" {
             clobber_memory = true;
         } else if name != "cc"
-            && let Some((gpr, fpr)) = crate::c5::codegen::clobber_registers(target, name)
+            && let Some((gpr, fpr)) = crate::badc_codegen::clobber_registers(target, name)
         {
             clobber_regs |= gpr;
             clobber_fp_regs |= fpr;

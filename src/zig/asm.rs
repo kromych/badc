@@ -3,9 +3,9 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::c5::Target;
-use crate::c5::asm::{AsmOperandType, asm_constraint_error, parse_asm_constraint};
-use crate::c5::ir::AsmConstraint;
+use crate::badc_codegen::Target;
+use crate::badc_codegen::asm::{AsmOperandType, asm_constraint_error, parse_asm_constraint};
+use crate::badc_codegen::ir::AsmConstraint;
 
 use super::types::{TypeId, TypeKind, TypeTable};
 
@@ -13,7 +13,7 @@ use super::types::{TypeId, TypeKind, TypeTable};
 fn named_register(target: Target, cstr: &str) -> Option<Option<(u32, u32)>> {
     let body = cstr.trim().trim_start_matches(['=', '+', '&', '%']);
     let reg = body.strip_prefix('{')?.strip_suffix('}')?;
-    Some(crate::c5::codegen::clobber_registers(target, reg.trim()))
+    Some(crate::badc_codegen::clobber_registers(target, reg.trim()))
 }
 
 /// The class of constraint `cstr`: LLVM's `{reg}` names a general or a SIMD
@@ -44,11 +44,11 @@ pub(crate) fn constraint_class(
 }
 
 /// The SIMD registers an `Fp` operand of constraint `cstr` may take, as
-/// [`crate::c5::ir::AsmOperand::fp_regs`] holds them.
+/// [`crate::badc_codegen::ir::AsmOperand::fp_regs`] holds them.
 pub(crate) fn fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
     match named_register(target, cstr) {
         Some(Some((0, fpr))) if constraint == AsmConstraint::Fp => fpr,
-        _ => crate::c5::asm::asm_fp_regs(target, constraint, cstr),
+        _ => crate::badc_codegen::asm::asm_fp_regs(target, constraint, cstr),
     }
 }
 

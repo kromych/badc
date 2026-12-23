@@ -7,10 +7,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::compiler::{AggArg, StructReturnAbi, aggregate_arg, struct_return_abi_conv};
-use crate::c5::target::CallConv;
-use crate::c5::types::struct_ty_for;
-use crate::c5::types::{StructDef, StructField};
+use crate::badc_codegen::aggregate::{
+    AggArg, StructReturnAbi, aggregate_arg, struct_return_abi_conv,
+};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::struct_ty_for;
+use crate::badc_codegen::types::{StructDef, StructField};
 
 use super::dwarf::M2DwarfBuilder;
 use super::types::{M2TypeId, M2TypeKind, RecordField, TypeTable, VariantPart};

@@ -3,11 +3,11 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::compiler::AggArg;
-use crate::c5::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
+use crate::badc_codegen::aggregate::AggArg;
+use crate::badc_codegen::ir::{ArgWidths, BinOp, FpMask, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::CallConv;
 
 use crate::fortran::ast::SubprogramKind;
 use crate::fortran::hir::*;

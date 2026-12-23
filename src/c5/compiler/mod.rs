@@ -2,19 +2,19 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::CODE_BASE;
-use super::diag::{Code, Diagnostic, Level};
-use super::error::C5Error;
 use super::lexer::{self, Lexer};
 use super::preprocessor::{IncludeRecord, PpReuse, Preprocessor};
-use super::program::Program;
-use super::symbol::Symbol;
 use super::token::Token;
-use crate::c5::diag::Site;
-use crate::c5::program::DylibSpec;
-use crate::c5::target::Target;
-use crate::c5::types;
-use crate::c5::types::{EnumDef, StructDef};
+use crate::badc_codegen::CODE_BASE;
+use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::diag::{Code, Diagnostic, Level};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::program::DylibSpec;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::target::Target;
+use crate::badc_codegen::types;
+use crate::badc_codegen::types::{EnumDef, StructDef};
 
 mod aggregate;
 mod availability;
@@ -58,18 +58,18 @@ mod zig_record;
 #[cfg(feature = "zig")]
 mod zig_translate;
 #[cfg(test)]
+pub(crate) use crate::badc_codegen::aggregate::host_abi_agg_desc;
+pub(crate) use crate::badc_codegen::aggregate::{
+    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, long_double_agg_desc,
+    passes_by_reference, struct_return_abi, struct_return_abi_conv,
+};
+#[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;
 #[cfg(test)]
 pub(crate) use emit::TOKENS_ADVANCED;
 #[cfg(test)]
 pub(crate) use initializer::INIT_BOOKKEEPING;
 pub(crate) use initializer::PendingLabelReloc;
-#[cfg(test)]
-pub(crate) use type_layout::host_abi_agg_desc;
-pub(crate) use type_layout::{
-    AggArg, StructReturnAbi, aggregate_arg, host_abi_agg_desc_conv, long_double_agg_desc,
-    passes_by_reference, struct_return_abi, struct_return_abi_conv,
-};
 /// Maximum alignment an automatic (stack) object may request. The prologue
 /// realigns sp down to the object's alignment (C11 6.7.5 `_Alignas` / GNU
 /// `aligned`); a larger request must use static storage. One page bounds the
@@ -357,7 +357,7 @@ pub struct CompileOptions {
     pub preprocessed: bool,
     /// The level each diagnostic reports at, as the `-W` family left
     /// it. The pragmas in the unit apply on top of this.
-    pub diag: crate::c5::diag::Config,
+    pub diag: crate::badc_codegen::diag::Config,
     /// When true, [`Compiler::compile`] returns
     /// `Program { entry_pc: 0, entry_name: None, .. }`
     /// instead of erroring out on a missing `main` /
@@ -385,7 +385,7 @@ pub struct CompileOptions {
     pub export_all_functions: bool,
     /// `-fvisibility=`: the visibility of a definition with external
     /// linkage that no attribute or `#pragma GCC visibility` states.
-    pub default_visibility: Option<crate::c5::program::SymVisibility>,
+    pub default_visibility: Option<crate::badc_codegen::program::SymVisibility>,
     /// `--gnu` -- when true the preprocessor defines the GCC identity
     /// macros (`__GNUC__` and the rest, via
     /// [`Preprocessor::enable_gnu`]). Off by default: badc implements
@@ -408,7 +408,7 @@ pub struct CompileOptions {
     pub optimize: bool,
     /// `-Wvla-larger-than=N`, in bytes; see [`vla_bound`].
     pub vla_larger_than: Option<u64>,
-    /// `-fgnu89-inline` -- make [`crate::c5::symbol::InlineModel::Gnu89`] the unit's
+    /// `-fgnu89-inline` -- make [`crate::badc_codegen::symbol::InlineModel::Gnu89`] the unit's
     /// default inline linkage model instead of C99's, and predefine
     /// `__GNUC_GNU_INLINE__` in place of `__GNUC_STDC_INLINE__`.
     pub gnu89_inline: bool,
@@ -430,10 +430,10 @@ pub struct CompileOptions {
     /// ELFCLASS64; a `.code16` / `.code32` / `.code64` directive overrides
     /// it from that point on. The preprocessor's data-model predefines
     /// follow it as well (`-m16` / `-m32`).
-    pub elf_class: crate::c5::ElfClass,
+    pub elf_class: crate::badc_codegen::ElfClass,
     /// Mirror of [`crate::NativeOptions::code_model`] (`-mcmodel`).
     /// The preprocessor's `__code_model_*__` predefine follows it.
-    pub code_model: crate::c5::CodeModel,
+    pub code_model: crate::badc_codegen::CodeModel,
     /// `-fshort-wchar` -- give `wchar_t` an unsigned 16-bit type on
     /// every target, which narrows `L"..."` / `L'...'` elements and the
     /// `__SIZEOF_WCHAR_T__` / `__WCHAR_TYPE__` predefines with it.
@@ -447,10 +447,10 @@ pub struct CompileOptions {
     pub no_fp_regs: bool,
     /// The x86 extensions `-m<ext>` and `-march=` select: their feature
     /// macros, and under AVX the 32-byte bare `aligned`.
-    pub x86_features: crate::c5::X86Features,
+    pub x86_features: crate::badc_codegen::X86Features,
     /// The AArch64 extensions `-march=` and `-mcpu=` select, `None` for the
     /// target's default: their feature macros.
-    pub aarch64_features: Option<crate::c5::Aarch64Features>,
+    pub aarch64_features: Option<crate::badc_codegen::Aarch64Features>,
     /// The CPU `-march=` / `-mcpu=` names.
     pub cpu_name: Option<String>,
     /// See [`crate::c5::preprocessor::aro::Args`].
@@ -634,12 +634,12 @@ impl CompileOptions {
     }
     /// ELF class of the object being produced; the assembler's
     /// starting code mode follows it.
-    pub fn with_elf_class(mut self, class: crate::c5::ElfClass) -> Self {
+    pub fn with_elf_class(mut self, class: crate::badc_codegen::ElfClass) -> Self {
         self.elf_class = class;
         self
     }
     /// x86-64 code model of the object being produced (`-mcmodel`).
-    pub fn with_code_model(mut self, model: crate::c5::CodeModel) -> Self {
+    pub fn with_code_model(mut self, model: crate::badc_codegen::CodeModel) -> Self {
         self.code_model = model;
         self
     }
@@ -659,12 +659,15 @@ impl CompileOptions {
         self
     }
 
-    pub fn with_x86_features(mut self, features: crate::c5::X86Features) -> Self {
+    pub fn with_x86_features(mut self, features: crate::badc_codegen::X86Features) -> Self {
         self.x86_features = features;
         self
     }
 
-    pub fn with_aarch64_features(mut self, features: Option<crate::c5::Aarch64Features>) -> Self {
+    pub fn with_aarch64_features(
+        mut self,
+        features: Option<crate::badc_codegen::Aarch64Features>,
+    ) -> Self {
         self.aarch64_features = features;
         self
     }
@@ -849,7 +852,7 @@ impl CompileOptions {
     }
 
     /// The `-W` configuration under the edition's rules.
-    fn diag_config(&self) -> crate::c5::diag::Config {
+    fn diag_config(&self) -> crate::badc_codegen::diag::Config {
         let mut config = self.diag.clone();
         config.pre_c99(self.std.pre_c99());
         config
@@ -942,7 +945,7 @@ impl CompileOptions {
     }
     /// Install the levels the `-W` family selected. See
     /// [`Self::diag`].
-    pub fn with_diag(mut self, config: crate::c5::diag::Config) -> Self {
+    pub fn with_diag(mut self, config: crate::badc_codegen::diag::Config) -> Self {
         self.diag = config;
         self
     }
@@ -953,7 +956,10 @@ impl CompileOptions {
         self
     }
     /// See [`Self::default_visibility`].
-    pub fn with_default_visibility(mut self, v: Option<crate::c5::program::SymVisibility>) -> Self {
+    pub fn with_default_visibility(
+        mut self,
+        v: Option<crate::badc_codegen::program::SymVisibility>,
+    ) -> Self {
         self.default_visibility = v;
         self
     }
@@ -1103,7 +1109,7 @@ pub(in crate::c5::compiler) struct Pending {
     /// innermost first, results unset, with the pointer levels from the
     /// previous result to each (`int (*(*f)(void))(int)` spells `(int)` one
     /// level past `(void)`).
-    pub fn_ret_chain: alloc::vec::Vec<(crate::c5::symbol::FnType, i64)>,
+    pub fn_ret_chain: alloc::vec::Vec<(crate::badc_codegen::symbol::FnType, i64)>,
     /// Pointer levels of the entity's declarator the own signature and
     /// `fn_ret_chain` account for.
     pub fn_chain_levels: i64,
@@ -1120,7 +1126,7 @@ pub(in crate::c5::compiler) struct Pending {
     pub fn_own_sig: bool,
     /// The base type's function type at the entity's declarator start,
     /// the result of the last signature the declarator adds.
-    pub fn_decl_base: Option<(crate::c5::symbol::FnType, i64)>,
+    pub fn_decl_base: Option<(crate::badc_codegen::symbol::FnType, i64)>,
 
     /// Set when the base type of the declarator currently being parsed
     /// came from a function-TYPE typedef (`typedef RET F(args)`), so the
@@ -1256,10 +1262,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// signature replaces with that signature's (its result's type is the
     /// one `take_decl_ret_fn` builds). `None` for any other base type;
     /// cleared by every base-type parse.
-    pub fn_ptr_type: Option<crate::c5::symbol::FnType>,
+    pub fn_ptr_type: Option<crate::badc_codegen::symbol::FnType>,
     /// The convention the attributes of the declarator group being parsed
     /// name for the signature after it (GNU attribute syntax).
-    pub group_conv: Option<crate::c5::target::CallConv>,
+    pub group_conv: Option<crate::badc_codegen::target::CallConv>,
     /// The declarator group being parsed opens with a block pointer.
     pub group_block: bool,
     /// Fn-pointer lineage of the return value of the function pointer an
@@ -1282,7 +1288,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// the shared symbol slot (class, type, array shape); the aggregate
     /// path restores this snapshot so an object of the same name keeps its
     /// own declaration.
-    pub member_decl_save: Option<(usize, alloc::boxed::Box<crate::c5::symbol::Symbol>)>,
+    pub member_decl_save: Option<(
+        usize,
+        alloc::boxed::Box<crate::badc_codegen::symbol::Symbol>,
+    )>,
     pub in_member_declarator: bool,
     /// Array shape (`inner_array_size`, `array_dims`) the identifier a
     /// declarator just bound carried before that declarator overwrote it.
@@ -1420,7 +1429,7 @@ pub(in crate::c5::compiler) struct Pending {
     /// surrounding assignment / address-of rewrites does not
     /// permanently drop the dead-store entries -- they restore
     /// alongside `was_read`.
-    pub last_loaded_local_prior_pending: Vec<crate::c5::diag::Site>,
+    pub last_loaded_local_prior_pending: Vec<crate::badc_codegen::diag::Site>,
 
     /// The latest scalar assignment to a local, with the local and the
     /// `was_read` it marked: an assignment whose value is used reads its
@@ -1530,16 +1539,16 @@ pub(super) struct DeclAttrs {
     pub selectany: bool,
     /// `ms_abi` / `sysv_abi`, normalized against the target: `Target` is the
     /// target's own, including where the attribute is inert.
-    pub call_conv: Option<crate::c5::target::CallConv>,
+    pub call_conv: Option<crate::badc_codegen::target::CallConv>,
     /// `used`: the definition stays in the object unreferenced.
     pub used: bool,
     /// `visibility(...)`: `Some` of the visibility it names (`Some(None)`
     /// for `"default"`), `None` for the `#pragma GCC visibility` extent's
     /// choice.
-    pub visibility: Option<Option<crate::c5::program::SymVisibility>>,
+    pub visibility: Option<Option<crate::badc_codegen::program::SymVisibility>>,
     pub section: Option<alloc::string::String>,
     /// `deprecated`, or unavailable on the target.
-    pub deprecated: Option<crate::c5::symbol::Disuse>,
+    pub deprecated: Option<crate::badc_codegen::symbol::Disuse>,
     pub deprecated_type: Option<alloc::boxed::Box<diag::DeprecatedUse>>,
     /// `error("message")` (`true`) or `warning("message")`.
     pub call_diagnostic: Option<(bool, alloc::string::String)>,
@@ -1687,7 +1696,7 @@ pub(super) struct DeclTypeCarriers {
     base_is_function_type: bool,
     fn_ptr_indirection: Option<i64>,
     fn_ptr_ret_indirection: i64,
-    fn_ptr_type: Option<crate::c5::symbol::FnType>,
+    fn_ptr_type: Option<crate::badc_codegen::symbol::FnType>,
     typedef_base_array_size: i64,
     typedef_base_zero_len: bool,
     typedef_base_array_dims: alloc::vec::Vec<i64>,
@@ -2018,7 +2027,7 @@ pub struct Compiler {
     /// True once the current function has applied the address-of operator
     /// to one of its automatic objects, directly or through a member,
     /// element or cast of one. Feeds
-    /// [`crate::c5::ir::SspFacts::addr_taken`], which
+    /// [`crate::badc_codegen::ir::SspFacts::addr_taken`], which
     /// `-fstack-protector-strong` reads. Reset per function.
     @[copy frame]
     func_local_addr_taken: bool,
@@ -2076,7 +2085,7 @@ pub struct Compiler {
     /// The parameter lists declaring no prototype that `-Wstrict-prototypes`
     /// reports: `(id, file, line)`.
     @[keep Completion]
-    unprototyped_lists: Vec<(u32, String, crate::c5::diag::Site)>,
+    unprototyped_lists: Vec<(u32, String, crate::badc_codegen::diag::Site)>,
     /// The functions a file-scope declaration that is no definition named,
     /// and whether one of those declarations had a prototype.
     @[keep Keyed]
@@ -2135,7 +2144,7 @@ pub struct Compiler {
     /// one, and its pointer depth: the prototype a call through it takes.
     @[keep Tree]
     pub(super) expr_fns:
-        alloc::collections::BTreeMap<super::ast::ExprId, (super::symbol::FnType, i64)>,
+        alloc::collections::BTreeMap<super::ast::ExprId, (crate::badc_codegen::symbol::FnType, i64)>,
 
     /// The enumerated type of an expression whose node type does not give
     /// it: a constant, a conditional, a unary `+` (none) sharing its node.
@@ -2166,13 +2175,13 @@ pub struct Compiler {
     /// by `FinishedFunction::ent_pc` so repeated CTFE calls do not re-walk
     /// every function in the unit.
     @[keep Keyed]
-    pub(super) ctfe_ssa_cache: alloc::collections::BTreeMap<usize, Vec<super::ir::FunctionSsa>>,
+    pub(super) ctfe_ssa_cache: alloc::collections::BTreeMap<usize, Vec<crate::badc_codegen::ir::FunctionSsa>>,
 
     /// Synthesized `FunctionSsa` entries for parser-emitted
     /// helpers that aren't built from source (sys-trampolines).
     /// The codegen reads these directly via `produce_ssa_funcs`.
     @[keep Keyed]
-    pub(super) synthetic_ssa_funcs: Vec<super::ir::FunctionSsa>,
+    pub(super) synthetic_ssa_funcs: Vec<crate::badc_codegen::ir::FunctionSsa>,
 
     /// Cross-helper carry: `emit_local_init_store` stashes the
     /// initializer's ExprId here so the calling `parse_*_local_decl`
@@ -2304,12 +2313,12 @@ pub struct Compiler {
     /// The `deprecated` struct, union and enum tags and members: the entry,
     /// the member's name or an empty one for the tag, and the message.
     @[keep Keyed]
-    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, crate::c5::symbol::Disuse)>,
+    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, crate::badc_codegen::symbol::Disuse)>,
 
     /// Where every controllable diagnostic the front end reports goes.
     /// The sink resolves each one's level and drops the ignored ones.
     @[hand]
-    sink: crate::c5::diag::Sink,
+    sink: crate::badc_codegen::diag::Sink,
 
     /// Diagnostics still formatted as text at their site: the
     /// preprocessor's warnings and the auto-include notes.
@@ -2338,7 +2347,7 @@ pub struct Compiler {
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm.
     @[keep Completion]
-    pub(super) asm_visibility: Vec<(String, crate::c5::program::SymVisibility)>,
+    pub(super) asm_visibility: Vec<(String, crate::badc_codegen::program::SymVisibility)>,
     /// Names `.variant_pcs` marks in file-scope asm.
     @[keep Completion]
     pub(super) asm_variant_pcs: Vec<String>,
@@ -2360,7 +2369,7 @@ pub struct Compiler {
     /// a location expression may reach a label an earlier template
     /// defined (`.size name, .-name` split across two `asm()`).
     @[keep Completion]
-    pub(super) asm_validate_sink: crate::c5::asm::AsmSectionSink,
+    pub(super) asm_validate_sink: crate::badc_codegen::asm::AsmSectionSink,
 
     /// Include resolutions recorded by the preprocessor when
     /// [`CompileOptions::track_includes`] was set. Empty otherwise.
@@ -2382,7 +2391,7 @@ pub struct Compiler {
     /// preprocessor. Default `None` means "PE writer
     /// picks `Console`". Read only by the PE writers.
     @[keep Unit]
-    pp_subsystem: Option<crate::c5::target::Subsystem>,
+    pp_subsystem: Option<crate::badc_codegen::target::Subsystem>,
     /// `#pragma comment(lib, ...)` names drained from the preprocessor.
     @[keep Unit]
     pp_default_libs: Vec<String>,
@@ -2402,7 +2411,7 @@ pub struct Compiler {
     pp_functions: alloc::collections::BTreeSet<String>,
     /// [`Preprocessor::unresolved_intrinsics`].
     @[keep Unit]
-    pp_unresolved_intrinsics: Vec<(String, crate::c5::diag::Loc)>,
+    pp_unresolved_intrinsics: Vec<(String, crate::badc_codegen::diag::Loc)>,
 
     /// Thread-local data segment. Same shape as `data` but the
     /// codegen lowers accesses with the per-target TLS sequence
@@ -2433,11 +2442,11 @@ pub struct Compiler {
     /// either an absolute write (ELF / ET_EXEC), a Mach-O
     /// rebase opcode, or a PE `.reloc` entry.
     @[hand]
-    data_relocs: Vec<crate::c5::program::DataReloc>,
+    data_relocs: Vec<crate::badc_codegen::program::DataReloc>,
     /// Pointer-to-extern-data static initializers; the target symbol is
-    /// resolved by name at link time. See [`program::ExternDataReloc`](crate::c5::program::ExternDataReloc).
+    /// resolved by name at link time. See [`program::ExternDataReloc`](crate::badc_codegen::program::ExternDataReloc).
     @[hand]
-    pub(super) extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
+    pub(super) extern_data_relocs: Vec<crate::badc_codegen::program::ExternDataReloc>,
     /// Function-pointer relocations for static initializers like
     /// `static const VTable v = { .xClose = my_close };`. Each
     /// entry is the byte offset in `data` of an 8-byte slot plus
@@ -2447,17 +2456,17 @@ pub struct Compiler {
     /// function pointers carry the small `CODE_BASE + ent_pc` bias
     /// and the indirect-call lowering recognizes that range.
     @[hand]
-    code_relocs: Vec<crate::c5::program::CodeReloc>,
+    code_relocs: Vec<crate::badc_codegen::program::CodeReloc>,
     /// Address-constant initializers of `_Thread_local` objects. Slots are
-    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`](crate::c5::program::Program::tls_data_relocs).
+    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`](crate::badc_codegen::program::Program::tls_data_relocs).
     @[len]
-    pub(super) tls_data_relocs: Vec<crate::c5::program::DataReloc>,
+    pub(super) tls_data_relocs: Vec<crate::badc_codegen::program::DataReloc>,
     /// [`Self::extern_data_relocs`] whose slot is in `tls_data`.
     @[len]
-    pub(super) tls_extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
+    pub(super) tls_extern_data_relocs: Vec<crate::badc_codegen::program::ExternDataReloc>,
     /// [`Self::code_relocs`] whose slot is in `tls_data`.
     @[len]
-    pub(super) tls_code_relocs: Vec<crate::c5::program::CodeReloc>,
+    pub(super) tls_code_relocs: Vec<crate::badc_codegen::program::CodeReloc>,
     /// Per-`tls_code_relocs` originating symbol index, as
     /// [`Self::code_reloc_sym_idx`] is for `code_relocs`.
     @[len]
@@ -2491,11 +2500,11 @@ pub struct Compiler {
     /// `Program::init_funcs`. Populated at each function-body open
     /// when the symbol carries `is_constructor` / `is_destructor`.
     @[keep Completion]
-    init_funcs: Vec<crate::c5::program::InitFunc>,
+    init_funcs: Vec<crate::badc_codegen::program::InitFunc>,
     /// `__attribute__((alias("target")))` function declarations, moved
     /// onto `Program::function_aliases`.
     @[keep Completion]
-    function_aliases: Vec<crate::c5::program::FunctionAlias>,
+    function_aliases: Vec<crate::badc_codegen::program::FunctionAlias>,
     /// Aliases whose target was not yet defined when the declarator was
     /// parsed. The target may be defined later in the unit, so resolution
     /// is retried once the unit is complete.
@@ -2568,7 +2577,7 @@ pub struct Compiler {
     /// its symbol at the opening brace. Propagated onto
     /// `FinishedFunction::conv`.
     @[keep Completion]
-    current_func_conv: crate::c5::target::CallConv,
+    current_func_conv: crate::badc_codegen::target::CallConv,
     /// The attributes and function specifiers of the definition whose
     /// body is being parsed, taken from the declaration before the body
     /// so its own declarations start from none.
@@ -2577,7 +2586,7 @@ pub struct Compiler {
     /// `FnType::ret` of the function body being parsed: the function
     /// type a returned pointer to a function points to.
     @[keep Completion]
-    current_func_ret_fn: Option<(alloc::boxed::Box<crate::c5::symbol::FnType>, i64)>,
+    current_func_ret_fn: Option<(alloc::boxed::Box<crate::badc_codegen::symbol::FnType>, i64)>,
     /// `_Noreturn` (C11 6.7.4) on any declaration of the function whose
     /// body is being parsed, taken off its symbol at the opening brace.
     /// Propagated onto `FinishedFunction::is_noreturn`.
@@ -2614,7 +2623,7 @@ pub struct Compiler {
     operand_start: usize,
     /// Where the last expression parsed began.
     @[keep Transient]
-    value_start: crate::c5::diag::Site,
+    value_start: crate::badc_codegen::diag::Site,
     /// Where the innermost statement being parsed began, the position its
     /// AST nodes give the diagnostic pragmas.
     @[keep Transient]
@@ -2622,7 +2631,7 @@ pub struct Compiler {
     /// The function type the elements of the array being initialized lead
     /// to and their depth, for the conversion check of each element.
     @[keep Transient]
-    array_elem_fn: Option<(crate::c5::symbol::FnType, i64)>,
+    array_elem_fn: Option<(crate::badc_codegen::symbol::FnType, i64)>,
     /// An initializer fill runs only to measure what it reaches: a value
     /// is skipped rather than evaluated, so a run-time one takes its place.
     @[keep Paired]
@@ -2697,12 +2706,12 @@ pub struct Compiler {
     data_align: usize,
     /// The static storage no initializer names, at provisional offsets.
     @[mark]
-    zero_region: crate::c5::layout::ZeroRegion,
+    zero_region: crate::badc_codegen::layout::ZeroRegion,
     /// The same for thread-local storage, at provisional template offsets.
     @[mark]
-    tls_zero_region: crate::c5::layout::ZeroRegion,
+    tls_zero_region: crate::badc_codegen::layout::ZeroRegion,
     @[keep Transient]
-    image_align_error: Option<crate::c5::diag::Diagnostic>,
+    image_align_error: Option<crate::badc_codegen::diag::Diagnostic>,
     /// Alignment of the thread-local image, at least 8: the largest
     /// alignment among the objects reserved in it.
     @[copy]
@@ -2714,7 +2723,7 @@ pub struct Compiler {
     @[keep Unit]
     export_all_functions: bool,
     @[keep Unit]
-    default_visibility: Option<crate::c5::program::SymVisibility>,
+    default_visibility: Option<crate::badc_codegen::program::SymVisibility>,
     /// Mirror of [`CompileOptions::no_builtin`] and
     /// [`CompileOptions::no_builtin_fns`]. Read by the library-name
     /// folds, which decline under them, and by a builtin's fallback
@@ -2751,7 +2760,7 @@ pub struct Compiler {
     static_storage_limit: Option<usize>,
     /// Mirror of [`CompileOptions::x86_features`], which the program carries.
     @[keep Unit]
-    x86_features: crate::c5::X86Features,
+    x86_features: crate::badc_codegen::X86Features,
     /// Mirror of [`CompileOptions::no_fp_regs`], which the program carries.
     @[keep Unit]
     no_fp_regs: bool,
@@ -2813,14 +2822,14 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::elf_class`]: the assembler's
     /// starting code mode.
     @[keep Unit]
-    elf_class: crate::c5::ElfClass,
+    elf_class: crate::badc_codegen::ElfClass,
 
     /// The unit's default inline linkage model, from
     /// [`CompileOptions::gnu89_inline`]. A function carrying
-    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`](crate::c5::symbol::InlineModel::Gnu89)
+    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`](crate::badc_codegen::symbol::InlineModel::Gnu89)
     /// regardless.
     @[keep Unit]
-    inline_model: crate::c5::symbol::InlineModel,
+    inline_model: crate::badc_codegen::symbol::InlineModel,
     /// Mirror of [`CompileOptions::strict_flex_arrays`].
     @[keep Unit]
     strict_flex_arrays: u8,
@@ -2862,7 +2871,7 @@ pub struct Compiler {
     /// matching subprogram, which lets lldb's `frame variable` and
     /// `watchpoint set variable foo` work for c5-emitted code.
     @[keep Completion]
-    variables: Vec<crate::c5::program::VariableInfo>,
+    variables: Vec<crate::badc_codegen::program::VariableInfo>,
     /// Block-scoped locals captured at each block exit, before the
     /// shadow-symbol restore unwinds their binding and removes them
     /// from the symbol table the function-close collection walks.
@@ -2870,7 +2879,7 @@ pub struct Compiler {
     /// entry PC. The entries flatten into function scope; precise
     /// `DW_TAG_lexical_block` ranges are not emitted yet (TODO).
     @[len frame]
-    pending_block_locals: Vec<crate::c5::program::VariableInfo>,
+    pending_block_locals: Vec<crate::badc_codegen::program::VariableInfo>,
     /// Stack of block scopes carrying `__attribute__((cleanup(fn)))`
     /// variables, innermost last, in declaration order. A block exit emits
     /// `fn(&var)` in reverse order (C++-style) on every path
@@ -3060,7 +3069,7 @@ impl Compiler {
 
     /// Cataloged diagnostics reported so far. Construction reports the
     /// ones that come out of the `#pragma` set, before any parse.
-    pub fn diagnostics(&self) -> &[crate::c5::diag::Diagnostic] {
+    pub fn diagnostics(&self) -> &[crate::badc_codegen::diag::Diagnostic] {
         self.sink.diagnostics()
     }
 
@@ -3163,18 +3172,19 @@ impl Compiler {
     /// error at its source line.
     pub fn assemble(text: &str, target: Target, opts: CompileOptions) -> Result<Program, C5Error> {
         let label = opts.source_label.clone();
-        let (text, lines) = crate::c5::asm::AsmSourceMap::read(text, &label);
+        let (text, lines) = crate::badc_codegen::asm::AsmSourceMap::read(text, &label);
         // No C source and no retry state: the auto-include retry rebuilds
         // from the source string, which would drop the ingested unit.
         let mut this = Self::build("", target, opts);
         // A row at the level its code resolves to; an ignored warning is none.
-        let diagnostic = |sink: &crate::c5::diag::Sink, e: crate::c5::asm::AsmError| {
+        let diagnostic = |sink: &crate::badc_codegen::diag::Sink,
+                          e: crate::badc_codegen::asm::AsmError| {
             let loc = lines.loc(e.line);
             let level = match e.is_error() {
                 true => Level::Error,
                 false => sink.level(e.code, loc.as_ref()),
             };
-            let text = crate::c5::asm::source_message(&e.text);
+            let text = crate::badc_codegen::asm::source_message(&e.text);
             let d = match loc {
                 Some(loc) => Diagnostic::new(e.code, level, Some(loc), text),
                 None => Diagnostic::new(e.code, level, None, alloc::format!("{label}: {text}")),
@@ -3237,7 +3247,7 @@ impl Compiler {
         }
         if target.is_aarch64() {
             let features = opts.aarch64_features.unwrap_or_else(|| {
-                crate::c5::Aarch64Features::default_for(target == Target::MacOSAarch64)
+                crate::badc_codegen::Aarch64Features::default_for(target == Target::MacOSAarch64)
             });
             let features = if opts.no_fp_regs {
                 features.without_fp()
@@ -3330,7 +3340,7 @@ impl Compiler {
         use crate::c5::preprocessor::aro::{self, Mode};
         use crate::zig::cpu::{CpuChoice, feature_names};
         let args = opts.aro_args;
-        let ilp32 = opts.elf_class == crate::c5::ElfClass::Elf32 || target.is_ilp32();
+        let ilp32 = opts.elf_class == crate::badc_codegen::ElfClass::Elf32 || target.is_ilp32();
         let x86 = opts.x86_isa_chosen.then_some(opts.x86_features);
         let cpu = CpuChoice::of_options(target, opts.cpu_name.clone(), opts.aarch64_features, x86);
         pp.adopt_aro(aro::Unit {
@@ -3520,16 +3530,16 @@ impl Compiler {
         // The dead-store bookkeeping is a cost the parser pays only when
         // the row reports somewhere, which a pragma decides as much as
         // the command line does.
-        let warn_dead_store = opts.diag.level(crate::c5::diag::Code::DEAD_STORE)
-            != crate::c5::diag::Level::Ignore
-            || pp_control.may_report(crate::c5::diag::Code::DEAD_STORE);
-        let mut sink = crate::c5::diag::Sink::new(opts.diag_config(), pp_control);
+        let warn_dead_store = opts.diag.level(crate::badc_codegen::diag::Code::DEAD_STORE)
+            != crate::badc_codegen::diag::Level::Ignore
+            || pp_control.may_report(crate::badc_codegen::diag::Code::DEAD_STORE);
+        let mut sink = crate::badc_codegen::diag::Sink::new(opts.diag_config(), pp_control);
         for d in pp_diagnostics {
             sink.record(d);
         }
         for b in shadowed {
             sink.emit(
-                crate::c5::diag::Code::SHADOWED_BINDING,
+                crate::badc_codegen::diag::Code::SHADOWED_BINDING,
                 None,
                 format!(
                     "`#pragma binding({}::{}, \"{}\")` is shadowed by an earlier \
@@ -3542,7 +3552,7 @@ impl Compiler {
 
         // Pointers are data offsets in the interpreter and in constant
         // folding, so no object may sit at offset 0, the null pointer.
-        let data: Vec<u8> = alloc::vec![0u8; crate::c5::layout::DATA_GUARD];
+        let data: Vec<u8> = alloc::vec![0u8; crate::badc_codegen::layout::DATA_GUARD];
 
         let lex = {
             let mut l = Lexer::new(preprocessed);
@@ -3571,7 +3581,7 @@ impl Compiler {
             dylibs,
             warned_string_overruns: alloc::collections::BTreeSet::new(),
             operand_start: 0,
-            value_start: crate::c5::diag::Site::default(),
+            value_start: crate::badc_codegen::diag::Site::default(),
             stmt_start: None,
             array_elem_fn: None,
             measuring_init: false,
@@ -3696,7 +3706,7 @@ impl Compiler {
             pending_arg_pack: None,
             current_func_last_param: None,
             register_decays: Vec::new(),
-            current_func_conv: crate::c5::target::CallConv::Target,
+            current_func_conv: crate::badc_codegen::target::CallConv::Target,
             current_func_attrs: DeclAttrs::default(),
             current_func_ret_fn: None,
             current_func_is_noreturn: false,
@@ -3712,7 +3722,7 @@ impl Compiler {
             zero_region: Default::default(),
             tls_zero_region: Default::default(),
             image_align_error: None,
-            tls_align: crate::c5::layout::TLS_ALIGN_MIN,
+            tls_align: crate::badc_codegen::layout::TLS_ALIGN_MIN,
             export_all_functions: opts.export_all_functions,
             default_visibility: opts.default_visibility,
             no_builtin: opts.no_builtin,
@@ -3750,9 +3760,9 @@ impl Compiler {
             vla_larger_than: opts.vla_larger_than,
             elf_class: opts.elf_class,
             inline_model: if opts.gnu89_inline {
-                crate::c5::symbol::InlineModel::Gnu89
+                crate::badc_codegen::symbol::InlineModel::Gnu89
             } else {
-                crate::c5::symbol::InlineModel::C99
+                crate::badc_codegen::symbol::InlineModel::C99
             },
             strict_flex_arrays: opts.strict_flex_arrays,
             source_files: Vec::new(),
@@ -3869,10 +3879,10 @@ impl Compiler {
     /// The file-scope typedef names (C17 6.7.8) with the size and alignment
     /// of the type each names, an array's included, and the record a
     /// typedef of a complete structure or union names.
-    fn typedef_layouts(&self) -> Vec<crate::c5::program::TypedefLayout> {
+    fn typedef_layouts(&self) -> Vec<crate::badc_codegen::program::TypedefLayout> {
         let mut out = Vec::new();
         // A function type has no size (C17 6.5.3.4p1).
-        let named = |s: &&crate::c5::symbol::Symbol| {
+        let named = |s: &&crate::badc_codegen::symbol::Symbol| {
             s.class == Token::Typedef as i64 && !s.is_function_type
         };
         for s in self.symbols.iter().filter(named) {
@@ -3895,7 +3905,7 @@ impl Compiler {
                 a => a as usize,
             };
             let integer = s.array_size == 0 && types::is_integer_scalar_ty(ty);
-            out.push(crate::c5::program::TypedefLayout {
+            out.push(crate::badc_codegen::program::TypedefLayout {
                 name: s.name.clone(),
                 size: self.size_of_type(ty) * count,
                 align,
@@ -3976,7 +3986,7 @@ impl Compiler {
         // `char**` for `char *optarg`, `char* (*)[2]` for `char *tzname[2]`.
         let objects = (self.symbols.iter()).filter(|s| {
             s.class == Token::Glo as i64
-                && s.linkage == crate::c5::symbol::Linkage::External
+                && s.linkage == crate::badc_codegen::symbol::Linkage::External
                 && !s.defined_here
                 && !s.is_thread_local
                 && !s.name.is_empty()
@@ -4068,8 +4078,14 @@ impl Compiler {
 
     fn resolve_exports(
         &mut self,
-    ) -> Result<(Vec<crate::c5::program::ExportedFunction>, Vec<String>), C5Error> {
-        use crate::c5::symbol::Linkage;
+    ) -> Result<
+        (
+            Vec<crate::badc_codegen::program::ExportedFunction>,
+            Vec<String>,
+        ),
+        C5Error,
+    > {
+        use crate::badc_codegen::symbol::Linkage;
         let mut exports = Vec::with_capacity(self.pending_exports.len());
         let mut objects = Vec::new();
         for name in core::mem::take(&mut self.pending_exports) {
@@ -4104,7 +4120,7 @@ impl Compiler {
                     ),
                 ));
             }
-            exports.push(crate::c5::program::ExportedFunction {
+            exports.push(crate::badc_codegen::program::ExportedFunction {
                 name,
                 ent_pc: self.symbols[idx].val as usize,
             });
@@ -4117,7 +4133,7 @@ impl Compiler {
         // Functions named by `#pragma export` above are skipped here to
         // avoid duplicate export entries.
         if self.export_all_functions {
-            use crate::c5::symbol::Linkage;
+            use crate::badc_codegen::symbol::Linkage;
             for sym in &self.symbols {
                 if sym.class != Token::Fun as i64
                     || sym.linkage != Linkage::External
@@ -4128,7 +4144,7 @@ impl Compiler {
                 if exports.iter().any(|e| e.name == sym.link_name()) {
                     continue;
                 }
-                exports.push(crate::c5::program::ExportedFunction {
+                exports.push(crate::badc_codegen::program::ExportedFunction {
                     name: sym.link_name().into(),
                     ent_pc: sym.val as usize,
                 });
@@ -4182,7 +4198,7 @@ impl Compiler {
         // force-include set only grows, and a header already in it ends
         // the loop, so progress is monotone.
         let mut infos: Vec<String> = Vec::new();
-        let mut autos: Vec<crate::c5::program::AutoInclude> = Vec::new();
+        let mut autos: Vec<crate::badc_codegen::program::AutoInclude> = Vec::new();
         loop {
             let e = match result {
                 Ok(mut prog) => {
@@ -4219,7 +4235,7 @@ impl Compiler {
             infos.push(format!(
                 "info: auto-including <{header}> for undeclared `{name}`"
             ));
-            autos.push(crate::c5::program::AutoInclude {
+            autos.push(crate::badc_codegen::program::AutoInclude {
                 name,
                 header: header.to_string(),
                 bound: false,
@@ -4255,7 +4271,7 @@ impl Compiler {
         }
         let remap = RelocatedGlobals(moves.clone());
         for f in &mut self.finished_functions {
-            use crate::c5::layout::DataOffsets;
+            use crate::badc_codegen::layout::DataOffsets;
             f.ast.remap_data_offsets(&remap);
         }
         let pw = self.target.ptr_width_bytes();
@@ -4334,10 +4350,10 @@ impl Compiler {
         // text.len())`) and emits a `RelocCallSite` against the
         // symbol's name instead of resolving in place.
         let extern_imports = {
-            use crate::c5::symbol::Linkage;
+            use crate::badc_codegen::symbol::Linkage;
             let aliases: alloc::collections::BTreeSet<String> =
                 (self.function_aliases.iter().map(|a| a.name.clone())).collect();
-            let undefined_by_name = |sym: &crate::c5::symbol::Symbol| match sym.linkage {
+            let undefined_by_name = |sym: &crate::badc_codegen::symbol::Symbol| match sym.linkage {
                 Linkage::External => true,
                 Linkage::Internal => !sym.is_alias || aliases.contains(sym.link_name()),
                 _ => false,
@@ -4412,12 +4428,13 @@ impl Compiler {
                 let off = r.data_offset as usize;
                 let pw = self.target.ptr_width_bytes();
                 self.data[off..off + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
-                self.data_relocs.push(crate::c5::program::DataReloc {
-                    data_offset: r.data_offset,
-                    target_offset: target as u64,
-                    target_anchor: self.symbols[sym_idx].val as u64,
-                    target_sym: Some(sym_idx as u32),
-                });
+                self.data_relocs
+                    .push(crate::badc_codegen::program::DataReloc {
+                        data_offset: r.data_offset,
+                        target_offset: target as u64,
+                        target_anchor: self.symbols[sym_idx].val as u64,
+                        target_sym: Some(sym_idx as u32),
+                    });
             }
             self.extern_data_relocs = still_extern;
             // Same rewrite for a `_Thread_local` slot: only the segment the
@@ -4438,12 +4455,13 @@ impl Compiler {
                 let off = r.data_offset as usize;
                 let pw = self.target.ptr_width_bytes();
                 self.tls_data[off..off + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
-                self.tls_data_relocs.push(crate::c5::program::DataReloc {
-                    data_offset: r.data_offset,
-                    target_offset: target as u64,
-                    target_anchor: self.symbols[sym_idx].val as u64,
-                    target_sym: Some(sym_idx as u32),
-                });
+                self.tls_data_relocs
+                    .push(crate::badc_codegen::program::DataReloc {
+                        data_offset: r.data_offset,
+                        target_offset: target as u64,
+                        target_anchor: self.symbols[sym_idx].val as u64,
+                        target_sym: Some(sym_idx as u32),
+                    });
             }
             self.tls_extern_data_relocs = still_extern;
             self.rebase_relocated_globals();
@@ -4486,7 +4504,7 @@ impl Compiler {
             // address takes the same route through `inline_addr_pc`:
             // the slot must hold the program's definition, not this
             // unit's body (C99 6.2.2p2).
-            let addr_pc = |sym: &crate::c5::symbol::Symbol| -> Option<u64> {
+            let addr_pc = |sym: &crate::badc_codegen::symbol::Symbol| -> Option<u64> {
                 if let Some(pc) = sym.inline_addr_pc {
                     return Some(pc as u64);
                 }
@@ -4551,10 +4569,10 @@ impl Compiler {
         let asm_definitions = self.file_scope_asm_definitions();
         let mut function_aliases = self.function_aliases;
         for (name, target, addend) in self.asm_sym_sets {
-            function_aliases.push(crate::c5::program::FunctionAlias {
+            function_aliases.push(crate::badc_codegen::program::FunctionAlias {
                 name,
                 target,
-                bind: crate::c5::program::AliasBind::Assigned,
+                bind: crate::badc_codegen::program::AliasBind::Assigned,
                 addend,
             });
         }
@@ -4605,7 +4623,7 @@ impl Compiler {
             dylibs: self.dylibs,
             dllmain_pc,
             source_files: self.source_files,
-            dwarf_language: crate::c5::program::DW_LANG_C99,
+            dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
             debug_names: alloc::collections::BTreeMap::new(),
             // `source_label` carries the path the CLI passed at
             // `with_source_label`; mirror it onto the returned
@@ -4640,7 +4658,7 @@ impl Compiler {
             wasm_simd128: self.wasm_simd128,
             strlen_folds,
             subsystem: self.pp_subsystem,
-            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
+            bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
                 crate::c5::irgen::bodies::CBodies {
                     functions: self.finished_functions,
                     synthetic: self.synthetic_ssa_funcs,
@@ -4678,7 +4696,7 @@ impl RelocatedGlobals {
     }
 }
 
-impl crate::c5::layout::DataRemap for RelocatedGlobals {
+impl crate::badc_codegen::layout::DataRemap for RelocatedGlobals {
     /// Every offset is a candidate: an object outside the move table
     /// shifts by zero.
     fn in_data(&self, _off: i64) -> bool {

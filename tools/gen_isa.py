@@ -2,7 +2,7 @@
 """Generate the badc x86-64 encoder catalog from an instruction-set database.
 
 Reads a machine-readable ISA database (the asmjit `db/isa_x86.json` schema)
-and emits `src/c5/codegen/x86_64/isa_x86_table.rs`: a compact `const` array of
+and emits `src/badc_codegen/x86_64/isa_x86_table.rs`: a compact `const` array of
 `Form`s that `x86_64::table::encode` interprets. Opcode facts are not
 copyrightable expression; the database it is derived from is under the zlib
 license. The database is read by path and is not vendored into badc; the
@@ -11,8 +11,8 @@ this tool.
 
 Usage:
     tools/gen_isa.py --db /path/to/db/isa_x86.json \
-        --out src/c5/codegen/x86_64/isa_x86_table.rs \
-        --simd-out src/c5/codegen/x86_64/isa_x86_simd_table.rs
+        --out src/badc_codegen/x86_64/isa_x86_table.rs \
+        --simd-out src/badc_codegen/x86_64/isa_x86_simd_table.rs
 
 Scope: every row of the database's GP / system categories the form model can
 express. VEX/EVEX/XOP/APX encodings, address-size-prefixed rows, and operand

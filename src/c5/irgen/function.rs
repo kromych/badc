@@ -4,10 +4,10 @@
 use super::access::{load_kind_for, seg_copy_bytes, store_kind_for};
 use super::types::{arg_width, is_floating_scalar, sve_kind_of};
 use super::*;
-use crate::c5::codegen::{ArgAgg, CallPlan};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::StructDef;
+use crate::badc_codegen::{ArgAgg, CallPlan};
 use crate::c5::compiler::StructReturnAbi;
-use crate::c5::target::CallConv;
-use crate::c5::types::StructDef;
 
 /// Run a per-function AST through `SsaBuilder`. `n_params` and
 /// `is_variadic` come from the declarator and `n_locals` is the
@@ -23,9 +23,9 @@ pub(crate) fn walk_function(
     target: Target,
     optimize: bool,
     jump_tables: bool,
-    named_refs: crate::c5::codegen::NamedRefs,
+    named_refs: crate::badc_codegen::NamedRefs,
     freestanding: bool,
-    (x86, no_fp_regs, wasm_simd128): (crate::c5::X86Features, bool, bool),
+    (x86, no_fp_regs, wasm_simd128): (crate::badc_codegen::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {
     let ast = &fun.ast;
     let mut b = SsaBuilder::new(fun.ent_pc, fun.n_params, fun.is_variadic);
@@ -300,7 +300,7 @@ impl<'a> ParamEntry<'a> {
                 }
             }
         }
-        let mut widths = crate::c5::ir::ArgWidths::default();
+        let mut widths = crate::badc_codegen::ir::ArgWidths::default();
         let mut extra_widths = alloc::vec::Vec::new();
         if hidden {
             widths.set(0, target.ptr_width_bytes() as u32);
@@ -478,7 +478,7 @@ impl<'a> ParamEntry<'a> {
             // An SVE parameter's object takes the vector length from the
             // arena, as an automatic one does, and the value it arrived as.
             if let Some(kind) = sve_kind_of(self.structs, pty) {
-                use crate::c5::op::Intrinsic as I;
+                use crate::badc_codegen::op::Intrinsic as I;
                 let (bytes, load, store) = if kind == LoadKind::SveVector {
                     (I::SveVlBytes, I::SveLoadZ, I::SveStoreZ)
                 } else {
@@ -524,7 +524,7 @@ impl<'a> ParamEntry<'a> {
                         false,
                     )
                 {
-                    b.add_owned_param(crate::c5::ir::OwnedParam {
+                    b.add_owned_param(crate::badc_codegen::ir::OwnedParam {
                         base: local_slot,
                         cells: (size + 7) / 8,
                         cell: arg_slot,

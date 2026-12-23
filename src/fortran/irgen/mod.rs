@@ -1,4 +1,4 @@
-//! Direct SSA IR lowering from Fortran HIR onto `badc::c5::program::Program`.
+//! Direct SSA IR lowering from Fortran HIR onto `badc::badc_codegen::Program`.
 
 mod entry;
 pub(crate) mod expr;
@@ -12,20 +12,24 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
-use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
-use crate::c5::codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
-use crate::c5::compiler::{AggArg, StructReturnAbi, aggregate_arg, struct_return_abi_conv};
-use crate::c5::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
-use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
-use crate::c5::program::{Binding, DylibSpec};
-use crate::c5::program::{ExportedFunction, Program, VariableInfo};
-use crate::c5::symbol::SymbolClass;
-use crate::c5::symbol::{Linkage, Symbol};
-use crate::c5::target::{CallConv, StdStream, Target};
-use crate::c5::types::Ty;
-use crate::c5::types::struct_ty_for;
-use crate::c5::types::{StructDef, StructField};
+use crate::badc_backend::debug_info::{ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
+use crate::badc_codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
+use crate::badc_codegen::aggregate::{
+    AggArg, StructReturnAbi, aggregate_arg, struct_return_abi_conv,
+};
+use crate::badc_codegen::ir::{
+    AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
+};
+use crate::badc_codegen::program::{Binding, DylibSpec};
+use crate::badc_codegen::program::{ExportedFunction, Program, VariableInfo};
+use crate::badc_codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::symbol::{Linkage, Symbol};
+use crate::badc_codegen::target::{CallConv, StdStream, Target};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::struct_ty_for;
+use crate::badc_codegen::types::{StructDef, StructField};
+use crate::badc_codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
 
 use super::ast::SubprogramKind;
 use super::hir::*;
@@ -323,7 +327,7 @@ impl<'a> ModuleIrGen<'a> {
             target,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
-            data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
+            data: alloc::vec![0u8; crate::badc_codegen::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
             data_pad_ranges: Vec::new(),
@@ -1083,7 +1087,7 @@ impl<'a> ModuleIrGen<'a> {
 
     /// The `size_t` type tag of the target.
     pub fn size_tag(&self) -> i64 {
-        crate::c5::types::size_t_ty(self.target)
+        crate::badc_codegen::types::size_t_ty(self.target)
     }
 
     /// The prototype of `fseek`, or on Windows of `_fseeki64`, whose offset
@@ -1309,7 +1313,7 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
-            dwarf_language: crate::c5::program::DW_LANG_C99,
+            dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
             debug_names: entry::master_debug_names(self.hir),
             source_path,
             variables: self.variables,
@@ -1324,13 +1328,13 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
-            x86_features: crate::c5::X86Features::NONE,
+            x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
-            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
-                crate::c5::codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
+            bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
+                crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
             ),
             symbols: self.symbols,
             extern_function_imports: self.extern_function_imports,

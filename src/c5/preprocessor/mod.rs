@@ -52,10 +52,10 @@ use crate::hash::HashMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::codegen::ElfClass;
-use super::diag::{Code, Diagnostic, Loc, Sink};
-use super::error::C5Error;
-use crate::c5::target::{BinaryFormat, CInt, CodeModel, Target};
+use crate::badc_codegen::ElfClass;
+use crate::badc_codegen::diag::{Code, Diagnostic, Loc, Sink};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::target::{BinaryFormat, CInt, CodeModel, Target};
 
 /// One function-like macro entry: parameter list + body. Object-like
 /// macros are stored separately in `macros` as plain strings.
@@ -102,7 +102,7 @@ pub(crate) struct Preprocessor {
     /// The `wchar_t` in force for this unit, tracking `-fshort-wchar`
     /// through [`Self::set_unit_model`]. `#if` types an `L'...'`
     /// constant by it, and the `__WCHAR_*__` predefines report it.
-    pub(super) wchar: crate::c5::target::WcharType,
+    pub(super) wchar: crate::badc_codegen::target::WcharType,
     /// Whether plain `char` is signed in this unit, tracking
     /// `-fsigned-char` / `-funsigned-char` through
     /// [`Self::set_plain_char_signed`]. `#if` types a single-character
@@ -575,9 +575,9 @@ fn install_float_characteristics(macros: &mut HashMap<String, String>, target: T
     );
     let (mant, dig, min_exp, min_10, max_exp, max_10, dec_dig, eps, min, max, denorm) =
         match target.long_double() {
-            crate::c5::target::LongDoubleKind::F64 => LDBL_F64,
-            crate::c5::target::LongDoubleKind::X87 => LDBL_X87,
-            crate::c5::target::LongDoubleKind::Binary128 => LDBL_BIN128,
+            crate::badc_codegen::target::LongDoubleKind::F64 => LDBL_F64,
+            crate::badc_codegen::target::LongDoubleKind::X87 => LDBL_X87,
+            crate::badc_codegen::target::LongDoubleKind::Binary128 => LDBL_BIN128,
         };
     let ldbl: &[(&str, &str)] = &[
         ("__LDBL_MANT_DIG__", mant),
@@ -735,7 +735,7 @@ fn install_data_model(
     }
 }
 
-/// The target's [`StdintModel`](crate::c5::target::StdintModel) under gcc's and
+/// The target's [`StdintModel`](crate::badc_codegen::target::StdintModel) under gcc's and
 /// clang's predefined names, with the constant suffixes, the limits and the
 /// `<inttypes.h>` length modifiers that follow from it.
 fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i386: bool) {
@@ -1074,7 +1074,7 @@ static DERIVED_PREDEFINES: &[DerivedPredef] = &[
     // leading underscore, none on ELF and on the 64-bit PE targets.
     ("__USER_LABEL_PREFIX__", |e| {
         match e.target.binary_format() {
-            crate::c5::target::BinaryFormat::MachO => String::from("_"),
+            crate::badc_codegen::target::BinaryFormat::MachO => String::from("_"),
             _ => String::new(),
         }
     }),
@@ -1140,7 +1140,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// date of translation is not available).
 fn default_translation_time() -> i64 {
     #[cfg(feature = "std")]
-    if crate::c5::host::STD_HAS_CLOCK {
+    if crate::badc_backend::host::STD_HAS_CLOCK {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -1344,7 +1344,7 @@ impl Preprocessor {
     /// unit targets and of the target, `short_wchar` for `-fshort-wchar`.
     pub fn set_aarch64_features(
         &mut self,
-        features: crate::c5::Aarch64Features,
+        features: crate::badc_codegen::Aarch64Features,
         short_wchar: bool,
     ) {
         let pe = self.target.is_windows();
@@ -1355,7 +1355,7 @@ impl Preprocessor {
 
     /// The x86 extensions' feature macros, and `__BIGGEST_ALIGNMENT__`
     /// 32 under AVX, for `-m<ext>` and `-march=`.
-    pub fn set_x86_features(&mut self, features: crate::c5::X86Features) {
+    pub fn set_x86_features(&mut self, features: crate::badc_codegen::X86Features) {
         if !features.mmx() {
             self.macros.remove("__MMX__");
         }
@@ -1442,7 +1442,7 @@ impl Preprocessor {
         set("__STDC_NO_VLA__", "1");
         // cl takes `_alloca` for its intrinsic whatever the unit declares:
         // an undeclared call compiles to the stack allocation (cl 19.52).
-        let alloca = crate::c5::op::Intrinsic::Alloca as i64;
+        let alloca = crate::badc_codegen::op::Intrinsic::Alloca as i64;
         self.intrinsics.insert("_alloca".to_string(), alloca);
         if target.is_x86_64() {
             set("_M_X64", "100");
@@ -2151,7 +2151,7 @@ impl Preprocessor {
         // A system header's warnings are suppressed, but `#warning`.
         if self.in_system_header()
             && code != WARNING_DIRECTIVE
-            && code.default_level() == crate::c5::diag::Level::Warning
+            && code.default_level() == crate::badc_codegen::diag::Level::Warning
         {
             return;
         }
@@ -2480,7 +2480,7 @@ impl Preprocessor {
 /// checks each against the catalog.
 pub(crate) const WARNING_DIRECTIVE: Code = Code::new(1002);
 pub(crate) const MALFORMED_DIRECTIVE: Code = Code::new(1003);
-pub(crate) const UNKNOWN_PRAGMA: Code = Code::new(1004);
+use crate::badc_codegen::diag::UNKNOWN_PRAGMA;
 pub(crate) const PRAGMA_SYNTAX: Code = Code::new(1005);
 pub(crate) const PRAGMA_POP_WITHOUT_PUSH: Code = Code::new(1006);
 pub(crate) const IGNORED_PRAGMA_INTRINSIC: Code = Code::new(1007);
@@ -2951,7 +2951,7 @@ impl<'p, 's> LinePass<'p, 's> {
             return Emitted::No;
         }
         if let Some(f) = file {
-            self.current_file = crate::c5::line_marker::decode_string_body(f.as_bytes());
+            self.current_file = crate::badc_codegen::line_marker::decode_string_body(f.as_bytes());
         }
         self.marker(line);
         self.presumed = line;
@@ -2975,7 +2975,8 @@ impl<'p, 's> LinePass<'p, 's> {
                 let t = tail.trim();
                 t.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
             }) {
-                self.current_file = crate::c5::line_marker::decode_string_body(f.as_bytes());
+                self.current_file =
+                    crate::badc_codegen::line_marker::decode_string_body(f.as_bytes());
             }
             self.marker(line);
             self.presumed = line;
@@ -3314,9 +3315,9 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use crate::badc_codegen::program::DylibSpec;
+use crate::badc_codegen::target::Subsystem;
 use crate::c5::ident::{self, Dollar};
-use crate::c5::program::DylibSpec;
-use crate::c5::target::Subsystem;
 use builtins::is_operator_name;
 use directive::{
     CondFrame, Directive, IncludeGuardScan, IncludeKind, apply_elif, apply_else, apply_endif,

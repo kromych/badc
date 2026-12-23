@@ -7,15 +7,15 @@
 use alloc::string::String;
 
 use super::Compiler;
-use crate::c5::ast::{Expr, ExprId, SanitizeCheck, ValueCheck, ValueTest};
-use crate::c5::ir::BinOp;
-use crate::c5::program::DataReloc;
-use crate::c5::symbol::FnType;
-use crate::c5::token::Token;
-use crate::c5::types::{
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::program::DataReloc;
+use crate::badc_codegen::symbol::FnType;
+use crate::badc_codegen::types::{
     is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_long_double_scalar,
     is_unsigned_ty,
 };
+use crate::c5::ast::{Expr, ExprId, SanitizeCheck, ValueCheck, ValueTest};
+use crate::c5::token::Token;
 
 /// A runtime check, as `-fsanitize=` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -502,7 +502,7 @@ impl Compiler {
         at: (u32, u32),
         (null, aligned, short): (bool, bool, bool),
     ) -> Option<ValueCheck> {
-        if crate::c5::types::is_volatile_object_ty(ty) {
+        if crate::badc_codegen::types::is_volatile_object_ty(ty) {
             return None;
         }
         let null = null && self.sanitize.runs(Check::Null);
@@ -698,7 +698,9 @@ impl Compiler {
     /// type's compatibility class, so types compatible across translation
     /// units hash alike (C17 6.2.7p1, 6.7.6.3p15).
     pub(super) fn function_type_hash(&self, ret: i64, f: &FnType) -> Option<u32> {
-        use crate::c5::types::{TypeText, fn_type_text_as, type_text, unqualified_version_ty};
+        use crate::badc_codegen::types::{
+            TypeText, fn_type_text_as, type_text, unqualified_version_ty,
+        };
         if !f.params.prototyped {
             return None;
         }
@@ -818,7 +820,7 @@ impl Compiler {
         let check = Check::Bool;
         if !self.sanitize.runs(check)
             || !is_bool_ty(ty)
-            || crate::c5::types::bool_ptr_depth(ty) != 0
+            || crate::badc_codegen::types::bool_ptr_depth(ty) != 0
         {
             return;
         }
@@ -1051,7 +1053,7 @@ impl Compiler {
             sym.type_ = ret;
             sym.set_fn_params(params);
             sym.asm_name = Some(name);
-            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.linkage = crate::badc_codegen::symbol::Linkage::External;
             sym.defined_here = false;
             sym.is_noreturn = noreturn;
         }
@@ -1132,8 +1134,8 @@ impl Compiler {
     /// The `TypeDescriptor` of an array of `len` elements of `elem_ty`,
     /// named as C spells the type: `'int[10]'`, `'int[3][5]'`.
     fn ubsan_array_type(&mut self, elem_ty: i64, len: u64) -> i64 {
-        let elem = clang_spelling(&crate::c5::types::format_type(
-            crate::c5::types::unqualified_version_ty(elem_ty),
+        let elem = clang_spelling(&crate::badc_codegen::types::format_type(
+            crate::badc_codegen::types::unqualified_version_ty(elem_ty),
             &self.structs,
         ));
         let name = match elem.find('[') {
@@ -1146,8 +1148,13 @@ impl Compiler {
     /// The `TypeDescriptor` of a value of type `ty`, named as C spells the
     /// type, unqualified and an enumeration's by its compatible integer type.
     fn ubsan_type(&mut self, ty: i64) -> i64 {
-        let bare = crate::c5::types::unqualified_version_ty(crate::c5::types::without_enum(ty));
-        let name = clang_spelling(&crate::c5::types::format_type(bare, &self.structs));
+        let bare = crate::badc_codegen::types::unqualified_version_ty(
+            crate::badc_codegen::types::without_enum(ty),
+        );
+        let name = clang_spelling(&crate::badc_codegen::types::format_type(
+            bare,
+            &self.structs,
+        ));
         let name = alloc::format!("'{name}'");
         let (kind, info) = self.descriptor_kind(ty);
         self.type_descriptor((name, kind, info))
@@ -1159,7 +1166,7 @@ impl Compiler {
     fn ubsan_object_type(&mut self, ty: i64, node: Option<ExprId>) -> i64 {
         let spelled = match node.and_then(|id| self.expr_fn(id)) {
             Some((f, depth)) if depth >= 1 => self.fn_type_text(ty, &f, depth),
-            _ => crate::c5::types::format_type(ty, &self.structs),
+            _ => crate::badc_codegen::types::format_type(ty, &self.structs),
         };
         let name = clang_spelling(&spelled);
         let name = alloc::format!("'{name}'");

@@ -115,7 +115,7 @@ pub const CRT_INTERPOSERS: [&str; 2] = ["fclose", "fflush"];
 pub fn embedded_source_label(
     dir: &str,
     name: &str,
-    target: crate::c5::Target,
+    target: crate::badc_codegen::Target,
 ) -> alloc::string::String {
     let sep = if target.is_windows() { '\\' } else { '/' };
     alloc::format!("{dir}{sep}{name}")
@@ -136,12 +136,16 @@ pub fn embedded_unit_options(label: &str, optimize: bool) -> crate::c5::CompileO
 /// to the image, so one build links into an executable, a position-
 /// dependent one and a shared library alike, and debug information at
 /// `-O0` only.
-pub fn runtime_emit_options(optimize: bool, debug_info: bool) -> crate::c5::NativeOptions {
-    let mut opts = crate::c5::NativeOptions::new().with_debug_info(debug_info && !optimize);
+pub fn runtime_emit_options(
+    optimize: bool,
+    debug_info: bool,
+) -> crate::badc_codegen::NativeOptions {
+    let mut opts =
+        crate::badc_codegen::NativeOptions::new().with_debug_info(debug_info && !optimize);
     if optimize {
         opts = opts.with_optimize();
     }
-    opts.output_kind = crate::c5::OutputKind::Relocatable;
+    opts.output_kind = crate::badc_codegen::OutputKind::Relocatable;
     opts.pic = true;
     opts.pie = false;
     opts.pic_link = true;
@@ -156,10 +160,10 @@ pub struct RuntimeAbi {
     no_fp_regs: bool,
     strict_align: bool,
     red_zone: bool,
-    fixed_regs: crate::c5::FixedRegs,
-    code_model: crate::c5::CodeModel,
-    elf_class: crate::c5::ElfClass,
-    hardening: crate::c5::Hardening,
+    fixed_regs: crate::badc_codegen::FixedRegs,
+    code_model: crate::badc_codegen::CodeModel,
+    elf_class: crate::badc_codegen::ElfClass,
+    hardening: crate::badc_codegen::Hardening,
     jump_tables: bool,
     unwind_tables: bool,
     omit_frame_pointer: Option<bool>,
@@ -169,16 +173,16 @@ pub struct RuntimeAbi {
     no_plt: bool,
     verify_ssa: bool,
     freed_by_exit: bool,
-    exec_form: crate::c5::ExecForm,
-    mach_o: crate::c5::MachOImageOptions,
+    exec_form: crate::badc_codegen::ExecForm,
+    mach_o: crate::badc_codegen::MachOImageOptions,
     in_process: bool,
 }
 
 impl RuntimeAbi {
     /// The ABI options of `opts`. Every field is named, so a new option
     /// is placed in one of the groups before this compiles.
-    pub fn of(opts: &crate::c5::NativeOptions) -> RuntimeAbi {
-        let crate::c5::NativeOptions {
+    pub fn of(opts: &crate::badc_codegen::NativeOptions) -> RuntimeAbi {
+        let crate::badc_codegen::NativeOptions {
             // The level selects the runtime's build.
             optimize: _,
             debug_info: _,
@@ -254,7 +258,7 @@ impl RuntimeAbi {
     }
 
     /// Whether the runtime's own build serves a link emitting under `opts`.
-    pub fn serves(opts: &crate::c5::NativeOptions) -> bool {
+    pub fn serves(opts: &crate::badc_codegen::NativeOptions) -> bool {
         Self::of(opts) == Self::of(&runtime_emit_options(opts.optimize, false))
     }
 }
@@ -275,7 +279,7 @@ pub enum EntryShape {
 impl EntryShape {
     /// The shape the entry function's name selects on Windows, as
     /// link.exe infers it; `main` elsewhere.
-    pub fn of(entry: &str, target: crate::c5::Target) -> EntryShape {
+    pub fn of(entry: &str, target: crate::badc_codegen::Target) -> EntryShape {
         match entry {
             _ if !target.is_windows() => EntryShape::Main,
             "WinMain" => EntryShape::WinMain,
@@ -292,9 +296,9 @@ pub const RUNTIME_ENTRY: &str = "__badc_entry";
 
 /// Bind the call of `runtime`'s entry stub to `entry`, the function
 /// `#pragma entrypoint` or `--entry` names, `main` by default.
-pub fn bind_runtime_entry(runtime: &mut crate::c5::NativeObject, entry: &str) {
+pub fn bind_runtime_entry(runtime: &mut crate::badc_backend::NativeObject, entry: &str) {
     for s in &mut runtime.symbols {
-        if s.name == RUNTIME_ENTRY && s.section == crate::c5::NativeSymSection::Undef {
+        if s.name == RUNTIME_ENTRY && s.section == crate::badc_backend::NativeSymSection::Undef {
             s.name = entry.into();
         }
     }

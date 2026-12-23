@@ -4,11 +4,11 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, BinOp as SsaBinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId,
 };
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::CallConv;
 
 use super::super::ast::{AllocKind, BinOp, CastKind, PrimType, UnOp, Variadism};
 use super::super::error::Loc;
@@ -1975,9 +1975,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         if ret_temp.is_none() {
             let ret_tag = match &ret_abi {
-                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => crate::c5::types::void_ty(),
+                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
+                    crate::badc_codegen::types::void_ty()
+                }
                 ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(self.ts(), ret_ty),
-                _ => crate::c5::types::void_ty(),
+                _ => crate::badc_codegen::types::void_ty(),
             };
             self.b.set_call_ret_type_tag(call, Some(ret_tag));
         }

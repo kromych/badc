@@ -1,7 +1,7 @@
 //! Codegen tests: compile a fixture and inspect post-link metadata.
 
 use super::compile_fixture_bare;
-use crate::c5::ir::CallOperands;
+use crate::badc_codegen::ir::CallOperands;
 
 #[test]
 fn entry_pc_points_at_main() {
@@ -25,7 +25,7 @@ fn unsupported_inline_asm_reports_the_specific_form() {
     )
     .compile()
     .expect("compile");
-    let err = crate::c5::object::emit_native_single_tu_for_test(
+    let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -51,7 +51,7 @@ fn unsupported_inline_asm_reports_the_specific_form_x86_64() {
     )
     .compile()
     .expect("compile");
-    let err = crate::c5::object::emit_native_single_tu_for_test(
+    let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::default(),
@@ -136,7 +136,7 @@ fn deliberate_walker_rejection_is_not_an_internal_error() {
         "struct T { char c[3]; } g, r;\n\
          int main(void){ __atomic_load(&g, &r, __ATOMIC_SEQ_CST); return 0; }",
     );
-    let err = crate::c5::object::emit_native_single_tu_for_test(
+    let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::WindowsAarch64,
         NativeOptions::default(),
@@ -192,7 +192,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
         Target::WindowsX64,
         Target::WindowsAarch64,
     ] {
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -323,7 +323,7 @@ fn with_debug_info_false_strips_dwarf_for_every_target() {
     ] {
         let emit = |debug_info| {
             let options = NativeOptions::new().with_debug_info(debug_info);
-            crate::c5::object::single_tu_image_for_test(&program, target, options)
+            crate::badc_backend::object::single_tu_image_for_test(&program, target, options)
                 .map(|(image, _)| image)
                 .unwrap_or_else(|e| panic!("emit_native({debug_info}, {target:?}): {e}"))
         };
@@ -486,7 +486,7 @@ fn string_literals_land_read_only_in_every_target() {
         Target::WindowsX64,
         Target::WindowsAarch64,
     ] {
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -495,7 +495,7 @@ fn string_literals_land_read_only_in_every_target() {
         match target {
             Target::LinuxAarch64 | Target::LinuxX64 => {
                 let loads = elf_load_file_ranges(&bytes);
-                use crate::c5::object::elf_abi::PF_R;
+                use crate::badc_backend::object::elf_abi::PF_R;
                 let ro = loads
                     .iter()
                     .find(|&&(flags, off, len)| {
@@ -566,12 +566,12 @@ fn string_literals_land_read_only_in_every_target() {
 /// format may it land in the writable region.
 #[test]
 fn relocated_const_lands_in_relro_region_in_every_target() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::object::elf_abi::PT_GNU_RELRO;
-    use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::PT_GNU_RELRO;
+    use crate::c5::compiler::CompileOptions;
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     const MEM_READ: u32 = 0x4000_0000;
     const MEM_WRITE: u32 = 0x8000_0000;
     const SG_READ_ONLY: u32 = 0x10;
@@ -690,12 +690,12 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
 /// statically.
 #[test]
 fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::object::elf_abi::PT_GNU_RELRO;
-    use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::PT_GNU_RELRO;
+    use crate::c5::compiler::CompileOptions;
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     const MEM_WRITE: u32 = 0x8000_0000;
     // One unit mixing a pure `const` with a relocation-carrying one.
     // `mixer.tag` is the probe for the relocated object itself; the
@@ -835,12 +835,12 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
 /// re-protection covers it under every runtime page size.
 #[test]
 fn statically_relocated_object_keeps_const_storage_read_only_when_linked() {
-    use crate::c5::compiler::CompileOptions;
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
-    use crate::c5::object::elf_abi::PT_GNU_RELRO;
-    use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::object::elf_abi::PT_GNU_RELRO;
+    use crate::c5::compiler::CompileOptions;
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "\
         const char pure_tab[16] = \"PURETABPURETAB\";\n\
         static int probe(void) { return 1; }\n\
@@ -929,8 +929,8 @@ fn statically_relocated_object_keeps_const_storage_read_only_when_linked() {
 /// image check confirms protection and the boundaries carry the split.
 #[test]
 fn single_tu_const_storage_splits_into_regions_in_every_target() {
+    use crate::badc_backend::object::elf_abi::PT_GNU_RELRO;
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::object::elf_abi::PT_GNU_RELRO;
     use crate::{Compiler, NativeOptions, Target};
     const MEM_READ: u32 = 0x4000_0000;
     const MEM_WRITE: u32 = 0x8000_0000;
@@ -973,7 +973,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
             )
             .compile()
             .expect("compile");
-            let (image, regions) = crate::c5::object::single_tu_image_for_test(
+            let (image, regions) = crate::badc_backend::object::single_tu_image_for_test(
                 &program,
                 target,
                 NativeOptions::default(),
@@ -981,21 +981,22 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
             .expect("emit");
             (image.image, regions)
         };
-        let region = |r: &crate::c5::object::SingleTuRegions, name: &str| -> &'static str {
-            let off = r
-                .sym_offsets
-                .iter()
-                .find(|(n, _)| n == name)
-                .unwrap_or_else(|| panic!("{target:?}: no symbol `{name}`"))
-                .1 as usize;
-            if off < r.ro_len {
-                "ro"
-            } else if off < r.relro_len {
-                "relro"
-            } else {
-                "rw"
-            }
-        };
+        let region =
+            |r: &crate::badc_backend::object::SingleTuRegions, name: &str| -> &'static str {
+                let off = r
+                    .sym_offsets
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .unwrap_or_else(|| panic!("{target:?}: no symbol `{name}`"))
+                    .1 as usize;
+                if off < r.ro_len {
+                    "ro"
+                } else if off < r.relro_len {
+                    "relro"
+                } else {
+                    "rw"
+                }
+            };
 
         let (_, pure) = emit(unit_pure);
         assert_eq!(region(&pure, "pure_tab"), "ro", "{target:?}: pure const");
@@ -1041,7 +1042,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
             Target::LinuxAarch64 | Target::LinuxX64 => {
-                use crate::c5::object::elf_abi::PF_W;
+                use crate::badc_backend::object::elf_abi::PF_W;
                 let loads = elf_load_file_ranges(&image);
                 assert!(
                     loads
@@ -1121,7 +1122,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
 fn pe_switch_tables_ride_rdata_not_text() {
     use crate::{NativeOptions, Target};
     let program = super::compile_fixture_bare("switch_jump_table_dense.c");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::WindowsX64,
         NativeOptions::default(),
@@ -1133,7 +1134,7 @@ fn pe_switch_tables_ride_rdata_not_text() {
     // const data), not just the fingerprint, must account for the
     // section's extent.
     let (vsize, _, _) = pe_section_dims(&bytes, b".rdata\0\0").expect(".rdata dims");
-    let plain = crate::c5::object::emit_native_single_tu_for_test(
+    let plain = crate::badc_backend::object::emit_native_single_tu_for_test(
         &super::compile_str_bare("int main(void){ return 0; }"),
         Target::WindowsX64,
         NativeOptions::default(),
@@ -1178,7 +1179,7 @@ fn plt_trampoline_local_names_appear_in_every_target() {
         Target::WindowsX64,
         Target::WindowsAarch64,
     ] {
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -2899,8 +2900,8 @@ fn windows_scanners_import_no_crt_scanner() {
 /// in C or as `.globl` labels of file-scope asm, and those an executable's
 /// link defines at its header.
 fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<String> {
-    use crate::c5::program::AliasBind;
-    use crate::c5::symbol::Linkage;
+    use crate::badc_codegen::program::AliasBind;
+    use crate::badc_codegen::symbol::Linkage;
     use crate::c5::token::Token;
     use crate::{CompileOptions, Compiler};
     let crt = alloc::vec![("__BADC_C5_START__".to_string(), "1".to_string())];
@@ -2929,9 +2930,9 @@ fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<Strin
         defined.extend(external.map(|a| a.name.clone()));
     }
     let format = target.binary_format();
-    use crate::c5::target::BinaryFormat;
+    use crate::badc_codegen::target::BinaryFormat;
     let (pe, mach_o) = (format == BinaryFormat::Pe, format == BinaryFormat::MachO);
-    let header = crate::c5::linker::link::image_header_symbols(pe, mach_o, false);
+    let header = crate::badc_backend::linker::link::image_header_symbols(pe, mach_o, false);
     defined.extend(header.iter().map(|name| name.to_string()));
     defined
 }
@@ -2946,8 +2947,8 @@ fn link_definitions(target: crate::Target) -> alloc::collections::BTreeSet<Strin
 /// widen its surface; one that stops at an `#error` serves another
 /// configuration.
 fn assert_header_declarations_resolve(target: crate::Target, own_library: &[&str]) {
+    use crate::badc_codegen::symbol::Linkage;
     use crate::c5::preprocessor::Preprocessor;
-    use crate::c5::symbol::Linkage;
     use crate::c5::token::Token;
     use crate::{CompileOptions, Compiler, NativeOptions, TargetCLibrary};
     const MACROS: &str = "#define _GNU_SOURCE 1\n#define _POSIX_C_SOURCE 200809L\n";
@@ -3154,7 +3155,7 @@ fn posix_header_declarations_resolve_at_link() {
 #[cfg(windows)]
 #[test]
 fn windows_bindings_name_exports_of_their_dlls() {
-    use crate::c5::host::Host;
+    use crate::badc_backend::host::Host;
     let target = if cfg!(target_arch = "aarch64") {
         crate::Target::WindowsAarch64
     } else {
@@ -3188,7 +3189,7 @@ fn windows_bindings_name_exports_of_their_dlls() {
 ))]
 #[test]
 fn posix_bindings_name_exports_of_their_libraries() {
-    use crate::c5::host::Host;
+    use crate::badc_backend::host::Host;
     const RTLD_LAZY: i64 = 1;
     let target = if cfg!(target_os = "macos") {
         crate::Target::MacOSAarch64
@@ -3200,13 +3201,14 @@ fn posix_bindings_name_exports_of_their_libraries() {
     let mut host = crate::StdHost::default();
     let glibc = host_glibc_release(&mut host);
     let machine = if cfg!(target_arch = "aarch64") {
-        crate::c5::target::Machine::Aarch64
+        crate::badc_codegen::target::Machine::Aarch64
     } else {
-        crate::c5::target::Machine::X86_64
+        crate::badc_codegen::target::Machine::X86_64
     };
     let mut missing = alloc::vec::Vec::new();
     for (library, symbol) in crate::library_bindings(target) {
-        let node = crate::c5::object::so_versions::manifest_version(machine, &library, &symbol);
+        let node =
+            crate::badc_backend::object::so_versions::manifest_version(machine, &library, &symbol);
         if let (Some(host), Some(need)) = (glibc, node.and_then(|v| v.strip_prefix("GLIBC_")))
             && release(need).is_some_and(|need| need > host)
         {
@@ -3243,7 +3245,7 @@ fn release(v: &str) -> Option<(u32, u32)> {
 /// dereferences it; it is refused, with a `dlerror` message.
 #[test]
 fn the_host_loader_takes_only_a_handle_it_returned() {
-    use crate::c5::host::Host;
+    use crate::badc_backend::host::Host;
     let mut host = crate::StdHost::default();
     assert_eq!(host.dlsym(0xdead_beef, "f"), 0);
     let refused = host.dlerror().unwrap_or_default();
@@ -3265,7 +3267,7 @@ fn the_host_loader_takes_only_a_handle_it_returned() {
 /// whose C library is not glibc.
 #[cfg(all(unix, any(target_os = "macos", target_os = "linux")))]
 fn host_glibc_release(host: &mut crate::StdHost) -> Option<(u32, u32)> {
-    use crate::c5::host::Host;
+    use crate::badc_backend::host::Host;
     let libc = host.dlopen(Some("libc.so.6"), 1);
     let f = if libc == 0 {
         0
@@ -4202,7 +4204,7 @@ fn jmp_to_next_block_falls_through() {
 #[test]
 fn dense_switch_lowers_to_jump_table_sparse_keeps_tree() {
     use crate::Target;
-    use crate::c5::ir::{FunctionSsa, Terminator};
+    use crate::badc_codegen::ir::{FunctionSsa, Terminator};
     let program = super::compile_str_bare(
         "int dense8(int x) { switch (x) { \
              case 3: return 1; case 4: return 2; case 5: return 3; \
@@ -4223,7 +4225,7 @@ fn dense_switch_lowers_to_jump_table_sparse_keeps_tree() {
          int main(void) { return dense8(3) + dense7(0) + half8(0) + sparse8(0); }",
     );
     let funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
             .expect("produce_ssa_funcs");
     let table_of = |name: &str| -> Option<(u32, u32)> {
         let f: &FunctionSsa = funcs.iter().find(|f| f.name == name).unwrap();
@@ -4265,7 +4267,7 @@ fn dense_switch_lowers_to_jump_table_sparse_keeps_tree() {
 #[test]
 fn stacked_case_labels_share_one_jump_table_target() {
     use crate::Target;
-    use crate::c5::ir::Terminator;
+    use crate::badc_codegen::ir::Terminator;
     let program = super::compile_str_bare(
         "int arms(int x) { switch (x) { \
              case 0: case 1: return 1; \
@@ -4276,7 +4278,7 @@ fn stacked_case_labels_share_one_jump_table_target() {
          int main(void) { return arms(3); }",
     );
     let funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
             .expect("produce_ssa_funcs");
     let f = funcs.iter().find(|f| f.name == "arms").unwrap();
     let table = f
@@ -4512,15 +4514,18 @@ fn dead_local_only_function_skips_frame_sub_sp() {
     // the full register file; pin the allocator to the full pool so the
     // codegen_test pressure knobs (BADC_MAX_GPR / BADC_MAX_FPR) do not
     // perturb it.
-    let bytes =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || {
             emit_native_with_options(
                 &program,
                 Target::MacOSAarch64,
                 NativeOptions::new().with_optimize(),
             )
-        })
-        .expect("emit_native");
+        },
+    )
+    .expect("emit_native");
     // Foo's fully-elided shape is exactly two consecutive words:
     //   movz x0, #1                   -> 0xd2800020
     //   ret                           -> 0xd65f03c0
@@ -4575,8 +4580,10 @@ fn x64_arg_permutation_cycle_uses_xchg() {
     )
     .compile()
     .expect("compile");
-    let obj =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    let obj = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || {
             emit_native_with_options(
                 &program,
                 Target::LinuxX64,
@@ -4585,8 +4592,9 @@ fn x64_arg_permutation_cycle_uses_xchg() {
                     ..NativeOptions::new().with_optimize()
                 },
             )
-        })
-        .expect("emit relocatable");
+        },
+    )
+    .expect("emit relocatable");
     let text = elf64_section(&obj, ".text").expect(".text");
     let entry = elf_func_value(&obj, "swap_call").expect("swap_call symbol") as usize;
     let end = (entry + 96).min(text.len());
@@ -4621,8 +4629,10 @@ fn x64_spillfree_leaf_elides_frame_and_scratch_save() {
     .expect("compile");
     // Pin the full register file so the codegen_test pressure knobs do
     // not spill the body and reintroduce a frame.
-    let obj =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    let obj = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || {
             emit_native_with_options(
                 &program,
                 Target::LinuxX64,
@@ -4631,8 +4641,9 @@ fn x64_spillfree_leaf_elides_frame_and_scratch_save() {
                     ..NativeOptions::new().with_optimize()
                 },
             )
-        })
-        .expect("emit relocatable");
+        },
+    )
+    .expect("emit relocatable");
     let text = elf64_section(&obj, ".text").expect(".text");
     let entry = elf_func_value(&obj, "leaf_add").expect("leaf_add symbol") as usize;
     // A frame prologue opens with `push %rbp` (0x55). A frameless leaf
@@ -4698,15 +4709,18 @@ fn c5_internal_variadic_lowers_to_win_arm64_host_abi() {
     // Byte-exact assertions hold only with the full register file; pin
     // the allocator to the full pool so the codegen_test pressure knobs
     // (BADC_MAX_GPR / BADC_MAX_FPR) do not perturb the encoding.
-    let bytes =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-            crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || {
+            crate::badc_backend::object::emit_native_single_tu_for_test(
                 &program,
                 Target::WindowsAarch64,
                 NativeOptions::default(),
             )
             .expect("emit_native windows-arm64")
-        });
+        },
+    );
 
     // Callee gr-save spill of x7: `str x7, [sp, #0x38]` (the eighth and
     // last 8-byte slot of the 64-byte gr-save area). A non-variadic
@@ -4991,7 +5005,7 @@ fn int128_scalar_conversions_run_correctly() {
 /// test, in a cast, a `return`, an argument and a bit-field store.
 #[test]
 fn an_int128_converts_to_bool_by_testing_both_halves() {
-    use crate::c5::ir::{BinOp, Inst};
+    use crate::badc_codegen::ir::{BinOp, Inst};
     use crate::{CompileOptions, Compiler, Target};
     const SRC: &str = "struct S { _Bool f : 1; };\n\
         _Bool cast(__int128 *p) { return (_Bool)*p; }\n\
@@ -5011,7 +5025,7 @@ fn an_int128_converts_to_bool_by_testing_both_halves() {
             .compile()
             .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         for name in ["cast", "ret", "arg", "field"] {
             let f = funcs.iter().find(|f| f.name == name).expect(name);
@@ -5030,7 +5044,7 @@ fn an_int128_converts_to_bool_by_testing_both_halves() {
 /// formed in a temporary whose address would stand in for the value.
 #[test]
 fn an_int128_offset_count_or_dimension_takes_its_low_half() {
-    use crate::c5::ir::{BinOp, Inst};
+    use crate::badc_codegen::ir::{BinOp, Inst};
     use crate::{CompileOptions, Compiler, Target};
     const SRC: &str = "int sub(int *p, __int128 i) { return p[i]; }\n\
         int rsub(int *p, __int128 i) { return i[p]; }\n\
@@ -5051,7 +5065,7 @@ fn an_int128_offset_count_or_dimension_takes_its_low_half() {
             .compile()
             .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let find = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
         for name in ["sub", "rsub", "add", "step", "shl", "shl_assign"] {
@@ -5074,7 +5088,7 @@ fn an_int128_offset_count_or_dimension_takes_its_low_half() {
 /// searches the low half.
 #[test]
 fn a_switch_on_an_int128_tests_the_high_half() {
-    use crate::c5::ir::{BinOp, Inst};
+    use crate::badc_codegen::ir::{BinOp, Inst};
     use crate::{CompileOptions, Compiler, Target};
     const SRC: &str = "int sw(__int128 x) { switch (x) { case 3: return 30; \
         case -2: return -20; case (__int128)1 << 64: return 64; default: return 99; } }\n";
@@ -5090,7 +5104,7 @@ fn a_switch_on_an_int128_tests_the_high_half() {
             .compile()
             .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let f = funcs.iter().find(|f| f.name == "sw").expect("sw");
         for high in [0i64, -1, 1] {
@@ -5110,7 +5124,7 @@ fn a_switch_on_an_int128_tests_the_high_half() {
 /// truncation, not the temporary's address or the floating bits.
 #[test]
 fn a_builtin_operand_converts_to_the_type_the_builtin_takes() {
-    use crate::c5::ir::{FpCastKind, Inst};
+    use crate::badc_codegen::ir::{FpCastKind, Inst};
     use crate::{CompileOptions, Compiler, Target};
     const SRC: &str = "int add(int *p, __int128 v) { return __atomic_fetch_add(p, v, 5); }\n\
         void store(int *p, double d) { __atomic_store_n(p, d, 5); }\n\
@@ -5128,7 +5142,7 @@ fn a_builtin_operand_converts_to_the_type_the_builtin_takes() {
             .compile()
             .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let find = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
         let f = find("add");
@@ -5703,9 +5717,9 @@ fn block_scoped_arrays_share_frame_slots() {
         "#,
     );
     let mut funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), false, true)
             .expect("ssa");
-    let locals_of = |funcs: &[crate::c5::ir::FunctionSsa]| {
+    let locals_of = |funcs: &[crate::badc_codegen::ir::FunctionSsa]| {
         funcs
             .iter()
             .find(|f| f.name == "dispatch")
@@ -5714,10 +5728,10 @@ fn block_scoped_arrays_share_frame_slots() {
     };
     let before = locals_of(&funcs);
     assert!(before >= 32, "four 8-cell arrays occupy the walked frame");
-    crate::c5::codegen::ssa::slot_coalesce::run(
+    crate::badc_codegen::ssa::slot_coalesce::run(
         &mut funcs,
         false,
-        crate::c5::codegen::StackProtect::OFF,
+        crate::badc_codegen::StackProtect::OFF,
     );
     let after = locals_of(&funcs);
     assert!(
@@ -5739,16 +5753,20 @@ fn coalesced_locals(src: &str, name: &str, compact: bool) -> i64 {
 }
 
 /// Function `name` of `src` after slot coalescing.
-fn coalesced(src: &str, name: &str, compact: bool) -> crate::c5::ir::FunctionSsa {
+fn coalesced(src: &str, name: &str, compact: bool) -> crate::badc_codegen::ir::FunctionSsa {
     use crate::Target;
     let program = super::compile_str(src);
-    let mut funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::host(), compact, true)
-            .expect("ssa");
-    crate::c5::codegen::ssa::slot_coalesce::run(
+    let mut funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
+        &program,
+        Target::host(),
+        compact,
+        true,
+    )
+    .expect("ssa");
+    crate::badc_codegen::ssa::slot_coalesce::run(
         &mut funcs,
         compact,
-        crate::c5::codegen::StackProtect::OFF,
+        crate::badc_codegen::StackProtect::OFF,
     );
     funcs
         .into_iter()
@@ -5828,7 +5846,7 @@ fn an_uninitialized_declaration_starts_each_pass_indeterminate() {
         int main(void) { return 0; }
     "#;
     let program = super::compile_str(src);
-    let mut funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+    let mut funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
         &program,
         crate::Target::host(),
         true,
@@ -5839,11 +5857,16 @@ fn an_uninitialized_declaration_starts_each_pass_indeterminate() {
         .iter_mut()
         .find(|f| f.name == "guarded")
         .expect("guarded");
-    crate::c5::codegen::ssa::mem2reg::run(f);
-    let phis_in = |b: &crate::c5::ir::Block| {
+    crate::badc_codegen::ssa::mem2reg::run(f);
+    let phis_in = |b: &crate::badc_codegen::ir::Block| {
         b.inst_range
             .clone()
-            .filter(|&v| matches!(f.insts[v as usize], crate::c5::ir::Inst::Phi { .. }))
+            .filter(|&v| {
+                matches!(
+                    f.insts[v as usize],
+                    crate::badc_codegen::ir::Inst::Phi { .. }
+                )
+            })
             .count()
     };
     // The loop header is the first block holding a phi.
@@ -6022,7 +6045,7 @@ fn an_over_aligned_object_takes_region_storage_alone() {
 #[test]
 fn a_by_reference_argument_is_the_address_of_a_copy() {
     use crate::Target;
-    use crate::c5::ir::{FunctionSsa, Inst};
+    use crate::badc_codegen::ir::{FunctionSsa, Inst};
     let src = "struct big { long long a, b, c; };\n\
         struct hfa4 { double a, b, c, d; };\n\
         long long h(struct big s) { return s.a; }\n\
@@ -6069,7 +6092,7 @@ fn a_by_reference_argument_is_the_address_of_a_copy() {
             .compile()
             .unwrap_or_else(|e| panic!("compile: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let f = funcs.iter().find(|f| f.name == "f").expect("f");
         assert_eq!(copy(f, 0).map(|c| c.1), big, "{target:?} h(s)");
@@ -6085,7 +6108,7 @@ fn a_by_reference_argument_is_the_address_of_a_copy() {
 #[test]
 fn an_atomic_member_ends_a_homogeneous_aggregate_on_macos() {
     use crate::Target;
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     let src = "struct pf { float x, y; };\n\
         struct hf { _Atomic float a; float b; };\n\
         struct hd { double a; _Atomic double b; };\n\
@@ -6101,7 +6124,7 @@ fn an_atomic_member_ends_a_homogeneous_aggregate_on_macos() {
             .compile()
             .unwrap_or_else(|e| panic!("compile: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let f = funcs.iter().find(|f| f.name == "f").expect("f");
         let hfa: alloc::vec::Vec<bool> = (f.insts.iter())
@@ -6126,9 +6149,9 @@ fn an_atomic_member_ends_a_homogeneous_aggregate_on_macos() {
 #[test]
 fn win64_small_fp_aggregates_pass_as_integers() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ArgPlacement;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
     const SHAPES: [&str; 4] = [
         "struct { float x, y; }",
         "struct { double d; }",
@@ -6150,7 +6173,7 @@ fn win64_small_fp_aggregates_pass_as_integers() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     for (i, ty) in SHAPES.iter().enumerate() {
         let take = funcs
@@ -6181,9 +6204,9 @@ fn win64_small_fp_aggregates_pass_as_integers() {
 #[test]
 fn a_variadic_hidden_pointer_callee_takes_named_arguments_by_class() {
     use crate::Target;
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
-    use crate::c5::codegen::{ArgPlacement, ClassReg};
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
+    use crate::badc_codegen::{ArgPlacement, ClassReg};
     let src = "#include <stdarg.h>\n\
         struct big { long a, b, c; };\n\
         struct pair { long lo, hi; };\n\
@@ -6199,7 +6222,7 @@ fn a_variadic_hidden_pointer_callee_takes_named_arguments_by_class() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let abi = target.abi();
     let int = |reg| ClassReg { reg, is_fp: false };
@@ -6255,8 +6278,8 @@ fn a_variadic_hidden_pointer_callee_takes_named_arguments_by_class() {
 #[test]
 fn a_single_fp_vector_is_memory_class_on_system_v() {
     use crate::Target;
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
-    use crate::c5::codegen::{ArgPlacement, ClassReg};
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
+    use crate::badc_codegen::{ArgPlacement, ClassReg};
     let src = "typedef float v1f __attribute__((vector_size(4)));\n\
         typedef double v1d __attribute__((vector_size(8)));\n\
         typedef float v2f __attribute__((vector_size(8)));\n\
@@ -6275,7 +6298,7 @@ fn a_single_fp_vector_is_memory_class_on_system_v() {
         .compile()
         .unwrap_or_else(|e| panic!("compile: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let abi = target.abi();
         let plan = |name: &str| {
@@ -6326,7 +6349,7 @@ fn a_single_fp_vector_is_memory_class_on_system_v() {
 #[test]
 fn win64_variadic_and_unprototyped_calls_keep_fp_arguments_in_fp_registers() {
     use crate::Target;
-    use crate::c5::ir::{FpMask, Inst, LoadKind};
+    use crate::badc_codegen::ir::{FpMask, Inst, LoadKind};
     let src = "double vd(double d, float f, int n, ...) { return d + f + n; }\n\
         double un();\n\
         double (*up)();\n\
@@ -6342,7 +6365,7 @@ fn win64_variadic_and_unprototyped_calls_keep_fp_arguments_in_fp_registers() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let func = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
     let call = |name: &str| -> (bool, usize, FpMask) {
@@ -6409,8 +6432,8 @@ fn win64_variadic_and_unprototyped_calls_keep_fp_arguments_in_fp_registers() {
 #[test]
 fn an_empty_record_takes_no_register_outside_microsoft_x64() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ArgPlacement;
+    use crate::badc_codegen::ir::Inst;
     let src = "struct E {};\n\
         int takei(struct E e, int y) { (void)e; return y; }\n\
         struct E mk(int y) { struct E e; (void)y; return e; }\n\
@@ -6432,12 +6455,12 @@ fn an_empty_record_takes_no_register_outside_microsoft_x64() {
         .compile()
         .unwrap_or_else(|e| panic!("{target:?}: compile: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let func = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
         let abi = target.abi();
         let placed = |name: &str| {
-            crate::c5::codegen::ssa::emit_common::param_placements_common(func(name), abi)
+            crate::badc_codegen::ssa::emit_common::param_placements_common(func(name), abi)
         };
         let y = abi.int_arg_regs[usize::from(ms)];
         assert_eq!(
@@ -6485,7 +6508,7 @@ fn an_empty_record_takes_no_register_outside_microsoft_x64() {
 #[test]
 fn a_record_after_a_zero_length_array_member_keeps_its_storage() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
+    use crate::badc_codegen::ArgPlacement;
     let src = "struct Z { int n; char tail[0]; };\n\
         struct T { int a; long b; const char *s, *e; void *m; long x; };\n\
         int take(struct T t, int y) { return y + t.a; }\n";
@@ -6502,11 +6525,11 @@ fn a_record_after_a_zero_length_array_member_keeps_its_storage() {
         .compile()
         .unwrap_or_else(|e| panic!("{target:?}: compile: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let take = funcs.iter().find(|f| f.name == "take").expect("take");
         let abi = target.abi();
-        let placed = crate::c5::codegen::ssa::emit_common::param_placements_common(take, abi);
+        let placed = crate::badc_codegen::ssa::emit_common::param_placements_common(take, abi);
         assert_eq!(
             placed[1],
             ArgPlacement::IntReg(abi.int_arg_regs[1]),
@@ -6559,7 +6582,7 @@ fn a_zero_length_bound_does_not_carry_to_another_declarator() {
 #[test]
 fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
     use crate::Target;
-    use crate::c5::ir::{FpCastKind, Inst, LoadKind};
+    use crate::badc_codegen::ir::{FpCastKind, Inst, LoadKind};
     let src = "double vf(float f, int n, ...) { return f + n; }\n\
         double (*vp)(float, int, ...);\n\
         double callv(float x) { return vf(x, 1, x); }\n\
@@ -6572,7 +6595,7 @@ fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let func = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
     for name in ["callv", "callp"] {
@@ -6629,10 +6652,10 @@ fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
 #[test]
 fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{
+    use crate::badc_codegen::aarch64::encode::{
         Reg, enc_fmov_d_to_x, enc_movz, enc_str_d_imm, enc_str_imm,
     };
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     const SRC: &str = "#pragma dylib(vlib, \"vlib.dll\")\n\
         #pragma binding(vlib::vf, \"vf\")\n\
         #pragma binding(vlib::vh, \"vh\")\n\
@@ -6654,7 +6677,7 @@ fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
         .compile()
         .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let f = funcs.iter().find(|f| f.name == "call_f").expect("call_f");
         let mask = f
@@ -6717,7 +6740,7 @@ fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
 #[test]
 fn an_aggregate_call_result_takes_its_type_alignment() {
     use crate::Target;
-    use crate::c5::ir::{FunctionSsa, Inst};
+    use crate::badc_codegen::ir::{FunctionSsa, Inst};
     let src = "struct m16 { _Alignas(16) char a[32]; };\n\
         struct r16 { _Alignas(16) char a[16]; };\n\
         struct m32 { _Alignas(32) char a[64]; };\n\
@@ -6748,7 +6771,7 @@ fn an_aggregate_call_result_takes_its_type_alignment() {
             .compile()
             .unwrap_or_else(|e| panic!("compile: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         for (name, align) in USES {
             let f = funcs.iter().find(|f| f.name == name).expect(name);
@@ -6928,7 +6951,7 @@ fn debug_info_does_not_change_codegen() {
 /// function's AddressOfFunctions slot.
 #[test]
 fn pe_export_name_table_is_lexically_sorted() {
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
     use crate::{
@@ -7150,7 +7173,7 @@ fn elf64_shdr_addr_off(b: &[u8], want: &str) -> Option<(u64, u64)> {
 /// constant's final vaddr.
 #[test]
 fn foreign_cst16_section_lands_sixteen_aligned_in_image() {
-    use crate::c5::linker::{
+    use crate::badc_backend::linker::{
         emit_x86_64_plt, link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
     use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -7222,7 +7245,7 @@ fn foreign_cst16_section_lands_sixteen_aligned_in_image() {
 /// at -O0 too. A non-constant condition must still emit both arms.
 #[test]
 fn constant_condition_drops_dead_branch_call() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     use crate::{Compiler, Target};
     let target = Target::LinuxAarch64;
     let program = Compiler::with_target(
@@ -7240,7 +7263,7 @@ fn constant_condition_drops_dead_branch_call() {
     )
     .compile()
     .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let has_call = |name: &str| -> bool {
         let f = funcs
@@ -7282,7 +7305,7 @@ fn constant_condition_drops_dead_branch_call() {
 /// by the fold declining FP kinds.
 #[test]
 fn aarch64_fp_access_folds_constant_displacement() {
-    use crate::c5::ir::{Inst, LoadKind, StoreKind};
+    use crate::badc_codegen::ir::{Inst, LoadKind, StoreKind};
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let target = Target::LinuxAarch64;
     let program = Compiler::with_target(
@@ -7297,9 +7320,9 @@ fn aarch64_fp_access_folds_constant_displacement() {
     .compile()
     .expect("compile");
     let mut funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
             .expect("ssa");
-    crate::c5::codegen::passes::index_fold::run(&mut funcs);
+    crate::badc_codegen::passes::index_fold::run(&mut funcs);
     let mut f32_load = false;
     let mut f64_load = false;
     let mut f64_store = false;
@@ -7468,9 +7491,9 @@ fn aarch64_frame_reserves_wide_outgoing_area_once() {
 
 /// Build the walker SSA for `src` (a `main` is appended so it links)
 /// and return the named function.
-fn ssa_func_named(src: &str, name: &str) -> crate::c5::ir::FunctionSsa {
+fn ssa_func_named(src: &str, name: &str) -> crate::badc_codegen::ir::FunctionSsa {
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let src = format!("{src}\nint main(void) {{ return 0; }}\n");
     let program = crate::Compiler::new(super::with_prelude(&src))
         .compile()
@@ -7490,7 +7513,7 @@ fn ssa_func_named(src: &str, name: &str) -> crate::c5::ir::FunctionSsa {
 /// (C99 6.2.7p4), so the site stays in address form.
 #[test]
 fn redeclared_callee_keeps_aggregate_argument_in_address_form() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     let f = ssa_func_named(
         "typedef struct { unsigned val; } wrap;\n\
          unsigned take(wrap w);\n\
@@ -7524,7 +7547,7 @@ fn redeclared_callee_keeps_aggregate_argument_in_address_form() {
 /// narrowing (the double-then-narrow pair the direct path removes).
 #[test]
 fn int_to_float_lowers_to_single_precision_fpcast() {
-    use crate::c5::ir::{FpCastKind, Inst};
+    use crate::badc_codegen::ir::{FpCastKind, Inst};
     let f = ssa_func_named("float f(int n) { return (float)n; }", "f");
     let mut int_to_fp = None;
     for (i, inst) in f.insts.iter().enumerate() {
@@ -7560,7 +7583,7 @@ fn int_to_float_lowers_to_single_precision_fpcast() {
 /// `F32ToF64` widen bracketing the conversion.
 #[test]
 fn float_to_int_lowers_to_direct_fpcast() {
-    use crate::c5::ir::{FpCastKind, Inst};
+    use crate::badc_codegen::ir::{FpCastKind, Inst};
     let f = ssa_func_named("int g(float x) { return (int)x; }", "g");
     let mut fp_to_int = None;
     for (i, inst) in f.insts.iter().enumerate() {
@@ -7586,7 +7609,7 @@ fn float_to_int_lowers_to_direct_fpcast() {
 /// so no int-register-to-FP conversion is materialized.
 #[test]
 fn int_const_cast_to_float_folds_to_imm() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     for (src, name, want_f32) in [
         ("float h(void) { return (float)6; }", "h", true),
         ("double d(void) { return (double)6; }", "d", false),
@@ -7780,7 +7803,7 @@ fn relocatable_elf_reads_own_thread_locals_local_exec_and_others_initial_exec() 
 /// matrix rather than a default run.
 #[test]
 fn thread_local_address_lowers_with_a_spilled_destination() {
-    use crate::c5::codegen::ssa::reg_alloc::with_pool_size_override;
+    use crate::badc_codegen::ssa::reg_alloc::with_pool_size_override;
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = super::with_prelude(&super::load_fixture("thread_local_address_per_thread.c"));
     for target in [
@@ -7814,7 +7837,7 @@ fn thread_local_address_lowers_with_a_spilled_destination() {
 /// global instead.
 #[test]
 fn internal_linkage_data_objects_are_named_by_local_symbols() {
-    use crate::c5::object::elf_abi::{SHT_SYMTAB, STB_LOCAL, STT_OBJECT};
+    use crate::badc_backend::object::elf_abi::{SHT_SYMTAB, STB_LOCAL, STT_OBJECT};
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "static const int s_const_scalar = 7;\n\
                static int s_mut_scalar = 11;\n\
@@ -7900,7 +7923,7 @@ fn internal_linkage_data_objects_are_named_by_local_symbols() {
 /// label's range as data. The distinction rides the vendor note.
 #[test]
 fn undefined_references_stay_untyped() {
-    use crate::c5::object::elf_abi::{STT_NOTYPE, STT_TLS};
+    use crate::badc_backend::object::elf_abi::{STT_NOTYPE, STT_TLS};
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = "extern char ext_array[];\n\
                extern void ext_fn_addr(void);\n\
@@ -7946,7 +7969,7 @@ fn undefined_references_stay_untyped() {
         // It names the sites that materialize an address -- the data
         // object, and an address-taken function, which shares that
         // lowering -- and not a call site, which binds to a stub.
-        let parsed = crate::c5::linker::parse_native_object(&obj).expect("parse object");
+        let parsed = crate::badc_backend::linker::parse_native_object(&obj).expect("parse object");
         assert!(
             parsed.extern_data_names.iter().any(|n| n == "ext_array"),
             "{target:?}: the data reference is named by NT_BADC_EXTERN_DATA"
@@ -7968,7 +7991,7 @@ fn undefined_references_stay_untyped() {
 /// requires of a reference to a thread-local definition.
 #[test]
 fn asm_thread_local_relocations_name_tls_symbols() {
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_TLS};
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_TLS};
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let decls = "extern _Thread_local int ext_tls;\n\
                  __attribute__((used)) static _Thread_local int loc_tls = 1;\n\
@@ -8058,7 +8081,7 @@ fn asm_unique_sections_stay_apart() {
 /// test took the wrong branch on garbage high bits.
 #[test]
 fn external_bool_return_is_masked_before_branch() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
         let src = "int _Bool_ext(void);\n\
                    extern _Bool other(void);\n\
@@ -8313,7 +8336,7 @@ fn operandless_privileged_inline_asm_x64() {
 
 #[test]
 fn descriptor_table_inline_asm_x64() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{NativeOptions, Target, emit_native_with_options};
         // The descriptor-table registers are read and written, and cache lines
         // flushed, through single-operand asm, encoded by opcode + ModRM.reg:
@@ -8474,7 +8497,7 @@ fn register_asm_variable_pins_the_named_register() {
     let program = Compiler::with_target(src_x64.to_string(), Target::LinuxX64)
         .compile()
         .expect("register-asm x64 source compiles");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::default(),
@@ -8494,7 +8517,7 @@ fn register_asm_variable_pins_the_named_register() {
     let program = Compiler::with_target(src_a64.to_string(), Target::LinuxAarch64)
         .compile()
         .expect("register-asm a64 source compiles");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -8525,7 +8548,7 @@ fn register_asm_variable_binds_scratch_neighbor_and_r_spelling() {
     let program = Compiler::with_target(src_x64.to_string(), Target::LinuxX64)
         .compile()
         .expect("register-asm r11 source compiles");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::default(),
@@ -8547,7 +8570,7 @@ fn register_asm_variable_binds_scratch_neighbor_and_r_spelling() {
     let program = Compiler::with_target(src_a64.to_string(), Target::LinuxAarch64)
         .compile()
         .expect("register-asm r0 source compiles");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -8590,7 +8613,7 @@ fn asm_goto_emits_for_both_targets() {
             } else {
                 NativeOptions::default()
             };
-            crate::c5::object::emit_native_single_tu_for_test(&program, target, opts)
+            crate::badc_backend::object::emit_native_single_tu_for_test(&program, target, opts)
                 .unwrap_or_else(|e| panic!("emit_native({target:?}, -O={optimize}): {e}"));
         }
     }
@@ -8600,8 +8623,11 @@ fn asm_goto_emits_for_both_targets() {
 /// a table section and never branched by the template.
 /// `out_op` is the output list; `extra_op` adds inputs after the `"i"`
 /// key reference.
-fn a64_patch_site_object(out_op: &str, extra_op: &str) -> crate::c5::linker::object::NativeObject {
-    use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+fn a64_patch_site_object(
+    out_op: &str,
+    extra_op: &str,
+) -> crate::badc_backend::linker::object::NativeObject {
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     let decl = if out_op.is_empty() { "" } else { "int o = 0;" };
     let ret = if out_op.is_empty() { "0" } else { "o" };
     // Outputs lead the `%N` numbering, so the `"i"(&g)` operand shifts.
@@ -8634,19 +8660,20 @@ int main(void) {{ return probe(); }}
     };
     // The asserted shapes are the ones the full register file produces;
     // the codegen_test bank caps would spill and change them.
-    let bytes =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-            emit_native_with_options(&program, Target::LinuxAarch64, opts)
-        })
-        .expect("emit");
-    crate::c5::linker::parse_native_elf(&bytes).expect("parse ET_REL")
+    let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || emit_native_with_options(&program, Target::LinuxAarch64, opts),
+    )
+    .expect("emit");
+    crate::badc_backend::linker::parse_native_elf(&bytes).expect("parse ET_REL")
 }
 
 /// The two `.long 1b - ., %l[l_yes] - .` fields of the jump-table entry,
 /// resolved to text offsets: (patch site, published label target).
-fn a64_jump_table_entry(obj: &crate::c5::linker::object::NativeObject) -> (usize, usize) {
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::object::elf_reloc_types::R_AARCH64_PREL32;
+fn a64_jump_table_entry(obj: &crate::badc_backend::linker::object::NativeObject) -> (usize, usize) {
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_codegen::elf_reloc_types::R_AARCH64_PREL32;
     let mut fields = obj.data_relocs.iter().filter(|r| {
         r.rtype == R_AARCH64_PREL32
             && matches!(obj.symbols[r.sym_idx].section, NativeSymSection::Text)
@@ -8669,7 +8696,7 @@ fn a64_jump_table_entry(obj: &crate::c5::linker::object::NativeObject) -> (usize
 /// block.
 #[test]
 fn a64_asm_goto_published_label_static_frame_region() {
-    use crate::c5::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::object::NativeSymSection;
     let obj = a64_patch_site_object("\"=r\"(o)", ", \"r\"(g)");
     let probe = obj
         .symbols
@@ -8726,7 +8753,7 @@ fn a64_asm_goto_published_label_static_frame_region() {
 /// record) and the published `%l` names the label's block itself.
 #[test]
 fn a64_asm_goto_immediate_patch_site_frameless() {
-    use crate::c5::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::object::NativeSymSection;
     let obj = a64_patch_site_object("", "");
     let probe = obj
         .symbols
@@ -8915,9 +8942,9 @@ fn aggregate_parameter_classes_are_all_spliced() {
 #[test]
 fn homogeneous_aggregate_elements_follow_the_members() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
-    use crate::c5::codegen::abi_classify::fp_member_layout;
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
+    use crate::badc_codegen::ArgPlacement;
+    use crate::badc_codegen::abi_classify::fp_member_layout;
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
     const SHAPES: &[(&str, u8)] = &[
         ("union { double a; double b; }", 1),
         ("union { float f[2]; struct { float x, y; } p; }", 2),
@@ -8985,7 +9012,7 @@ fn homogeneous_aggregate_elements_follow_the_members() {
         .compile()
         .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let func = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
         for (i, &(ty, n)) in SHAPES.iter().enumerate() {
@@ -9017,9 +9044,9 @@ fn homogeneous_aggregate_elements_follow_the_members() {
 #[test]
 fn sysv_eightbyte_classes_place_the_following_argument() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
-    use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate, register_slots};
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
+    use crate::badc_codegen::ArgPlacement;
+    use crate::badc_codegen::abi_classify::{AggClass, classify_aggregate, register_slots};
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
     // (type, the next parameter's type, whether it is FP, its register index,
     // the result's register count)
     const SHAPES: &[(&str, &str, bool, usize, usize)] = &[
@@ -9143,7 +9170,7 @@ fn sysv_eightbyte_classes_place_the_following_argument() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let func = |name: &str| funcs.iter().find(|f| f.name == name).expect(name);
     for (i, &(ty, _, fp, reg, ret_regs)) in SHAPES.iter().enumerate() {
@@ -9185,8 +9212,8 @@ fn sysv_eightbyte_classes_place_the_following_argument() {
 #[test]
 fn sysv_misaligned_members_send_the_aggregate_to_memory() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
+    use crate::badc_codegen::ArgPlacement;
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
     const SHAPES: &[(&str, bool)] = &[
         ("struct __attribute__((packed)) { char c; int x; }", true),
         ("struct __attribute__((packed)) { char c; double d; }", true),
@@ -9304,7 +9331,7 @@ fn sysv_misaligned_members_send_the_aggregate_to_memory() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let rows = SHAPES
         .iter()
@@ -9334,7 +9361,7 @@ fn sysv_misaligned_members_send_the_aggregate_to_memory() {
 #[test]
 fn sysv_x87_aggregates_return_as_their_eightbytes_merge() {
     use crate::Target;
-    use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+    use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
     const SHAPES: &[(&str, bool)] = &[
         ("union { long double a; long double b; }", true),
         ("union { long double x; long double y[1]; }", true),
@@ -9358,7 +9385,7 @@ fn sysv_x87_aggregates_return_as_their_eightbytes_merge() {
     )
     .compile()
     .unwrap_or_else(|e| panic!("compile: {e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     for (i, &(ty, in_st0)) in SHAPES.iter().enumerate() {
         let make = funcs
@@ -9451,7 +9478,7 @@ fn post_inline_orphaned_static_and_its_relocations_drop() {
         );
         assert_eq!(
             data.len(),
-            crate::c5::layout::DATA_GUARD,
+            crate::badc_codegen::layout::DATA_GUARD,
             "{target:?}: .data should hold only the NULL guard"
         );
         assert_eq!(
@@ -9502,7 +9529,7 @@ fn elf64_section_flags(obj: &[u8], name: &str) -> Option<u64> {
 /// writable storage stays in `.data`.
 #[test]
 fn string_literals_are_placed_in_read_only_data() {
-    use crate::c5::object::elf_abi::SHF_WRITE;
+    use crate::badc_backend::object::elf_abi::SHF_WRITE;
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
     const SRC: &str = "\
         char mut_g[] = \"mutable-global\"; \
@@ -9599,7 +9626,7 @@ fn elf64_section_table(obj: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u3
 /// checks below cover both halves.
 #[test]
 fn relocatable_objects_carry_no_empty_relocation_sections() {
-    use crate::c5::object::elf_abi::{SHN_LORESERVE, SHT_RELA, SHT_SYMTAB};
+    use crate::badc_backend::object::elf_abi::{SHN_LORESERVE, SHT_RELA, SHT_SYMTAB};
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     // Each source leaves a different subset of the fixed relocation
     // tables empty: no relocations at all, code-only, data-only, and
@@ -9756,7 +9783,7 @@ fn elf64_symbol_records(b: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u8,
 /// `ent_pc` for function pointers).
 #[test]
 fn relocated_slots_are_zero_in_relocatable_objects() {
-    use crate::c5::object::elf_abi::{SHT_NOBITS, SHT_RELA};
+    use crate::badc_backend::object::elf_abi::{SHT_NOBITS, SHT_RELA};
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     // Data pointers to a static object, function pointers to static
     // functions (several, so a leaked consecutive index is caught), a
@@ -9857,7 +9884,7 @@ fn relocated_slots_are_zero_in_relocatable_objects() {
 /// redeclaration denotes the same definition and must not detach it.
 #[test]
 fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
-    use crate::c5::object::elf_abi::SHN_LORESERVE;
+    use crate::badc_backend::object::elf_abi::SHN_LORESERVE;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     const SRC: &str = "\
         static const unsigned fk[4] __attribute__((__aligned__(1 << 6))) = { 1, 2, 3, 4 }; \
@@ -9942,7 +9969,7 @@ fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
 /// carrying the local-label prefix stays out of the table.
 #[test]
 fn an_assembly_time_assignment_defines_an_absolute_symbol() {
-    use crate::c5::object::elf_abi::SHN_ABS;
+    use crate::badc_backend::object::elf_abi::SHN_ABS;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     const SRC: &str = "\
         asm(\".text\\n\" \
@@ -10143,7 +10170,7 @@ fn block_scope_static_shadowing_an_extern_binds_locally() {
 /// define emits no symbol.
 #[test]
 fn code_level_assignment_defines_a_unit_symbol() {
-    use crate::c5::object::elf_abi::SHN_ABS;
+    use crate::badc_backend::object::elf_abi::SHN_ABS;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     const SRC: &str = "\
         void f(void) { \
@@ -11005,9 +11032,9 @@ fn escape_analysis_reads_identifier_runs_not_whole_templates() {
             optimize: true,
             ..NativeOptions::default()
         };
-        crate::c5::codegen::ssa::thread_state::count(|w| w.asm_name_search = (0, 0));
+        crate::badc_codegen::ssa::thread_state::count(|w| w.asm_name_search = (0, 0));
         emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-        crate::c5::codegen::ssa::thread_state::work().asm_name_search
+        crate::badc_codegen::ssa::thread_state::work().asm_name_search
     };
     for n in [150usize, 600] {
         let (read, rescan) = once(&unit(n));
@@ -11237,8 +11264,9 @@ fn c99_comparison_builtins_compare_quietly() {
                 optimize,
                 ..NativeOptions::default()
             };
-            let bytes = crate::c5::object::emit_native_single_tu_for_test(&program, target, opts)
-                .expect("emit_native");
+            let bytes =
+                crate::badc_backend::object::emit_native_single_tu_for_test(&program, target, opts)
+                    .expect("emit_native");
             let what = alloc::format!("{target:?} optimize={optimize}");
             if target.is_x86_64() {
                 // ucomisd 66 0f 2e, ucomiss 0f 2e; comisd 66 0f 2f, comiss 0f 2f.
@@ -11981,7 +12009,7 @@ fn switch_table_lands_in_rodata_section_of_object() {
     // The table section: allocated, read-only, non-executable, and a
     // whole number of 8-byte entries covering the 10-case span.
     let tbl = find(".rodata.jump_tables").expect("object lacks the table section");
-    use crate::c5::object::elf_abi::SHF_ALLOC;
+    use crate::badc_backend::object::elf_abi::SHF_ALLOC;
     assert_eq!(sh_type(tbl), 1, "table section must be SHT_PROGBITS");
     assert_eq!(sh_flags(tbl), SHF_ALLOC, "table must be alloc, read-only");
     let tbl_size = sh_size(tbl);
@@ -12114,7 +12142,7 @@ fn switch_table_pic_object_uses_pcrel_entries() {
     // No absolute relocation anywhere in the object.
     const R_X86_64_64: u32 = 1;
     const R_X86_64_PC32: u32 = 2;
-    use crate::c5::object::elf_abi::SHT_RELA;
+    use crate::badc_backend::object::elf_abi::SHT_RELA;
     for i in 0..e_shnum {
         if sh_type(i) != SHT_RELA {
             continue;
@@ -12348,7 +12376,7 @@ fn indexes_by_address(text: &[u8], at: usize) -> bool {
 /// against the table section's STT_SECTION symbol and no `lea`.
 #[test]
 fn static_link_switch_dispatch_indexes_the_table_by_its_address() {
-    use crate::c5::object::elf_reloc_types::R_X86_64_32S;
+    use crate::badc_codegen::elf_reloc_types::R_X86_64_32S;
     use crate::{CodeModel, NativeOptions};
     for code_model in [CodeModel::Small, CodeModel::Kernel] {
         let opts = NativeOptions {
@@ -12385,7 +12413,9 @@ fn static_link_switch_dispatch_indexes_the_table_by_its_address() {
 /// that relocates after mapping keeps every access RIP-relative.
 #[test]
 fn static_link_indexes_data_by_its_address() {
-    use crate::c5::object::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32, R_X86_64_REX_GOTPCRELX};
+    use crate::badc_codegen::elf_reloc_types::{
+        R_X86_64_32S, R_X86_64_PC32, R_X86_64_REX_GOTPCRELX,
+    };
     use crate::{CodeModel, NativeOptions};
     const SRC: &str = "static long tab[16];\n\
         static short half[16];\n\
@@ -12501,7 +12531,7 @@ fn a_call_to_a_function_with_no_effect_is_not_evaluated() {
 /// `leaq %c1(%%rip)`, which asks for the address the code runs at.
 #[test]
 fn kernel_model_takes_the_units_own_addresses_absolute() {
-    use crate::c5::object::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32};
+    use crate::badc_codegen::elf_reloc_types::{R_X86_64_32S, R_X86_64_PC32};
     use crate::{CodeModel, NativeOptions};
     const SRC: &str = "extern char ext[];\n\
         static int obj[4] = {1, 2, 3, 4};\n\
@@ -12574,14 +12604,14 @@ fn kernel_model_takes_the_units_own_addresses_absolute() {
 #[test]
 fn aarch64_switch_table_lands_in_rodata_section_of_object() {
     use crate::Target;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ABS64, R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21,
     };
 
     let bytes = dense_switch_object(Target::LinuxAarch64, false, true);
     let elf = ElfView::new(&bytes);
     let tbl = elf.find(".rodata.jump_tables").expect("no table section");
-    use crate::c5::object::elf_abi::SHF_ALLOC;
+    use crate::badc_backend::object::elf_abi::SHF_ALLOC;
     assert_eq!(elf.sh_type(tbl), 1, "table section must be SHT_PROGBITS");
     assert_eq!(
         elf.sh_flags(tbl),
@@ -12648,7 +12678,7 @@ fn aarch64_switch_table_lands_in_rodata_section_of_object() {
 #[test]
 fn aarch64_floating_literal_lands_in_a_constant_section_of_its_width() {
     use crate::Target;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_LDST32_ABS_LO12_NC, R_AARCH64_LDST64_ABS_LO12_NC,
     };
     const SRC: &str = "double d(double x) { return x * 0.001; }\n\
@@ -12697,7 +12727,7 @@ float f(float x) { return x * 0.1f; }\n";
 #[test]
 fn aarch64_switch_table_pic_object_uses_pcrel_entries() {
     use crate::Target;
-    use crate::c5::object::elf_reloc_types::R_AARCH64_PREL32;
+    use crate::badc_codegen::elf_reloc_types::R_AARCH64_PREL32;
 
     let bytes = dense_switch_object(Target::LinuxAarch64, true, true);
     let elf = ElfView::new(&bytes);
@@ -13067,7 +13097,7 @@ pub(super) fn optimized_function_with(
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize().with_dump_ssa()
     };
-    let dump = crate::c5::codegen::lower_for(&program, target, opts)
+    let dump = crate::badc_codegen::lower_for(&program, target, opts)
         .unwrap_or_else(|e| panic!("lower ({target:?}): {e:?}"))
         .ssa_dump;
     let head = alloc::format!("; name={name}\n");
@@ -13324,7 +13354,7 @@ fn no_unroll_loops_keeps_a_constant_trip_loop() {
             unroll_loops,
             ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
-        let dump = crate::c5::codegen::lower_for(&program, target, opts)
+        let dump = crate::badc_codegen::lower_for(&program, target, opts)
             .unwrap()
             .ssa_dump;
         let start = dump
@@ -13759,7 +13789,7 @@ pub(super) fn optimized_function_full_pool(
     name: &str,
     target: crate::Target,
 ) -> (String, alloc::vec::Vec<(u32, String)>) {
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
         optimized_function(src, name, target)
     })
 }
@@ -13775,7 +13805,7 @@ fn an_unemitted_value_takes_no_place() {
             return a * b + c + *n->count + a + b + c;\n\
         }\n";
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
-        let (body, _) = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+        let (body, _) = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
             optimized_function(SRC, "f", target)
         });
         let folded: Vec<&str> = body
@@ -13935,7 +13965,7 @@ fn copied_bitfields_and_padding_carry_the_bytes_their_initializer_wrote() {
 #[test]
 fn packed_bitfield_accesses_stay_inside_the_object() {
     use crate::Target;
-    use crate::c5::ir::{BinOp, Inst, LoadKind, StoreKind};
+    use crate::badc_codegen::ir::{BinOp, Inst, LoadKind, StoreKind};
     // (tag, members, size in the GNU layout, size in the MS one)
     const SHAPES: &[(&str, &str, u32, u32)] = &[
         ("t3", "int f : 22;", 3, 4),
@@ -13994,7 +14024,7 @@ fn packed_bitfield_accesses_stay_inside_the_object() {
         .compile()
         .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         for &(name, _, gnu, ms) in SHAPES {
             let size = if target.ms_layout() { ms } else { gnu };
@@ -14043,7 +14073,7 @@ fn packed_bitfield_accesses_stay_inside_the_object() {
 /// out, two-dimensional, variable-length, and as a global.
 #[test]
 fn a_segment_on_a_pointer_to_an_array_rides_that_pointer() {
-    use crate::c5::ir::{AsmSeg, Inst};
+    use crate::badc_codegen::ir::{AsmSeg, Inst};
     const SRC: &str = "typedef int A[4];\n\
         int a1(A *__seg_gs *pp) { return (**pp)[1]; }\n\
         int a2(A *__seg_fs *pp) { return (**pp)[1]; }\n\
@@ -14059,7 +14089,7 @@ fn a_segment_on_a_pointer_to_an_array_rides_that_pointer() {
     )
     .compile()
     .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
         &program,
         crate::Target::LinuxX64,
         true,
@@ -14090,7 +14120,7 @@ fn a_segment_on_a_pointer_to_an_array_rides_that_pointer() {
 /// in a named address space is.
 #[test]
 fn wide_bitfield_unit_rides_its_named_address_space() {
-    use crate::c5::ir::{AsmSeg, Inst};
+    use crate::badc_codegen::ir::{AsmSeg, Inst};
     const SRC: &str = "struct v { __int128 f : 100; __int128 g : 20; };\n\
         int get(struct v __seg_gs *p) { return p->g; }\n\
         void set(struct v __seg_gs *p, int x) { p->g = x; }\n\
@@ -14103,7 +14133,7 @@ fn wide_bitfield_unit_rides_its_named_address_space() {
         )
         .compile()
         .expect("compile");
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
             &program,
             crate::Target::LinuxX64,
             true,
@@ -14347,10 +14377,10 @@ fn split_object_is_reported_for_the_debug_location_drop() {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
-        let build = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let build = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
-            || crate::c5::codegen::lower_for(&program, target, opts),
+            || crate::badc_codegen::lower_for(&program, target, opts),
         )
         .unwrap_or_else(|e| panic!("lower ({target:?}): {e:?}"));
         // `t`, the only local of both functions, is slot -2.
@@ -14823,7 +14853,7 @@ fn always_inline_is_admitted_regardless_of_caller_frame() {
         let program = Compiler::with_target(src.clone(), target)
             .compile()
             .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::new().with_optimize(),
@@ -14847,7 +14877,7 @@ fn frame_past_the_immediate_reach_emits_register_form() {
         let program = Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
-        let bytes = crate::c5::object::emit_native_single_tu_for_test(
+        let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -14884,7 +14914,7 @@ fn frame_past_the_addressable_maximum_is_a_diagnostic() {
             let program = Compiler::with_target(src.clone(), target)
                 .compile()
                 .unwrap_or_else(|e| panic!("compile for {target:?}: {e}"));
-            let err = crate::c5::object::emit_native_single_tu_for_test(
+            let err = crate::badc_backend::object::emit_native_single_tu_for_test(
                 &program,
                 target,
                 NativeOptions::default(),
@@ -15115,7 +15145,7 @@ fn an_unreachable_operand_seals_its_block_with_one_trap() {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize()
         };
-        let dump = crate::c5::codegen::lower_for(&prog, target, opts.clone().with_dump_ssa())
+        let dump = crate::badc_codegen::lower_for(&prog, target, opts.clone().with_dump_ssa())
             .expect("lower")
             .ssa_dump;
         let after = dump.split("kind=Trap").nth(1).expect("a trap in the dump");
@@ -16848,7 +16878,7 @@ fn a_goto_chain_reserves_one_block_per_label() {
         }
         src.push_str("return acc; }\nint main(void) { return f(); }\n");
         let program = super::compile_str_bare(&src);
-        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
             &program,
             Target::host(),
             false,
@@ -16876,7 +16906,7 @@ fn a_goto_chain_reserves_one_block_per_label() {
 /// which runs the calls once and returns the value each assigned.
 #[test]
 fn returns_leaving_the_same_scopes_share_their_cleanup_calls() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     const SRC: &str = "void end(int *p);\n\
         #define CL __attribute__((cleanup(end)))\n\
         int one_list(int a, int b) {\n\
@@ -16917,7 +16947,7 @@ fn returns_leaving_the_same_scopes_share_their_cleanup_calls() {
 
 #[test]
 fn jumps_leaving_the_same_scopes_share_their_cleanup_calls() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     const SRC: &str = "static void end(int *p) { *p = 1; }\n\
         #define CL __attribute__((cleanup(end)))\n\
         int one_scope(int *p) {\n\
@@ -17172,7 +17202,7 @@ fn a_full_expression_s_temporaries_are_reused_by_the_next() {
             .compile()
             .expect("compile");
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("produce_ssa_funcs");
         funcs.iter().find(|f| f.name == "f").expect("f").locals
     };
@@ -17212,7 +17242,7 @@ fn an_unevaluated_operand_reserves_no_frame_slot() {
             .compile()
             .expect("compile");
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("produce_ssa_funcs");
         let f = funcs.iter().find(|f| f.name == "f").expect("f");
         let frame = (f.locals, f.frame_align, f.realign_region_bytes);
@@ -17250,7 +17280,7 @@ fn an_address_in_an_unevaluated_operand_is_not_taken() {
     let program = crate::Compiler::with_target(src.into(), target)
         .compile()
         .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("produce_ssa_funcs");
     let taken = |name: &str| {
         funcs
@@ -17291,7 +17321,7 @@ fn an_early_return_leaves_without_the_canary() {
             },
             ..NativeOptions::new().with_optimize()
         };
-        let build = crate::c5::codegen::lower_for(&program, target, opts.clone())
+        let build = crate::badc_codegen::lower_for(&program, target, opts.clone())
             .unwrap_or_else(|e| panic!("lower: {e}"));
         let [early] = build.early_returns[..] else {
             panic!(
@@ -17493,7 +17523,7 @@ fn stack_protector_orders_arrays_above_the_other_locals() {
     // the array's base is the one nearest the frame base.
     let src = "void snk(void *);\n\
                int f(int i) { int *p; char b[32]; p = &i; snk(b); return *p; }\n";
-    let canary = crate::c5::codegen::CANARY_REGION_BYTES as i32;
+    let canary = crate::badc_codegen::CANARY_REGION_BYTES as i32;
     let strong = StackProtect {
         mode: StackProtector::Strong,
         ..StackProtect::OFF
@@ -17731,7 +17761,7 @@ fn stack_protector_moves_the_debug_info_frame_offsets_with_the_locals() {
 /// later argument up one. A by-value literal argument keeps its tag.
 #[test]
 fn address_of_compound_literal_argument_stays_a_scalar_pointer() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     use crate::{Compiler, Target};
     const SRC: &str = "typedef struct { unsigned long a, b; } g; \
          int by_addr(int (*fp)(void *, const g *, void **), void *h, void **o) \
@@ -17744,7 +17774,7 @@ fn address_of_compound_literal_argument_stays_a_scalar_pointer() {
             .compile()
             .expect("compile");
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let idx = |name: &str| {
             funcs
@@ -17824,13 +17854,14 @@ fn ms_abi_selects_the_microsoft_x64_convention() {
         // value is moved there or reloaded from a spill is not. The
         // codegen-test pressure caps decide the latter, so the emission is
         // taken over the whole register file.
-        let bytes = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || emit_native_with_options(&program, target, opts),
         )
         .expect("emit");
-        let obj = crate::c5::linker::relocatable::parse_et_rel(&bytes, "conv.o").expect("parse");
+        let obj = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "conv.o")
+            .expect("parse");
         obj.sections
             .into_iter()
             .find(|s| s.name == ".text")
@@ -17927,7 +17958,7 @@ fn ms_abi_selects_the_microsoft_x64_convention() {
 /// are on the target's convention unless they say otherwise.
 #[test]
 fn an_ms_abi_definition_preserves_the_registers_that_convention_reserves() {
-    use crate::c5::codegen::ssa::reg_alloc::{self, allocate};
+    use crate::badc_codegen::ssa::reg_alloc::{self, allocate};
     use crate::{CompileOptions, Compiler, Target};
     // Both premises here are that the allocation reaches past the
     // callee-saved bank into rsi/rdi. The codegen-test pressure caps
@@ -17949,7 +17980,7 @@ long f(long a, long b, long c, long d, long e, long g, long h, long i, long j, l
         let program = Compiler::with_options(src.to_string(), Target::LinuxX64, copts)
             .compile()
             .expect("compile");
-        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
             &program,
             Target::LinuxX64,
             false,
@@ -17996,7 +18027,7 @@ long g(long a, long b) { return sink(a, b); }\n";
         let program = Compiler::with_options(CALLS_OUT.to_string(), Target::LinuxX64, copts)
             .compile()
             .expect("compile");
-        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
             &program,
             Target::LinuxX64,
             false,
@@ -18021,9 +18052,9 @@ long g(long a, long b) { return sink(a, b); }\n";
 /// and saves them for its own caller, the xmm registers but under `-mno-sse`.
 #[test]
 fn a_call_clobbers_what_its_callee_s_convention_leaves_volatile() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
-        use crate::c5::codegen::ssa::liveness::Liveness;
-        use crate::c5::codegen::ssa::reg_alloc::{Place, allocate, call_clobbers};
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::badc_codegen::ssa::liveness::Liveness;
+        use crate::badc_codegen::ssa::reg_alloc::{Place, allocate, call_clobbers};
         use crate::{CompileOptions, Compiler, FixedRegs, Target};
         let funcs = |src: &str, target: Target| {
             let copts = CompileOptions {
@@ -18033,7 +18064,7 @@ fn a_call_clobbers_what_its_callee_s_convention_leaves_volatile() {
             let program = Compiler::with_options(src.to_string(), target, copts)
                 .compile()
                 .expect("compile");
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa")
         };
         let mask = |regs: &[u8]| regs.iter().fold(0u32, |m, &r| m | 1 << r);
@@ -18138,7 +18169,7 @@ fn a_call_clobbers_what_its_callee_s_convention_leaves_volatile() {
 /// keeps the copy.
 #[test]
 fn a_zero_literal_assignment_fills_the_destination_in_place() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     use crate::{CompileOptions, Compiler, Target};
     let src = "struct A { long long s; long n; };\n\
                struct B { char c[3]; };\n\
@@ -18159,7 +18190,7 @@ fn a_zero_literal_assignment_fills_the_destination_in_place() {
     )
     .compile()
     .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
         &program,
         Target::LinuxAarch64,
         false,
@@ -18250,7 +18281,7 @@ fn a_zero_literal_assignment_through_a_pointer_keeps_no_frame() {
             ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
         opts.frame_larger_than = Some(0);
-        let build = crate::c5::codegen::lower_for(&program, target, opts).expect("lower");
+        let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
         let head = "; name=zero\n";
         let start = build
             .ssa_dump
@@ -18338,7 +18369,7 @@ fn out_pointer_result_temporaries_share_their_storage() {
             ..NativeOptions::new().with_optimize()
         };
         opts.frame_larger_than = Some(512);
-        let build = crate::c5::codegen::lower_for(&program, target, opts).expect("lower");
+        let build = crate::badc_codegen::lower_for(&program, target, opts).expect("lower");
         assert!(
             build
                 .diagnostics
@@ -18389,10 +18420,10 @@ fn invariant_addresses_past_the_register_file_take_no_frame_slots() {
             ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
         // The premise is the full register file, not the pressure knobs'.
-        let build = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let build = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
-            || crate::c5::codegen::lower_for(&program, target, opts),
+            || crate::badc_codegen::lower_for(&program, target, opts),
         )
         .expect("lower");
         let head = "; name=f\n";
@@ -18434,7 +18465,7 @@ fn the_interpreter_zero_fills_the_destination() {
 /// fill takes without the flag.
 #[test]
 fn a_zero_fill_under_no_fp_regs_writes_no_xmm() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
         let src = "struct S { long long w[512]; };\n\
                    void zero(struct S *p) { *p = (struct S){0}; }\n";
@@ -18453,7 +18484,7 @@ fn a_zero_fill_under_no_fp_regs_writes_no_xmm() {
                 no_fp_regs,
                 ..NativeOptions::new().with_optimize()
             };
-            crate::c5::codegen::lower_for(&program, Target::LinuxX64, opts)
+            crate::badc_codegen::lower_for(&program, Target::LinuxX64, opts)
                 .expect("lower")
                 .text
         };
@@ -18505,7 +18536,7 @@ fn vector_arithmetic_under_no_fp_regs_stays_in_integer_registers() {
                 no_fp_regs: true,
                 ..opts
             };
-            if let Err(e) = crate::c5::codegen::lower_for(&program, target, opts) {
+            if let Err(e) = crate::badc_codegen::lower_for(&program, target, opts) {
                 panic!("{target:?} optimize={optimize}: {e}");
             }
         }
@@ -18532,7 +18563,7 @@ fn reads_of_a_zero_filled_local_fold_at_o() {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize()
         };
-        crate::c5::codegen::lower_for(&program, target, opts)
+        crate::badc_codegen::lower_for(&program, target, opts)
             .expect("lower")
             .text
     };
@@ -18553,7 +18584,7 @@ fn reads_of_a_zero_filled_local_fold_at_o() {
 /// holds no data address and no copy.
 #[test]
 fn a_zero_initialized_local_past_the_store_bound_is_one_fill() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     use crate::{CompileOptions, Compiler, Target};
     let src = "struct S { long long w[512]; };\n\
                long long page(unsigned long i)\n\
@@ -18567,7 +18598,7 @@ fn a_zero_initialized_local_past_the_store_bound_is_one_fill() {
     )
     .compile()
     .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
         &program,
         Target::LinuxAarch64,
         false,
@@ -18602,7 +18633,7 @@ fn a_zero_initialized_local_past_the_store_bound_is_one_fill() {
 /// `=pattern` keeps its stores of the pattern byte.
 #[test]
 fn zero_auto_var_init_of_an_aggregate_is_one_fill() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     use crate::{AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CompileOptions, Compiler, Target};
     let src = "long long page(unsigned long i)\n\
                { long long a[512]; a[i % 512] = (long long)i; return a[0]; }\n\
@@ -18618,7 +18649,7 @@ fn zero_auto_var_init_of_an_aggregate_is_one_fill() {
         )
         .compile()
         .expect("compile");
-        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
             &program,
             Target::LinuxAarch64,
             false,
@@ -18669,7 +18700,7 @@ fn zero_auto_var_init_of_an_aggregate_is_one_fill() {
 /// `volatile`, while a pointer minus an integer still scales the integer.
 #[test]
 fn a_pointer_difference_ignores_the_pointees_qualifiers() {
-    use crate::c5::ir::{BinOp, Inst};
+    use crate::badc_codegen::ir::{BinOp, Inst};
     use crate::{CompileOptions, Compiler, Target};
     let src = "long const_left(const unsigned *p, unsigned *q) { return p - q; }\n\
                long const_right(unsigned *p, const unsigned *q) { return p - q; }\n\
@@ -18683,9 +18714,13 @@ fn a_pointer_difference_ignores_the_pointees_qualifiers() {
     )
     .compile()
     .expect("compile");
-    let funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::LinuxX64, false, true)
-            .expect("produce_ssa_funcs");
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
+        &program,
+        Target::LinuxX64,
+        false,
+        true,
+    )
+    .expect("produce_ssa_funcs");
     let insts = |name: &str| {
         &funcs
             .iter()
@@ -18770,7 +18805,7 @@ fn a_difference_of_pointers_to_incompatible_types_is_rejected() {
 /// and a value-returning function reaching their end return 0.
 #[test]
 fn a_void_function_returns_no_value() {
-    use crate::c5::ir::{FunctionSsa, Inst, Terminator};
+    use crate::badc_codegen::ir::{FunctionSsa, Inst, Terminator};
     use crate::{CompileOptions, Compiler, Target};
     let ssa = |src: &str| {
         let program = Compiler::with_options(
@@ -18780,7 +18815,7 @@ fn a_void_function_returns_no_value() {
         )
         .compile()
         .expect("compile");
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, Target::LinuxX64, false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, Target::LinuxX64, false, true)
             .expect("produce_ssa_funcs")
     };
     let returns = |f: &FunctionSsa| -> alloc::vec::Vec<Option<u32>> {
@@ -18878,7 +18913,7 @@ fn narrow_read_of_a_join_that_fits_is_dropped() {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
-        let dump = crate::c5::codegen::lower_for(&program, target, nopts)
+        let dump = crate::badc_codegen::lower_for(&program, target, nopts)
             .expect("lower")
             .ssa_dump;
         let phi_reads = |name: &str, read: &dyn Fn(&str) -> bool| {
@@ -18970,18 +19005,18 @@ fn a64_move_wide(w: u32) -> bool {
 /// Whether `w` is `op` with the immediate `value`, on its own registers.
 fn a64_logical_imm_of(
     w: u32,
-    op: crate::c5::codegen::aarch64::encode::LogicalOp,
+    op: crate::badc_codegen::aarch64::encode::LogicalOp,
     is64: bool,
     value: u64,
 ) -> bool {
-    use crate::c5::codegen::aarch64::encode::{Reg, enc_logical_imm};
+    use crate::badc_codegen::aarch64::encode::{Reg, enc_logical_imm};
     let (rd, rn) = (Reg((w & 0x1F) as u8), Reg(((w >> 5) & 0x1F) as u8));
     enc_logical_imm(op, is64, rd, rn, value).map(|i| i.word) == Some(w)
 }
 
 #[test]
 fn a64_a_bitmask_immediate_mask_is_one_instruction() {
-    use crate::c5::codegen::aarch64::encode::LogicalOp;
+    use crate::badc_codegen::aarch64::encode::LogicalOp;
     for (expr, op, mask) in [
         ("x & 0xff", LogicalOp::And, 0xff),
         (
@@ -19008,7 +19043,7 @@ fn a64_a_bitmask_immediate_mask_is_one_instruction() {
 #[test]
 fn a64_a_low_word_mask_takes_the_32_bit_logical_form() {
     // A clear-high `and`, and an `eor` whose high word the `int` sign extension drops.
-    use crate::c5::codegen::aarch64::encode::LogicalOp;
+    use crate::badc_codegen::aarch64::encode::LogicalOp;
     for (src, op, mask) in [
         (
             "unsigned f(unsigned x) { return x & 0x0f0f0f0f; }\n",
@@ -19054,7 +19089,7 @@ fn a64_a_mask_outside_the_bitmask_encoding_is_built_in_a_register() {
 fn a64_an_operand_under_a_clear_high_mask_takes_the_32_bit_form() {
     // The `unsigned` result renormalizes through `and 0xffffffff`, which reads
     // no high word; an 8-byte result or a mask reaching bit 32 reads it.
-    use crate::c5::codegen::aarch64::encode::LogicalOp;
+    use crate::badc_codegen::aarch64::encode::LogicalOp;
     let eor32 = |w: u32| a64_logical_imm_of(w, LogicalOp::Eor, false, 0x00ff_00ff);
     let body = a64_first_function_body("unsigned f(unsigned x) { return x ^ 0x00ff00ff; }\n");
     assert!(body.iter().any(|&w| eor32(w)), "{body:08x?}");
@@ -19522,7 +19557,7 @@ fn relocatable_object(src: &str, target: crate::Target) -> alloc::vec::Vec<u8> {
         output_kind: OutputKind::Relocatable,
         ..NativeOptions::new().with_optimize()
     };
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
         emit_native_with_options(&program, target, opts)
     })
     .unwrap_or_else(|e| panic!("emit object ({target:?}): {e}"))
@@ -19607,7 +19642,7 @@ fn stores_pair(ws: &[u32], rt: u8) -> bool {
 
 /// Whether `ws` adds registers `a` and `b` into x0, in either order.
 fn adds_regs(ws: &[u32], a: u8, b: u8) -> bool {
-    use crate::c5::codegen::aarch64::encode::{Reg, enc_add_reg};
+    use crate::badc_codegen::aarch64::encode::{Reg, enc_add_reg};
     ws.contains(&enc_add_reg(Reg(0), Reg(a), Reg(b)).word)
         || ws.contains(&enc_add_reg(Reg(0), Reg(b), Reg(a)).word)
 }
@@ -19694,11 +19729,11 @@ fn apple_arm64_packs_narrow_stack_arguments() {
 #[test]
 fn aarch64_narrow_float_vector_crosses_as_clang_places_it() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement;
-    use crate::c5::codegen::aarch64::encode::{
+    use crate::badc_codegen::ArgPlacement;
+    use crate::badc_codegen::aarch64::encode::{
         Reg, enc_ldr_s_imm, enc_ldr32_imm, enc_str_imm, enc_str_s_imm, enc_str32_imm,
     };
-    use crate::c5::codegen::ssa::emit_common::param_placements_common;
+    use crate::badc_codegen::ssa::emit_common::param_placements_common;
     const SRC: &str = "typedef float v1f __attribute__((vector_size(4)));\n\
         struct sf { v1f v; };\n\
         v1f ext_r(void);\n\
@@ -19728,7 +19763,7 @@ fn aarch64_narrow_float_vector_crosses_as_clang_places_it() {
         .compile()
         .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let take = funcs.iter().find(|f| f.name == "take_s").expect("take_s");
         let placed = param_placements_common(take, target.abi());
@@ -19783,7 +19818,7 @@ fn aarch64_narrow_float_vector_crosses_as_clang_places_it() {
 #[test]
 fn aarch64_narrow_integer_vectors_return_as_clang_places_them() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{
+    use crate::badc_codegen::aarch64::encode::{
         Reg, enc_ldr_bh_imm, enc_ldr_s_imm, enc_uxtl, enc_xtn,
     };
     // (type, element bytes, element count)
@@ -19864,7 +19899,7 @@ fn aarch64_narrow_integer_vectors_return_as_clang_places_them() {
 #[test]
 fn align16_arguments_pair_registers_and_align_stack_slots() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{
+    use crate::badc_codegen::aarch64::encode::{
         Reg, enc_add_imm, enc_and_align_down, enc_ldr_imm, enc_movz, enc_str_imm,
     };
     const SRC: &str = "#include <stdarg.h>\n\
@@ -20015,7 +20050,7 @@ fn align16_arguments_pair_registers_and_align_stack_slots() {
 #[test]
 fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{Reg, enc_ldr_imm, enc_movz, enc_str_imm};
+    use crate::badc_codegen::aarch64::encode::{Reg, enc_ldr_imm, enc_movz, enc_str_imm};
     const SRC: &str = "typedef long long ll;\n\
         struct whole16 { ll lo; ll hi; } __attribute__((aligned(16)));\n\
         ll take_reg(ll x, struct whole16 s, ll c) { return c + s.hi; }\n\
@@ -20050,7 +20085,8 @@ fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
             0
         };
         let pair_load =
-            crate::c5::codegen::aarch64::encode::enc_ldp_off(x(pair), x(pair + 1), x(base), 0).word;
+            crate::badc_codegen::aarch64::encode::enc_ldp_off(x(pair), x(pair + 1), x(base), 0)
+                .word;
         let single_loads = [
             enc_ldr_imm(x(pair + 1), x(base), 8).word,
             enc_ldr_imm(x(pair), x(base), 0).word,
@@ -20086,7 +20122,7 @@ fn attribute_aligned_aggregate_is_placed_per_arm64_platform() {
 #[test]
 fn argument_classes_take_their_own_registers() {
     use crate::Target;
-    use crate::c5::ir::{FpMask, Inst};
+    use crate::badc_codegen::ir::{FpMask, Inst};
     let wide: alloc::vec::Vec<alloc::string::String> =
         (0..34).map(|i| alloc::format!("ll a{i}")).collect();
     let src = alloc::format!(
@@ -20123,7 +20159,7 @@ fn argument_classes_take_their_own_registers() {
         .compile()
         .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let func = |name: &str| {
             funcs
@@ -20233,7 +20269,7 @@ fn argument_classes_take_their_own_registers() {
 #[test]
 fn variadic_aggregate_over_16_bytes_is_read_where_the_caller_passed_it() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{Reg, enc_add_imm, enc_ldr_imm, enc_str_imm};
+    use crate::badc_codegen::aarch64::encode::{Reg, enc_add_imm, enc_ldr_imm, enc_str_imm};
     const SRC: &str = "#include <stdarg.h>\n\
         typedef long long ll;\n\
         struct big { ll a, b, c; };\n\
@@ -20293,7 +20329,7 @@ fn variadic_aggregate_over_16_bytes_is_read_where_the_caller_passed_it() {
 #[test]
 fn variadic_hfa_elements_come_from_the_vector_save_area() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{
+    use crate::badc_codegen::aarch64::encode::{
         Reg, enc_add_imm, enc_ldr_imm, enc_ldr32_imm, enc_ldrsw_imm, enc_str_imm, enc_str32_imm,
     };
     const SRC: &str = "#include <stdarg.h>\n\
@@ -20377,8 +20413,8 @@ fn variadic_hfa_elements_come_from_the_vector_save_area() {
 #[test]
 fn sysv_va_arg_takes_each_eightbyte_from_its_area() {
     use crate::Target;
-    use crate::c5::codegen::x86_64::encode::{Reg, emit_mi, emit_mov_r32_mem, emit_ri};
-    use crate::c5::codegen::x86_64::table::Mnem;
+    use crate::badc_codegen::x86_64::encode::{Reg, emit_mi, emit_mov_r32_mem, emit_ri};
+    use crate::badc_codegen::x86_64::table::Mnem;
     const SRC: &str = "#include <stdarg.h>\n\
         struct d2 { double x, y; };\n\
         struct ld { long l; double d; };\n\
@@ -20390,8 +20426,8 @@ fn sysv_va_arg_takes_each_eightbyte_from_its_area() {
         long double va_x87(int n, ...) { va_list ap; va_start(ap, n);\n\
             struct x87 s = va_arg(ap, struct x87); va_end(ap); return s.v + n; }\n";
     let (r10, r11) = (Reg(10), Reg(11));
-    let bytes = |f: &dyn Fn(&mut crate::c5::codegen::ssa::code_buf::CodeBuf)| {
-        let mut v = crate::c5::codegen::ssa::code_buf::CodeBuf::default();
+    let bytes = |f: &dyn Fn(&mut crate::badc_codegen::ssa::code_buf::CodeBuf)| {
+        let mut v = crate::badc_codegen::ssa::code_buf::CodeBuf::default();
         f(&mut v);
         v.into_bytes()
     };
@@ -20485,7 +20521,7 @@ fn win64_va_arg_reads_a_type_passed_by_reference_through_its_slot() {
 #[test]
 fn windows_arm64_variadic_composite_at_x7_is_split_with_the_stack() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{Reg, enc_ldr_imm, enc_str_imm};
+    use crate::badc_codegen::aarch64::encode::{Reg, enc_ldr_imm, enc_str_imm};
     const SRC: &str = "typedef long long ll;\n\
         struct s16 { ll a, b; };\n\
         ll ext7(int n, ...);\n\
@@ -20538,7 +20574,7 @@ fn loads_from(code: &[u8], base: u8, disp: u8) -> bool {
 #[test]
 fn named_aggregate_of_a_variadic_callee_is_passed_by_value() {
     use crate::Target;
-    use crate::c5::codegen::aarch64::encode::{Reg, enc_add_imm, enc_ldr_imm, enc_movn};
+    use crate::badc_codegen::aarch64::encode::{Reg, enc_add_imm, enc_ldr_imm, enc_movn};
     const SRC: &str = "#include <stdarg.h>\n\
         typedef long long ll;\n\
         struct s8 { ll v; };\n\
@@ -20647,7 +20683,7 @@ fn out_pointer_callee_aggregates_follow_the_callee_convention() {
 /// call unextended on every target.
 #[test]
 fn malloc_size_reaches_the_call_unextended() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     let src = "#include <stdlib.h>\n\
                void *big(size_t n) { return malloc(n); }\n\
                int main(void) { return big((size_t)3 << 30) != 0; }\n";
@@ -20656,7 +20692,7 @@ fn malloc_size_reaches_the_call_unextended() {
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let big = funcs.iter().find(|f| f.name == "big").expect("big");
         assert!(
@@ -20671,8 +20707,8 @@ fn malloc_size_reaches_the_call_unextended() {
 #[test]
 fn hidden_result_pointer_leaves_argument_classes_in_place() {
     use crate::Target;
-    use crate::c5::codegen::ArgPlacement as P;
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ArgPlacement as P;
+    use crate::badc_codegen::ir::Inst;
     const SRC: &str = "struct big { long long a, b, c, d; };\n\
         struct pt { double x, y; };\n\
         struct big f(double d, struct pt p, int i)\n\
@@ -20686,12 +20722,12 @@ fn hidden_result_pointer_leaves_argument_classes_in_place() {
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
         let funcs =
-            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+            crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let abi = target.abi();
         let reg = |k: usize| abi.int_arg_regs[k];
         let f = funcs.iter().find(|x| x.name == "f").expect("f");
-        let plan = crate::c5::codegen::ssa::emit_common::param_plan(f, abi, f.n_params);
+        let plan = crate::badc_codegen::ssa::emit_common::param_plan(f, abi, f.n_params);
         assert_eq!(
             plan.placements[0],
             P::IntReg(reg(0)),
@@ -20713,7 +20749,7 @@ fn hidden_result_pointer_leaves_argument_classes_in_place() {
         }
         // No parameter of `g` reads an argument cell, so the count must name the pointer.
         let g = funcs.iter().find(|x| x.name == "g").expect("g");
-        let plan_g = crate::c5::codegen::ssa::emit_common::param_plan(g, abi, g.n_params);
+        let plan_g = crate::badc_codegen::ssa::emit_common::param_plan(g, abi, g.n_params);
         assert_eq!(g.n_params, 6, "{target:?}: g's arguments");
         assert_eq!(
             plan_g.placements[0],
@@ -20745,8 +20781,8 @@ fn hidden_result_pointer_leaves_argument_classes_in_place() {
 /// step or a `do` condition took the line of the body's last statement.
 #[test]
 fn loop_conditions_and_steps_take_their_own_lines() {
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
-    use crate::c5::ir::{BinOp, Inst};
+    use crate::badc_codegen::ir::{BinOp, Inst};
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     const SRC: &str = "int w(int n) {\n\
         \x20 int i = 0, s = 0;\n\
         \x20 /* line 3 */\n\
@@ -20801,8 +20837,8 @@ fn loop_conditions_and_steps_take_their_own_lines() {
 /// its calling convention included.
 #[test]
 fn a_block_typedef_leaves_the_outer_convention_after_its_block() {
-    use crate::c5::ir::Inst;
-    use crate::c5::target::CallConv;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::target::CallConv;
     let src = "typedef long long ll;\n\
                typedef ll (*T)(ll, ll);\n\
                void shadow(void) {\n\
@@ -20815,7 +20851,7 @@ fn a_block_typedef_leaves_the_outer_convention_after_its_block() {
     let program = crate::Compiler::with_target(src.to_string(), target)
         .compile()
         .unwrap_or_else(|e| panic!("{e}"));
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let call = funcs.iter().find(|f| f.name == "call").expect("call");
     let convs: alloc::vec::Vec<CallConv> = call
@@ -20832,7 +20868,7 @@ fn a_block_typedef_leaves_the_outer_convention_after_its_block() {
 /// load records the one-byte bound.
 #[test]
 fn a_member_reached_through_a_packed_aggregate_records_its_alignment() {
-    use crate::c5::ir::{Inst, LoadKind};
+    use crate::badc_codegen::ir::{Inst, LoadKind};
     let src = "struct in { int a; short b; };\n\
                #pragma pack(push, 1)\n\
                struct out { char c; struct in i; struct in arr[2]; };\n\
@@ -20844,7 +20880,7 @@ fn a_member_reached_through_a_packed_aggregate_records_its_alignment() {
     let program = crate::Compiler::new(src.to_string())
         .compile()
         .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(
         &program,
         crate::Target::host(),
         true,
@@ -20940,8 +20976,9 @@ fn win_arm64_unwind_codes_name_every_callee_save() {
     for name in ["kept", "wide"] {
         let code = function_bytes(&obj, name);
         let words = function_words(&obj, name);
-        let codes = crate::c5::object::arm64_unwind::prologue_codes(&code, 0, code.len() as u32)
-            .unwrap_or_else(|| panic!("`{name}`: no codes for {words:08x?}"));
+        let codes =
+            crate::badc_backend::object::arm64_unwind::prologue_codes(&code, 0, code.len() as u32)
+                .unwrap_or_else(|| panic!("`{name}`: no codes for {words:08x?}"));
         // `add x29, sp, #k` ends the prolog.
         let end = (words.iter())
             .position(|w| w & 0xFF80_001F == 0x9100_001D)
@@ -21167,7 +21204,7 @@ fn an_argument_pack_left_out_of_line_is_an_error() {
         if optimize {
             opts = opts.with_optimize();
         }
-        crate::c5::codegen::lower_for(&program, target, opts)
+        crate::badc_codegen::lower_for(&program, target, opts)
     };
     for target in [
         Target::LinuxX64,
@@ -21234,7 +21271,7 @@ fn a_call_left_to_an_error_or_warning_function_is_diagnosed() {
         if optimize {
             opts = opts.with_optimize();
         }
-        crate::c5::codegen::lower_for(&program, target, opts)
+        crate::badc_codegen::lower_for(&program, target, opts)
     };
     let error = "call to `bad` declared with attribute error: too small";
     for target in [
@@ -21308,8 +21345,8 @@ fn a_call_spliced_from_an_inlined_body_is_reported_at_the_call_site() {
                 opts = opts.with_optimize();
             }
             let at = alloc::format!("{target:?} optimize={optimize}");
-            let Err(crate::c5::error::C5Error::Compile(diags)) =
-                crate::c5::codegen::lower_for(&program, target, opts)
+            let Err(crate::badc_codegen::error::C5Error::Compile(diags)) =
+                crate::badc_codegen::lower_for(&program, target, opts)
             else {
                 panic!("{at}: the calls to `bad` are kept");
             };
@@ -21343,7 +21380,7 @@ fn a_block_scope_error_function_is_diagnosed_past_its_block() {
         .expect("compile");
         let mut opts = NativeOptions::new();
         opts.output_kind = OutputKind::Relocatable;
-        let err = crate::c5::codegen::lower_for(&program, Target::LinuxX64, opts)
+        let err = crate::badc_codegen::lower_for(&program, Target::LinuxX64, opts)
             .expect_err("the call stays")
             .to_string();
         assert!(
@@ -21372,7 +21409,7 @@ fn a_callee_aligned_above_16_is_inlined() {
             .expect("compile");
         let mut native = NativeOptions::new().with_optimize();
         native.output_kind = OutputKind::Relocatable;
-        let build = crate::c5::codegen::lower_for(&program, target, native).expect("lower");
+        let build = crate::badc_codegen::lower_for(&program, target, native).expect("lower");
         assert!(
             build.diagnostics.is_empty(),
             "{target:?}: {:?}",
@@ -21404,7 +21441,7 @@ fn an_attribute_warning_reports_at_the_call() {
         .expect("compile");
     let mut native = NativeOptions::new();
     native.output_kind = OutputKind::Relocatable;
-    let build = crate::c5::codegen::lower_for(&program, Target::LinuxX64, native).expect("lower");
+    let build = crate::badc_codegen::lower_for(&program, Target::LinuxX64, native).expect("lower");
     let lines: alloc::vec::Vec<u32> = (build.diagnostics.iter())
         .map(|d| d.loc.as_ref().map_or(0, |l| l.line))
         .collect();
@@ -21420,8 +21457,8 @@ fn an_attribute_warning_reports_at_the_call() {
 #[test]
 fn a_check_site_of_an_unevaluated_operand_leaves_no_relocation() {
     use crate::c5::compiler::CompileOptions;
-    use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    use crate::c5::{Sanitize, SanitizerCheck};
+    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{Sanitize, SanitizerCheck};
     let sanitize = Sanitize {
         enabled: SanitizerCheck::Bounds.bit(),
         ..Sanitize::default()
@@ -21442,7 +21479,7 @@ fn a_check_site_of_an_unevaluated_operand_leaves_no_relocation() {
             ..NativeOptions::default()
         };
         let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-        let obj = crate::c5::linker::parse_native_elf(&bytes).expect("parse ET_REL");
+        let obj = crate::badc_backend::linker::parse_native_elf(&bytes).expect("parse ET_REL");
         let mut slots: alloc::vec::Vec<u64> = obj.data_relocs.iter().map(|r| r.offset).collect();
         slots.sort_unstable();
         slots
@@ -21554,8 +21591,8 @@ fn a_reference_to_dso_handle_links_on_linux() {
 /// also defines, and nothing on the other targets.
 #[test]
 fn the_dso_handle_member_defines_only_the_hidden_token() {
-    use crate::c5::program::SymVisibility;
-    use crate::c5::symbol::Linkage;
+    use crate::badc_codegen::program::SymVisibility;
+    use crate::badc_codegen::symbol::Linkage;
     use crate::c5::token::Token;
     use crate::{CompileOptions, Compiler, Target};
     let (_, body) = crate::embedded_compiler_rt()

@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use super::Analyzer;
+use crate::badc_codegen::bigint::BigInt;
 use crate::c3::ast::{BinaryOp, Expr};
 use crate::c3::float16::{self as fp, FloatKind};
 use crate::c3::hir::{
@@ -15,7 +16,6 @@ use crate::c3::hir::{
     UnionPick,
 };
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
-use crate::c5::bigint::BigInt;
 
 /// The values of the temporaries a folded block expression binds.
 pub(crate) type FoldTemps = BTreeMap<LocalId, ConstVal>;

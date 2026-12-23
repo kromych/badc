@@ -3,10 +3,10 @@
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::abi_classify::{
+use crate::badc_codegen::abi_classify::{
     AggClass, FlatField, HomogeneousAggregate, ScalarKind, classify_aggregate, is_abi_vector_width,
 };
-use crate::c5::ir::AggDesc;
+use crate::badc_codegen::ir::AggDesc;
 
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::types::{TypeId, TypeKind, TypeTable};

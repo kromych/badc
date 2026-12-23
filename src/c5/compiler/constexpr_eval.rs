@@ -4,18 +4,18 @@
 //! whose values are known at compile time and representable in the target
 //! type (6.7.10). As a language extension, `constexpr` on a function
 //! definition enables deterministic compile-time function execution (CTFE)
-//! through the SSA interpreter (`crate::c5::vm::ssa`).
+//! through the SSA interpreter (`crate::badc_backend::vm::ssa`).
 
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::softfloat::Format;
-use super::super::types::Ty;
 use super::Compiler;
 use super::const_expr::{ConstAddr, ConstRoot, ConstVal, float_format};
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::softfloat::Format;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     is_atomic_object_ty, is_floating_scalar, is_pointer_ty, is_struct_value_ty, is_unsigned_ty,
     is_void_ty, is_volatile_ty, narrow_const_int, strip_unsigned, struct_id_of,
 };
@@ -297,7 +297,7 @@ impl Compiler {
 
         // Mutable static objects and relocated slots, which CTFE does not read.
         let static_end = self.data.len();
-        let mut mutable_ranges = crate::c5::codegen::passes::ipsccp::ctfe_mutable_objects(
+        let mut mutable_ranges = crate::badc_codegen::passes::ipsccp::ctfe_mutable_objects(
             &self.symbols,
             static_end,
             |s| {
@@ -324,7 +324,7 @@ impl Compiler {
 
         // Lower any newly finished functions into `ctfe_ssa_cache` so repeated
         // `constexpr` calls do not re-walk every function in the unit.
-        let named = crate::c5::codegen::NamedRefs {
+        let named = crate::badc_codegen::NamedRefs {
             weak: false,
             interposable: false,
             got_calls: false,
@@ -363,7 +363,7 @@ impl Compiler {
         if let Some(e) = callee_err {
             return Err(e);
         }
-        let ssa_funcs: Vec<super::super::ir::FunctionSsa> = self
+        let ssa_funcs: Vec<crate::badc_codegen::ir::FunctionSsa> = self
             .ctfe_ssa_cache
             .values()
             .flat_map(|g| g.iter().cloned())
@@ -384,7 +384,7 @@ impl Compiler {
                     .is_some_and(|s| s.defined_here)
             })
             .collect();
-        let cfg = crate::c5::codegen::passes::ipsccp::CtfeConfig {
+        let cfg = crate::badc_codegen::passes::ipsccp::CtfeConfig {
             step_limit: CTFE_STEP_LIMIT,
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,
@@ -397,7 +397,7 @@ impl Compiler {
             let ret_size = self.size_of_type(ret_ty);
             let abi = super::struct_return_abi(&self.structs, self.target, ret_ty);
             let indirect = matches!(abi, super::StructReturnAbi::OutPtr);
-            let bytes = super::super::vm::run_ctfe_agg_call(
+            let bytes = crate::badc_backend::vm::run_ctfe_agg_call(
                 &ssa_funcs,
                 &self.data,
                 entry_pc,
@@ -422,7 +422,7 @@ impl Compiler {
                 function: false,
             }));
         }
-        let raw = super::super::vm::run_ctfe_call(
+        let raw = crate::badc_backend::vm::run_ctfe_call(
             &ssa_funcs,
             &self.data,
             entry_pc,

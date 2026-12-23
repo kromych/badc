@@ -9,24 +9,24 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::ir::{LoadKind, MemOrder};
-use super::super::symbol::FnType;
 use super::super::token::Token;
 use super::CODE_BASE;
 use super::Compiler;
 use super::declarator::Derivation;
 use super::diag::{Category, Operand};
-use crate::c5::diag::Site;
-use crate::c5::types::Ty;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::diag::Site;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::{LoadKind, MemOrder};
+use crate::badc_codegen::symbol::FnType;
+use crate::badc_codegen::types::Ty;
 
 /// Largest byte count `__builtin_memcpy` is expanded inline for. The copy
 /// rides `Inst::Mcpy`, which streams, so the bound is on bytes rather than
 /// accesses.
 const MAX_MEM_TRANSFER_BYTES: i64 = 256;
 /// Largest number of stores the `__builtin_memset` expansion emits.
-const MAX_MEM_FILL_ACCESSES: i64 = crate::c5::ir::MAX_MEM_FILL_ACCESSES;
+const MAX_MEM_FILL_ACCESSES: i64 = crate::badc_codegen::ir::MAX_MEM_FILL_ACCESSES;
 /// Same for `__builtin_memmove`, whose expansion holds every loaded
 /// unit live at once so the objects may overlap; the bound is on
 /// simultaneously live values.
@@ -65,7 +65,7 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
         MemTransferOp::Fill => "memset",
     }
 }
-use crate::c5::types::{
+use crate::badc_codegen::types::{
     CONST_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty, integer_promote,
     is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty, long_double_ty,
@@ -88,7 +88,7 @@ impl Compiler {
         // `char`, as `__int8` is.
         let sized = match self.lex.int_suffix_width {
             8 if !is_unsigned => {
-                return crate::c5::types::plain_char_ty(self.lex.char_signed);
+                return crate::badc_codegen::types::plain_char_ty(self.lex.char_signed);
             }
             8 => Some(Ty::Char as i64),
             16 => Some(Ty::Short as i64),
@@ -176,7 +176,7 @@ impl Compiler {
     pub(super) fn string_literal_elem_ty(&self) -> i64 {
         match self.prefixed_char_ty(self.lex.str_prefix) {
             Some(ty) if self.lex.str_is_wide => ty,
-            _ => crate::c5::types::plain_char_ty(self.lex.char_signed),
+            _ => crate::badc_codegen::types::plain_char_ty(self.lex.char_signed),
         }
     }
 
@@ -241,7 +241,7 @@ impl Compiler {
         let size = self.ast.push_expr(Expr::IntLit { val, ty: diff_ty }, pos);
         let bytes = self.ast.push_expr(
             Expr::Binary {
-                op: super::super::ir::BinOp::Mul,
+                op: crate::badc_codegen::ir::BinOp::Mul,
                 lhs: count,
                 rhs: size,
                 ty: diff_ty,
@@ -382,8 +382,8 @@ impl Compiler {
     /// integer constant expression.
     fn parse_simd_builtin(&mut self, op: u32, name: &str) -> Result<(), C5Error> {
         use super::super::ast::{Expr, ExprId};
-        use super::super::simd;
-        use super::super::simd::{Form, Ret, Sem};
+        use crate::badc_codegen::simd;
+        use crate::badc_codegen::simd::{Form, Ret, Sem};
         let row = simd::get(op);
         if !simd::on_target(op, self.target) {
             return Err(self.compile_err(
@@ -505,11 +505,11 @@ impl Compiler {
         let ty = match row.ret.lane_ty() {
             // The headers' `__v16qi` is a vector of plain `char`.
             Some(Ty::Char) => {
-                let lane = crate::c5::types::plain_char_ty(self.lex.char_signed);
+                let lane = crate::badc_codegen::types::plain_char_ty(self.lex.char_signed);
                 self.make_vector_type(lane, i64::from(row.ret_bytes()))
             }
             Some(lane) => self.make_vector_type(lane as i64, i64::from(row.ret_bytes())),
-            None if row.ret == Ret::Void => crate::c5::types::void_ty(),
+            None if row.ret == Ret::Void => crate::badc_codegen::types::void_ty(),
             None if row.ret == Ret::Int64 => Ty::LongLong as i64,
             None => Ty::Int as i64,
         };
@@ -532,13 +532,13 @@ impl Compiler {
     fn parse_sve_builtin(
         &mut self,
         mut first: u32,
-        form: super::super::simd::SveForm,
+        form: crate::badc_codegen::simd::SveForm,
         name: &str,
     ) -> Result<(), C5Error> {
         use super::super::ast::Expr;
-        use super::super::simd::{self, Form, SveShape};
-        use crate::c5::simd::SveElem;
-        use crate::c5::types::SveType;
+        use crate::badc_codegen::simd::SveElem;
+        use crate::badc_codegen::simd::{self, Form, SveShape};
+        use crate::badc_codegen::types::SveType;
         let pred = self.sve_type_tag(SveType::Predicate);
         let mut shape = form.shape;
         let typed = !matches!(
@@ -572,7 +572,7 @@ impl Compiler {
             } else if is_void_ty(t) {
                 deferred = shape != SveShape::Load;
             } else if shape.on_predicates() {
-                let t = crate::c5::types::format_type(t, &self.structs);
+                let t = crate::badc_codegen::types::format_type(t, &self.structs);
                 return Err(self.compile_err(
                     Code::INVALID_ARGUMENTS,
                     format!("`{name}` has no form over `{t}`"),
@@ -630,14 +630,14 @@ impl Compiler {
                 }
                 SveShape::While { .. } => {
                     self.expr(Token::Assign as i64)?;
-                    if !crate::c5::types::is_integer_scalar_ty(self.ty) {
+                    if !crate::badc_codegen::types::is_integer_scalar_ty(self.ty) {
                         return Err(self.compile_err(
                             Code::INVALID_ARGUMENTS,
                             format!("{what} must be an integer"),
                         ));
                     }
                     let wide = self.size_of_type(self.ty) == 8;
-                    let signed = !crate::c5::types::is_unsigned_ty(self.ty)
+                    let signed = !crate::badc_codegen::types::is_unsigned_ty(self.ty)
                         || !wide && self.size_of_type(self.ty) < 4;
                     if i == 0 {
                         while_kind = (signed, if wide { 64 } else { 32 });
@@ -753,7 +753,7 @@ impl Compiler {
         };
         let Some(op) = row else {
             let t = vty
-                .map(|t| crate::c5::types::format_type(t, &self.structs))
+                .map(|t| crate::badc_codegen::types::format_type(t, &self.structs))
                 .unwrap_or_default();
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -800,7 +800,7 @@ impl Compiler {
             | SveShape::PredNot => pred,
             SveShape::Test(_) => Ty::Bool as i64,
             SveShape::Count => self.size_t_ty(),
-            SveShape::Store => crate::c5::types::void_ty(),
+            SveShape::Store => crate::badc_codegen::types::void_ty(),
             SveShape::Reduce => match vty.map(lane) {
                 Some((2, SveElem::Float)) => Ty::Float as i64,
                 Some((3, SveElem::Float)) => Ty::Double as i64,
@@ -838,7 +838,7 @@ impl Compiler {
     /// The lane index just parsed, an integer converted to 64 bits, whose
     /// low bits as wide as the lane select it.
     fn sve_index(&mut self, what: &str) -> Result<super::super::ast::ExprId, C5Error> {
-        if !crate::c5::types::is_integer_scalar_ty(self.ty) {
+        if !crate::badc_codegen::types::is_integer_scalar_ty(self.ty) {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
                 format!("{what} must be an integer"),
@@ -854,16 +854,16 @@ impl Compiler {
     /// (ACLE, svlsl), and a merging form's inactive operand is of its
     /// result's type.
     fn sve_operand_ty(&mut self, first: u32, i: usize, ty: i64) -> i64 {
-        use super::super::simd::{self, Sem, SvePred, SveShape};
+        use crate::badc_codegen::simd::{self, Sem, SvePred, SveShape};
         let row = simd::get(first);
         let count = matches!(row.sem, Sem::ShlVar(_) | Sem::ShrVar(_) | Sem::SarVar(_));
         let inactive =
             matches!(row.form, simd::Form::Sve(f) if f.shape == SveShape::Unary(SvePred::Merge));
         match self.sve_lane(ty) {
             Some((size, _)) if count && i == 2 => {
-                self.sve_type_tag(crate::c5::types::SveType::Vector {
+                self.sve_type_tag(crate::badc_codegen::types::SveType::Vector {
                     size,
-                    kind: crate::c5::simd::SveElem::Unsigned,
+                    kind: crate::badc_codegen::simd::SveElem::Unsigned,
                 })
             }
             Some(_) if inactive && i == 1 => self.sve_result_ty(first, ty),
@@ -873,11 +873,14 @@ impl Compiler {
 
     /// The vector type row `op` over vectors of type `ty` gives: `ty`, or
     /// the vector of its width of the row's result kind
-    /// ([`simd::sve_result_elems`](super::super::simd::sve_result_elems)).
+    /// ([`simd::sve_result_elems`](crate::badc_codegen::simd::sve_result_elems)).
     fn sve_result_ty(&mut self, op: u32, ty: i64) -> i64 {
-        match (super::super::simd::sve_result_elems(op), self.sve_lane(ty)) {
+        match (
+            crate::badc_codegen::simd::sve_result_elems(op),
+            self.sve_lane(ty),
+        ) {
             (Some(kind), Some((size, _))) => {
-                self.sve_type_tag(crate::c5::types::SveType::Vector { size, kind })
+                self.sve_type_tag(crate::badc_codegen::types::SveType::Vector { size, kind })
             }
             _ => ty,
         }
@@ -891,7 +894,7 @@ impl Compiler {
         name: &str,
         what: &str,
     ) -> Result<(i64, super::super::ast::ExprId), C5Error> {
-        use crate::c5::types::SveType;
+        use crate::badc_codegen::types::SveType;
         let (size, kind) = self.sve_pointer_element(name)?;
         let elems = SveType::Vector { size, kind };
         let t = vty.unwrap_or_else(|| self.sve_type_tag(elems));
@@ -907,27 +910,33 @@ impl Compiler {
     }
 
     /// The lane size (log2) and element kind of SVE vector type `t`.
-    fn sve_lane(&self, t: i64) -> Option<(u8, crate::c5::simd::SveElem)> {
+    fn sve_lane(&self, t: i64) -> Option<(u8, crate::badc_codegen::simd::SveElem)> {
         match self.sve_type_of(t)? {
-            crate::c5::types::SveType::Vector { size, kind } => Some((size, kind)),
-            crate::c5::types::SveType::Predicate => None,
+            crate::badc_codegen::types::SveType::Vector { size, kind } => Some((size, kind)),
+            crate::badc_codegen::types::SveType::Predicate => None,
         }
     }
 
     /// The element of the pointer operand just parsed, as an SVE vector
     /// type's lane: its size (log2) and kind.
-    fn sve_pointer_element(&self, name: &str) -> Result<(u8, crate::c5::simd::SveElem), C5Error> {
-        use crate::c5::simd::SveElem;
+    fn sve_pointer_element(
+        &self,
+        name: &str,
+    ) -> Result<(u8, crate::badc_codegen::simd::SveElem), C5Error> {
+        use crate::badc_codegen::simd::SveElem;
         let elem = pointee_ty(self.ty);
         let size = self.size_of_type(elem);
-        let kind = if crate::c5::types::is_float_ty(elem) || crate::c5::types::is_double_ty(elem) {
+        let kind = if crate::badc_codegen::types::is_float_ty(elem)
+            || crate::badc_codegen::types::is_double_ty(elem)
+        {
             SveElem::Float
-        } else if crate::c5::types::is_unsigned_ty(elem) {
+        } else if crate::badc_codegen::types::is_unsigned_ty(elem) {
             SveElem::Unsigned
         } else {
             SveElem::Signed
         };
-        let integer = crate::c5::types::is_integer_scalar_ty(elem) || kind == SveElem::Float;
+        let integer =
+            crate::badc_codegen::types::is_integer_scalar_ty(elem) || kind == SveElem::Float;
         if !is_pointer_ty(self.ty) || !integer || !matches!(size, 1 | 2 | 4 | 8) {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -955,7 +964,8 @@ impl Compiler {
                 self.compile_err(Code::INVALID_ARGUMENTS, format!("{what}: vector expected"))
             );
         };
-        let dup = super::super::simd::select_sve("__builtin_sve_dup", 1 << size, kind, |_| true);
+        let dup =
+            crate::badc_codegen::simd::select_sve("__builtin_sve_dup", 1 << size, kind, |_| true);
         let Some(op) = dup else {
             return Err(
                 self.compile_err(Code::INVALID_ARGUMENTS, format!("{what}: no scalar form"))
@@ -977,14 +987,14 @@ impl Compiler {
     /// `ty`: a floating one to the lane's type, an integer one to 64 bits,
     /// whose low bits the lane takes.
     fn sve_scalar(&mut self, ty: i64, what: &str) -> Result<super::super::ast::ExprId, C5Error> {
-        use crate::c5::simd::SveElem;
+        use crate::badc_codegen::simd::SveElem;
         let Some((size, kind)) = self.sve_lane(ty) else {
             return Err(
                 self.compile_err(Code::INVALID_ARGUMENTS, format!("{what}: vector expected"))
             );
         };
-        if !crate::c5::types::is_integer_scalar_ty(self.ty)
-            && !crate::c5::types::is_floating_scalar(self.ty)
+        if !crate::badc_codegen::types::is_integer_scalar_ty(self.ty)
+            && !crate::badc_codegen::types::is_floating_scalar(self.ty)
         {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -1143,7 +1153,7 @@ impl Compiler {
         // `memcmp` an `int`.
         let ty = match string_op {
             StringOp::Compare => Ty::Int as i64,
-            _ => crate::c5::types::void_ptr_ty(),
+            _ => crate::badc_codegen::types::void_ptr_ty(),
         };
         let op = match string_op {
             StringOp::Copy => Some(MemTransferOp::Copy),
@@ -1249,7 +1259,7 @@ impl Compiler {
         let sym = &self.symbols[idx];
         if sym.class != Token::Fun as i64
             || sym.saw_static_decl
-            || !crate::c5::symbol::inline_definition(sym, self.inline_model)
+            || !crate::badc_codegen::symbol::inline_definition(sym, self.inline_model)
         {
             return idx;
         }
@@ -1263,7 +1273,7 @@ impl Compiler {
             sym.incomplete_enum_tag = enum_tag;
             sym.set_fn_params(params);
             sym.asm_name = Some(link_name);
-            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.linkage = crate::badc_codegen::symbol::Linkage::External;
             sym.defined_here = false;
         }
         slot
@@ -1369,7 +1379,7 @@ impl Compiler {
             name,
             "__sync_synchronize" | "__atomic_thread_fence" | "__atomic_signal_fence"
         ) {
-            use crate::c5::op::Intrinsic;
+            use crate::badc_codegen::op::Intrinsic;
             let order = if name == "__sync_synchronize" {
                 MemOrder::SeqCst
             } else {
@@ -1457,7 +1467,7 @@ impl Compiler {
             .and_then(|a| super::super::ast::expr_ty(self.ast.expr(*a)));
         if let (Some(i), Some(ty)) = (out_arg, out_ty)
             && is_pointer_ty(ty)
-            && crate::c5::types::is_const_object_ty(pointee_ty(ty))
+            && crate::badc_codegen::types::is_const_object_ty(pointee_ty(ty))
         {
             let text = format!(
                 "discards `const` qualifier from pointer target type in argument {} of `{name}`",
@@ -1844,10 +1854,10 @@ impl Compiler {
         &self,
         lhs_ty: i64,
         rhs_ty: i64,
-        signed_op: super::super::ir::BinOp,
-        unsigned_op: super::super::ir::BinOp,
-        fp_op: super::super::ir::BinOp,
-    ) -> super::super::ir::BinOp {
+        signed_op: crate::badc_codegen::ir::BinOp,
+        unsigned_op: crate::badc_codegen::ir::BinOp,
+        fp_op: crate::badc_codegen::ir::BinOp,
+    ) -> crate::badc_codegen::ir::BinOp {
         let lhs_vec = is_vector_ty(&self.structs, lhs_ty);
         let rhs_vec = is_vector_ty(&self.structs, rhs_ty);
         let elem_of = |ty: i64| {
@@ -1883,14 +1893,14 @@ impl Compiler {
         lhs_ty: i64,
         rhs_ty: i64,
         op_is_fp: bool,
-    ) -> Result<super::super::ir::BinOp, C5Error> {
+    ) -> Result<crate::badc_codegen::ir::BinOp, C5Error> {
         self.require_operands(vector_binop_name(binop), true, lhs_ty, rhs_ty)?;
         let div_unsigned = if op_is_fp || is_pointer_ty(lhs_ty) || is_pointer_ty(rhs_ty) {
             is_unsigned_ty(lhs_ty)
         } else {
             is_unsigned_ty(self.arith_common_ty(lhs_ty, rhs_ty))
         };
-        use super::super::ir::BinOp as B;
+        use crate::badc_codegen::ir::BinOp as B;
         Ok(match binop {
             x if x == Token::AddOp as i64 => {
                 if op_is_fp {
@@ -2025,7 +2035,9 @@ impl Compiler {
     ) -> Result<super::super::ast::ExprId, C5Error> {
         use super::super::ast::{Expr, UnOp};
         self.reject_void_value(self.ty)?;
-        if crate::c5::types::strip_unsigned(self.ty) != crate::c5::types::strip_unsigned(ty) {
+        if crate::badc_codegen::types::strip_unsigned(self.ty)
+            != crate::badc_codegen::types::strip_unsigned(ty)
+        {
             let (l, r) = (
                 format_type(ty, &self.structs),
                 format_type(self.ty, &self.structs),
@@ -2213,7 +2225,7 @@ impl Compiler {
         self.zig_constant(Some(id));
         if self.lex.float_suffix_long && self.lex.long_double.computes_wide() {
             let fmt = self.lex.long_double.format();
-            let v = crate::c5::softfloat::F128::from_image(self.lex.ld_image, fmt);
+            let v = crate::badc_codegen::softfloat::F128::from_image(self.lex.ld_image, fmt);
             self.ast.long_double_lits.insert(id, v.to_bits());
         }
         self.next()?;
@@ -2347,8 +2359,8 @@ impl Compiler {
                 || matches!(
                     self.symbols[id_idx].asm_register,
                     Some(
-                        crate::c5::symbol::AsmRegister::StackPointer
-                            | crate::c5::symbol::AsmRegister::FramePointer
+                        crate::badc_codegen::symbol::AsmRegister::StackPointer
+                            | crate::badc_codegen::symbol::AsmRegister::FramePointer
                     )
                 ))
         {
@@ -2453,8 +2465,8 @@ impl Compiler {
         let sym = &mut self.symbols[idx];
         sym.class = Token::Fun as i64;
         sym.type_ = Ty::Int as i64;
-        sym.set_fn_params(super::super::symbol::FnParams::default());
-        sym.linkage = super::super::symbol::Linkage::External;
+        sym.set_fn_params(crate::badc_codegen::symbol::FnParams::default());
+        sym.linkage = crate::badc_codegen::symbol::Linkage::External;
         sym.defined_here = false;
         sym.is_extern_decl = true;
         sym.saw_extern_decl = true;
@@ -2524,7 +2536,7 @@ impl Compiler {
             return Some(BuiltinCall::MemCompare);
         }
         if not_real_fn {
-            if let Some(op) = super::super::simd::lookup(name) {
+            if let Some(op) = crate::badc_codegen::simd::lookup(name) {
                 return Some(BuiltinCall::Simd(op));
             }
             if let Some(op) = mem_transfer_op(name) {
@@ -2564,7 +2576,7 @@ impl Compiler {
     }
 
     fn parse_intrinsic_call(&mut self, id_idx: usize, intrinsic_id: i64) -> Result<(), C5Error> {
-        use crate::c5::op::Intrinsic;
+        use crate::badc_codegen::op::Intrinsic;
         let is = |k: Intrinsic| intrinsic_id == k as i64;
         let fn_name = self.symbols[id_idx].name.clone();
         let call_at = self.lvalue_at;
@@ -2656,7 +2668,7 @@ impl Compiler {
         // each level above 0 is one load through the level below; the
         // return-address form then reads the return slot of the record
         // reached, as the level-0 intrinsic does.
-        let void_ptr_ty = crate::c5::types::void_ptr_ty();
+        let void_ptr_ty = crate::badc_codegen::types::void_ptr_ty();
         for _ in 0..frame_walk_levels {
             if let Some(child) = self.ast_acc {
                 self.ast_emit_cast(child, self.ptr_level(void_ptr_ty));
@@ -2688,9 +2700,9 @@ impl Compiler {
         intrinsic_id: i64,
         fn_name: &str,
     ) -> Result<IntrinsicOperands, C5Error> {
-        use crate::c5::op::Intrinsic;
+        use crate::badc_codegen::op::Intrinsic;
         let is = |k: Intrinsic| intrinsic_id == k as i64;
-        let intr_kind = crate::c5::op::Intrinsic::from_i64(intrinsic_id);
+        let intr_kind = crate::badc_codegen::op::Intrinsic::from_i64(intrinsic_id);
         let is_fp_unary = intr_kind.is_some_and(|i| i.is_fp_unary());
         let is_int_bit_unary = intr_kind.is_some_and(|i| i.is_int_bit_unary());
         let is_bit_unary_64 = intr_kind.is_some_and(|i| i.is_bit_unary_64());
@@ -2748,8 +2760,8 @@ impl Compiler {
             let is_clrsb = intr_kind.is_some_and(|i| i.is_clrsb());
             let elem_ty = if is_bswap {
                 let base = match intr_kind {
-                    Some(crate::c5::op::Intrinsic::Bswap16) => Ty::Short as i64,
-                    Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
+                    Some(crate::badc_codegen::op::Intrinsic::Bswap16) => Ty::Short as i64,
+                    Some(crate::badc_codegen::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                     _ => Ty::Int as i64,
                 };
                 unsigned_ty(base)
@@ -2917,8 +2929,8 @@ impl Compiler {
         if let Some(m) =
             Self::type_warning_with_flags(&self.structs, to_ty, self.ty, zero, false, lax)
         {
-            let want = crate::c5::types::format_type(to_ty, &self.structs);
-            let got = crate::c5::types::format_type(self.ty, &self.structs);
+            let want = crate::badc_codegen::types::format_type(to_ty, &self.structs);
+            let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
             let (reason, n) = (m.reason, index + 1);
             let text = format!("{reason} in argument {n} of `{fn_name}` (param={want}, arg={got})");
             if m.no_conversion {
@@ -2940,8 +2952,8 @@ impl Compiler {
     /// wider than `double` that the convention does not pass as its image is
     /// passed as the binary64 badc computes with.
     fn va_arg_slot_ty(&self, ty: i64) -> i64 {
-        if crate::c5::types::is_long_double_scalar(ty)
-            && self.target.long_double() != crate::c5::target::LongDoubleKind::F64
+        if crate::badc_codegen::types::is_long_double_scalar(ty)
+            && self.target.long_double() != crate::badc_codegen::target::LongDoubleKind::F64
             && super::long_double_agg_desc(self.target, self.current_func_conv).is_none()
         {
             Ty::Double as i64
@@ -2953,16 +2965,18 @@ impl Compiler {
     /// The `va_arg` class of a `long double` passed as its image, by its
     /// classification: memory on System V, a vector register on AAPCS64.
     fn long_double_va_kind(&self, ty: i64) -> Option<u8> {
-        use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
-        if !crate::c5::types::is_long_double_scalar(ty) {
+        use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+        if !crate::badc_codegen::types::is_long_double_scalar(ty) {
             return None;
         }
         let conv = self.current_func_conv;
         let desc = super::long_double_agg_desc(self.target, conv)?;
         let abi = self.target.abi_for(conv);
         match classify_aggregate(&desc, abi, false) {
-            AggClass::ByStack => Some(crate::c5::op::VaArgDesc::MEMORY),
-            AggClass::Regs(c) if c == [RegClass::Vector] => Some(crate::c5::op::VaArgDesc::VECTOR),
+            AggClass::ByStack => Some(crate::badc_codegen::op::VaArgDesc::MEMORY),
+            AggClass::Regs(c) if c == [RegClass::Vector] => {
+                Some(crate::badc_codegen::op::VaArgDesc::VECTOR)
+            }
             _ => None,
         }
     }
@@ -2974,10 +2988,10 @@ impl Compiler {
     /// registers whose eightbytes are not all INTEGER, `None` otherwise --
     /// whole INTEGER eightbytes lie in order in the general-register area.
     fn sysv_va_arg_eightbytes(&self, ty: i64) -> Option<(u8, u8)> {
-        use crate::c5::codegen::abi_classify::{
+        use crate::badc_codegen::abi_classify::{
             AggClass, RegClass, classify_aggregate, register_slots,
         };
-        use crate::c5::op::VaArgDesc;
+        use crate::badc_codegen::op::VaArgDesc;
         let conv = self.current_func_conv;
         let abi = self.target.abi_for(conv);
         if !abi.sysv_host_variadic() || !is_struct_value_ty(ty) || is_vector_ty(&self.structs, ty) {
@@ -3049,7 +3063,7 @@ impl Compiler {
     pub(super) fn check_va_start_operand(
         &mut self,
         operand: Option<super::super::ast::ExprId>,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) {
         use super::super::ast::Expr;
         let mut node = operand;
@@ -3068,8 +3082,8 @@ impl Compiler {
                 let ty = self.symbols[sym].type_;
                 if register {
                     format!("`va_start` on `{name}`, declared `register`, is undefined")
-                } else if crate::c5::types::argument_promotion(ty).is_some() {
-                    let t = crate::c5::types::format_type(ty, &self.structs);
+                } else if crate::badc_codegen::types::argument_promotion(ty).is_some() {
+                    let t = crate::badc_codegen::types::format_type(ty, &self.structs);
                     format!(
                         "`va_start` on `{name}` of type `{t}`, which the default argument \
                          promotions change, is undefined"
@@ -3116,10 +3130,11 @@ impl Compiler {
         let is_pointer = type_name.ptr_levels > 0;
         // C99 7.15.1.1p2: the next argument arrived promoted, so a type the
         // promotions change never matches it (`-Wvarargs`).
-        if let Some(promoted) = crate::c5::types::argument_promotion(arg_ty).filter(|_| !is_pointer)
+        if let Some(promoted) =
+            crate::badc_codegen::types::argument_promotion(arg_ty).filter(|_| !is_pointer)
         {
-            let t = crate::c5::types::format_type(arg_ty, &self.structs);
-            let p = crate::c5::types::format_type(promoted, &self.structs);
+            let t = crate::badc_codegen::types::format_type(arg_ty, &self.structs);
+            let p = crate::badc_codegen::types::format_type(promoted, &self.structs);
             let text = format!(
                 "`va_arg` of type `{t}` is undefined: the argument arrives promoted to `{p}`"
             );
@@ -3137,12 +3152,12 @@ impl Compiler {
         // A 64- or 128-bit vector rides the fp save area too, one whole
         // register per argument (System V AMD64 psABI 3.2.3, AAPCS64 6.4.2
         // C.1), which the third class selects.
-        use crate::c5::op::VaArgDesc;
+        use crate::badc_codegen::op::VaArgDesc;
         let by_ref = !is_pointer
-            && super::type_layout::passes_by_reference(
+            && crate::badc_codegen::aggregate::passes_by_reference(
                 &self.structs,
                 self.target,
-                crate::c5::target::CallConv::Target,
+                crate::badc_codegen::target::CallConv::Target,
                 arg_ty,
                 true,
             );
@@ -3154,7 +3169,11 @@ impl Compiler {
             && !is_vector_ty(&self.structs, arg_ty)
             && self.target.abi().aarch64_host_variadic()
         {
-            super::type_layout::homogeneous_aggregate(&self.structs, self.target, arg_ty)
+            crate::badc_codegen::aggregate::homogeneous_aggregate(
+                &self.structs,
+                self.target,
+                arg_ty,
+            )
         } else {
             None
         };
@@ -3175,22 +3194,22 @@ impl Compiler {
         } else if homogeneous.is_some() {
             (
                 VaArgDesc::HOMOGENEOUS,
-                super::type_layout::va_arg_align(&self.structs, self.target, arg_ty),
+                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
             )
         } else if let Some((kind, _)) = sysv {
             (
                 kind,
-                super::type_layout::va_arg_align(&self.structs, self.target, arg_ty),
+                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
             )
         } else if let Some(kind) = self.long_double_va_kind(arg_ty) {
             (kind, 16)
         } else if is_vector_ty(&self.structs, arg_ty) && matches!(size, 8 | 16) {
             (
                 VaArgDesc::VECTOR,
-                super::type_layout::va_arg_align(&self.structs, self.target, arg_ty),
+                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
             )
         } else if is_floating_scalar(arg_ty) {
-            let align = if crate::c5::types::is_long_double_scalar(arg_ty)
+            let align = if crate::badc_codegen::types::is_long_double_scalar(arg_ty)
                 && self.target.long_double().computes_wide()
             {
                 16
@@ -3201,7 +3220,7 @@ impl Compiler {
         } else {
             (
                 VaArgDesc::INT,
-                super::type_layout::va_arg_align(&self.structs, self.target, arg_ty),
+                crate::badc_codegen::aggregate::va_arg_align(&self.structs, self.target, arg_ty),
             )
         };
         let descriptor = VaArgDesc {
@@ -3256,9 +3275,9 @@ impl Compiler {
 
     /// The type of an intrinsic call's value.
     fn intrinsic_result_ty(&self, intrinsic_id: i64) -> i64 {
-        use crate::c5::op::Intrinsic;
+        use crate::badc_codegen::op::Intrinsic;
         let is = |k: Intrinsic| intrinsic_id == k as i64;
-        let intr_kind = crate::c5::op::Intrinsic::from_i64(intrinsic_id);
+        let intr_kind = crate::badc_codegen::op::Intrinsic::from_i64(intrinsic_id);
         let is_fp_unary = intr_kind.is_some_and(|i| i.is_fp_unary());
         let is_int_bit_unary = intr_kind.is_some_and(|i| i.is_int_bit_unary());
         let is_bswap = intr_kind.is_some_and(|i| i.is_bswap());
@@ -3267,7 +3286,7 @@ impl Compiler {
         if is(Intrinsic::Trap) {
             // `__builtin_trap` and `__builtin_unreachable` are `void`, so
             // `return __builtin_unreachable();` is the 6.8.6.4p1 void form.
-            crate::c5::types::void_ty()
+            crate::badc_codegen::types::void_ty()
         } else if is(Intrinsic::SetjmpAArch64)
             || is(Intrinsic::LongjmpAArch64)
             || is(Intrinsic::VaStart)
@@ -3299,8 +3318,8 @@ impl Compiler {
             // The result is the unsigned type of the operand
             // width: uint16_t / uint32_t / uint64_t.
             unsigned_ty(match intr_kind {
-                Some(crate::c5::op::Intrinsic::Bswap16) => Ty::Short as i64,
-                Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
+                Some(crate::badc_codegen::op::Intrinsic::Bswap16) => Ty::Short as i64,
+                Some(crate::badc_codegen::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                 _ => Ty::Int as i64,
             })
         } else if is(Intrinsic::WasmMemorySize) || is(Intrinsic::WasmMemoryGrow) {
@@ -3308,7 +3327,7 @@ impl Compiler {
         } else {
             // `alloca`, `__builtin_frame_address` and
             // `__builtin_return_address` are `void *` in GNU C.
-            crate::c5::types::void_ptr_ty()
+            crate::badc_codegen::types::void_ptr_ty()
         }
     }
 
@@ -3540,7 +3559,7 @@ impl Compiler {
         }
         let number = nargs as u32 + 1;
         if let Some(arg) = self.ast_acc
-            && crate::c5::types::is_pointer_ty(self.ty)
+            && crate::badc_codegen::types::is_pointer_ty(self.ty)
             && let Some(&(_, attr)) = (callee.nonnull.iter()).find(|n| n.0 == number || n.0 == 0)
         {
             let at = arg_at.offset.map_or((arg_at.line as u32, 0), |o| {
@@ -3560,7 +3579,7 @@ impl Compiler {
         }
         // TODO: an SVE value past the prototype, which AAPCS64 passes as
         // the address of a copy.
-        let t = crate::c5::types::format_type(self.ty, &self.structs);
+        let t = crate::badc_codegen::types::format_type(self.ty, &self.structs);
         Err(self.compile_err(
             Code::INVALID_ARGUMENTS,
             format!(
@@ -3795,18 +3814,18 @@ impl Compiler {
         self.mark_emit_other();
         self.ty = self.symbols[id_idx].type_;
         let kind = match self.symbols[id_idx].asm_register {
-            Some(crate::c5::symbol::AsmRegister::FramePointer) => {
-                crate::c5::op::Intrinsic::FrameAddress
+            Some(crate::badc_codegen::symbol::AsmRegister::FramePointer) => {
+                crate::badc_codegen::op::Intrinsic::FrameAddress
             }
-            Some(crate::c5::symbol::AsmRegister::Gp(_)) => {
-                crate::c5::op::Intrinsic::PlatformRegister
+            Some(crate::badc_codegen::symbol::AsmRegister::Gp(_)) => {
+                crate::badc_codegen::op::Intrinsic::PlatformRegister
             }
-            _ => crate::c5::op::Intrinsic::StackPointer,
+            _ => crate::badc_codegen::op::Intrinsic::StackPointer,
         };
         // The 32-bit view of the platform register (`w18`) is its low half:
         // the 64-bit read, converted.
-        let narrow =
-            kind == crate::c5::op::Intrinsic::PlatformRegister && self.size_of_type(self.ty) < 8;
+        let narrow = kind == crate::badc_codegen::op::Intrinsic::PlatformRegister
+            && self.size_of_type(self.ty) < 8;
         let args = alloc::vec::Vec::new();
         let intr_ty = if narrow { Ty::LongLong as i64 } else { self.ty };
         let pos = self.ast_src_pos();
@@ -4081,8 +4100,8 @@ impl Compiler {
                 .filter(|f| f.ptr_depth >= 1 && !type_name.dims.is_empty())
                 .map(|f| (f.f.clone(), f.ptr_depth as i64));
             self.parse_block_compound_literal((type_name.ty, elem_fn), &type_name.dims)?;
-            let row =
-                (type_name.dims.len() > 1).then(|| crate::c5::types::remove_ptr_level(self.ty));
+            let row = (type_name.dims.len() > 1)
+                .then(|| crate::badc_codegen::types::remove_ptr_level(self.ty));
             if type_name.typedef.is_some() || row.is_some() {
                 let typedef = type_name.typedef;
                 self.zig_spelling(crate::c5::ast::Spelling::Literal { typedef, row });
@@ -4154,8 +4173,8 @@ impl Compiler {
             // target (or an ILP32 pointer), a shift pair for a signed one.
             let target_size = self.size_of_type(t);
             let source_size = self.size_of_type(self.ty);
-            let target_is_unsigned =
-                is_unsigned_ty(t) || (is_pointer_ty(t) && !crate::c5::types::is_ptr32_ty(t));
+            let target_is_unsigned = is_unsigned_ty(t)
+                || (is_pointer_ty(t) && !crate::badc_codegen::types::is_ptr32_ty(t));
             if target_is_unsigned {
                 let mask: i64 = match target_size {
                     1 => 0xff,
@@ -4164,7 +4183,7 @@ impl Compiler {
                     _ => -1,
                 };
                 if mask != -1 {
-                    self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+                    self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, mask);
                 }
             } else if target_size == 1 || target_size == 2 || target_size == 4 {
                 // Needed when the cast narrows, or when the source is unsigned at
@@ -4172,13 +4191,14 @@ impl Compiler {
                 // at or above 0x80 negative, C99 6.3.1.3); a widening or same-width
                 // signed source is already extended.
                 let source_is_unsigned = is_unsigned_ty(self.ty)
-                    || (is_pointer_ty(self.ty) && !crate::c5::types::is_ptr32_ty(self.ty));
+                    || (is_pointer_ty(self.ty)
+                        && !crate::badc_codegen::types::is_ptr32_ty(self.ty));
                 let needs_extend =
                     target_size < source_size || (target_size == source_size && source_is_unsigned);
                 if needs_extend {
                     let bits = 64i64 - (target_size as i64) * 8;
-                    self.emit_binop_with_imm(crate::c5::ir::BinOp::Shl, bits);
-                    self.emit_binop_with_imm(crate::c5::ir::BinOp::Shr, bits);
+                    self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Shl, bits);
+                    self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Shr, bits);
                 }
             }
         }
@@ -4334,7 +4354,7 @@ impl Compiler {
             .ast
             .push_expr(super::super::ast::Expr::LabelAddr(label), pos);
         self.ast_acc = Some(id);
-        self.ty = crate::c5::types::void_ptr_ty();
+        self.ty = crate::badc_codegen::types::void_ptr_ty();
         Ok(())
     }
 
@@ -4404,7 +4424,7 @@ impl Compiler {
             self.zig_spelling(crate::c5::ast::Spelling::FunctionAddress);
         } else if let Some(id) = vla {
             // A variable-length array: its address is the value.
-            self.ty = self.ptr_level(crate::c5::types::struct_ty_for(id));
+            self.ty = self.ptr_level(crate::badc_codegen::types::struct_ty_for(id));
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if let Some((elem_ty, dims)) = decayed_array {
@@ -4504,10 +4524,11 @@ impl Compiler {
         &self,
         to: i64,
         from: i64,
-    ) -> Option<crate::c5::types::StructField> {
-        let unqualified = crate::c5::types::unqualified_object_ty;
+    ) -> Option<crate::badc_codegen::types::StructField> {
+        let unqualified = crate::badc_codegen::types::unqualified_object_ty;
         let u = self.structs.get(struct_id_of(to)).filter(|u| u.is_union)?;
-        let plain = |f: &&crate::c5::types::StructField| f.array_size == 0 && f.bit_width == 0;
+        let plain =
+            |f: &&crate::badc_codegen::types::StructField| f.array_size == 0 && f.bit_width == 0;
         (is_struct_value_ty(to) && unqualified(to) != unqualified(from))
             .then(|| {
                 (u.fields.iter().filter(plain)).find(|f| unqualified(f.ty) == unqualified(from))
@@ -4522,12 +4543,16 @@ impl Compiler {
     /// and a cast between a vector and a vector or an integer (not `_Bool`)
     /// of the same size, and no other.
     pub(super) fn check_cast(&self, to: i64, from: i64) -> Result<(), C5Error> {
-        let bare =
-            |ty: i64| crate::c5::types::sign_blind(crate::c5::types::unqualified_object_ty(ty));
+        let bare = |ty: i64| {
+            crate::badc_codegen::types::sign_blind(
+                crate::badc_codegen::types::unqualified_object_ty(ty),
+            )
+        };
         let vector = |ty: i64| is_vector_ty(&self.structs, ty);
         let lane_bits = |ty: i64| {
             vector(ty)
-                || (self.operand(ty) == Operand::Integer && !crate::c5::types::is_bool_ty(ty))
+                || (self.operand(ty) == Operand::Integer
+                    && !crate::badc_codegen::types::is_bool_ty(ty))
         };
         let fits = if vector(to) || vector(from) {
             lane_bits(to) && lane_bits(from) && self.size_of_type(to) == self.size_of_type(from)
@@ -4563,7 +4588,7 @@ impl Compiler {
             Code::INVALID_OPERANDS,
             "operand of unary `!`",
         )?;
-        self.emit_binop_with_imm(crate::c5::ir::BinOp::Eq, 0);
+        self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Eq, 0);
         self.zig_spelling(crate::c5::ast::Spelling::LogicalNot);
         self.ty = Ty::Int as i64;
         // The result is an `int` value, not the array a pointer operand
@@ -4595,10 +4620,10 @@ impl Compiler {
             // 4-byte unsigned result is masked back: the xor set all 64 bits.
             let promoted = integer_promote(self.ty);
             self.ty = promoted;
-            self.emit_binop_with_imm(crate::c5::ir::BinOp::Xor, -1);
+            self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Xor, -1);
             self.zig_spelling(crate::c5::ast::Spelling::BitNot);
             if is_unsigned_ty(promoted) && self.size_of_type(promoted) == 4 {
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::And, 0xffff_ffff);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, 0xffff_ffff);
                 self.zig_spelling(crate::c5::ast::Spelling::Mask);
             }
         }
@@ -4688,9 +4713,9 @@ impl Compiler {
         };
         self.emit_imm(step);
         self.ast_binop(if is_inc {
-            super::super::ir::BinOp::Add
+            crate::badc_codegen::ir::BinOp::Add
         } else {
-            super::super::ir::BinOp::Sub
+            crate::badc_codegen::ir::BinOp::Sub
         });
         self.ast_assign();
         let ty = self.ty;
@@ -4713,9 +4738,9 @@ impl Compiler {
         let pos = self.ast_src_pos();
         let size = self.ast_emit_vla_sizeof(slot);
         let op = if is_inc {
-            super::super::ir::BinOp::Add
+            crate::badc_codegen::ir::BinOp::Add
         } else {
-            super::super::ir::BinOp::Sub
+            crate::badc_codegen::ir::BinOp::Sub
         };
         self.ast.push_expr(
             super::super::ast::Expr::CompoundAssign {
@@ -5179,7 +5204,8 @@ impl Compiler {
         // C99 6.5.16.1p1: compatible unqualified struct types; lvalue
         // conversion (6.3.2.1p2) dropped the qualifiers, and the 128-bit
         // integer's signedness bit converts by a bit copy (6.3.1.3).
-        if crate::c5::types::strip_unsigned(lhs_ty) != crate::c5::types::strip_unsigned(self.ty)
+        if crate::badc_codegen::types::strip_unsigned(lhs_ty)
+            != crate::badc_codegen::types::strip_unsigned(self.ty)
             && !Self::lax_vector_pair(&self.structs, lhs_ty, self.ty, self.lax_vectors)
         {
             let lhs_s = format_type(lhs_ty, &self.structs);
@@ -5326,8 +5352,8 @@ impl Compiler {
         binop: i64,
         lhs_ty: i64,
         lhs_fn_ptr: bool,
-    ) -> Result<(super::super::ir::BinOp, i64), C5Error> {
-        use super::super::ir::BinOp as B;
+    ) -> Result<(crate::badc_codegen::ir::BinOp, i64), C5Error> {
+        use crate::badc_codegen::ir::BinOp as B;
         let rhs_ty = self.ty;
         let op_is_fp = is_floating_scalar(lhs_ty) || is_floating_scalar(rhs_ty);
         let bop = self.compound_assign_binop(binop, lhs_ty, rhs_ty, op_is_fp)?;
@@ -5631,7 +5657,7 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         op: &BinaryOp,
-        bop: super::super::ir::BinOp,
+        bop: crate::badc_codegen::ir::BinOp,
     ) -> Result<(), C5Error> {
         self.next()?;
         self.ast_psh();
@@ -5661,7 +5687,7 @@ impl Compiler {
                 .is_some_and(|id| self.is_nonnegative_literal(id));
         self.ty = common;
         self.ast_binop(bop);
-        if !matches!(bop, super::super::ir::BinOp::And)
+        if !matches!(bop, crate::badc_codegen::ir::BinOp::And)
             && is_unsigned_ty(common)
             && (lhs_carries || rhs_carries)
         {
@@ -5679,8 +5705,8 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         op: &BinaryOp,
-        int: super::super::ir::BinOp,
-        fp: super::super::ir::BinOp,
+        int: crate::badc_codegen::ir::BinOp,
+        fp: crate::badc_codegen::ir::BinOp,
     ) -> Result<(), C5Error> {
         let invert = op.tok == Token::NeOp;
         self.next()?;
@@ -5709,9 +5735,9 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         op: &BinaryOp,
-        signed: super::super::ir::BinOp,
-        unsigned: super::super::ir::BinOp,
-        fp: super::super::ir::BinOp,
+        signed: crate::badc_codegen::ir::BinOp,
+        unsigned: crate::badc_codegen::ir::BinOp,
+        fp: crate::badc_codegen::ir::BinOp,
     ) -> Result<(), C5Error> {
         self.next()?;
         self.ast_psh();
@@ -5748,8 +5774,8 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         op: &BinaryOp,
-        signed: super::super::ir::BinOp,
-        unsigned: super::super::ir::BinOp,
+        signed: crate::badc_codegen::ir::BinOp,
+        unsigned: crate::badc_codegen::ir::BinOp,
     ) -> Result<(), C5Error> {
         let at = self.lex.position();
         self.next()?;
@@ -5788,8 +5814,8 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         op: &BinaryOp,
-        int: super::super::ir::BinOp,
-        fp: super::super::ir::BinOp,
+        int: crate::badc_codegen::ir::BinOp,
+        fp: crate::badc_codegen::ir::BinOp,
         object_ref: Option<super::ObjectRef>,
     ) -> Result<(), C5Error> {
         let at = self.lex.position();
@@ -5837,7 +5863,7 @@ impl Compiler {
             self.sanitize_pointer_binary(at);
             if self.target.ptr_width_bytes() == 4 {
                 let fn_tag = self.ast_acc.and_then(|id| self.expr_fn(id));
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::And, 0xffff_ffff);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::And, 0xffff_ffff);
                 if let (Some(id), Some((f, d))) = (self.ast_acc, fn_tag) {
                     self.set_expr_fn(id, f, d);
                 }
@@ -5850,7 +5876,7 @@ impl Compiler {
     /// Check the pointer arithmetic node the accumulator holds, `p + k`,
     /// `k + p` or `p - k`, at `at`.
     fn sanitize_pointer_binary(&mut self, at: (u32, u32)) {
-        use super::super::ir::BinOp;
+        use crate::badc_codegen::ir::BinOp;
         let Some(id) = self.ast_acc else {
             return;
         };
@@ -5963,7 +5989,7 @@ impl Compiler {
                     let size = self.ast_emit_vla_sizeof(slot);
                     let scaled = self.ast.push_expr(
                         super::super::ast::Expr::Binary {
-                            op: super::super::ir::BinOp::Mul,
+                            op: crate::badc_codegen::ir::BinOp::Mul,
                             lhs,
                             rhs: size,
                             ty: lhs_ty,
@@ -5972,7 +5998,7 @@ impl Compiler {
                     );
                     let added = self.ast.push_expr(
                         super::super::ast::Expr::Binary {
-                            op: super::super::ir::BinOp::Add,
+                            op: crate::badc_codegen::ir::BinOp::Add,
                             lhs: scaled,
                             rhs,
                             ty: rhs_ty,
@@ -5993,12 +6019,12 @@ impl Compiler {
                 let rhs_temp = self.reserve_slots(1);
                 self.mark_emit_other();
                 self.emit_imm(0);
-                self.ast_binop(crate::c5::ir::BinOp::Or);
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Mul, scale);
+                self.ast_binop(crate::badc_codegen::ir::BinOp::Or);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Mul, scale);
                 self.ast_psh();
                 self.emit_lea(rhs_temp);
                 self.mark_emit_other();
-                self.ast_binop(crate::c5::ir::BinOp::Add);
+                self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
                 self.ast_vstack.clear();
                 self.ast_vstack.extend(saved_vstack);
                 // C99 6.5.6p8: the result has the pointer type.
@@ -6008,13 +6034,13 @@ impl Compiler {
                     let scale_lit = self.ast.push_expr(
                         super::super::ast::Expr::IntLit {
                             val: scale,
-                            ty: super::super::types::Ty::Int as i64,
+                            ty: crate::badc_codegen::types::Ty::Int as i64,
                         },
                         pos,
                     );
                     let scaled = self.ast.push_expr(
                         super::super::ast::Expr::Binary {
-                            op: super::super::ir::BinOp::Mul,
+                            op: crate::badc_codegen::ir::BinOp::Mul,
                             lhs,
                             rhs: scale_lit,
                             ty: lhs_ty,
@@ -6023,7 +6049,7 @@ impl Compiler {
                     );
                     let added = self.ast.push_expr(
                         super::super::ast::Expr::Binary {
-                            op: super::super::ir::BinOp::Add,
+                            op: crate::badc_codegen::ir::BinOp::Add,
                             lhs: scaled,
                             rhs,
                             ty: rhs_ty,
@@ -6035,16 +6061,16 @@ impl Compiler {
                     self.ast_acc = None;
                 }
             } else {
-                self.ast_binop(crate::c5::ir::BinOp::Add);
+                self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
                 self.ty = strip_object_const(rhs_ty);
             }
         } else {
             let rhs_ty = self.ty;
             if let Some(slot) = self.vla_pointee_slot(lhs_ty) {
-                self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Mul, slot);
+                self.emit_binop_with_vla_size(crate::badc_codegen::ir::BinOp::Mul, slot);
             } else if !fn_ptr_arith && self.is_ptr_scaling_nontrivial(lhs_ty) {
                 let scale = self.pointee_size(lhs_ty);
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Mul, scale);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Mul, scale);
             }
             // The result type is set before the node is built, so the node
             // carries the C99 6.3.1.8 common type.
@@ -6053,7 +6079,7 @@ impl Compiler {
             } else {
                 self.ty = self.arith_common_ty(lhs_ty, rhs_ty);
             }
-            self.ast_binop(crate::c5::ir::BinOp::Add);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
             if !is_pointer_ty(lhs_ty) {
                 self.maybe_mask_to_unsigned_width(lhs_ty, rhs_ty);
             }
@@ -6070,9 +6096,9 @@ impl Compiler {
             // distance divided by the pointee size both operands share, of
             // type `ptrdiff_t`. The type is set before the node is built.
             self.ty = self.ptrdiff_t_ty();
-            self.ast_binop(crate::c5::ir::BinOp::Sub);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Sub);
             if let Some(slot) = self.vla_pointee_slot(lhs_ty) {
-                self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Div, slot);
+                self.emit_binop_with_vla_size(crate::badc_codegen::ir::BinOp::Div, slot);
             } else if !fn_ptr_arith && self.pointee_size(lhs_ty) > 1 {
                 // Zero-size elements share one address, so their byte
                 // distance, zero, is the result. C17 6.5.6p9 guarantees the
@@ -6083,7 +6109,7 @@ impl Compiler {
                 let scale = self.pointee_size(lhs_ty);
                 if scale > 0 && (scale as u64).is_power_of_two() {
                     self.emit_binop_with_imm(
-                        crate::c5::ir::BinOp::Shr,
+                        crate::badc_codegen::ir::BinOp::Shr,
                         scale.trailing_zeros() as i64,
                     );
                 } else if scale > 0 && self.sanitize.enabled == 0 && self.size_of_type(self.ty) == 8
@@ -6091,7 +6117,7 @@ impl Compiler {
                     let k = scale.trailing_zeros() as i64;
                     let odd = (scale as u64) >> k;
                     if k > 0 {
-                        self.emit_binop_with_imm(crate::c5::ir::BinOp::Shr, k);
+                        self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Shr, k);
                     }
                     let mut inv = odd;
                     for _ in 0..5 {
@@ -6101,22 +6127,22 @@ impl Compiler {
                     self.ast_psh();
                     self.emit_imm(inv as i64);
                     self.ast_emit_int_lit(inv as i64, ptrdiff_ty);
-                    self.ast_binop(crate::c5::ir::BinOp::Mul);
+                    self.ast_binop(crate::badc_codegen::ir::BinOp::Mul);
                 } else {
-                    self.emit_binop_with_imm(crate::c5::ir::BinOp::Div, scale);
+                    self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Div, scale);
                 }
             }
         } else if let Some(slot) = self.vla_pointee_slot(lhs_ty) {
-            self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Mul, slot);
+            self.emit_binop_with_vla_size(crate::badc_codegen::ir::BinOp::Mul, slot);
             self.ty = strip_object_const(lhs_ty);
-            self.ast_binop(crate::c5::ir::BinOp::Sub);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Sub);
         } else if !fn_ptr_arith && self.is_ptr_scaling_nontrivial(lhs_ty) {
             let scale = self.pointee_size(lhs_ty);
-            self.emit_binop_with_imm(crate::c5::ir::BinOp::Mul, scale);
+            self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Mul, scale);
             // C99 6.5.6p8: the result has the pointer type, set before the node
             // is built.
             self.ty = strip_object_const(lhs_ty);
-            self.ast_binop(crate::c5::ir::BinOp::Sub);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Sub);
         } else {
             let rhs_ty = self.ty;
             // The result type is set before the node is built, so the node
@@ -6126,7 +6152,7 @@ impl Compiler {
             } else {
                 self.ty = self.arith_common_ty(lhs_ty, rhs_ty);
             }
-            self.ast_binop(crate::c5::ir::BinOp::Sub);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Sub);
             if !is_pointer_ty(lhs_ty) {
                 self.maybe_mask_to_unsigned_width(lhs_ty, rhs_ty);
             }
@@ -6143,9 +6169,9 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         op: &BinaryOp,
-        signed: super::super::ir::BinOp,
-        unsigned: Option<super::super::ir::BinOp>,
-        fp: Option<super::super::ir::BinOp>,
+        signed: crate::badc_codegen::ir::BinOp,
+        unsigned: Option<crate::badc_codegen::ir::BinOp>,
+        fp: Option<crate::badc_codegen::ir::BinOp>,
     ) -> Result<(), C5Error> {
         let at = self.lex.position();
         self.next()?;
@@ -6205,7 +6231,7 @@ impl Compiler {
         &mut self,
         lhs_ty: i64,
         rhs_ty: i64,
-        op: super::super::ir::BinOp,
+        op: crate::badc_codegen::ir::BinOp,
         common: i64,
     ) {
         let lhs_ast = self.ast_vstack.pop().flatten();
@@ -6251,17 +6277,17 @@ impl Compiler {
         };
         self.emit_imm(step);
         self.ast_binop(if is_inc {
-            super::super::ir::BinOp::Add
+            crate::badc_codegen::ir::BinOp::Add
         } else {
-            super::super::ir::BinOp::Sub
+            crate::badc_codegen::ir::BinOp::Sub
         });
         self.ast_assign();
         self.ast_psh();
         self.emit_imm(step);
         self.ast_binop(if is_inc {
-            super::super::ir::BinOp::Sub
+            crate::badc_codegen::ir::BinOp::Sub
         } else {
-            super::super::ir::BinOp::Add
+            crate::badc_codegen::ir::BinOp::Add
         });
         let ty = self.ty;
         if let (Some(lvalue), Some(slot)) = (lvalue, self.vla_pointee_slot(ty)) {
@@ -6269,9 +6295,9 @@ impl Compiler {
             let pos = self.ast_src_pos();
             let size = self.ast_emit_vla_sizeof(slot);
             let op = if is_inc {
-                super::super::ir::BinOp::Sub
+                crate::badc_codegen::ir::BinOp::Sub
             } else {
-                super::super::ir::BinOp::Add
+                crate::badc_codegen::ir::BinOp::Add
             };
             let id = self.ast.push_expr(
                 super::super::ast::Expr::Binary {
@@ -6383,13 +6409,13 @@ impl Compiler {
             let row = self.structs[id].size as i64;
             stride = row;
             if let Some(slot) = self.structs[id].vla_size_slot {
-                self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Mul, slot);
+                self.emit_binop_with_vla_size(crate::badc_codegen::ir::BinOp::Mul, slot);
             } else if row != 1 {
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Mul, row);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Mul, row);
             }
             // The step yields a pointer to the row.
             self.ty = lhs_ty;
-            self.ast_binop(crate::c5::ir::BinOp::Add);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
             self.sanitize_pointer_binary(begin);
             self.record_row_fn(array_ast);
             self.decay_ptr_array_value(id);
@@ -6402,7 +6428,7 @@ impl Compiler {
             decays = false;
             stride = self.pointee_size(lhs_ty);
             if self.is_ptr_scaling_nontrivial(lhs_ty) {
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Mul, stride);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Mul, stride);
             }
             // The scaled index, so the walker adds without re-deriving the
             // pointee size.
@@ -6411,7 +6437,7 @@ impl Compiler {
             } else {
                 idx_ast
             };
-            self.ast_binop(crate::c5::ir::BinOp::Add);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
             self.ty = pointee_ty(lhs_ty);
             // A struct element is its address: no load.
             let elem_is_struct_value = is_struct_value_ty(self.ty);
@@ -6577,7 +6603,7 @@ impl Compiler {
         };
 
         if field.offset > 0 {
-            self.emit_binop_with_imm(crate::c5::ir::BinOp::Add, field.offset as i64);
+            self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Add, field.offset as i64);
         }
         // C99 6.5.2.3p3: a member of a qualified object is so qualified.
         // A named address space is likewise a property of the object, so
@@ -6586,7 +6612,7 @@ impl Compiler {
         let obj_ty = if is_dot { lhs_ty } else { pointee_ty(lhs_ty) };
         // C11 6.5.2.3p5: a member of an atomic structure or union is not
         // accessed atomically, which is undefined; refused.
-        if crate::c5::types::is_atomic_object_ty(obj_ty) {
+        if crate::badc_codegen::types::is_atomic_object_ty(obj_ty) {
             return Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 "accessing a member of an atomic structure or union",
@@ -6641,7 +6667,7 @@ impl Compiler {
     fn parse_bitfield_member(
         &mut self,
         obj_ast: Option<super::super::ast::ExprId>,
-        field: &crate::c5::types::StructField,
+        field: &crate::badc_codegen::types::StructField,
         field_ty: i64,
     ) -> Result<(), C5Error> {
         // The token after the member decides between a store, which
@@ -6731,7 +6757,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn member_value(&mut self, field: &crate::c5::types::StructField) {
+    fn member_value(&mut self, field: &crate::badc_codegen::types::StructField) {
         // A scalar member is loaded, the load left for an assignment to
         // rewrite; a struct member's address propagates so `s.inner.field`
         // chains; an array member decays as an array object does.
@@ -7092,12 +7118,15 @@ impl Compiler {
             return false;
         };
         // The pointer levels' qualifiers, as `generic_type_match` compares them.
-        let quals =
-            |t: i64| crate::c5::types::without_volatile_bit(crate::c5::types::markers_of(t));
+        let quals = |t: i64| {
+            crate::badc_codegen::types::without_volatile_bit(
+                crate::badc_codegen::types::markers_of(t),
+            )
+        };
         if struct_ptr_depth(a) != struct_ptr_depth(b) || quals(a) != quals(b) {
             return false;
         }
-        let shape = |id| crate::c5::types::array_shape(&self.structs, id);
+        let shape = |id| crate::badc_codegen::types::array_shape(&self.structs, id);
         let ((ea, da), (eb, db)) = (shape(ia), shape(ib));
         let unqualified = |ty: i64| match pointee_unqualified && struct_ptr_depth(a) == 1 {
             true => unqualified_version_ty(ty),
@@ -7116,7 +7145,7 @@ impl Compiler {
         &mut self,
         allow_runtime: bool,
     ) -> Result<Option<i64>, C5Error> {
-        use super::super::ir::BinOp;
+        use crate::badc_codegen::ir::BinOp;
         self.consume(b'(', "`(` expected after `__builtin_offsetof`")?;
         let ty = self.parse_type_name()?.ty;
         if !is_struct_ty(ty) || struct_ptr_depth(ty) != 0 {
@@ -7129,7 +7158,7 @@ impl Compiler {
         // Resolve the leading member and then each `.field` / `[index]` step,
         // accumulating the byte offset. `cur_ty` / `cur_dims` track the
         // element type and remaining array dimensions of the current member.
-        let field_dims = |f: &crate::c5::types::StructField| -> alloc::vec::Vec<i64> {
+        let field_dims = |f: &crate::badc_codegen::types::StructField| -> alloc::vec::Vec<i64> {
             if !f.array_dims.is_empty() {
                 f.array_dims.clone()
             } else if f.array_size > 0 {
@@ -7219,7 +7248,10 @@ impl Compiler {
     }
 
     /// Consume one member name and return its `StructField` in struct `sid`.
-    fn offsetof_member(&mut self, sid: usize) -> Result<crate::c5::types::StructField, C5Error> {
+    fn offsetof_member(
+        &mut self,
+        sid: usize,
+    ) -> Result<crate::badc_codegen::types::StructField, C5Error> {
         if self.lex.tk != Token::Id {
             return Err(
                 self.compile_err(Code::SYNTAX, "member name expected in `__builtin_offsetof`")
@@ -7441,7 +7473,7 @@ impl Compiler {
         Ok(super::const_expr::ConstTypeName {
             ty: t.ty,
             dims: t.dims,
-            object_is_const: crate::c5::types::is_const_object_ty(t.ty),
+            object_is_const: crate::badc_codegen::types::is_const_object_ty(t.ty),
             fn_ty,
             is_function: t.is_function,
         })
@@ -7612,7 +7644,7 @@ impl Compiler {
         );
         let size = self.ast.push_expr(
             Expr::Binary {
-                op: crate::c5::ir::BinOp::Mul,
+                op: crate::badc_codegen::ir::BinOp::Mul,
                 lhs: count,
                 rhs: scale,
                 ty: size_t,
@@ -7655,7 +7687,7 @@ impl Compiler {
         &mut self,
         t: &mut DerivedType,
         params: Option<super::function::ParsedParams>,
-        conv: Option<crate::c5::target::CallConv>,
+        conv: Option<crate::badc_codegen::target::CallConv>,
     ) -> Result<(), C5Error> {
         if t.is_function || !t.dims.is_empty() || t.vla_value {
             return Err(self.compile_err(
@@ -7738,13 +7770,13 @@ impl Compiler {
 }
 
 /// C11 6.5.1.1p2 type match for a generic association: compare the flat
-/// type tags without the conservative [`VOLATILE_BIT`](crate::c5::types::VOLATILE_BIT). `unsigned`-ness,
+/// type tags without the conservative [`VOLATILE_BIT`](crate::badc_codegen::types::VOLATILE_BIT). `unsigned`-ness,
 /// each level's `const` and `volatile` and the pointer level / aggregate
 /// identity stay significant, so `unsigned int`, `const T *`,
 /// `T *volatile *` and `T **` select distinct associations; an
 /// enumerated type matches itself and its integer type.
 fn generic_type_match(ctrl: i64, assoc: i64) -> bool {
-    use crate::c5::types::{enum_compatible, without_volatile_bit};
+    use crate::badc_codegen::types::{enum_compatible, without_volatile_bit};
     enum_compatible(without_volatile_bit(ctrl), without_volatile_bit(assoc))
 }
 
@@ -7761,31 +7793,31 @@ struct BinaryOp {
 #[derive(Copy, Clone, PartialEq)]
 enum BinaryKind {
     ShortCircuit(super::super::ast::ShortCircuitOp),
-    Bitwise(super::super::ir::BinOp),
+    Bitwise(crate::badc_codegen::ir::BinOp),
     Equality {
-        int: super::super::ir::BinOp,
-        fp: super::super::ir::BinOp,
+        int: crate::badc_codegen::ir::BinOp,
+        fp: crate::badc_codegen::ir::BinOp,
     },
     Relational {
-        signed: super::super::ir::BinOp,
-        unsigned: super::super::ir::BinOp,
-        fp: super::super::ir::BinOp,
+        signed: crate::badc_codegen::ir::BinOp,
+        unsigned: crate::badc_codegen::ir::BinOp,
+        fp: crate::badc_codegen::ir::BinOp,
     },
     Shift {
-        signed: super::super::ir::BinOp,
-        unsigned: super::super::ir::BinOp,
+        signed: crate::badc_codegen::ir::BinOp,
+        unsigned: crate::badc_codegen::ir::BinOp,
     },
     Additive {
-        int: super::super::ir::BinOp,
-        fp: super::super::ir::BinOp,
+        int: crate::badc_codegen::ir::BinOp,
+        fp: crate::badc_codegen::ir::BinOp,
     },
     /// `unsigned` is `None` for multiplication, whose low bits do not
     /// depend on signedness; `fp` is `None` for `%`, which has no
     /// floating form.
     Multiplicative {
-        signed: super::super::ir::BinOp,
-        unsigned: Option<super::super::ir::BinOp>,
-        fp: Option<super::super::ir::BinOp>,
+        signed: crate::badc_codegen::ir::BinOp,
+        unsigned: Option<crate::badc_codegen::ir::BinOp>,
+        fp: Option<crate::badc_codegen::ir::BinOp>,
     },
 }
 
@@ -7793,7 +7825,7 @@ impl BinaryKind {
     /// The opcode the vector extension lowers element-wise; the
     /// walker picks the signed, unsigned or floating flavor from the
     /// element type. `None` for an operator the extension does not take.
-    fn vector_op(self) -> Option<super::super::ir::BinOp> {
+    fn vector_op(self) -> Option<crate::badc_codegen::ir::BinOp> {
         match self {
             BinaryKind::Bitwise(op) => Some(op),
             BinaryKind::Shift { signed, .. }
@@ -7819,7 +7851,7 @@ impl BinaryOp {
 
 static BINARY_OPS: [BinaryOp; 18] = {
     use super::super::ast::ShortCircuitOp as S;
-    use super::super::ir::BinOp as B;
+    use crate::badc_codegen::ir::BinOp as B;
     use BinaryKind as K;
     use BinaryOp as Op;
     [
@@ -7967,10 +7999,10 @@ fn vector_binop_name(tk: i64) -> &'static str {
     binary_op(tk).map_or("", |op| op.name)
 }
 
-fn vector_binop_op(tk: i64) -> super::super::ir::BinOp {
+fn vector_binop_op(tk: i64) -> crate::badc_codegen::ir::BinOp {
     binary_op(tk)
         .and_then(|op| op.kind.vector_op())
-        .unwrap_or(super::super::ir::BinOp::Add)
+        .unwrap_or(crate::badc_codegen::ir::BinOp::Add)
 }
 
 /// A builtin recognized at a call on a bare identifier.
@@ -8039,7 +8071,7 @@ struct DirectCallee {
     /// A `__builtin_` spelling of a library function `-fno-builtin` keeps a
     /// plain call, whose first argument is marked to fold as the builtin.
     builtin_spelling: bool,
-    /// [`crate::c5::symbol::Symbol::nonnull`].
+    /// [`crate::badc_codegen::symbol::Symbol::nonnull`].
     nonnull: Vec<(u32, (u32, u32, u32))>,
 }
 

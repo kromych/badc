@@ -12,13 +12,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, BinOp as SsaBinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
 };
-use crate::c5::program::Program;
-use crate::c5::target::CallConv;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::{ArgAgg, ArgPlacement, plan_param_regs_aggs};
 
 use super::ast::{BinOp, Variadism};
 use super::error::{HareResult, Loc};
@@ -44,8 +44,8 @@ pub fn lower_unit(unit: &HirUnit, target: Target) -> HareResult<Program> {
     }
     db.program.structs = core::mem::take(&mut db.dwarf.structs);
     db.program.enums = core::mem::take(&mut db.dwarf.enums);
-    db.program.bodies = crate::c5::codegen::ssa::bodies::Bodies::new(
-        crate::c5::codegen::ssa::bodies::SsaBodies(ssa_funcs),
+    db.program.bodies = crate::badc_codegen::ssa::bodies::Bodies::new(
+        crate::badc_codegen::ssa::bodies::SsaBodies(ssa_funcs),
     );
     Ok(db.program)
 }
@@ -106,7 +106,7 @@ fn configure_return_abi(
     match ret_abi {
         ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
             b.set_ret_is_fp(false);
-            b.set_ret_type_tag(crate::c5::types::void_ty(), target);
+            b.set_ret_type_tag(crate::badc_codegen::types::void_ty(), target);
         }
         ReturnAbi::Scalar { is_fp, .. } => {
             b.set_ret_is_fp(*is_fp);
@@ -321,7 +321,7 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
     b.set_end_pc(finfo.ent_pc + 1);
     b.set_conv(CallConv::Target);
     if hf.body.loc.line > 0 {
-        b.set_src(crate::c5::ir::InstSrc {
+        b.set_src(crate::badc_codegen::ir::InstSrc {
             line: hf.body.loc.line,
             col: 0,
             file: hf.body.loc.file as u32,
@@ -398,7 +398,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     pub(crate) fn set_loc(&mut self, loc: Loc) {
         self.loc = loc;
         if loc.line > 0 {
-            self.b.set_src(crate::c5::ir::InstSrc {
+            self.b.set_src(crate::badc_codegen::ir::InstSrc {
                 line: loc.line,
                 col: 0,
                 file: loc.file as u32,
@@ -791,7 +791,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.abort_fixed",
             vec![path_ptr, line, col, reason],
             &[pw, 8, 8, 8],
-            crate::c5::types::void_ty(),
+            crate::badc_codegen::types::void_ty(),
         );
         self.b.unreachable();
     }
@@ -813,7 +813,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.abort",
             vec![path_ptr, line, col, msg_arg],
             &[pw, 8, 8, pw],
-            crate::c5::types::void_ty(),
+            crate::badc_codegen::types::void_ty(),
         );
         if let Some(idx) = msg_agg {
             self.b
@@ -824,13 +824,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
     pub(crate) fn emit_rt_malloc(&mut self, bytes: ValueId) -> ValueId {
         let pw = self.target.ptr_width_bytes() as u32;
-        let ptr_tag = (crate::c5::types::Ty::Int as i64) + (crate::c5::types::Ty::Ptr as i64);
+        let ptr_tag = (crate::badc_codegen::types::Ty::Int as i64)
+            + (crate::badc_codegen::types::Ty::Ptr as i64);
         self.call_rt("rt.malloc", vec![bytes], &[pw], ptr_tag)
     }
 
     pub(crate) fn emit_rt_free(&mut self, ptr: ValueId) {
         let pw = self.target.ptr_width_bytes() as u32;
-        self.call_rt("rt.free", vec![ptr], &[pw], crate::c5::types::void_ty());
+        self.call_rt(
+            "rt.free",
+            vec![ptr],
+            &[pw],
+            crate::badc_codegen::types::void_ty(),
+        );
     }
 
     pub(crate) fn emit_rt_ensure(&mut self, slice_ptr: ValueId, elem_sz: u64) -> ValueId {
@@ -840,7 +846,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.ensure",
             vec![slice_ptr, sz],
             &[pw, pw],
-            crate::c5::types::Ty::Bool as i64,
+            crate::badc_codegen::types::Ty::Bool as i64,
         );
         self.b.binop_imm(SsaBinOp::And, v, 0xFF)
     }
@@ -852,7 +858,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.unensure",
             vec![slice_ptr, sz],
             &[pw, pw],
-            crate::c5::types::void_ty(),
+            crate::badc_codegen::types::void_ty(),
         );
     }
 
@@ -862,7 +868,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.memcpy",
             vec![dst, src, amt],
             &[pw, pw, pw],
-            crate::c5::types::void_ty(),
+            crate::badc_codegen::types::void_ty(),
         );
     }
 
@@ -872,7 +878,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.memmove",
             vec![dst, src, amt],
             &[pw, pw, pw],
-            crate::c5::types::void_ty(),
+            crate::badc_codegen::types::void_ty(),
         );
     }
 
@@ -884,7 +890,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             "rt.strcmp",
             vec![a_arg, b_arg],
             &[pw, pw],
-            crate::c5::types::Ty::Bool as i64,
+            crate::badc_codegen::types::Ty::Bool as i64,
         );
         if a_agg.is_some() || b_agg.is_some() {
             self.b.set_call_arg_aggs(call, vec![a_agg, b_agg]);

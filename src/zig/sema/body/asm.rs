@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::ir::AsmConstraint;
+use crate::badc_codegen::ir::AsmConstraint;
 use crate::zig::ast::{AsmExpr, ContainerLayout, PtrSize};
 use crate::zig::hir::*;
 use crate::zig::span::Span;
@@ -160,7 +160,7 @@ impl FnAnalyzer<'_> {
         };
         self.sema.ensure_type_laid_out(ty);
         let op = crate::zig::asm::operand_type(&self.sema.types, ty);
-        if let Err((_, msg)) = crate::c5::asm::asm_operand_width(target, cstr, held, op) {
+        if let Err((_, msg)) = crate::badc_codegen::asm::asm_operand_width(target, cstr, held, op) {
             self.sema.err(self.file, span, &msg);
         }
         class

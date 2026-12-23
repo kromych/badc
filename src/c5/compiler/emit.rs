@@ -16,14 +16,14 @@
 //! rvalue load into a stack push or address producer.
 
 use super::super::ast::{Expr, ExprId, SrcPos, UnOp, expr_ty};
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::ir::LoadKind;
-use super::super::symbol::{ScopedBinding, Symbol};
 use super::super::token::Token;
 use super::Compiler;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::LoadKind;
+use crate::badc_codegen::symbol::{ScopedBinding, Symbol};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     is_bool_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, load_op_for,
     unsigned_ty,
 };
@@ -87,7 +87,7 @@ pub(super) struct CalleeBinding {
     val: i64,
     is_thread_local: bool,
     array_size: i64,
-    fn_type: Option<(crate::c5::symbol::FnType, i64)>,
+    fn_type: Option<(crate::badc_codegen::symbol::FnType, i64)>,
 }
 
 impl Compiler {
@@ -96,14 +96,14 @@ impl Compiler {
     pub(super) fn next(&mut self) -> Result<(), C5Error> {
         // An operator or postfix chain is built in a loop, a token at a time.
         if self.ast.too_deep {
-            let most = crate::c5::expr_depth_limit();
+            let most = crate::depth::expr_depth_limit();
             return Err(self.compile_err(
                 Code::LIMIT,
                 alloc::format!("expression nesting too deep: more than {most} levels of operands"),
             ));
         }
         if self.ptr_levels_past.get() {
-            let most = crate::c5::types::MAX_PTR_LEVELS;
+            let most = crate::badc_codegen::types::MAX_PTR_LEVELS;
             return Err(self.compile_err(
                 Code::LIMIT,
                 alloc::format!("a type has more than {most} levels of pointer"),
@@ -364,7 +364,7 @@ impl Compiler {
     /// + accumulator (rhs); the result lands in the accumulator.
     /// Callers pass `BinOp` directly; the helper handles the
     /// state-tracking flags every binop emit needs to clear.
-    pub(super) fn ast_binop(&mut self, binop: super::super::ir::BinOp) {
+    pub(super) fn ast_binop(&mut self, binop: crate::badc_codegen::ir::BinOp) {
         self.pending.fn_ptr_chain_depth = -1;
         self.pending.fn_ptr_depth_is_array_elem = false;
         self.pending.last_emit_was_indirect_call = false;
@@ -482,7 +482,7 @@ impl Compiler {
     /// hand operand". Consolidates the parser sites that emit
     /// pointer-arithmetic scaling, bitfield mask-and-shift,
     /// post/pre-increment step values, and the like.
-    pub(super) fn emit_binop_with_imm(&mut self, binop: super::super::ir::BinOp, val: i64) {
+    pub(super) fn emit_binop_with_imm(&mut self, binop: crate::badc_codegen::ir::BinOp, val: i64) {
         self.ast_psh();
         self.emit_imm(val);
         // Seed `ast_acc` with the matching IntLit so the next
@@ -498,7 +498,7 @@ impl Compiler {
     /// variable-length array, kept in `size_slot`, as the right-hand operand.
     pub(super) fn emit_binop_with_vla_size(
         &mut self,
-        binop: super::super::ir::BinOp,
+        binop: crate::badc_codegen::ir::BinOp,
         size_slot: i64,
     ) {
         self.ast_psh();
@@ -793,7 +793,7 @@ impl Compiler {
             self.mark_emit_other(); // a = old_value; stack: [..., field_addr]
             self.ast_psh(); // stack: [..., field_addr, old_value]
             self.emit_imm(!placed); // a = ~(mask << off)
-            self.ast_binop(crate::c5::ir::BinOp::And); // a = old_value & ~(mask << off); stack: [..., field_addr]
+            self.ast_binop(crate::badc_codegen::ir::BinOp::And); // a = old_value & ~(mask << off); stack: [..., field_addr]
             self.ast_psh(); // stack: [..., field_addr, cleared]
             self.expr(Token::Assign as i64)?; // a = new_value
             // Stash the rhs AST id before the trailing store
@@ -804,17 +804,17 @@ impl Compiler {
             self.pending.bf_assign_rhs = self.ast_acc;
             self.ast_psh(); // stack: [..., field_addr, cleared, new_value]
             self.emit_imm(mask);
-            self.ast_binop(crate::c5::ir::BinOp::And); // a = new_value & mask; stack: [..., field_addr, cleared]
+            self.ast_binop(crate::badc_codegen::ir::BinOp::And); // a = new_value & mask; stack: [..., field_addr, cleared]
             if bit_offset > 0 {
                 self.ast_psh();
                 self.emit_imm(bit_offset as i64);
-                self.ast_binop(crate::c5::ir::BinOp::Shl); // a = (new_value & mask) << bit_offset
+                self.ast_binop(crate::badc_codegen::ir::BinOp::Shl); // a = (new_value & mask) << bit_offset
             }
             // a = shifted; stack: [..., field_addr, cleared].
             // Or pops cleared, ORs into a. After: a = combined;
             // stack: [..., field_addr]. The trailing store pops
             // field_addr as the destination.
-            self.ast_binop(crate::c5::ir::BinOp::Or);
+            self.ast_binop(crate::badc_codegen::ir::BinOp::Or);
             self.ast_assign(); // pops field_addr, stores a (=combined).
             self.ty = value_ty;
             Ok(())
@@ -832,18 +832,18 @@ impl Compiler {
             if bit_offset > 0 {
                 self.ast_psh();
                 self.emit_imm(bit_offset as i64);
-                self.ast_binop(crate::c5::ir::BinOp::Shr); // a = (top >> bit_offset)
+                self.ast_binop(crate::badc_codegen::ir::BinOp::Shr); // a = (top >> bit_offset)
             }
             self.ast_psh();
             self.emit_imm(mask);
-            self.ast_binop(crate::c5::ir::BinOp::And); // a = (...) & mask
+            self.ast_binop(crate::badc_codegen::ir::BinOp::And); // a = (...) & mask
             // C99 6.2.5p2: `_Bool` holds only 0 or 1, so a `_Bool`
             // bitfield is unsigned even at width 1, where a signed
             // 1-bit field would read its set bit back as -1.
             if !is_unsigned_ty(field_ty) && !is_bool_ty(field_ty) && bit_width < 64 {
                 let shift = 64i64 - (bit_width as i64);
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Shl, shift);
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Shr, shift); // arithmetic Shr
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Shl, shift);
+                self.emit_binop_with_imm(crate::badc_codegen::ir::BinOp::Shr, shift); // arithmetic Shr
             }
             self.ty = value_ty;
             Ok(())
@@ -1160,13 +1160,13 @@ impl Compiler {
             array_slots: alloc::vec::Vec::new(),
             vector_objects: alloc::vec::Vec::new(),
             over_aligned_slots: alloc::vec::Vec::new(),
-            ssp: crate::c5::ir::SspFacts::default(),
+            ssp: crate::badc_codegen::ir::SspFacts::default(),
             label_data_slots: core::mem::take(&mut self.pending_label_relocs),
             funclet_pcs,
         };
         self.in_function_body = false;
         self.current_func_attrs = super::DeclAttrs::default();
-        self.current_func_conv = crate::c5::target::CallConv::Target;
+        self.current_func_conv = crate::badc_codegen::target::CallConv::Target;
         self.current_func_is_noreturn = false;
         self.current_func_returns_nonnull = None;
         self.finished_functions.push(finished);
@@ -1185,7 +1185,7 @@ impl Compiler {
     }
 
     /// [`Self::ast_src_pos`] of a construct that began at `at`.
-    pub(super) fn ast_src_pos_at(&mut self, at: crate::c5::diag::Site) -> SrcPos {
+    pub(super) fn ast_src_pos_at(&mut self, at: crate::badc_codegen::diag::Site) -> SrcPos {
         let pos = self.ast_src_pos();
         SrcPos {
             line: at.line as u32,
@@ -1207,7 +1207,7 @@ impl Compiler {
     /// Wrap `arg` as the first argument of a call spelled as the builtin.
     pub(super) fn ast_wrap_builtin_arg(&mut self, arg: ExprId) {
         let pos = self.ast_src_pos();
-        let kind = crate::c5::op::Intrinsic::BuiltinArg as i64;
+        let kind = crate::badc_codegen::op::Intrinsic::BuiltinArg as i64;
         let ty = self.ty;
         let node = (self.ast).push_expr(
             Expr::Intrinsic {
@@ -1230,7 +1230,7 @@ impl Compiler {
             },
             pos,
         );
-        let kind = crate::c5::op::Intrinsic::SubobjectBound as i64;
+        let kind = crate::badc_codegen::op::Intrinsic::SubobjectBound as i64;
         let ty = self.ty;
         let node = self.ast.push_expr(
             Expr::Intrinsic {
@@ -1332,7 +1332,7 @@ impl Compiler {
     /// have to recompute it.
     pub(super) fn ast_emit_pre_inc(&mut self, lvalue: ExprId, by: i64, ty: i64) {
         let pos = self.ast_src_pos();
-        let nsw = self.overflow_undefined(crate::c5::ir::BinOp::Add, ty);
+        let nsw = self.overflow_undefined(crate::badc_codegen::ir::BinOp::Add, ty);
         let id = self.ast.push_expr(
             Expr::PreInc {
                 lvalue,
@@ -1350,11 +1350,11 @@ impl Compiler {
     /// assumed away.
     fn check_inc(&mut self, id: ExprId, by: i64, ty: i64) {
         let op = if by > 0 {
-            crate::c5::ir::BinOp::Add
+            crate::badc_codegen::ir::BinOp::Add
         } else {
-            crate::c5::ir::BinOp::Sub
+            crate::badc_codegen::ir::BinOp::Sub
         };
-        if crate::c5::types::is_pointer_ty(ty) {
+        if crate::badc_codegen::types::is_pointer_ty(ty) {
             self.sanitize_pointer_step(id, None, self.operator_at);
             return;
         }
@@ -1364,7 +1364,7 @@ impl Compiler {
             *nsw = false;
         }
         // A narrow lvalue's step is taken in its promoted type.
-        self.sanitize_stored_conversion(id, crate::c5::types::integer_promote(ty), ty);
+        self.sanitize_stored_conversion(id, crate::badc_codegen::types::integer_promote(ty), ty);
     }
 
     /// Push `Expr::PostInc { lvalue, by, ty }`. Same shape as
@@ -1372,7 +1372,7 @@ impl Compiler {
     /// expression's result per C99 6.5.2.4p3.
     pub(super) fn ast_emit_post_inc(&mut self, lvalue: ExprId, by: i64, ty: i64) {
         let pos = self.ast_src_pos();
-        let nsw = self.overflow_undefined(crate::c5::ir::BinOp::Add, ty);
+        let nsw = self.overflow_undefined(crate::badc_codegen::ir::BinOp::Add, ty);
         let id = self.ast.push_expr(
             Expr::PostInc {
                 lvalue,
@@ -1522,7 +1522,7 @@ impl Compiler {
     /// stores back.
     pub(super) fn ast_emit_compound_assign(
         &mut self,
-        op: super::super::ir::BinOp,
+        op: crate::badc_codegen::ir::BinOp,
         lhs: ExprId,
         rhs: ExprId,
         ty: i64,
@@ -1542,17 +1542,17 @@ impl Compiler {
             },
             pos,
         );
-        use super::super::ir::BinOp;
+        use crate::badc_codegen::ir::BinOp;
         let checked = match op {
             // Named by the promoted type the shift is performed in (C17
             // 6.5.7p3).
             BinOp::Shl | BinOp::Shr | BinOp::Shru => {
-                let amount =
-                    expr_ty(self.ast.expr(rhs)).map_or(op_ty, crate::c5::types::integer_promote);
+                let amount = expr_ty(self.ast.expr(rhs))
+                    .map_or(op_ty, crate::badc_codegen::types::integer_promote);
                 self.sanitize_shift(id, op_ty, amount)
             }
             BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu => self.sanitize_divide(id, op_ty),
-            _ if crate::c5::types::is_pointer_ty(op_ty) => {
+            _ if crate::badc_codegen::types::is_pointer_ty(op_ty) => {
                 self.sanitize_pointer_step(id, Some(rhs), self.operator_at);
                 false
             }
@@ -1622,10 +1622,10 @@ impl Compiler {
         let init = match init {
             super::super::ast::LocalInit::None
                 if elems > 0
-                    && crate::c5::types::is_atomic_object_ty(ty)
+                    && crate::badc_codegen::types::is_atomic_object_ty(ty)
                     && matches!(
                         self.atomic_layout_of(ty).access,
-                        crate::c5::types::AtomicAccess::LockWord(_)
+                        crate::badc_codegen::types::AtomicAccess::LockWord(_)
                     ) =>
             {
                 super::super::ast::LocalInit::Fill {
@@ -2109,7 +2109,7 @@ impl Compiler {
     /// usual-arithmetic-conversion result type immediately before
     /// the emit. Drops the node when either operand is missing,
     /// keeping the vstack in lockstep with the next wired site.
-    fn ast_apply_binop(&mut self, op: super::super::ir::BinOp) {
+    fn ast_apply_binop(&mut self, op: crate::badc_codegen::ir::BinOp) {
         let rhs_slot = self.ast_acc.take();
         let lhs_slot = self.ast_vstack.pop().flatten();
         let (Some(lhs), Some(rhs)) = (lhs_slot, rhs_slot) else {
@@ -2126,10 +2126,10 @@ impl Compiler {
         // rather than leaving consumers to infer it from the operands.
         // The GNU C vector extension is the exception: a vector comparison
         // yields a vector, and its arm sets `self.ty` to it before this.
-        let ty = if crate::c5::ir::is_comparison_op(op)
-            && !crate::c5::types::is_vector_ty(&self.structs, self.ty)
+        let ty = if crate::badc_codegen::ir::is_comparison_op(op)
+            && !crate::badc_codegen::types::is_vector_ty(&self.structs, self.ty)
         {
-            super::super::types::Ty::Int as i64
+            crate::badc_codegen::types::Ty::Int as i64
         } else {
             self.ty
         };
@@ -2146,9 +2146,9 @@ impl Compiler {
     /// pass does so where nothing else reads the product and it has the
     /// add's precision. A vector node keeps its nominal opcode, and the
     /// lanes of a floating one contract as scalars do.
-    fn mark_contractible(&mut self, op: super::super::ir::BinOp, operand: ExprId) {
-        use super::super::ir::BinOp;
-        use crate::c5::types::{is_floating_scalar, is_vector_ty, struct_id_of};
+    fn mark_contractible(&mut self, op: crate::badc_codegen::ir::BinOp, operand: ExprId) {
+        use crate::badc_codegen::ir::BinOp;
+        use crate::badc_codegen::types::{is_floating_scalar, is_vector_ty, struct_id_of};
         if !self.lex.fp_contract {
             return;
         }
@@ -2283,12 +2283,12 @@ pub(super) fn bitfield_value_ty(bit_width: u32, field_ty: i64) -> i64 {
     }
     // The promotion changes the type but not the member's qualifiers,
     // which drive the access's volatility and address space.
-    let quals = crate::c5::types::access_quals(field_ty);
+    let quals = crate::badc_codegen::types::access_quals(field_ty);
     let unsigned = is_unsigned_ty(field_ty) && !is_bool_ty(field_ty);
     if bit_width == 32 && unsigned {
-        return crate::c5::types::with_quals(unsigned_ty(Ty::Int as i64), quals);
+        return crate::badc_codegen::types::with_quals(unsigned_ty(Ty::Int as i64), quals);
     }
-    crate::c5::types::with_quals(Ty::Int as i64, quals)
+    crate::badc_codegen::types::with_quals(Ty::Int as i64, quals)
 }
 
 /// Recover the name as written from a label key. Keys minted for
@@ -2344,7 +2344,7 @@ mod tests {
     #[test]
     fn binop_three_operand_capture() {
         use super::super::super::ast::{Expr, UnOp};
-        use super::super::super::ir::BinOp;
+        use crate::badc_codegen::ir::BinOp;
 
         let src = alloc::string::String::from("int main(void) { return 7 + 3 * 2; }\n");
         let program = Compiler::new(src).compile().expect("compile");
@@ -2572,7 +2572,7 @@ mod tests {
     #[test]
     fn ident_load_captures_two_params() {
         use super::super::super::ast::{Expr, UnOp};
-        use super::super::super::ir::BinOp;
+        use crate::badc_codegen::ir::BinOp;
 
         let src = alloc::string::String::from(
             "int add(int a, int b) { return a + b; }\nint main(void) { return add(1, 2); }\n",

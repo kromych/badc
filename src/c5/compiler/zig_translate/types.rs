@@ -7,10 +7,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::{Tr, names};
-use crate::c5::symbol::{FnParams, FnType};
-use crate::c5::target::CallConv;
-use crate::c5::types as ct;
-use crate::c5::types::level_qualifiers;
+use crate::badc_codegen::symbol::{FnParams, FnType};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types as ct;
+use crate::badc_codegen::types::level_qualifiers;
 
 /// The parameter lists a declaration spelled, by which its function types
 /// find their parameters' names and typedefs.
@@ -79,7 +79,7 @@ impl<'c> Tr<'c> {
         if tdims.is_empty() {
             return (v.dims, Some(td));
         }
-        let pointee = |f: &crate::c5::types::StructField| field_dims(f).ends_with(&tdims);
+        let pointee = |f: &crate::badc_codegen::types::StructField| field_dims(f).ends_with(&tdims);
         match v.dims.len().checked_sub(tdims.len()) {
             Some(k) if v.dims[k..] == tdims[..] => (&v.dims[..k], Some(td)),
             _ if self.array_field(v.ty).is_some_and(pointee) => (v.dims, Some(td)),
@@ -137,7 +137,8 @@ impl<'c> Tr<'c> {
             && let Some((f, depth)) = v.fnp
         {
             if f.block {
-                let spelled = crate::c5::types::fn_type_spelling(v.ty, f, depth, &self.c.structs);
+                let spelled =
+                    crate::badc_codegen::types::fn_type_spelling(v.ty, f, depth, &self.c.structs);
                 return Err(format!("unsupported type: '{spelled}'"));
             }
             let ret = View {
@@ -183,7 +184,10 @@ impl<'c> Tr<'c> {
     }
 
     /// The element of the array tag that is the base of `ty`, if it is one.
-    pub(super) fn array_field(&self, ty: i64) -> Option<&'c crate::c5::types::StructField> {
+    pub(super) fn array_field(
+        &self,
+        ty: i64,
+    ) -> Option<&'c crate::badc_codegen::types::StructField> {
         let s = &self.c.structs[tag_id(ct::strip_ptr_levels(ty))?];
         s.is_array.then(|| &s.fields[0])
     }
@@ -191,7 +195,7 @@ impl<'c> Tr<'c> {
     /// The array `v` points to, of elements `f` with the function and typedef
     /// `v` declares; the tag holds the element type alone, which `int *[2]`
     /// and `int (*[2])(void)` share.
-    fn array_of(&mut self, v: &View, f: &crate::c5::types::StructField) -> R<String> {
+    fn array_of(&mut self, v: &View, f: &crate::badc_codegen::types::StructField) -> R<String> {
         let dims = field_dims(f);
         let elem = View {
             ty: f.ty,
@@ -480,10 +484,10 @@ pub(super) fn bounds(size: i64, dims: &[i64], zero_len: bool) -> Vec<i64> {
     d
 }
 
-pub(super) fn field_dims(f: &crate::c5::types::StructField) -> Vec<i64> {
+pub(super) fn field_dims(f: &crate::badc_codegen::types::StructField) -> Vec<i64> {
     bounds(f.array_size, &f.array_dims, f.zero_len)
 }
 
-pub(super) fn sym_dims(s: &crate::c5::symbol::Symbol) -> Vec<i64> {
+pub(super) fn sym_dims(s: &crate::badc_codegen::symbol::Symbol) -> Vec<i64> {
     bounds(s.array_size, &s.array_dims, s.is_zero_len_array)
 }

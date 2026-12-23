@@ -3,7 +3,7 @@
 //! byte size, lane `i` at bit `i * width`.
 
 use super::{FnIrGen, IrVal, host_load_kind};
-use crate::c5::ir::{BinOp, LoadKind, ValueId};
+use crate::badc_codegen::ir::{BinOp, LoadKind, ValueId};
 use crate::zig::types::{TypeId, TypeKind};
 
 /// A bit position in a host integer, known at compile time or at run time.

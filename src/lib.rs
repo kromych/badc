@@ -137,9 +137,13 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 /// the git fields vary with exactly that.
 pub const OUTPUT_MARKER: &str = version_line!();
 
+pub mod badc_backend;
+pub mod badc_codegen;
 #[cfg(feature = "c3")]
 pub mod c3;
 pub mod c5;
+mod depth;
+pub use depth::fit_expr_depth_to_stack;
 #[cfg(feature = "native-emit")]
 mod emit;
 mod execute;
@@ -156,80 +160,33 @@ mod runtime;
 #[cfg(feature = "zig")]
 pub mod zig;
 
-pub use c5::diag;
-
+pub use badc_backend::*;
 #[cfg(feature = "std")]
-pub use c5::use_jobserver;
-#[allow(unused_imports)]
+pub use badc_codegen::use_jobserver;
+pub use badc_codegen::{
+    Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude, BinaryFormat, BuildId, C5Error,
+    CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfClass, ElfImageOptions, ExecForm, FixedReg,
+    FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, LentThreads, MachOImageOptions,
+    NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling, Program,
+    SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, StructDef, StructField,
+    SymVisibility, Target, VariableInfo, X86ExtOption, X86Features, allocation_stats, diag,
+    fixed_register, mach_o_symbol_name, set_backend_threads, set_thread_budget, set_worker_stack,
+    stack_guard_sysreg,
+};
+#[cfg(feature = "linker")]
+pub use badc_codegen::{Binding, DylibSpec, Linkage, Subsystem};
 pub use c5::{
-    AUTO_VAR_INIT_PATTERN_BYTE, Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude,
-    AutoVarInit, BinaryFormat, BuildId, C5Error, CExport, CStd, CodeModel, CompileOptions,
-    Compiler, DEFAULT_SSP_BUFFER_SIZE, DWARF_FORMAT_BITS, DWARF_VERSION, DebugStop, DebugVar,
-    ElfClass, ElfImageOptions, ExecForm, ExpandRef, FixedReg, FixedRegs, FpContract,
-    FrameVariables, GuardSeg, GuardSymbol, Hardening, Host, HostCall, IncludeOrigin, IncludeRecord,
-    IncludeStatus, IndirectBranch, InlineStringOps, JitModule, JitProcess, LaxVectors, LentThreads,
-    MachOImageOptions, NativeOptions, OpenHow, OutputKind, Overwrite, PatchableEntry,
-    PeImageOptions, PredefinedKind, PredefinedSymbol, Preprocessed, Profiling, Program,
-    ResolvedBreakpoint, SYSV_TLS_GUARD_OFFSET, Sanitize, SanitizerCheck, SourceLoc, StackFrameInfo,
-    StackGuard, StackProtect, StackProtector, StepMode, StopReason, StructDef, SymVisibility,
-    Target, TargetSet, Trace, VariableInfo, Vm, VmDebugger, VmMemory, VmSession, VmStep,
-    X86ExtOption, X86Features, allocation_stats, dep_escape, dep_prerequisites, dep_render,
-    embedded_headers, fit_expr_depth_to_stack, fixed_register, host_environment, jit_load, jit_run,
-    jit_run_with_options, mach_o_symbol_name, predefined_symbols, set_backend_threads,
-    set_thread_budget, set_worker_stack, stack_guard_sysreg, vm_arg_f32, vm_arg_f64, vm_ret_f32,
-    vm_ret_f64,
+    AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
+    IncludeOrigin, IncludeRecord, IncludeStatus, InlineStringOps, LaxVectors, PredefinedKind,
+    PredefinedSymbol, Preprocessed, Sanitize, SanitizerCheck, TargetSet, dep_escape,
+    dep_prerequisites, dep_render, embedded_headers, predefined_symbols,
 };
 #[cfg(feature = "native-emit")]
-pub use c5::{
-    NativeEmit, NativeImage, emit_native, emit_native_reporting, emit_native_with_options,
-    emit_native_with_options_owned,
+pub use emit::{
+    emit_native, emit_native_reporting, emit_native_with_options, emit_native_with_options_owned,
 };
-
-#[cfg(feature = "std")]
-pub use c5::{StdHost, crt_program_alias, write_output_file};
-
+pub use execute::{jit_load, jit_run, jit_run_with_options};
 #[cfg(feature = "linker")]
-pub use c5::is_resource_file;
+pub use execute::{jit_load_process, jit_run_with_sources};
 #[cfg(feature = "linker")]
-pub use c5::{
-    ArchiveMember, Binding, CRT_INTERPOSERS, DylibSpec, EntryShape, IndexedArchive, Linkage,
-    RUNTIME_ENTRY, RuntimeVariant, Subsystem, alias_crt_definitions, elf_archive_symbols,
-    embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
-    embedded_unit_options, is_arm64x_archive, jit_load_process, jit_run_with_sources, read_archive,
-    rescan_members, write_archive,
-};
-
-#[cfg(all(feature = "linker", feature = "std"))]
-pub use c5::{
-    ArchiveInclusion, DataImportSlots, EtRel, ExportForm, ImageOptions, LdsEmit, LdsObject,
-    LdsOptions, LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine,
-    NativeObject, NativeReloc, NativeSymSection, NativeSymbol, OnDemandSources, OrphanHandling,
-    PendingImportReloc, PltTrampoline, Preemption, RelinkOptions, SectionContribution, SectionMap,
-    SharedInput, SharedLibrary, TargetCLibrary, ZKeyword, ZKeywords, ZSupport, c_library_part,
-    c_library_table, copy_candidates, delay_load_root, detect_binary_format, emit_aarch64_plt,
-    emit_plt_for, emit_x86_64_plt, import_libraries, is_arm64x_native_member,
-    is_coff_import_member, is_coff_object, is_elf_object, is_ld_invocation, is_mach_o_dylib,
-    is_mach_o_fat, is_mach_o_object, is_native_object, is_pe_dll, is_tbd, ld_identity,
-    library_bindings, link_native_objects, link_native_objects_with,
-    link_native_objects_with_options, link_native_objects_with_shared_libs, link_relocatable,
-    link_resolves_symbol, link_with_script, mach_o_archive_symbols, mach_o_fat_slice,
-    map_concurrently, module_definition, os_error_text, parse_et_rel, parse_import_member,
-    parse_lds_object, parse_linker_script, parse_mach_o_dylib, parse_mach_o_loader,
-    parse_native_elf, parse_native_mach_o, parse_native_object, parse_native_object_for,
-    parse_pe_dll, parse_shared_library, parse_tbd, parse_z_keyword, pe_link_supplies_tls_support,
-    read_archive_at, read_indexed_archive_at, render_link_map, resolve_exec_stack, run_ld,
-    script_unreadable, source_definitions, system_dll, traditional_imports, write_executable_elf64,
-    write_import_library, write_native_image_and_pdb, write_native_image_from_merged,
-    write_native_image_from_merged_ex,
-};
-#[cfg(feature = "linker")]
-pub use c5::{
-    RuntimeAbi, RuntimeSet, SOURCE_FINGERPRINT, bind_runtime_entry, embedded_runtime_set,
-    generate_runtime_set, runtime_emit_options, runtime_variants,
-};
-#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
-pub use c5::{
-    WasmArchiveMember, WasmIndexTypes, WasmLinkItem, WasmLinkOptions, WasmObjDataSeg,
-    WasmObjExport, WasmObjFunc, WasmObjImport, WasmObject, is_wasm_binary, is_wasm_object,
-    link_wasm_items, link_wasm_objects, parse_wasm_object, wasm_archive_symbols, wasm_index_types,
-};
+pub use runtime::*;

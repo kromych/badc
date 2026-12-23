@@ -2,7 +2,7 @@
 //! directly so the rules hold for every target regardless of the host)
 //! and the template / operand diagnostics.
 
-use crate::c5::ir::AsmConstraint;
+use crate::badc_codegen::ir::AsmConstraint;
 
 /// A `call` to a numeric local label of the same x86_64 asm block is the
 /// rel32 near call to it, backward and forward: `E8 F5 FF FF FF` back over
@@ -174,13 +174,13 @@ fn a_basic_asm_template_is_not_substituted() {
 }
 
 fn out(cstr: &str) -> Option<(AsmConstraint, bool)> {
-    crate::c5::asm::parse_asm_constraint(cstr, true, 0, true)
+    crate::badc_codegen::asm::parse_asm_constraint(cstr, true, 0, true)
 }
 
 /// Classify an input constraint for an x86_64 target. One output is
 /// already parsed, so `"0"` resolves.
 fn inp(cstr: &str) -> Option<(AsmConstraint, bool)> {
-    crate::c5::asm::parse_asm_constraint(cstr, false, 1, true)
+    crate::badc_codegen::asm::parse_asm_constraint(cstr, false, 1, true)
 }
 
 /// `X` is any operand, settled once the function is built; AArch64's `S` is
@@ -188,7 +188,7 @@ fn inp(cstr: &str) -> Option<(AsmConstraint, bool)> {
 /// AArch64 register.
 #[test]
 fn x_and_aarch64_s_constraints_classify() {
-    use crate::c5::asm::parse_asm_constraint;
+    use crate::badc_codegen::asm::parse_asm_constraint;
     for x86 in [true, false] {
         assert_eq!(
             parse_asm_constraint("X", false, 0, x86),
@@ -273,7 +273,7 @@ fn memory_only_constraint_stays_memory() {
 /// to output 10 of 11, and an index past the last output is diagnosed.
 #[test]
 fn a_matching_constraint_is_its_whole_number() {
-    let input = |c: &str| crate::c5::asm::parse_asm_constraint(c, false, 11, true);
+    let input = |c: &str| crate::badc_codegen::asm::parse_asm_constraint(c, false, 11, true);
     assert_eq!(input("10"), Some((AsmConstraint::Match(10), false)));
     assert_eq!(input("1"), Some((AsmConstraint::Match(1), false)));
     assert_eq!(input("11"), None);
@@ -303,8 +303,8 @@ fn read_write_flag_tracks_the_plus_modifier() {
 
 /// A statement over a register operand and an operand bound to a register
 /// variable, then a bound output operand.
-fn sp_block(template: &str) -> crate::c5::ir::AsmBlock {
-    use crate::c5::ir::{AsmBlock, AsmOperand, AsmSeg};
+fn sp_block(template: &str) -> crate::badc_codegen::ir::AsmBlock {
+    use crate::badc_codegen::ir::{AsmBlock, AsmOperand, AsmSeg};
     AsmBlock {
         template: template.as_bytes().to_vec(),
         operands: [
@@ -515,7 +515,7 @@ fn flag_output_is_rejected_where_it_has_no_meaning() {
     // AArch64 spells its conditions differently and has no `setcc`
     // materialization here, so the form is not accepted for it.
     assert_eq!(
-        crate::c5::asm::parse_asm_constraint("=@ccc", true, 0, false),
+        crate::badc_codegen::asm::parse_asm_constraint("=@ccc", true, 0, false),
         None
     );
 }
@@ -531,7 +531,7 @@ fn template_operand_reference_past_the_operand_list_is_diagnosed() {
     let program = super::compile_str(
         "int main(void){ long x = 0; __asm__(\"testq %2, %2\" : : \"r\"(x) : \"cc\"); return 0; }",
     );
-    let err = crate::c5::object::emit_native_single_tu_for_test(
+    let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::default(),
@@ -557,7 +557,7 @@ fn a_got_operand_is_refused_for_coff() {
             crate::Compiler::with_options(super::with_prelude(src), target, Default::default())
                 .compile()
                 .expect("compile");
-        let emitted = crate::c5::object::emit_native_single_tu_for_test(
+        let emitted = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -610,7 +610,7 @@ fn backend_asm_diagnostics_carry_the_error_prefix() {
     ] {
         let program =
             super::compile_str("int main(void){ __asm__ volatile(\"frobnicate\"); return 0; }");
-        let err = crate::c5::object::emit_native_single_tu_for_test(
+        let err = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -685,7 +685,7 @@ fn address_constraint_takes_a_register() {
     // either target; unlike `m` it forces no addressing mode.
     for is_x86 in [true, false] {
         assert_eq!(
-            crate::c5::asm::parse_asm_constraint("p", false, 0, is_x86).map(|(k, _)| k),
+            crate::badc_codegen::asm::parse_asm_constraint("p", false, 0, is_x86).map(|(k, _)| k),
             Some(AsmConstraint::Reg),
             "is_x86={is_x86}"
         );
@@ -693,7 +693,7 @@ fn address_constraint_takes_a_register() {
     // The aarch64 `U`-prefixed memory classes spell their own multi-letter
     // names and keep reaching the memory path.
     assert_eq!(
-        crate::c5::asm::parse_asm_constraint("Ump", false, 0, false).map(|(k, _)| k),
+        crate::badc_codegen::asm::parse_asm_constraint("Ump", false, 0, false).map(|(k, _)| k),
         Some(AsmConstraint::Mem),
     );
 }
@@ -706,7 +706,7 @@ fn aarch64_q_memory_constraint_covers_the_offsettable_forms() {
     // classify as the base-register memory operand.
     for c in ["Q", "Qo", "Qm", "=Q", "+Qo"] {
         assert_eq!(
-            crate::c5::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
+            crate::badc_codegen::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
             Some(AsmConstraint::MemBase),
             "`{c}` on aarch64"
         );
@@ -714,7 +714,7 @@ fn aarch64_q_memory_constraint_covers_the_offsettable_forms() {
     // The x86 `Q` is the legacy high-byte register class, not memory; the
     // `Qo` spelling has no x86 meaning and stays unrecognized.
     assert_eq!(
-        crate::c5::asm::parse_asm_constraint("Qo", false, 0, true).map(|(k, _)| k),
+        crate::badc_codegen::asm::parse_asm_constraint("Qo", false, 0, true).map(|(k, _)| k),
         None,
     );
 }
@@ -738,7 +738,7 @@ fn aarch64_qo_operand_stores_through_a_base_register() {
     )
     .compile()
     .expect("compile");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -774,7 +774,7 @@ fn x86_seg_qualified_memory_operand_rides_a_segment_prefix() {
             crate::Compiler::with_options(src, Target::LinuxX64, crate::CompileOptions::default())
                 .compile()
                 .expect("compile");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             NativeOptions::default(),
@@ -827,7 +827,7 @@ fn x86_function_body_asm_takes_the_address_size_prefix() {
     )
     .compile()
     .and_then(|p| {
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &p,
             Target::LinuxX64,
             NativeOptions::default(),
@@ -868,7 +868,7 @@ fn x86_c_operand_memory_reference_is_never_an_immediate() {
             crate::Compiler::with_options(src, Target::LinuxX64, crate::CompileOptions::default())
                 .compile()
                 .expect("compile");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             NativeOptions::default(),
@@ -922,7 +922,7 @@ fn x86_c_operand_memory_reference_encodings_match_the_assembler() {
             crate::Compiler::with_options(src, Target::LinuxX64, crate::CompileOptions::default())
                 .compile()
                 .expect("compile");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             NativeOptions::default(),
@@ -992,7 +992,7 @@ fn x86_unencodable_c_memory_operand_is_diagnosed() {
     ];
     for (src, want) in cases {
         let program = super::compile_str(src);
-        let err = crate::c5::object::emit_native_single_tu_for_test(
+        let err = crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             Target::LinuxX64,
             NativeOptions::default(),
@@ -1021,7 +1021,7 @@ fn x86_p_names_a_memory_operand_reference_and_c_is_refused() {
             output_kind: crate::OutputKind::Relocatable,
             ..NativeOptions::default()
         };
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &super::compile_str(&src),
             Target::LinuxX64,
             opts,
@@ -1084,13 +1084,13 @@ fn x86_range_immediate_constraints_are_immediates() {
     // is not modeled on aarch64, so it stays unrecognized there.
     for c in ["I", "J", "K", "L", "M", "N"] {
         assert_eq!(
-            crate::c5::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
+            crate::badc_codegen::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k),
             Some(AsmConstraint::Imm),
             "`{c}` should be an aarch64 immediate"
         );
     }
     assert_eq!(
-        crate::c5::asm::parse_asm_constraint("O", false, 0, false).map(|(k, _)| k),
+        crate::badc_codegen::asm::parse_asm_constraint("O", false, 0, false).map(|(k, _)| k),
         None,
         "`O` is not modeled on aarch64"
     );
@@ -1124,13 +1124,13 @@ fn x86_immediate_constraint_ranges() {
     for &(letter, accept, reject) in cases {
         for &v in accept {
             assert!(
-                crate::c5::asm::x86_imm_constraint_accepts(letter, v),
+                crate::badc_codegen::asm::x86_imm_constraint_accepts(letter, v),
                 "`{letter}` should accept {v}"
             );
         }
         for &v in reject {
             assert!(
-                !crate::c5::asm::x86_imm_constraint_accepts(letter, v),
+                !crate::badc_codegen::asm::x86_imm_constraint_accepts(letter, v),
                 "`{letter}` should reject {v}"
             );
         }
@@ -1159,7 +1159,7 @@ fn x86_immediate_constraint_operand_encodes_as_an_immediate() {
     )
     .compile()
     .expect("compile");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions::default(),
@@ -1219,7 +1219,7 @@ fn x64_image(src: &str, optimize: bool) -> alloc::vec::Vec<u8> {
     )
     .compile()
     .expect("compile");
-    crate::c5::object::emit_native_single_tu_for_test(
+    crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxX64,
         NativeOptions {
@@ -1307,7 +1307,7 @@ fn x86_size_suffix_modifier_prints_the_operand_width() {
     )
     .compile()
     .expect("compile");
-    let err = crate::c5::object::emit_native_single_tu_for_test(
+    let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         crate::Target::LinuxX64,
         crate::NativeOptions::default(),
@@ -1364,7 +1364,7 @@ fn x86_high_byte_modifier_names_the_legacy_high_register() {
     )
     .compile()
     .expect("compile");
-    let err = crate::c5::object::emit_native_single_tu_for_test(
+    let err = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         crate::Target::LinuxX64,
         crate::NativeOptions::default(),
@@ -1403,7 +1403,7 @@ fn x86_bound_operands_past_the_reserved_scratch_emit() {
                 optimize,
                 ..NativeOptions::default()
             };
-            crate::c5::object::emit_native_single_tu_for_test(&program, target, options)
+            crate::badc_backend::object::emit_native_single_tu_for_test(&program, target, options)
                 .unwrap_or_else(|e| panic!("{target:?}, optimize {optimize}: {e}"));
         }
     }
@@ -1516,7 +1516,9 @@ fn x86_register_or_immediate_operand_folds_an_inlined_constant() {
 
 #[test]
 fn aarch64_immediate_constraints_classify_and_combine() {
-    let a64 = |c: &str| crate::c5::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k);
+    let a64 = |c: &str| {
+        crate::badc_codegen::asm::parse_asm_constraint(c, false, 0, false).map(|(k, _)| k)
+    };
     // Bare I..N are pure immediates; the value restriction is applied at the
     // operand, where the constant is known.
     for c in ["I", "J", "K", "L", "M", "N"] {
@@ -1596,13 +1598,13 @@ fn aarch64_immediate_constraint_ranges() {
     for &(letter, accept, reject) in cases {
         for &v in accept {
             assert!(
-                crate::c5::asm::aarch64_imm_constraint_accepts(letter, v),
+                crate::badc_codegen::asm::aarch64_imm_constraint_accepts(letter, v),
                 "`{letter}` should accept {v:#x}"
             );
         }
         for &v in reject {
             assert!(
-                !crate::c5::asm::aarch64_imm_constraint_accepts(letter, v),
+                !crate::badc_codegen::asm::aarch64_imm_constraint_accepts(letter, v),
                 "`{letter}` should reject {v:#x}"
             );
         }
@@ -1664,7 +1666,7 @@ fn aarch64_brk_immediate_operand_encodes_as_an_immediate() {
     )
     .compile()
     .expect("compile");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -1689,7 +1691,11 @@ fn aarch64_w_operands_take_gccs_widths_views_and_classes() {
         let program = crate::Compiler::with_target(src.to_string(), t)
             .compile()
             .unwrap_or_else(|e| panic!("{t:?}: {e}"));
-        crate::c5::object::emit_native_single_tu_for_test(&program, t, NativeOptions::default())
+        crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            t,
+            NativeOptions::default(),
+        )
     };
     let words = |bytes: &[u8]| -> alloc::vec::Vec<u32> {
         let (w, _) = bytes.as_chunks::<4>();
@@ -1761,7 +1767,7 @@ fn aarch64_bare_immediate_operand_encodes_like_gcc() {
     )
     .compile()
     .expect("compile");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -1789,7 +1795,7 @@ fn aarch64_hash_before_an_immediate_operand_encodes_its_value() {
     let program = crate::Compiler::with_target(src.to_string(), Target::LinuxAarch64)
         .compile()
         .expect("compile");
-    let bytes = crate::c5::object::emit_native_single_tu_for_test(
+    let bytes = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         Target::LinuxAarch64,
         NativeOptions::default(),
@@ -1823,7 +1829,7 @@ fn fixed_register_input_output_pair_is_accepted() {
         )
         .compile()
         .expect("compile");
-        crate::c5::object::emit_native_single_tu_for_test(
+        crate::badc_backend::object::emit_native_single_tu_for_test(
             &program,
             target,
             NativeOptions::default(),
@@ -1874,9 +1880,9 @@ fn two_inputs_on_one_fixed_register_are_accepted() {
 /// Compile one source to a relocatable object and parse it, so a test can
 /// assert on the symbol table the writers emit.
 #[cfg(feature = "native-emit")]
-fn asm_obj(src: &str, target: crate::Target) -> crate::c5::linker::relocatable::EtRel {
+fn asm_obj(src: &str, target: crate::Target) -> crate::badc_backend::linker::relocatable::EtRel {
     let bytes = asm_emit(src, target, false).expect("emit");
-    crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse")
+    crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse")
 }
 
 /// The relocatable object for `src`, or the emit error; `-O` when `optimize`.
@@ -1911,8 +1917,8 @@ fn asm_emit(
 #[cfg(feature = "native-emit")]
 #[test]
 fn the_coff_section_form_names_flags_and_comdat_groups() {
-    use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
-    use crate::c5::object::elf_abi::{
+    use crate::badc_backend::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
+    use crate::badc_backend::object::elf_abi::{
         SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_WRITE, SHT_GROUP, SHT_NOBITS,
     };
     use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
@@ -1997,8 +2003,8 @@ fn the_coff_section_form_names_flags_and_comdat_groups() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_g_section_joins_its_section_group() {
-    use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, Elf64Sym, read_struct};
-    use crate::c5::object::elf_abi::{SHF_GROUP, SHT_GROUP, SHT_SYMTAB};
+    use crate::badc_backend::linker::object::{Elf64Ehdr, Elf64Shdr, Elf64Sym, read_struct};
+    use crate::badc_backend::object::elf_abi::{SHF_GROUP, SHT_GROUP, SHT_SYMTAB};
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
     let src = ".section .bss.u,\"awG\",@nobits,u,comdat\n.weak u\nu:\n.zero 4\n\
                .section .text.t,\"axG\",@progbits,t,comdat\n.globl t\nt:\ncall ext\nret\n\
@@ -2072,8 +2078,8 @@ fn a_g_section_joins_its_section_group() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_global_directive_declares_an_undefined_symbol() {
-    use crate::c5::linker::relocatable::EtSymRef;
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
+    use crate::badc_backend::linker::relocatable::EtSymRef;
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
     // A `.global` in the instruction stream of an ordinary extended asm,
     // naming a symbol the unit does not define, gives one undefined
     // STB_GLOBAL STT_NOTYPE entry, value 0, size 0.
@@ -2098,8 +2104,8 @@ fn inline_asm_global_directive_declares_an_undefined_symbol() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_function_body_symbol_operands_relocate() {
-    use crate::c5::linker::relocatable::EtSymRef;
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_backend::linker::relocatable::EtSymRef;
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_LO21, R_AARCH64_ADR_PREL_PG_HI21,
         R_AARCH64_LDST8_ABS_LO12_NC, R_AARCH64_LDST32_ABS_LO12_NC, R_AARCH64_MOVW_UABS_G0_NC,
         R_AARCH64_MOVW_UABS_G1,
@@ -2183,8 +2189,8 @@ fn aarch64_function_body_symbol_operands_relocate() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x86_64_riprel_const_operand_takes_any_address_constant() {
-    use crate::c5::linker::relocatable::EtSymRef;
-    use crate::c5::object::elf_reloc_types::R_X86_64_PC32;
+    use crate::badc_backend::linker::relocatable::EtSymRef;
+    use crate::badc_codegen::elf_reloc_types::R_X86_64_PC32;
     // `leaq %c[p](%%rip), %reg` names its `i`-class operand under `%c`.
     // The operand is a C99 6.6p9 address constant --
     // the address of a function or of a static-storage object, reached
@@ -2308,8 +2314,8 @@ fn aarch64_symbol_operand_layout_expression_is_refused() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn inline_asm_global_directive_binds_a_code_stream_label() {
-    use crate::c5::linker::relocatable::EtSymRef;
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
+    use crate::badc_backend::linker::relocatable::EtSymRef;
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
     // `.global` naming a label the same template defines:
     //     .global my_alias
     //     my_alias:
@@ -2346,7 +2352,7 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
     // `.type` and `.size` reach the same label:
     //     .global my_fn / .type my_fn, @function / .size my_fn, 3 / my_fn:
     // gives STT_FUNC STB_GLOBAL, value 0 in `.text`, size 3.
-    use crate::c5::object::elf_abi::STT_FUNC;
+    use crate::badc_backend::object::elf_abi::STT_FUNC;
     let typed = asm_obj(
         "void f(void) { __asm__ volatile(\".global my_fn\\n\\t\" \
          \".type my_fn, @function\\n\\t.size my_fn, 3\\n\\t\" \
@@ -2371,7 +2377,7 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
     )
     .compile()
     .expect("compile");
-    let e = crate::c5::object::emit_native_single_tu_for_test(
+    let e = crate::badc_backend::object::emit_native_single_tu_for_test(
         &program,
         crate::Target::LinuxX64,
         crate::NativeOptions::default(),
@@ -2389,8 +2395,8 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x86_branch_to_a_weak_template_label_keeps_its_relocation() {
-    use crate::c5::object::elf_abi::STB_WEAK;
-    use crate::c5::object::elf_reloc_types::R_X86_64_PLT32;
+    use crate::badc_backend::object::elf_abi::STB_WEAK;
+    use crate::badc_codegen::elf_reloc_types::R_X86_64_PLT32;
     // A weak definition never satisfies a branch in place: the link may
     // bind another one. The stream this template pastes keeps `e9 00000000`
     // / `0f 85 00000000` with `R_X86_64_PLT32 wk - 4` on each field; a
@@ -2497,8 +2503,8 @@ fn x86_template_stream_branches_relax_to_rel8() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
-    use crate::c5::linker::relocatable::EtSymRef;
-    use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
+    use crate::badc_backend::linker::relocatable::EtSymRef;
+    use crate::badc_backend::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     // A set label defined in one `asm()` and sized with `. - name` in
     // another, after a third has appended to it. The three statements emit
     // `.BTF_ids` = 00 00 00 00 00 00 00 00 d2 04 00 00 and one STB_LOCAL
@@ -2648,9 +2654,9 @@ fn wide_operand_memory_and_split_spellings_stay_accepted() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_named_label_in_a_code_stream_defines_a_symbol() {
-    use crate::c5::linker::object::NativeSymSection;
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::object::NativeSymSection;
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // A named label in an asm code stream defines a symbol of the unit: a
     // `.text` NOTYPE symbol at the label's offset, local unless a
     // directive on the name rebinds it. A `.L`-prefixed name is
@@ -2705,8 +2711,8 @@ fn aarch64_named_label_in_a_code_stream_defines_a_symbol() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_branch_to_a_named_label_resolves_in_the_code_stream() {
-    use crate::c5::linker::parse_native_elf;
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::badc_backend::linker::parse_native_elf;
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // A branch whose target the same template defines resolves to a
     // displacement and carries no relocation; `b` back one word encodes
     // 0x17FFFFFF.
@@ -2743,7 +2749,7 @@ fn aarch64_branch_to_a_named_label_resolves_in_the_code_stream() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_duplicate_named_label_in_a_code_stream_is_rejected() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
     // A second definition of a name is an error, within one template and
     // across the unit's templates alike; both targets must agree.
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
@@ -2801,7 +2807,7 @@ fn asm_section(
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_pushsection_assembles_instructions_in_both_positions() {
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26,
     };
     // A pushed executable section holding instructions, at file scope and in a
@@ -2868,10 +2874,13 @@ fn aarch64_pushsection_reads_the_enclosing_template_operands() {
 /// Relocation target name: the symbol's own name, or the target section's
 /// for an STT_SECTION entry.
 #[cfg(feature = "native-emit")]
-fn reloc_target_name(o: &crate::c5::linker::relocatable::EtRel, sym: u32) -> alloc::string::String {
+fn reloc_target_name(
+    o: &crate::badc_backend::linker::relocatable::EtRel,
+    sym: u32,
+) -> alloc::string::String {
     let s = &o.symbols[sym as usize];
     if s.name.is_empty()
-        && let crate::c5::linker::relocatable::EtSymRef::Section(ci) = s.sec
+        && let crate::badc_backend::linker::relocatable::EtSymRef::Section(ci) = s.sec
     {
         return o.sections[ci].name.clone();
     }
@@ -2882,7 +2891,7 @@ fn reloc_target_name(o: &crate::c5::linker::relocatable::EtRel, sym: u32) -> all
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_template_symbol_branches_type_bl_call26_and_b_jump26() {
-    use crate::c5::object::elf_reloc_types::{R_AARCH64_CALL26, R_AARCH64_JUMP26};
+    use crate::badc_codegen::elf_reloc_types::{R_AARCH64_CALL26, R_AARCH64_JUMP26};
     // The imm26 field's relocation follows the instruction (AAELF64): `bl`
     // takes CALL26, a plain `b` JUMP26. The branch to the template's own
     // named label resolves without a reloc.
@@ -2905,7 +2914,7 @@ fn aarch64_template_symbol_branches_type_bl_call26_and_b_jump26() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_goto_branch_in_a_pushed_section_reaches_the_label_block() {
-    use crate::c5::object::elf_reloc_types::{R_AARCH64_CONDBR19, R_AARCH64_JUMP26};
+    use crate::badc_codegen::elf_reloc_types::{R_AARCH64_CONDBR19, R_AARCH64_JUMP26};
     // A pushed executable section on A64 that branches to an `asm goto`
     // label (`b %l[out]`). The section holds one
     // `b` word with a zero displacement and a JUMP26 into `.text`; the main
@@ -2959,7 +2968,7 @@ fn aarch64_goto_branch_in_a_pushed_section_reaches_the_label_block() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_numeric_branch_into_a_pushed_section_relocates_to_it() {
-    use crate::c5::object::elf_reloc_types::{R_AARCH64_CONDBR19, R_AARCH64_JUMP26};
+    use crate::badc_codegen::elf_reloc_types::{R_AARCH64_CONDBR19, R_AARCH64_JUMP26};
     // A numeric forward reference whose definition sits in the statement's
     // pushed section (the `jmp 6f` fixup shape). The two sit in different
     // object sections, so each branch relocates against the
@@ -3029,16 +3038,19 @@ fn aarch64_alignment_fill_max_skip_and_zero_assemble() {
 
 /// The alignment item a template parser makes of `tmpl`, or `None` when the
 /// parse rejects it or reads it as something other than a layout directive.
-fn stream_align_item(tmpl: &str, aarch64: bool) -> Option<crate::c5::asm::AsmSectionItem> {
+fn stream_align_item(
+    tmpl: &str,
+    aarch64: bool,
+) -> Option<crate::badc_codegen::asm::AsmSectionItem> {
     let b = tmpl.as_bytes();
     if aarch64 {
-        crate::c5::codegen::aarch64::asm::parse_template(b)
+        crate::badc_codegen::aarch64::asm::parse_template(b)
             .ok()?
             .first()?
             .layout
             .clone()
     } else {
-        crate::c5::codegen::x86_64::asm::parse_template(b)
+        crate::badc_codegen::x86_64::asm::parse_template(b)
             .ok()?
             .first()?
             .layout
@@ -3052,7 +3064,7 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
     // parser have to admit the same alignment directives and read the same
     // item out of them; a form one accepts and another rejects, or reads
     // differently, is the defect the shared parse exists to rule out.
-    use crate::c5::asm::parse_stream_layout_item;
+    use crate::badc_codegen::asm::parse_stream_layout_item;
     let ok = [
         ".balign 16",
         ".balign 16, 0xff",
@@ -3319,7 +3331,8 @@ int f(void)
 "#;
     for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
         let bytes = asm_emit(src, target, true).unwrap_or_else(|e| panic!("{target:?}: {e}"));
-        let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+        let o =
+            crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
         let sec = o
             .sections
             .iter()
@@ -3346,12 +3359,13 @@ fn x64_fixed_register_inputs_swap_through_the_stage() {
                  return r; }\n";
     // The cycle forms only while the inputs sit in their incoming registers: pin the
     // full pool so the pressure knobs (BADC_MAX_GPR / BADC_MAX_FPR) do not move them.
-    let bytes =
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-            asm_emit(src, crate::Target::LinuxX64, true)
-        })
-        .expect("emit");
-    let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+    let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
+        usize::MAX,
+        usize::MAX,
+        || asm_emit(src, crate::Target::LinuxX64, true),
+    )
+    .expect("emit");
+    let o = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
     let text = o
         .sections
         .iter()
@@ -3375,7 +3389,7 @@ fn x64_fixed_register_inputs_swap_through_the_stage() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x64_memory_operand_of_a_global_needs_no_register_and_no_frame() {
-    use crate::c5::object::elf_reloc_types::R_X86_64_PC32;
+    use crate::badc_codegen::elf_reloc_types::R_X86_64_PC32;
     let src = "struct cpuinfo { int pad[11]; unsigned int cap[24]; };\n\
                extern struct cpuinfo boot_cpu_data;\n\
                int probe(void)\n\
@@ -3386,7 +3400,7 @@ fn x64_memory_operand_of_a_global_needs_no_register_and_no_frame() {
                no: return 0;\n\
                }\n";
     let bytes = asm_emit(src, crate::Target::LinuxX64, true).expect("emit");
-    let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+    let o = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
     let text = o
         .sections
         .iter()
@@ -3408,7 +3422,7 @@ fn x64_memory_operand_of_a_global_needs_no_register_and_no_frame() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x86_inlined_parameter_feeds_immediate_and_address_operands() {
-    use crate::c5::object::elf_reloc_types::R_X86_64_PC32;
+    use crate::badc_codegen::elf_reloc_types::R_X86_64_PC32;
     // An always-inline function whose parameter feeds every `i` operand: an
     // immediate (`%[bitnum]`) and, under `%a`, the address of a byte of a
     // global (`%a[cap_byte]`). The site expands to
@@ -3445,8 +3459,8 @@ t_no:
 int a(void) { return has(4 * 32 + 11); }
 "#;
     let bytes = asm_emit(src, crate::Target::LinuxX64, true).expect("emit");
-    let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
-    let pc32_to_cap = |sec: &crate::c5::linker::relocatable::EtSection| {
+    let o = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+    let pc32_to_cap = |sec: &crate::badc_backend::linker::relocatable::EtSection| {
         sec.relocs
             .iter()
             .find(|r| r.rtype == R_X86_64_PC32 && o.symbols[r.sym as usize].name == "boot_cpu_data")
@@ -3569,7 +3583,7 @@ fn x64_asm_goto_section_field_reaches_the_statement_s_exit() {
     // undone -- rbp holding what the template left there for a statement
     // that preserves it, the output's home holding its old value for a
     // read whose fault skips the output.
-    use crate::c5::object::elf_reloc_types::{R_X86_64_PC32, R_X86_64_PLT32};
+    use crate::badc_codegen::elf_reloc_types::{R_X86_64_PC32, R_X86_64_PLT32};
     let src = |body: &str, ops: &str| {
         alloc::format!(
             "void spurious(void);\n\
@@ -3705,7 +3719,7 @@ fn a_naked_function_s_asm_preserves_nothing() {
 #[cfg(feature = "native-emit")]
 fn asm_text(src: &str, target: crate::Target, optimize: bool) -> alloc::vec::Vec<u8> {
     let bytes = asm_emit(src, target, optimize).expect("emit");
-    let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+    let o = crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
     o.sections
         .into_iter()
         .find(|s| s.name == ".text")
@@ -3816,7 +3830,7 @@ fn x64_a_register_list_in_a_directive_leaves_slot_sharing_alone() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x64_frame_pointer_clobber_stores_an_output_through_the_stack_pointer() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // A register output into an object that stays in memory, here a
         // volatile one, is stored back after the template, which wrote rbp,
         // and before the restore, so the object's slot is addressed through
@@ -3874,7 +3888,7 @@ fn x64_frame_pointer_clobber_spills_a_value_output_through_the_stack_pointer() {
                    __asm__ volatile(\"xorq %%rbp, %%rbp\\n\\tmovq $7, %0\" : \"=r\"(x) : : \"rbp\");\n\
                    return r + h(v) + x;\n\
                }\n";
-    let text = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let text = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         asm_text(src, crate::Target::LinuxX64, true)
     });
     let at = text
@@ -3992,7 +4006,7 @@ fn a_naked_function_s_operands_take_registers_and_no_frame() {
         let src = alloc::format!(
             "int g; long q;\n__attribute__((naked)) void probe(void)\n{{ {body} }}\n"
         );
-        let text = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let text = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || asm_text(&src, target, false),
@@ -4031,9 +4045,9 @@ fn a_naked_function_s_operands_take_registers_and_no_frame() {
 /// `(offset, type, symbol or section, addend)` of each `.text` relocation.
 #[cfg(feature = "native-emit")]
 fn text_relocs(
-    o: &crate::c5::linker::relocatable::EtRel,
+    o: &crate::badc_backend::linker::relocatable::EtRel,
 ) -> alloc::vec::Vec<(u64, u32, alloc::string::String, i64)> {
-    use crate::c5::linker::relocatable::EtSymRef;
+    use crate::badc_backend::linker::relocatable::EtSymRef;
     let text = o
         .sections
         .iter()
@@ -4060,7 +4074,7 @@ fn a_naked_function_computes_its_operands_without_a_frame() {
     // this with no frame, each `m` operand RIP-relative and each register
     // operand loaded from its object into a caller-saved register. So here,
     // with nothing saved or restored around a statement.
-    use crate::c5::object::elf_reloc_types::R_X86_64_PC32;
+    use crate::badc_codegen::elf_reloc_types::R_X86_64_PC32;
     let src = "typedef unsigned int u32; typedef unsigned long u64;\n\
                struct ctxt { u64 rsp; unsigned short ss; u64 cr0, pat, cs;\n\
                  struct { unsigned short l; u64 a; } __attribute__((packed)) gdtr; } ctx;\n\
@@ -4075,13 +4089,13 @@ fn a_naked_function_computes_its_operands_without_a_frame() {
                  asm volatile(\"pushq %q0\\n\\tpushq %q1\\n\\tlretq\" :: \"r\"(ctx.cs), \"r\"(handle));\n\
                }\n";
     let obj = |optimize| {
-        let bytes = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || asm_emit(src, crate::Target::LinuxX64, optimize),
         )
         .expect("emit");
-        crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse")
+        crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse")
     };
     let rip = |off: u64, at: i64| {
         (
@@ -4164,20 +4178,21 @@ fn a_naked_function_computes_its_operands_without_a_frame() {
 fn aarch64_naked_function_binds_register_and_memory_operands() {
     // The `r` operand is loaded into a register the clobbers spare, the
     // `m` operand is the static's address formed in x16, and no frame.
-    use crate::c5::object::elf_reloc_types::{
+    use crate::badc_codegen::elf_reloc_types::{
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_LDST64_ABS_LO12_NC,
     };
     let src = "int g; long h;\n\
                __attribute__((naked)) void entry(void)\n\
                { asm volatile(\"ldr w0, %0\\n\\tmov x1, %1\\n\\tret\" :: \"m\"(g), \"r\"(h) : \"x0\", \"x1\"); }\n";
     for optimize in [false, true] {
-        let bytes = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let bytes = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || asm_emit(src, crate::Target::LinuxAarch64, optimize),
         )
         .expect("emit");
-        let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+        let o =
+            crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
         let text = &o
             .sections
             .iter()
@@ -4256,7 +4271,7 @@ fn a_naked_function_refuses_what_needs_a_frame() {
             (spill, "no frame to spill a value to", 2),
         ] {
             let err =
-                crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(pool, pool, || {
+                crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(pool, pool, || {
                     asm_emit(src, target, false)
                 })
                 .err()
@@ -4280,7 +4295,7 @@ fn a_naked_function_refuses_what_needs_a_frame() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_naked_function_s_statements_are_emitted_or_refused() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         // A statement needing no storage is emitted; one that calls, needs an
         // automatic object or reads a parameter no prologue homes is refused.
         let naked = |body: &str| {
@@ -4503,13 +4518,13 @@ fn clobber_masks(src: &str, target: crate::Target) -> Result<(u32, u32), String>
     let program = crate::Compiler::with_target(src.to_string(), target)
         .compile()
         .map_err(|e| e.to_string())?;
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("ssa");
     let masks = funcs
         .iter()
         .flat_map(|f| f.insts.iter())
         .find_map(|i| match i {
-            crate::c5::ir::Inst::InlineAsm { asm, .. } => {
+            crate::badc_codegen::ir::Inst::InlineAsm { asm, .. } => {
                 Some((asm.clobber_regs, asm.clobber_fp_regs))
             }
             _ => None,
@@ -4667,7 +4682,8 @@ fn a_declared_stack_pointer_clobber_moves_sp_and_the_frame_follows() {
              void f(void *p) {{ __asm__ volatile(\"{template}\" : : \"r\"(p) : \"{name}\"); {tail} }}\n"
         );
         let bytes = asm_emit(&src, target, optimize).expect("emit");
-        let o = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
+        let o =
+            crate::badc_backend::linker::relocatable::parse_et_rel(&bytes, "a.o").expect("parse");
         let s = o
             .sections
             .iter()

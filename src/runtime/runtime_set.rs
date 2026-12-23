@@ -8,7 +8,7 @@ use super::{
     EntryShape, RuntimeVariant, embedded_compiler_rt, embedded_libc, embedded_runtime,
     embedded_source_label, embedded_unit_options, runtime_emit_options,
 };
-use crate::c5::{ArchiveMember, C5Error, Compiler, SymVisibility, Target};
+use crate::{ArchiveMember, C5Error, Compiler, SymVisibility, Target};
 use std::collections::BTreeMap;
 
 /// A hash of the files this library is built from: `src/`, `libc/`,
@@ -88,7 +88,7 @@ fn pool_units(target: Target) -> Vec<(String, String, &'static str)> {
 
 /// Compile the runtime set of `target` at `optimize`, debug information
 /// included at `-O0`. A pool unit's index lists the names
-/// [`crate::c5::source_definitions`] finds, as the link indexes the source.
+/// [`crate::source_definitions`] finds, as the link indexes the source.
 pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C5Error> {
     struct Job {
         member: String,
@@ -102,11 +102,12 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
     // Hidden, as libgcc.a's and libc_nonshared.a's definitions are: a
     // shared library exports none of them.
     let hidden = Some(SymVisibility::Hidden);
-    let pool = crate::c5::map_concurrently(&pool_units(target), |(label, member, body)| {
-        let front = front(label, Vec::new()).with_default_visibility(hidden);
-        let names = crate::c5::source_definitions(body, target, &front)?;
-        Ok::<_, C5Error>((label.clone(), member.clone(), *body, front, names))
-    });
+    let pool =
+        crate::badc_backend::map_concurrently(&pool_units(target), |(label, member, body)| {
+            let front = front(label, Vec::new()).with_default_visibility(hidden);
+            let names = crate::source_definitions(body, target, &front)?;
+            Ok::<_, C5Error>((label.clone(), member.clone(), *body, front, names))
+        });
     let mut stamp = alloc::format!(
         "{STAMP_HEAD}\nfingerprint {SOURCE_FINGERPRINT}\ntarget {}\noptimize {}\n",
         target.id_str(),
@@ -144,10 +145,10 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
         }
     }
     let emit = runtime_emit_options(optimize, true);
-    let compiled = crate::c5::map_concurrently(&jobs, |j| {
+    let compiled = crate::badc_backend::map_concurrently(&jobs, |j| {
         let program =
             Compiler::with_options(j.body.to_string(), target, j.front.clone()).compile()?;
-        crate::c5::emit_native_reporting(program, target, emit.clone(), None).map(|e| e.image)
+        crate::emit_native_reporting(program, target, emit.clone(), None).map(|e| e.image)
     });
     let mut members = alloc::vec![ArchiveMember {
         name: STAMP.to_string(),
@@ -163,7 +164,7 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
             bytes: bytes?,
         });
     }
-    Ok(crate::c5::write_archive(&members, &index))
+    Ok(crate::badc_backend::write_archive(&members, &index))
 }
 
 /// The sets the binary embeds: target, `-O`, and the set compressed.
@@ -172,7 +173,7 @@ const EMBEDDED: &[(&str, bool, &[u8])] = include!(concat!(env!("OUT_DIR"), "/run
 /// The set of `target` at `optimize` the binary embeds, decompressed.
 pub fn embedded_runtime_set(target: Target, optimize: bool) -> Option<Vec<u8>> {
     let (_, _, packed) = (EMBEDDED.iter()).find(|e| e.0 == target.id_str() && e.1 == optimize)?;
-    crate::c5::lz::decompress(packed)
+    crate::badc_backend::lz::decompress(packed)
 }
 
 /// A runtime set, read.
@@ -189,7 +190,8 @@ impl RuntimeSet {
     /// from other sources, for another target or level, or lacking a unit
     /// of this build's pool.
     pub fn read(bytes: &[u8], target: Target, optimize: bool) -> Result<RuntimeSet, String> {
-        let archive = crate::c5::read_indexed_archive_at(bytes, None).map_err(|e| e.to_string())?;
+        let archive =
+            crate::badc_backend::read_indexed_archive_at(bytes, None).map_err(|e| e.to_string())?;
         let mut members = archive.members.into_iter();
         let mut symbols = archive.symbols.unwrap_or_default().into_iter();
         let stamp = match (members.next(), symbols.next()) {

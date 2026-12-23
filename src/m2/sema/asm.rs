@@ -1,6 +1,6 @@
 //! GNU Modula-2's ASM statement, whose operands follow GCC's extended asm
 //! as C's `asm` statement does: the constraint classes, operand types and
-//! clobbers are the rules `crate::c5::asm` states for every frontend.
+//! clobbers are the rules `crate::badc_codegen::asm` states for every frontend.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -8,8 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Sema;
-use crate::c5::asm as rules;
-use crate::c5::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
+use crate::badc_codegen::asm as rules;
+use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
 use crate::m2::ast::{AsmStmt, CompilationUnit, ExprKind};
 use crate::m2::diag::ErrorKind;
 use crate::m2::hir::{AsmCode, TypedAsmArg, TypedExprKind, TypedStmtKind};

@@ -1,7 +1,7 @@
 //! The embedded-data codec round-trips any input and refuses a stream it
 //! did not write.
 
-use crate::c5::lz::{compress, decompress};
+use crate::badc_backend::lz::{compress, decompress};
 
 fn samples() -> Vec<Vec<u8>> {
     let headers: Vec<u8> = (crate::c5::headers::embedded_headers().iter())

@@ -32,8 +32,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::program::Program;
-use crate::c5::target::Target;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::target::Target;
 
 pub use diag::{Phase, SourceRef, ZigError, ZigNote};
 pub use graph::{GraphBuilder, GraphError, Loaded, LoadedGraph, Loader};
@@ -75,7 +75,7 @@ pub struct CompileOptions {
     /// The CPU `builtin.cpu` describes.
     pub cpu: cpu::CpuChoice,
     /// The x86 extensions code generation takes, as for a C unit.
-    pub x86_features: crate::c5::X86Features,
+    pub x86_features: crate::badc_codegen::X86Features,
 }
 
 /// What a build makes, as `builtin.output_mode` and `builtin.link_mode`
@@ -114,7 +114,7 @@ impl Default for CompileOptions {
             embedded_files: BTreeMap::new(),
             embed_loader: None,
             cpu: cpu::CpuChoice::default(),
-            x86_features: crate::c5::X86Features::NONE,
+            x86_features: crate::badc_codegen::X86Features::NONE,
         }
     }
 }

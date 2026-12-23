@@ -670,7 +670,7 @@ int main(void) { puts(\"main\"); return 0; }
 #[test]
 fn destructors_run_where_the_targets_runtime_registers_them() {
     for target in Target::NATIVE {
-        let order = if target.binary_format() == crate::c5::target::BinaryFormat::MachO {
+        let order = if target.binary_format() == crate::badc_codegen::target::BinaryFormat::MachO {
             "c1 c2 c3 main d4 d3 h3 d2 h2 d1 h1"
         } else {
             "c1 c2 c3 main h3 h2 h1 d4 d3 d2 d1"
@@ -978,7 +978,7 @@ static char big[1LL << 32];
 __attribute__((noinline)) static int sq(int x) { return x * x; }
 int main(void) { big[0] = 1; return sq(7) + big[0]; }
 ";
-    use crate::c5::codegen::{passes::ipsccp, ssa};
+    use crate::badc_codegen::{passes::ipsccp, ssa};
     for target in targets() {
         let opts = CompileOptions::default().with_optimize(true);
         let prog = Compiler::with_options(src.to_string(), target, opts)
@@ -990,7 +990,7 @@ int main(void) { big[0] = 1; return sq(7) + big[0]; }
             ssa::mem2reg::run(f);
         }
         ipsccp::run(
-            crate::c5::vm::run_ctfe_call,
+            crate::badc_backend::vm::run_ctfe_call,
             &mut funcs,
             &prog,
             target,
@@ -999,7 +999,7 @@ int main(void) { big[0] = 1; return sq(7) + big[0]; }
         let sq = funcs.iter().find(|f| f.name == "sq").expect("sq").ent_pc;
         let main = funcs.iter().find(|f| f.name == "main").expect("main");
         let calls_sq = (main.insts.iter())
-            .any(|i| matches!(i, crate::c5::ir::Inst::Call { target_pc, .. } if *target_pc == sq));
+            .any(|i| matches!(i, crate::badc_codegen::ir::Inst::Call { target_pc, .. } if *target_pc == sq));
         assert!(calls_sq, "{target:?}");
     }
 }

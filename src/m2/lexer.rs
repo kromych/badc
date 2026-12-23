@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::diag::{ErrorKind, ParseError};
 use super::span::Span;
 use super::token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
-use crate::c5::Target;
+use crate::badc_codegen::Target;
 
 const MAX_LEX_ERRORS: usize = 64;
 

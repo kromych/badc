@@ -12,17 +12,17 @@ use super::decls::ZigMember;
 use super::expr::E;
 use super::types::{self, View, bounds, field_dims};
 use super::{Tr, names};
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::program::VariableInfo;
+use crate::badc_codegen::types as ct;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{integer_promote, level_qualifiers};
 use crate::c5::ast::{
     CaseLabel, Decl, Expr, ExprId, FinishedFunction, LocalInit, RuntimeInitElement,
     RuntimeInitValue, ShortCircuitOp, Spelling, Stmt, StmtId, UnOp, UnionMembers,
 };
-use crate::c5::ir::BinOp;
-use crate::c5::op::Intrinsic;
-use crate::c5::program::VariableInfo;
 use crate::c5::token::Token;
-use crate::c5::types as ct;
-use crate::c5::types::Ty;
-use crate::c5::types::{integer_promote, level_qualifiers};
 
 type R<T> = Result<T, ()>;
 
@@ -69,7 +69,7 @@ type Named = (i64, Option<u32>);
 
 /// Whether element `el` initializes member `f` of the record at `base` as a
 /// whole.
-fn whole(el: &RuntimeInitElement, f: &crate::c5::types::StructField, base: i64) -> bool {
+fn whole(el: &RuntimeInitElement, f: &crate::badc_codegen::types::StructField, base: i64) -> bool {
     let at = base + f.offset as i64;
     matches!(el.value, RuntimeInitValue::Expr(_))
         && el.bitfield.is_none()
@@ -1392,7 +1392,7 @@ impl<'c> Body<'_, 'c> {
     /// The value of integer constant expression `e` (C17 6.6p6), which Aro
     /// keeps for the node (Result.saveValue).
     fn value(&self, e: ExprId) -> Option<i64> {
-        use crate::c5::ir::{eval_int_binop, is_int_comparison_op};
+        use crate::badc_codegen::ir::{eval_int_binop, is_int_comparison_op};
         let v = match *self.node(e) {
             Expr::IntLit { val, .. } => val,
             Expr::Binary { op, lhs, rhs, .. }
@@ -1611,7 +1611,7 @@ impl<'c> Body<'_, 'c> {
     /// The function type value `e` leads to and its pointer levels, a
     /// designator's as the pointer it converts to (C17 6.3.2.1p4), through
     /// the loads `*` makes (Compiler::expr_fn).
-    fn value_fn(&self, e: ExprId) -> Option<(&'c crate::c5::symbol::FnType, i64)> {
+    fn value_fn(&self, e: ExprId) -> Option<(&'c crate::badc_codegen::symbol::FnType, i64)> {
         let f: &'c FinishedFunction = self.f;
         let (t, n) = match (f.ast.fn_types.get(&e), self.node(e)) {
             (Some((t, n)), _) => (t, *n),
@@ -2129,7 +2129,7 @@ impl<'c> Body<'_, 'c> {
                 Some(&Spelling::Typedef(td)) => return Some(td),
                 _ => None,
             },
-            Expr::Binary { op, lhs, rhs, .. } if !crate::c5::ir::is_comparison_op(op) => {
+            Expr::Binary { op, lhs, rhs, .. } if !crate::badc_codegen::ir::is_comparison_op(op) => {
                 let (lt, rt) = (self.ty(lhs), self.ty(rhs));
                 return match matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
                     true => {
@@ -2317,7 +2317,7 @@ impl<'c> Body<'_, 'c> {
 
     fn binary(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, ty: i64) -> R<E> {
         let (lt, rt) = (self.ty(lhs), self.ty(rhs));
-        let compared = crate::c5::ir::is_comparison_op(op);
+        let compared = crate::badc_codegen::ir::is_comparison_op(op);
         if compared && (ct::is_pointer_ty(lt) || ct::is_pointer_ty(rt)) {
             return self.ptr_compare(op, lhs, rhs);
         }
@@ -2588,7 +2588,11 @@ impl<'c> Body<'_, 'c> {
     fn field_of(
         &self,
         e: ExprId,
-    ) -> Option<(Vec<String>, &'c crate::c5::types::StructField, bool)> {
+    ) -> Option<(
+        Vec<String>,
+        &'c crate::badc_codegen::types::StructField,
+        bool,
+    )> {
         let Expr::Member {
             obj,
             field_off: off,
@@ -2623,7 +2627,7 @@ impl<'c> Body<'_, 'c> {
             return None;
         }
         let row = c.ptr_array_id_depth1(ty).map(|id| &c.structs[id].fields[0]);
-        let decays_to = |f: &crate::c5::types::StructField| {
+        let decays_to = |f: &crate::badc_codegen::types::StructField| {
             same(f.ty, ct::pointee_ty(ty))
                 || matches!((row, &f.array_dims[..]), (Some(r), [_, inner @ ..])
                     if same(r.ty, f.ty) && field_dims(r) == inner)

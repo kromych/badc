@@ -4,9 +4,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::c5::bigint::BigInt;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ssa::build::SsaBuilder;
 use crate::zig::hir::HirOverflowOp;
 
 /// Normalize a scalar integer SSA value (<= 64 bits) to exact `(signed, bits)`.

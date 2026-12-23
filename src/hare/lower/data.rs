@@ -6,9 +6,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
-use crate::c5::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Program};
-use crate::c5::symbol::SymbolClass;
-use crate::c5::symbol::{Linkage, Symbol as C5Symbol};
+use crate::badc_codegen::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Program};
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::symbol::{Linkage, Symbol as C5Symbol};
 
 use super::super::ast::{PrimType, Variadism};
 use super::super::error::{ErrorKind, HareError, Loc};
@@ -211,31 +211,33 @@ impl<'a> DataBuilder<'a> {
                 abi::classify_return_abi(&self.unit.types, self.program.target, sig.result);
             c5s.type_ = match ret_abi {
                 abi::ReturnAbi::Void | abi::ReturnAbi::AggOutPtr { .. } => {
-                    crate::c5::types::void_ty()
+                    crate::badc_codegen::types::void_ty()
                 }
                 abi::ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(&self.unit.types, sig.result),
                 abi::ReturnAbi::AggRegs(ref desc) => {
                     if desc.fields.len() == 1 {
                         match desc.fields[0].kind {
-                            crate::c5::codegen::abi_classify::ScalarKind::F32 => {
-                                crate::c5::types::Ty::Float as i64
+                            crate::badc_codegen::abi_classify::ScalarKind::F32 => {
+                                crate::badc_codegen::types::Ty::Float as i64
                             }
-                            crate::c5::codegen::abi_classify::ScalarKind::F64 => {
-                                crate::c5::types::Ty::Double as i64
+                            crate::badc_codegen::abi_classify::ScalarKind::F64 => {
+                                crate::badc_codegen::types::Ty::Double as i64
                             }
-                            _ if desc.size <= 4 => crate::c5::types::Ty::Int as i64,
-                            _ => crate::c5::types::Ty::LongLong as i64,
+                            _ if desc.size <= 4 => crate::badc_codegen::types::Ty::Int as i64,
+                            _ => crate::badc_codegen::types::Ty::LongLong as i64,
                         }
                     } else {
-                        crate::c5::types::void_ty()
+                        crate::badc_codegen::types::void_ty()
                     }
                 }
-                abi::ReturnAbi::AggIndirect(_) => crate::c5::types::void_ty(),
+                abi::ReturnAbi::AggIndirect(_) => crate::badc_codegen::types::void_ty(),
             };
             let mut param_tys = Vec::new();
             if matches!(ret_abi, abi::ReturnAbi::AggOutPtr { .. }) {
-                param_tys
-                    .push((crate::c5::types::Ty::Int as i64) + (crate::c5::types::Ty::Ptr as i64));
+                param_tys.push(
+                    (crate::badc_codegen::types::Ty::Int as i64)
+                        + (crate::badc_codegen::types::Ty::Ptr as i64),
+                );
             }
             for p in &sig.params {
                 match abi::classify_param_abi(&self.unit.types, self.program.target, p.ty) {
@@ -245,26 +247,27 @@ impl<'a> DataBuilder<'a> {
                     }
                     abi::ParamAbi::AggByRef { .. } => {
                         param_tys.push(
-                            (crate::c5::types::Ty::Int as i64) + (crate::c5::types::Ty::Ptr as i64),
+                            (crate::badc_codegen::types::Ty::Int as i64)
+                                + (crate::badc_codegen::types::Ty::Ptr as i64),
                         );
                     }
                     abi::ParamAbi::AggInRegs(ref desc) => {
                         if desc.fields.len() == 1 {
                             let t = match desc.fields[0].kind {
-                                crate::c5::codegen::abi_classify::ScalarKind::F32 => {
-                                    crate::c5::types::Ty::Float as i64
+                                crate::badc_codegen::abi_classify::ScalarKind::F32 => {
+                                    crate::badc_codegen::types::Ty::Float as i64
                                 }
-                                crate::c5::codegen::abi_classify::ScalarKind::F64 => {
-                                    crate::c5::types::Ty::Double as i64
+                                crate::badc_codegen::abi_classify::ScalarKind::F64 => {
+                                    crate::badc_codegen::types::Ty::Double as i64
                                 }
-                                _ if desc.size <= 4 => crate::c5::types::Ty::Int as i64,
-                                _ => crate::c5::types::Ty::LongLong as i64,
+                                _ if desc.size <= 4 => crate::badc_codegen::types::Ty::Int as i64,
+                                _ => crate::badc_codegen::types::Ty::LongLong as i64,
                             };
                             param_tys.push(t);
                         } else {
                             param_tys.push(
-                                (crate::c5::types::Ty::Int as i64)
-                                    + (crate::c5::types::Ty::Ptr as i64),
+                                (crate::badc_codegen::types::Ty::Int as i64)
+                                    + (crate::badc_codegen::types::Ty::Ptr as i64),
                             );
                         }
                     }
@@ -923,7 +926,7 @@ fn const_is_zero(cv: &ConstVal) -> bool {
 fn object_symbol(target: Target, link_name: &str) -> String {
     let ld64_bound = link_name.starts_with("section$") || link_name.starts_with("segment$");
     if target == Target::MacOSAarch64 && ld64_bound {
-        return crate::c5::mach_o_symbol_name(link_name).into_owned();
+        return crate::badc_codegen::mach_o_symbol_name(link_name).into_owned();
     }
     String::from(link_name)
 }
@@ -989,7 +992,7 @@ fn empty_program(target: Target) -> Program {
         dylibs: Vec::new(),
         dllmain_pc: None,
         source_files: Vec::new(),
-        dwarf_language: crate::c5::program::DW_LANG_C99,
+        dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
         debug_names: alloc::collections::BTreeMap::new(),
         source_path: String::new(),
         variables: Vec::new(),
@@ -1004,7 +1007,7 @@ fn empty_program(target: Target) -> Program {
         linker_directives: Vec::new(),
         auto_includes: Vec::new(),
         freestanding: false,
-        x86_features: crate::c5::X86Features::NONE,
+        x86_features: crate::badc_codegen::X86Features::NONE,
         no_fp_regs: false,
         wasm_simd128: false,
         strlen_folds: false,

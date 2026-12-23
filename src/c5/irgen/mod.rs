@@ -9,25 +9,25 @@ use super::ast::{
     LocalInit, LocalInitPrelude, MemTransferOp, RuntimeInitValue, SLOT_ALIGN, ShortCircuitOp, Stmt,
     StmtId, UnOp, bitfield_slice_mask, mem_transfer_accesses, mem_transfer_chunks,
 };
-use super::codegen::ssa::build::SsaBuilder;
-use super::codegen::{ArgPlacement, offset_align, plan_param_regs_aggs};
-use super::ir::{
+use super::token::Token;
+use crate::badc_codegen::NamedRefs;
+use crate::badc_codegen::ir::MAX_MEM_FILL_ACCESSES;
+use crate::badc_codegen::ir::{
     AsmSeg, AtomicRmwOp, BinOp, BlockId, FpCastKind, FunctionSsa, LoadKind, MemOrder, NO_VALUE,
     StoreKind, ValueId,
 };
-use super::op::Intrinsic;
-use super::symbol::Symbol;
-use super::token::Token;
-use crate::c5::codegen::NamedRefs;
-use crate::c5::ir::MAX_MEM_FILL_ACCESSES;
-use crate::c5::target::{LongDoubleKind, Target};
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::target::{LongDoubleKind, Target};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     Segment, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_object_ty,
     is_volatile_ty, load_kind, segment_of_object_ty, strip_unsigned, struct_id_of,
     struct_ptr_depth, unsigned_ty, with_signedness_of,
 };
+use crate::badc_codegen::{ArgPlacement, offset_align, plan_param_regs_aggs};
 
 mod access;
 mod atomic;
@@ -203,7 +203,7 @@ pub(crate) fn glo_ident_addr(
 
 /// An `extern` declaration not defined here resolves by name.
 fn live_glo_addr(symbols: &[Symbol], sym: u32, fallback_val: i64) -> GloAddr {
-    use crate::c5::symbol::Linkage;
+    use crate::badc_codegen::symbol::Linkage;
     if let Some(s) = symbols.get(sym as usize) {
         if s.class == Token::Glo as i64
             && s.is_extern_decl
@@ -302,7 +302,7 @@ struct Walker<'a> {
     /// funclet's `ent_pc` and the region.
     finally_calls: alloc::collections::BTreeMap<u32, (usize, u32)>,
     symbols: &'a [Symbol],
-    structs: &'a [crate::c5::types::StructDef],
+    structs: &'a [crate::badc_codegen::types::StructDef],
     target: Target,
     /// The enclosing loops / switches and open scopes, innermost last.
     loop_ctx: alloc::vec::Vec<LoopCtx>,
@@ -373,7 +373,7 @@ struct Walker<'a> {
     freestanding: bool,
     /// The x86 extensions, which set the widest vector one instruction
     /// takes.
-    x86: crate::c5::X86Features,
+    x86: crate::badc_codegen::X86Features,
     /// `-mno-sse` / `-mgeneral-regs-only`: vector operations stay lane by
     /// lane in the integer registers.
     no_fp_regs: bool,
@@ -415,11 +415,11 @@ impl<'a> Walker<'a> {
     /// or through a pointer: that of the callee expression's function type
     /// the parse recorded (C99 6.5.2.2). Every ABI question the call site
     /// asks is asked of this, not of the target's own convention.
-    fn callee_conv(&self, callee: ExprId) -> crate::c5::target::CallConv {
+    fn callee_conv(&self, callee: ExprId) -> crate::badc_codegen::target::CallConv {
         self.ast
             .callee_types
             .get(&callee)
-            .map_or(crate::c5::target::CallConv::Target, |f| f.conv)
+            .map_or(crate::badc_codegen::target::CallConv::Target, |f| f.conv)
     }
 
     /// [`glo_ident_addr`], a definition [`NamedRefs`] names by name.

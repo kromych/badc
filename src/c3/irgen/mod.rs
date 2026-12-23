@@ -1,4 +1,4 @@
-//! Lowering typed C3 HIR directly onto `badc::c5::program::Program` SSA IR.
+//! Lowering typed C3 HIR directly onto `badc::badc_codegen::Program` SSA IR.
 
 mod abi;
 mod builtins;
@@ -15,17 +15,19 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
-use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
-use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
-use crate::c5::op::Intrinsic;
-use crate::c5::program::{Binding, DylibSpec};
-use crate::c5::program::{DataReloc, ExportedFunction, InitFunc, Program, VariableInfo};
-use crate::c5::symbol::SymbolClass;
-use crate::c5::symbol::{Linkage, Symbol};
-use crate::c5::target::{CallConv, Target};
-use crate::c5::types::Ty;
-use crate::c5::types::{UNSIGNED_BIT, void_ty};
+use crate::badc_codegen::ir::{
+    AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId,
+};
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::program::{Binding, DylibSpec};
+use crate::badc_codegen::program::{DataReloc, ExportedFunction, InitFunc, Program, VariableInfo};
+use crate::badc_codegen::ssa::build::{CCallee, SsaBuilder};
+use crate::badc_codegen::symbol::SymbolClass;
+use crate::badc_codegen::symbol::{Linkage, Symbol};
+use crate::badc_codegen::target::{CallConv, Target};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{UNSIGNED_BIT, void_ty};
+use crate::badc_codegen::{ArgAgg, ArgPlacement, CExport, plan_param_regs_aggs};
 
 use self::abi::{C3ReturnAbi, c3_param_agg_desc, c3_return_abi};
 use super::hir::{EntryKind, ExternFnInfo, FnId, GlobalId, GlobalInit, TypedFn, TypedProgram};
@@ -199,7 +201,7 @@ impl<'a> ModuleIrGen<'a> {
             reachable,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
-            data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
+            data: alloc::vec![0u8; crate::badc_codegen::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
             data_pad_ranges: Vec::new(),
@@ -2066,7 +2068,7 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
-            dwarf_language: crate::c5::program::DW_LANG_C99,
+            dwarf_language: crate::badc_codegen::program::DW_LANG_C99,
             debug_names: (self.typed.fns.iter())
                 .filter(|f| f.name != f.link_name)
                 .map(|f| (f.link_name.clone(), f.name.clone()))
@@ -2084,13 +2086,13 @@ impl<'a> ModuleIrGen<'a> {
             linker_directives: Vec::new(),
             auto_includes: Vec::new(),
             freestanding: false,
-            x86_features: crate::c5::X86Features::NONE,
+            x86_features: crate::badc_codegen::X86Features::NONE,
             no_fp_regs: false,
             wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
-            bodies: crate::c5::codegen::ssa::bodies::Bodies::new(
-                crate::c5::codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
+            bodies: crate::badc_codegen::ssa::bodies::Bodies::new(
+                crate::badc_codegen::ssa::bodies::SsaBodies(self.ssa_funcs),
             ),
             symbols: self.symbols,
             extern_function_imports: self.extern_function_imports,

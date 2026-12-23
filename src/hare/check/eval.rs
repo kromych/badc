@@ -575,7 +575,7 @@ impl Checker {
             let n = match v {
                 ConstVal::Float(f) => {
                     let signed = self.types.is_signed(td);
-                    let n = crate::c5::ir::fp_to_int_sat(f, signed);
+                    let n = crate::badc_codegen::ir::fp_to_int_sat(f, signed);
                     if signed {
                         i128::from(n)
                     } else {

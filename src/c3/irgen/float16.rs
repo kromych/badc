@@ -2,10 +2,10 @@
 //! and exact sticky-bit integer-to-float conversions (`i64`/`u64`/`i128`/`u128` ->
 //! `f16`/`bf16`/`f32`/`f64`) with zero double-rounding.
 
+use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ssa::float_bits::BinFormat;
 use crate::c3::float16::FloatKind;
 use crate::c3::types::TypeId;
-use crate::c5::codegen::ssa::float_bits::BinFormat;
-use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
 
 use super::stmt::FuncIrGen;
 

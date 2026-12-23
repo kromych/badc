@@ -1,7 +1,7 @@
 // Runtime support auto-linked into the native-link path.
 //
 // Embedded into the badc binary at build time via
-// `src/c5/runtime.rs::EMBEDDED_RUNTIME` (mirrors the
+// `src/runtime/mod.rs::EMBEDDED_RUNTIME` (mirrors the
 // `embedded_headers` registry) and compiled + linked alongside the
 // user's translation units.
 //

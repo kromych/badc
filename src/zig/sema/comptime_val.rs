@@ -7,8 +7,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::{F128, Format, NanRules};
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::{F128, Format, NanRules};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::zig::types::{

@@ -23,8 +23,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::program::Program;
-use crate::c5::target::Target;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::target::Target;
 
 pub use diag::{C3Error, Phase};
 pub use dump::dump_file;

@@ -1,6 +1,6 @@
 #[cfg(feature = "optimizer")]
-use crate::c5::{NativeOptions, jit_run_with_options};
-use crate::c5::{Vm, jit_run};
+use crate::{NativeOptions, jit_run_with_options};
+use crate::{Vm, jit_run};
 
 use super::*;
 
@@ -735,7 +735,7 @@ BEGIN s := 'abcd' END Bad.
 fn emit_native_binaries_across_targets() {
     use alloc::vec::Vec;
 
-    use crate::c5::{OutputKind, Target};
+    use crate::{OutputKind, Target};
 
     let src = "
 MODULE Cross;
@@ -752,7 +752,7 @@ END Cross.
         let prog = compile_with_options(src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions::new().with_optimize().with_verify_ssa();
-        let bytes: Vec<u8> = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes: Vec<u8> = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("emit executable for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty executable for {target:?}");
     }
@@ -770,7 +770,7 @@ END Cross.
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes: Vec<u8> = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes: Vec<u8> = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("emit object for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty object for {target:?}");
     }
@@ -788,9 +788,7 @@ END Cross.
 ))]
 #[test]
 fn byte_aligned_variables_keep_their_alignment_in_the_object() {
-    use crate::c5::{
-        NativeMachine, OutputKind, Target, parse_native_object_for, parse_wasm_object,
-    };
+    use crate::{NativeMachine, OutputKind, Target, parse_native_object_for, parse_wasm_object};
 
     let src = "
 MODULE G;
@@ -822,7 +820,7 @@ END G.
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::new()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("emit object for {target:?} failed: {e}"));
         for (name, align) in want {
             let (section_align, offset) = match machine {
@@ -875,7 +873,7 @@ fn run_emitted_host_native_executable() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let target = Target::MacOSAarch64;
@@ -898,7 +896,7 @@ END NativeFact.
     let prog = compile_with_options(src, CompileOptions::for_target(target))
         .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
     let opts = NativeOptions::new().with_optimize().with_verify_ssa();
-    let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+    let bytes = crate::emit_native_with_options(&prog, target, opts)
         .unwrap_or_else(|e| panic!("emit failed: {e}"));
 
     let path = std::env::temp_dir().join(alloc::format!(
@@ -952,7 +950,7 @@ fn output_text(
     text.replace("\r\n", "\n")
 }
 
-impl crate::c5::Host for SharedBufHost {
+impl crate::badc_backend::Host for SharedBufHost {
     fn open(&mut self, _name: &str) -> i64 {
         -1
     }
@@ -980,7 +978,7 @@ impl crate::c5::Host for SharedBufHost {
     fn getenv(&mut self, _name: &str) -> Option<alloc::string::String> {
         None
     }
-    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::c5::Overwrite) {}
+    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::badc_backend::Overwrite) {}
     fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
         0
     }
@@ -2337,10 +2335,10 @@ END CoroPimDemo.
         let prog = compile_with_options(iso_src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("coro compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions {
-            output_kind: crate::c5::OutputKind::Relocatable,
+            output_kind: crate::badc_codegen::OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("coro emit_native for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
@@ -2629,10 +2627,10 @@ END EdgeSuite.
         let prog = compile_with_options(src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("language edges compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions {
-            output_kind: crate::c5::OutputKind::Relocatable,
+            output_kind: crate::badc_codegen::OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("language edges emit_native for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
@@ -3108,10 +3106,10 @@ END IsoStdSuite.
         let prog = compile_with_options(&src, CompileOptions::for_target(target))
             .unwrap_or_else(|e| panic!("isostd compile for {target:?} failed: {e:?}"));
         let opts = NativeOptions {
-            output_kind: crate::c5::OutputKind::Relocatable,
+            output_kind: crate::badc_codegen::OutputKind::Relocatable,
             ..NativeOptions::new().with_optimize().with_verify_ssa()
         };
-        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+        let bytes = crate::emit_native_with_options(&prog, target, opts)
             .unwrap_or_else(|e| panic!("isostd emit_native for {target:?} failed: {e}"));
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
@@ -4595,7 +4593,7 @@ END TestIOLinkAll.
     // when exceptions + strings + globals are repacked in .data.
     #[cfg(feature = "optimizer")]
     {
-        use crate::c5::Target;
+        use crate::badc_codegen::Target;
         for target in [Target::MacOSAarch64, Target::LinuxAarch64, Target::LinuxX64] {
             let tprog = compile_modules(
                 &[dev_def],
@@ -4605,7 +4603,7 @@ END TestIOLinkAll.
             )
             .unwrap_or_else(|e| panic!("compile IOLink native for {target:?} failed: {e:?}"));
             let opts = NativeOptions::new().with_optimize().with_verify_ssa();
-            let bytes = crate::c5::emit_native_with_options(&tprog, target, opts)
+            let bytes = crate::emit_native_with_options(&tprog, target, opts)
                 .unwrap_or_else(|e| panic!("emit IOLink native for {target:?} failed: {e}"));
             assert!(!bytes.is_empty(), "empty native binary for {target:?}");
         }
@@ -4979,7 +4977,7 @@ END RangeConst.
     let texts: Vec<&str> = prog.warnings.iter().map(|w| w.text.as_str()).collect();
     assert_eq!(texts.len(), 5, "{texts:?}");
     for (w, v) in prog.warnings.iter().zip(["0", "0", "13", "0", "0"]) {
-        assert_eq!(w.code, crate::c5::diag::Code::RANGE_EXCEPTION);
+        assert_eq!(w.code, crate::badc_codegen::diag::Code::RANGE_EXCEPTION);
         let head = format!("the constant {v} is outside the subrange 1..12");
         assert!(w.text.starts_with(&head), "{texts:?}");
     }
@@ -5462,7 +5460,7 @@ fn statements_name_the_file_of_their_unit() {
     let program = compile_parsed_modules(&defs, &impls, Some(&unit(main, 1)), opts.clone())
         .expect("compiles");
     let lines: alloc::collections::BTreeSet<(&str, u32)> =
-        (crate::c5::codegen::ssa::bodies::prebuilt(&program).iter())
+        (crate::badc_codegen::ssa::bodies::prebuilt(&program).iter())
             .flat_map(|f| f.inst_src.iter())
             .filter(|s| s.line != 0)
             .map(|s| (program.source_file_name(s.file as usize), s.line))
@@ -5511,7 +5509,7 @@ fn a_c_tagged_procedure_is_named_by_its_identifier() {
     let opts = CompileOptions::default();
     let unit = |src: &str| parse_with_options(src, opts.parse.clone()).expect("parses");
     let external = |p: &Program, name: &str| {
-        (crate::c5::codegen::ssa::bodies::prebuilt(p).iter())
+        (crate::badc_codegen::ssa::bodies::prebuilt(p).iter())
             .find(|f| f.name == name)
             .map(|f| !f.is_internal)
     };
@@ -5548,9 +5546,9 @@ fn a_c_tagged_procedure_is_named_by_its_identifier() {
 /// one (a driver, an EFI or a freestanding image).
 #[test]
 fn a_failed_check_traps_in_an_image_without_a_c_library() {
-    use crate::c5::Target;
-    use crate::c5::ir::Inst;
-    use crate::c5::op::Intrinsic;
+    use crate::badc_codegen::Target;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::op::Intrinsic;
     let def = "DEFINITION MODULE Lib7;\nPROCEDURE [\"C\"] Entry(a, b: LONGCARD): INTEGER;\n\
                END Lib7.\n";
     let imp = "IMPLEMENTATION MODULE Lib7;\nVAR n: INTEGER;\n\
@@ -5568,7 +5566,7 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
                 .collect();
             let reports = ["exit", "strlen"].iter().all(|n| bound.contains(n));
             assert_eq!(reports, hosted, "{target:?} hosted={hosted}: {bound:?}");
-            let traps = (crate::c5::codegen::ssa::bodies::prebuilt(&prog)
+            let traps = (crate::badc_codegen::ssa::bodies::prebuilt(&prog)
                 .iter()
                 .flat_map(|f| &f.insts))
             .any(|i| matches!(i, Inst::Intrinsic { kind, .. } if *kind == Intrinsic::Trap as i64));
@@ -5582,7 +5580,7 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
 /// link takes from badc's C library.
 #[test]
 fn a_c_library_call_binds_as_the_headers_bind_it() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     let src = "MODULE Fl;\nIMPORT FIO;\nBEGIN\n  FIO.FlushBuffer(FIO.StdOut)\nEND Fl.\n";
     for target in Target::ALL {
         let prog =
@@ -5606,7 +5604,7 @@ fn a_c_library_call_binds_as_the_headers_bind_it() {
 #[cfg(feature = "debuginfo")]
 #[test]
 fn debug_info_describes_globals_locals_and_captured_variables() {
-    use crate::c5::debug_model::{Location, Register, Type};
+    use crate::badc_backend::debug_model::{Location, Register, Type};
     let src = "\
 MODULE Main;
 TYPE Pt = RECORD x: INTEGER; y: LONGREAL END;
@@ -5635,7 +5633,7 @@ END Main.
     opts.source_names.push((1, "Main.mod".into()));
     let unit = parse_with_options(src, opts.parse.clone().with_unit(1)).expect("parse");
     let prog = compile_parsed_modules(&[], &[], Some(&unit), opts).expect("compile");
-    let info = crate::c5::elf_debug_info(&prog, crate::Target::LinuxX64);
+    let info = crate::badc_backend::elf_debug_info(&prog, crate::Target::LinuxX64);
     let unit = &info.units[0];
     let global = unit
         .globals
@@ -5652,7 +5650,7 @@ END Main.
             .find(|f| f.name.contains(name))
             .unwrap_or_else(|| panic!("no `{name}`"))
     };
-    let names = |f: &crate::c5::debug_model::Function| -> Vec<(String, bool)> {
+    let names = |f: &crate::badc_backend::debug_model::Function| -> Vec<(String, bool)> {
         (f.scope.variables.iter())
             .map(|v| (v.name.clone(), v.is_parameter))
             .collect()
@@ -5724,7 +5722,7 @@ fn asm_operands_program(x86: bool, imm_and_memory: bool) -> alloc::string::Strin
 #[cfg(feature = "inline-asm")]
 #[test]
 fn exec_gm2_asm_statement_binds_its_operands() {
-    use crate::c5::Target;
+    use crate::badc_codegen::Target;
     for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {
         let opts = CompileOptions::for_target(target).with_dialect(Dialect::Gm2Iso);
         let prog = compile_with_options(&asm_operands_program(x86, false), opts)
@@ -5747,7 +5745,7 @@ fn exec_gm2_asm_statement_binds_its_operands() {
 #[cfg(all(feature = "inline-asm", feature = "listing"))]
 #[test]
 fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_reporting};
+    use crate::{NativeOptions, OutputKind, Target, emit_native_reporting};
     let x86_reg = |s: &str| s.starts_with("%r") && s.len() <= 4;
     let a64_reg = |s: &str| s.starts_with('x') && s[1..].parse::<u8>().is_ok();
     for (target, x86) in [(Target::LinuxX64, true), (Target::LinuxAarch64, false)] {

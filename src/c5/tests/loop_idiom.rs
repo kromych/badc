@@ -6,7 +6,7 @@
 //! result is the transform's library call and its absence means the
 //! loop was left alone.
 
-use crate::c5::ir::{FunctionSsa, Inst};
+use crate::badc_codegen::ir::{FunctionSsa, Inst};
 use crate::{CompileOptions, Compiler, Target};
 
 fn ssa_with(src: &str, name: &str, opts: CompileOptions) -> FunctionSsa {
@@ -28,7 +28,7 @@ fn ssa_bare(src: &str, name: &str) -> FunctionSsa {
 }
 
 fn ssa_of(src: &str, name: &str, opts: CompileOptions) -> FunctionSsa {
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let program = Compiler::with_options(src.to_string(), Target::host(), opts)
         .compile()
         .expect("compile");

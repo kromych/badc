@@ -25,8 +25,8 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::diag::{Diagnostic, Loc};
-use crate::c5::{Program, Target};
+use crate::badc_codegen::diag::{Diagnostic, Loc};
+use crate::{Program, Target};
 
 pub use ast::{
     AsmElement, AsmStmt, AsmString, AstArena, BinaryOp, BlockBody, CaseBranch, CaseLabel,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write the module-definition files badc bundles for the Windows system DLLs
-from copies of the DLLs: `src/c5/linker/dlls/<dll>.def` with the exports both
+from copies of the DLLs: `src/badc_backend/linker/dlls/<dll>.def` with the exports both
 machines have, and `dlls/x64/<dll>.def` or `dlls/arm64/<dll>.def` with those
 only one has, where there are any.
 

@@ -25,12 +25,12 @@
 //! "what counts as a valid name" and "we don't allow struct
 //! values in this position."
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
+use crate::badc_codegen::error::C5Error;
 use crate::c5::token::is_decl_modifier;
 
 /// One derivation an abstract declarator spells (C99 6.7.6).
@@ -45,7 +45,7 @@ pub(super) enum Derivation {
     /// convention the attributes of the group before it name.
     Function(
         Option<alloc::boxed::Box<super::function::ParsedParams>>,
-        Option<crate::c5::target::CallConv>,
+        Option<crate::badc_codegen::target::CallConv>,
     ),
 }
 
@@ -200,7 +200,9 @@ impl Compiler {
 
     /// The calling convention the attributes at the cursor name, which the
     /// declaration's own attributes do not take.
-    fn skip_attributes_for_conv(&mut self) -> Result<Option<crate::c5::target::CallConv>, C5Error> {
+    fn skip_attributes_for_conv(
+        &mut self,
+    ) -> Result<Option<crate::badc_codegen::target::CallConv>, C5Error> {
         let outer = self.pending.attrs.call_conv.take();
         self.skip_attribute_specifiers()?;
         Ok(core::mem::replace(&mut self.pending.attrs.call_conv, outer))
@@ -269,7 +271,10 @@ impl Compiler {
             } else if let Some(quals) = ptrs.last_mut() {
                 uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
                 *quals |= self.lex_qualifier_bits();
-                if uptr && *quals & crate::c5::types::SEG_MASK == crate::c5::types::PTR32_SPACE {
+                if uptr
+                    && *quals & crate::badc_codegen::types::SEG_MASK
+                        == crate::badc_codegen::types::PTR32_SPACE
+                {
                     return Err(self.compile_err(
                         Code::UNSUPPORTED,
                         "a zero-extended (`__uptr`) `__ptr32` pointer is not supported",
@@ -306,7 +311,7 @@ impl Compiler {
         &mut self,
         capture_proto: bool,
         d: &mut AbstractDecl,
-        mut conv: Option<crate::c5::target::CallConv>,
+        mut conv: Option<crate::badc_codegen::target::CallConv>,
     ) -> Result<(), C5Error> {
         loop {
             let step = if self.lex.tk == '(' {
@@ -532,7 +537,7 @@ impl Compiler {
     /// Aro's do: a Zig translation for a Darwin target, which predefines
     /// `__BLOCKS__`.
     pub(super) fn blocks(&self) -> bool {
-        self.zig.is_some() && self.target == crate::c5::target::Target::MacOSAarch64
+        self.zig.is_some() && self.target == crate::badc_codegen::target::Target::MacOSAarch64
     }
 
     /// The token at the cursor is the `^` of a block pointer, which opens
@@ -720,7 +725,7 @@ impl Compiler {
                         Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
                     }
                     let conv = inner_conv.take();
-                    self.pending.fn_ptr_type = Some(crate::c5::symbol::FnType {
+                    self.pending.fn_ptr_type = Some(crate::badc_codegen::symbol::FnType {
                         params: pp.fn_params(),
                         conv: conv.unwrap_or_default(),
                         conv_named: conv.is_some(),
@@ -744,7 +749,7 @@ impl Compiler {
                         + core::mem::take(&mut self.pending.fn_chain_array_levels);
                     self.pending.fn_chain_levels = inner_ptr_levels;
                     let conv = inner_conv.take();
-                    let f = crate::c5::symbol::FnType {
+                    let f = crate::badc_codegen::symbol::FnType {
                         params: pp.fn_params(),
                         conv: conv.unwrap_or_default(),
                         conv_named: conv.is_some(),
@@ -924,9 +929,9 @@ impl Compiler {
                 self.param_sizes.push(size);
             }
             inner_ty = (self.ptr_levels(pointee, inner_ptr_levels))
-                | crate::c5::types::ptr_quals_over_array(
+                | crate::badc_codegen::types::ptr_quals_over_array(
                     inner_ty,
-                    crate::c5::types::ptr_depth_of(outer_ty_before_inner),
+                    crate::badc_codegen::types::ptr_depth_of(outer_ty_before_inner),
                 );
         }
         Ok((idx, inner_ty, inner_array_size, own_levels + group_levels))
@@ -1000,7 +1005,7 @@ impl Compiler {
                 } else if self.at_attribute_specifier() {
                     self.skip_declarator_attributes(entity_start)?;
                     if let Some(n) = self.pending.attrs.addr_space.take() {
-                        decl_addr_space = (n, crate::c5::types::ptr_depth_of(ty) as u8);
+                        decl_addr_space = (n, crate::badc_codegen::types::ptr_depth_of(ty) as u8);
                     }
                 } else {
                     break;
@@ -1064,7 +1069,10 @@ impl Compiler {
             self.pending.base_is_function_type = false;
         }
         if absorb_fn_type_ptr {
-            ty = crate::c5::types::absorb_function_level(ty, crate::c5::types::ptr_depth_of(base));
+            ty = crate::badc_codegen::types::absorb_function_level(
+                ty,
+                crate::badc_codegen::types::ptr_depth_of(base),
+            );
         }
         let own_levels = leading_ptr_count - i64::from(absorb_fn_type_ptr);
         // The pointers of this frame and the enclosing ones apply to the base
@@ -1163,7 +1171,7 @@ impl Compiler {
             for &pidx in &pp.indices {
                 Self::restore_shadowed_symbol(&mut self.symbols[pidx]);
             }
-            self.pending.fn_ptr_type = Some(crate::c5::symbol::FnType {
+            self.pending.fn_ptr_type = Some(crate::badc_codegen::symbol::FnType {
                 params: pp.fn_params(),
                 ..Default::default()
             });

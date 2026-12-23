@@ -19,8 +19,8 @@ use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, AtomicOrder, BuiltinOption};
 use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::F128;
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::F128;
 use core::cmp::Ordering;
 
 mod asm;

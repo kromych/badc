@@ -15,8 +15,8 @@ use super::types::{
     narrow_const_to_ty, type_size_bytes,
 };
 use super::*;
+use crate::badc_codegen::ir::{imm_safe_binop, is_comparison_op};
 use crate::c5::ast::expr_ty;
-use crate::c5::ir::{imm_safe_binop, is_comparison_op};
 use crate::c5::irgen::Yields;
 use postfix::MemberRef;
 
@@ -55,7 +55,7 @@ impl<'a> Walker<'a> {
                 // precision, so the lexer's f64 pattern narrows to the
                 // f32 one and the value is tagged f32.
                 if is_float_ty(*ty) {
-                    return Ok(b.imm_f32(crate::c5::softfp::f64_to_f32(*bits)));
+                    return Ok(b.imm_f32(crate::badc_codegen::softfp::f64_to_f32(*bits)));
                 }
                 Ok(b.imm(*bits as i64))
             }
@@ -360,7 +360,7 @@ impl<'a> Walker<'a> {
                 match op {
                     UnOp::Neg => Some(v.wrapping_neg()),
                     UnOp::BitNot => Some(!v),
-                    UnOp::Renormalize { .. } => Some(crate::c5::ir::eval::eval_extend(
+                    UnOp::Renormalize { .. } => Some(crate::badc_codegen::ir::eval::eval_extend(
                         v,
                         super::access::load_kind_for(*ty, self.target),
                     )),
@@ -440,9 +440,9 @@ impl<'a> Walker<'a> {
                 if *kind == Intrinsic::ObjectSize as i64 && !self.optimize =>
             {
                 match self.ast.expr(args[1]) {
-                    Expr::IntLit { val, .. } => {
-                        Some(crate::c5::ir::object_size_fallback(*val, self.target))
-                    }
+                    Expr::IntLit { val, .. } => Some(
+                        crate::badc_codegen::ir::object_size_fallback(*val, self.target),
+                    ),
                     _ => None,
                 }
             }

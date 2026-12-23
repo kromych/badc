@@ -277,7 +277,7 @@ fn deeply_nested_unions_and_multidim_arrays_stay_bounded() {
         .expand
         .as_ref()
         .expect("depth-3 array should be lazily expandable");
-    let wide = crate::c5::vm::ExpandRef {
+    let wide = crate::badc_backend::vm::ExpandRef {
         unit_idx: aexp.unit_idx,
         type_tag: aexp.type_tag,
         addr: aexp.addr,
@@ -319,7 +319,7 @@ END Cyc.\n";
         .find(|s| s.name == "Cyc.p")
         .expect("Cyc.p symbol");
     assert!(
-        !crate::c5::types::is_struct_ty(p_sym.type_),
+        !crate::badc_codegen::types::is_struct_ty(p_sym.type_),
         "cyclic pointer tag escaped into struct band: {}",
         p_sym.type_
     );
@@ -379,7 +379,7 @@ export fn main() void = {\n\
         .find(|s| s.name == "g_cyc")
         .expect("g_cyc symbol");
     assert!(
-        !crate::c5::types::is_struct_ty(cyc_sym.type_),
+        !crate::badc_codegen::types::is_struct_ty(cyc_sym.type_),
         "cyclic pointer tag escaped into struct band: {}",
         cyc_sym.type_
     );
@@ -551,7 +551,7 @@ int main(void) {\n\
     )
     .compile()
     .expect("compile unsized ptr");
-    let pu_pointee = crate::c5::types::pointee_ty(
+    let pu_pointee = crate::badc_codegen::types::pointee_ty(
         prog.variables
             .iter()
             .find(|v| v.name == "pu")
@@ -563,7 +563,7 @@ int main(void) {\n\
     let _ = udbg.resume(StepMode::Continue, 10_000).unwrap();
     let uvars = udbg.frame_variables(0);
     let arr_addr = find_var(&uvars.globals, "arr").addr.expect("arr addr");
-    let pu_children = udbg.expand_value(&crate::c5::vm::ExpandRef {
+    let pu_children = udbg.expand_value(&crate::badc_backend::vm::ExpandRef {
         unit_idx: 0,
         type_tag: pu_pointee,
         addr: arr_addr,
@@ -630,7 +630,7 @@ fn sve_parameters_are_formal_parameters_in_dwarf() {
     )
     .compile()
     .expect("compile");
-    let info = crate::c5::elf_debug_info(&prog, Target::LinuxAarch64);
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxAarch64);
     let scale = (info.units.iter())
         .flat_map(|u| u.functions.iter())
         .find(|f| f.name == "scale")

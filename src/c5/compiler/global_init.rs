@@ -8,18 +8,18 @@
 //! split, the slot width, which relocation list a slot's address
 //! constant joins, and the type-mismatch warning.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::initializer::{InitElemReloc, InitLeaf};
-use crate::c5::types::Ty;
-use crate::c5::types::{is_pointer_ty, strip_unsigned};
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{is_pointer_ty, strip_unsigned};
 
 /// A value's type and the function type it leads to, with its depth.
-type TypedFn = (i64, (crate::c5::symbol::FnType, i64));
+type TypedFn = (i64, (crate::badc_codegen::symbol::FnType, i64));
 
 impl Compiler {
     /// True when the cast under the cursor applies to a
@@ -153,8 +153,8 @@ impl Compiler {
     pub(super) fn check_designator_initializer(
         &mut self,
         var_ty: i64,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
-        at: crate::c5::diag::Site,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<bool, C5Error> {
         if target_fn.is_none() {
             return Ok(false);
@@ -190,7 +190,7 @@ impl Compiler {
         let t = &self.symbols[idx];
         t.block_extern_active
             || t.is_extern_decl
-                && t.linkage == crate::c5::symbol::Linkage::External
+                && t.linkage == crate::badc_codegen::symbol::Linkage::External
                 && !t.has_initializer
     }
 
@@ -227,7 +227,7 @@ impl Compiler {
         }
         if self.names_extern_object(target_idx) {
             let name = self.symbols[target_idx].link_name().into();
-            let reloc = crate::c5::program::ExternDataReloc {
+            let reloc = crate::badc_codegen::program::ExternDataReloc {
                 data_offset: var_offset as u64,
                 symbol_name: name,
                 // The symbol's own `val` is a parse-time tentative slot
@@ -243,7 +243,7 @@ impl Compiler {
         }
         let bytes = (target_offset as u64).to_le_bytes();
         let pw = self.target.ptr_width_bytes();
-        let reloc = crate::c5::program::DataReloc {
+        let reloc = crate::badc_codegen::program::DataReloc {
             data_offset: var_offset as u64,
             target_offset: target_offset as u64,
             target_anchor: self.symbols[target_idx].val as u64,
@@ -294,12 +294,13 @@ impl Compiler {
                 // A string literal owns no symbol; the target is its own
                 // staged offset in `data`.
                 None => {
-                    self.tls_data_relocs.push(crate::c5::program::DataReloc {
-                        data_offset: off as u64,
-                        target_offset: value as u64,
-                        target_anchor: value as u64,
-                        target_sym: None,
-                    });
+                    self.tls_data_relocs
+                        .push(crate::badc_codegen::program::DataReloc {
+                            data_offset: off as u64,
+                            target_offset: value as u64,
+                            target_anchor: value as u64,
+                            target_sym: None,
+                        });
                 }
             },
             InitElemReloc::Code(sym_idx) => {
@@ -332,7 +333,7 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<(), C5Error> {
         // A block-scope `const` scalar object folds into a static
         // object's initializer (6.6p10). No-op at file scope.
@@ -349,7 +350,7 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<(), C5Error> {
         let at = self.site();
         // C11 6.5.1.1 generic selection as a static initializer element:
@@ -375,7 +376,7 @@ impl Compiler {
         }
         // A 32-bit pointer holding an address takes a 32-bit relocation,
         // which the data writers do not emit. TODO: `IMAGE_REL_*_ADDR32`.
-        if crate::c5::types::is_ptr32_ty(var_ty) {
+        if crate::badc_codegen::types::is_ptr32_ty(var_ty) {
             let cp = self.mark_parse();
             let leaf = self.parse_constant_init_value();
             if let Ok(InitLeaf { reloc, .. }) = leaf
@@ -553,7 +554,7 @@ impl Compiler {
             } else {
                 let bytes = (addr as u64).to_le_bytes();
                 let pw = self.target.ptr_width_bytes();
-                let reloc = crate::c5::program::DataReloc {
+                let reloc = crate::badc_codegen::program::DataReloc {
                     data_offset: var_offset as u64,
                     target_offset: addr as u64,
                     target_anchor: addr as u64,
@@ -614,10 +615,10 @@ impl Compiler {
     pub(super) fn check_constant_init_conversion(
         &mut self,
         var_ty: i64,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
         init_ty: i64,
         flags: (bool, bool),
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         let what = ("initializer", "declared", "init");
         let (declared, init) = ((var_ty, target_fn), (init_ty, &None));
@@ -635,7 +636,7 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
     ) -> Result<bool, C5Error> {
         let pre_paren = self.lex.snapshot();
         self.next()?;
@@ -694,8 +695,8 @@ impl Compiler {
         var_ty: i64,
         var_offset: i64,
         is_thread_local: bool,
-        target_fn: &Option<(crate::c5::symbol::FnType, i64)>,
-        at: crate::c5::diag::Site,
+        target_fn: &Option<(crate::badc_codegen::symbol::FnType, i64)>,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<(), C5Error> {
         // A floating destination takes the f64 folder: the integer
         // constant evaluator does not fold arithmetic on float

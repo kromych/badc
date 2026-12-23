@@ -7,15 +7,15 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::super::ast::{Expr, ExprId, UnOp};
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::ir::BinOp;
-use super::super::softfloat::{F128, Format};
 use super::super::token::Token;
 use super::Compiler;
 use super::const_expr::{ConstVal, float_format};
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::softfloat::{F128, Format};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     add_ptr_level, is_floating_scalar, is_long_double_ty, is_pointer_ty, is_struct_ty,
     long_double_ty, plain_char_ty, pointer_to_const, strip_unsigned, unsigned_ty, void_ptr_ty,
     void_ty,
@@ -385,7 +385,7 @@ impl Compiler {
             return None;
         };
         let start = data_off as usize;
-        if self.size_of_type(crate::c5::types::pointee_ty(str_ty)) != 1 {
+        if self.size_of_type(crate::badc_codegen::types::pointee_ty(str_ty)) != 1 {
             return None;
         }
         let len = self.data[start..].iter().position(|&b| b == 0)?;
@@ -617,7 +617,7 @@ impl Compiler {
         name: &str,
         pos: usize,
         want: i64,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) -> Result<ExprId, C5Error> {
         let zero = self.value_is_null_pointer_constant();
         let untyped = self.last_emit_was_indirect_call();
@@ -684,7 +684,7 @@ impl Compiler {
     /// GCC's class of `ty`, no array or function type; `promoted` takes
     /// a `_Bool` or an enumerated type as the `int` it promotes to.
     fn type_class(&self, ty: i64, promoted: bool) -> TypeClass {
-        use crate::c5::types::{enum_id_of, is_vector_ty, is_void_ty, struct_id_of};
+        use crate::badc_codegen::types::{enum_id_of, is_vector_ty, is_void_ty, struct_id_of};
         if is_pointer_ty(ty) {
             TypeClass::Pointer
         } else if is_void_ty(ty) {
@@ -761,7 +761,7 @@ impl Compiler {
 
     /// The encoding of the real floating type `ty`.
     fn fp_layout(&self, ty: i64) -> FpLayout {
-        use crate::c5::target::LongDoubleKind;
+        use crate::badc_codegen::target::LongDoubleKind;
         if strip_unsigned(ty) == Ty::Float as i64 {
             return FpLayout::Single;
         }
@@ -1017,7 +1017,7 @@ impl Compiler {
     /// `x` of real floating type `ty` with its sign clear; `long double`
     /// values are `double`s.
     fn ast_fp_abs(&mut self, x: ExprId, ty: i64) -> ExprId {
-        use crate::c5::op::Intrinsic;
+        use crate::badc_codegen::op::Intrinsic;
         let float = Ty::Float as i64;
         let wide = is_long_double_ty(ty) && self.target.long_double().computes_wide();
         let (kind, op_ty) = if ty == float {
@@ -1187,7 +1187,7 @@ impl Compiler {
     /// after the usual arithmetic conversions (C99 6.3.1.8). Both must be
     /// arithmetic and one floating.
     fn relation_common_ty(&self, name: &str, a: i64, b: i64) -> Result<i64, C5Error> {
-        use crate::c5::types::{is_floating_scalar, is_integer_scalar_ty};
+        use crate::badc_codegen::types::{is_floating_scalar, is_integer_scalar_ty};
         let arithmetic = |t: i64| is_floating_scalar(t) || is_integer_scalar_ty(t);
         if !(arithmetic(a) && arithmetic(b)) || !(is_floating_scalar(a) || is_floating_scalar(b)) {
             return Err(self.compile_err(
@@ -1195,7 +1195,7 @@ impl Compiler {
                 format!("non-floating-point arguments in call to `{name}`"),
             ));
         }
-        Ok(crate::c5::types::fp_result_ty(a, b))
+        Ok(crate::badc_codegen::types::fp_result_ty(a, b))
     }
 
     /// A call to a C99 7.12.14 comparison builtin, the `(` consumed: each

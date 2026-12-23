@@ -5,15 +5,15 @@
 use alloc::boxed::Box;
 
 use super::super::ast::{Expr, ExprId, UnOp};
-use super::super::diag::Code;
-use super::super::error::C5Error;
-use super::super::ir::BinOp;
-use super::super::symbol::{FnParams, FnType};
 use super::super::token::Token;
 use super::Compiler;
-use crate::c5::target::CallConv;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::symbol::{FnParams, FnType};
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_void_ty, level_qual_bits,
     pointee_ty, ptr_depth_of, strip_unsigned, struct_id_of, struct_ptr_depth, unqualified_at_level,
     unqualified_object_ty, unqualified_version_ty, with_quals,
@@ -102,7 +102,7 @@ impl Compiler {
         &mut self,
         to: (i64, &Option<(FnType, i64)>),
         from: (i64, &Option<(FnType, i64)>),
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
         what: (&str, &str, &str),
     ) -> Result<(), C5Error> {
         let ((to_ty, Some((tf, td))), (from_ty, Some((ff, fd)))) = (to, from) else {
@@ -164,10 +164,10 @@ impl Compiler {
         to: (i64, &Option<(FnType, i64)>),
         from: (i64, &Option<(FnType, i64)>),
         to_declared: bool,
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
         what: (&str, &str, &str),
     ) -> Result<bool, C5Error> {
-        use crate::c5::types::is_void_ptr_ty;
+        use crate::badc_codegen::types::is_void_ptr_ty;
         let (fn_side, other) = match (to.1, from.1) {
             (None, None) => return Ok(false),
             (Some(_), Some(_)) => {
@@ -210,7 +210,7 @@ impl Compiler {
     /// dimension a level its value decays through.
     pub(super) fn field_fn_type(
         &self,
-        field: &crate::c5::types::StructField,
+        field: &crate::badc_codegen::types::StructField,
     ) -> Option<(FnType, i64)> {
         if field.fn_ptr_indirection <= 0 && field.fn_type.params.types.is_empty() {
             return None;
@@ -237,7 +237,7 @@ impl Compiler {
     /// its depth.
     pub(super) fn field_elem_fn_type(
         &self,
-        field: &crate::c5::types::StructField,
+        field: &crate::badc_codegen::types::StructField,
     ) -> Option<(FnType, i64)> {
         let depth = field.fn_ptr_indirection;
         let (f, _) = self.field_fn_type(field)?;
@@ -249,7 +249,7 @@ impl Compiler {
     pub(super) fn typed_text(&self, ty: i64, f: &Option<(FnType, i64)>) -> alloc::string::String {
         match f {
             Some((f, depth)) => self.fn_type_text(ty, f, *depth),
-            None => crate::c5::types::format_type(ty, &self.structs),
+            None => crate::badc_codegen::types::format_type(ty, &self.structs),
         }
     }
 
@@ -404,7 +404,7 @@ impl Compiler {
     /// value tagged `tag`: the tag holds the return type plus a pointer
     /// level for each pointer in the chain, one for a designator.
     pub(super) fn fn_type_text(&self, tag: i64, f: &FnType, depth: i64) -> alloc::string::String {
-        crate::c5::types::fn_type_spelling(tag, f, depth, &self.structs)
+        crate::badc_codegen::types::fn_type_spelling(tag, f, depth, &self.structs)
     }
 
     /// The function type a call through `callee` has: the callee's, when
@@ -460,9 +460,9 @@ impl Compiler {
         &mut self,
         (to_ty, to): (i64, &FnType),
         (from_ty, from): (i64, &FnType),
-        at: crate::c5::diag::Site,
+        at: crate::badc_codegen::diag::Site,
     ) {
-        let void = crate::c5::types::void_ty();
+        let void = crate::badc_codegen::types::void_ty();
         let generic = |ret: i64, f: &FnType| {
             is_void_ty(ret)
                 && f.params.prototyped

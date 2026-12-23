@@ -197,7 +197,7 @@ fn emit_source_fingerprint() -> String {
     format!("{h:016x}")
 }
 
-#[path = "src/c5/lz.rs"]
+#[path = "src/badc_backend/lz.rs"]
 #[allow(dead_code)]
 mod lz;
 extern crate alloc;

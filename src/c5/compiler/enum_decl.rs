@@ -15,17 +15,17 @@
 //! moves together. The constants loop reuses
 //! `parse_constant_int` for explicit values like `B = 1 << 8`.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::error::C5Error;
-use super::super::symbol::{FnParams, FnType};
 use super::super::token::Token;
 use super::Compiler;
-use crate::c5::types::EnumDef;
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::symbol::{FnParams, FnType};
+use crate::badc_codegen::types::EnumDef;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for, unsigned_ty,
 };
 
@@ -178,7 +178,9 @@ impl Compiler {
                 (Some(name), None) => self.define_enum_tag(name)?,
                 (None, None) => {
                     self.structs
-                        .push(crate::c5::types::StructDef::incomplete_tag("", false, true));
+                        .push(crate::badc_codegen::types::StructDef::incomplete_tag(
+                            "", false, true,
+                        ));
                     self.structs.len() - 1
                 }
             };

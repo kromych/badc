@@ -591,7 +591,7 @@ fn inline_asm_align_beyond_section_default_accepted() {
     let rd_u64 = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
     let e_phoff = rd_u64(0x20) as usize;
     let e_phnum = rd_u16(0x38) as usize;
-    use crate::c5::object::elf_abi::PF_X;
+    use crate::badc_backend::object::elf_abi::PF_X;
     let mut exec_seen = false;
     for i in 0..e_phnum {
         let ph = e_phoff + i * 56;
@@ -615,7 +615,7 @@ fn inline_asm_align_beyond_section_default_accepted() {
 /// host glibc actually resolves a versioned default.
 #[test]
 fn versioned_import_emits_gnu_version_section_headers() {
-    use crate::c5::object::elf_abi::{
+    use crate::badc_backend::object::elf_abi::{
         SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM, SHT_STRTAB,
     };
     let src = super::load_fixture("elf_symbol_version_default.c");
@@ -685,7 +685,7 @@ fn versioned_import_emits_gnu_version_section_headers() {
     // function symbols (e.g. `main`) must name the shifted .text index,
     // not the pre-shift one, or a debugger / objdump attributes them to
     // the wrong section.
-    use crate::c5::object::elf_abi::SHT_SYMTAB;
+    use crate::badc_backend::object::elf_abi::SHT_SYMTAB;
     let text_idx = (0..e_shnum)
         .find(|&i| sh_type(i) == 1 && name_at(sh_name(i)) == ".text") // SHT_PROGBITS
         .expect(".text section present") as u16;

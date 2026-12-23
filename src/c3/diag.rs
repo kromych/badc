@@ -4,7 +4,7 @@ use alloc::string::String;
 use core::fmt;
 
 use super::span::{LineMap, Span};
-use crate::c5::diag::{Code, Diagnostic, Level, Loc};
+use crate::badc_codegen::diag::{Code, Diagnostic, Level, Loc};
 
 /// Frontend phase that reported an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

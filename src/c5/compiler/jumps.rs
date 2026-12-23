@@ -11,11 +11,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::ast::{LabelId, Stmt, StmtId};
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::Compiler;
 use super::seh::SehPart;
 use super::stmt::Cleanup;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
 
 /// An open scope: its id and its cleanups, in declaration order.
 pub(super) struct CleanupScope {

@@ -1,10 +1,10 @@
 //! `-ffixed-REG`: a reserved register receives no allocator value and no
 //! emitter scratch pick, while the ABI and inline asm still name it.
 
-use crate::c5::codegen::ssa::reg_alloc::{
+use crate::badc_codegen::ssa::reg_alloc::{
     self, Allocation, FP_SCRATCH_COUNT, NO_FP_SCRATCH, Place, RegBanks,
 };
-use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
 use crate::{Compiler, FixedReg, FixedRegs, NativeOptions, Target, fixed_register};
 
 /// Sixteen integers and twenty doubles live across calls, more than
@@ -62,7 +62,7 @@ fn allocation(src: &str, target: Target, name: &str, fixed: FixedRegs) -> Alloca
         .iter_mut()
         .find(|f| f.name == name)
         .unwrap_or_else(|| panic!("function `{name}` not found"));
-    crate::c5::codegen::ssa::mem2reg::run(f);
+    crate::badc_codegen::ssa::mem2reg::run(f);
     reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
         reg_alloc::allocate(f, target, fixed)
     })
@@ -335,7 +335,7 @@ fn text_under(src: &str, target: Target, fixed: FixedRegs) -> Result<Vec<u8>, St
         fixed_regs: fixed,
         ..NativeOptions::default()
     };
-    crate::c5::codegen::lower_for(&program, target, opts)
+    crate::badc_codegen::lower_for(&program, target, opts)
         .map(|b| b.text)
         .map_err(|e| e.to_string())
 }

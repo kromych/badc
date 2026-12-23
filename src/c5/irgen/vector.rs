@@ -72,8 +72,8 @@ impl<'a> Walker<'a> {
         elem_ty: i64,
         size: i64,
         both_vectors: bool,
-    ) -> Option<(crate::c5::ir::VecLane, i64)> {
-        use crate::c5::ir::VecLane;
+    ) -> Option<(crate::badc_codegen::ir::VecLane, i64)> {
+        use crate::badc_codegen::ir::VecLane;
         if !matches!(size, 8 | 16 | 32 | 64)
             || !both_vectors
             || is_vector_compare_op(op)
@@ -114,7 +114,7 @@ impl<'a> Walker<'a> {
     fn vec_binop_parts(
         &mut self,
         b: &mut SsaBuilder,
-        (lane_op, lane, width): (BinOp, crate::c5::ir::VecLane, i64),
+        (lane_op, lane, width): (BinOp, crate::badc_codegen::ir::VecLane, i64),
         ops: [(ValueId, bool); 2],
         size: i64,
         align: i64,
@@ -239,7 +239,7 @@ impl<'a> Walker<'a> {
     }
 
     /// `op` over an integer vector as the SIMD row of the target that
-    /// computes it ([`crate::c5::simd::find`]), once per part of the width
+    /// computes it ([`crate::badc_codegen::simd::find`]), once per part of the width
     /// the row takes ([`widest_part`]): a comparison of two vectors,
     /// `<` and `<=` and their unsigned forms as the swapped `>` and `>=`,
     /// a shift by a constant count less than the lane width, or one by the
@@ -254,7 +254,7 @@ impl<'a> Walker<'a> {
         rhs: ExprId,
         ty: i64,
     ) -> Result<Option<ValueId>, WalkError> {
-        use crate::c5::simd::{Form, Sem};
+        use crate::badc_codegen::simd::{Form, Sem};
         use BinOp as B;
         let size = self.struct_size(ty);
         if !matches!(size, 8 | 16 | 32 | 64)
@@ -295,7 +295,8 @@ impl<'a> Walker<'a> {
             (B::Shru, false, Some(_)) => (Sem::Shr(w), Form::Shift, false),
             _ => return Ok(None),
         };
-        let find = |n: i64| crate::c5::simd::find(self.target, self.x86, sem, form, n as u8);
+        let find =
+            |n: i64| crate::badc_codegen::simd::find(self.target, self.x86, sem, form, n as u8);
         let Some((row, width)) = widest_part(size, find) else {
             return match sem {
                 Sem::ShlVar(_) | Sem::ShrVar(_) | Sem::SarVar(_) => {
@@ -321,12 +322,12 @@ impl<'a> Walker<'a> {
     fn walk_shift_by_signed_lanes(
         &mut self,
         b: &mut SsaBuilder,
-        sem: crate::c5::simd::Sem,
+        sem: crate::badc_codegen::simd::Sem,
         lhs: ExprId,
         rhs: ExprId,
         size: i64,
     ) -> Result<Option<ValueId>, WalkError> {
-        use crate::c5::simd::{Form, Sem, find};
+        use crate::badc_codegen::simd::{Form, Sem, find};
         let (w, signed, right) = match sem {
             Sem::ShlVar(w) => (w, false, false),
             Sem::ShrVar(w) => (w, false, true),
@@ -374,7 +375,7 @@ impl<'a> Walker<'a> {
             && (!self.target.is_wasm() || self.wasm_simd128)
             && !is_floating_scalar(elem_ty)
         {
-            use crate::c5::simd::{Form, Sem};
+            use crate::badc_codegen::simd::{Form, Sem};
             let sem = match (op, load_kind_for(elem_ty, self.target).int_bytes()) {
                 (UnOp::BitNot, _) => Some(Sem::Not),
                 (UnOp::Neg, Some(w)) => Some(Sem::Neg(w)),
@@ -382,7 +383,7 @@ impl<'a> Walker<'a> {
             };
             let row = sem.and_then(|s| {
                 widest_part(size, |n| {
-                    crate::c5::simd::find(self.target, self.x86, s, Form::V, n as u8)
+                    crate::badc_codegen::simd::find(self.target, self.x86, s, Form::V, n as u8)
                 })
             });
             if let Some((row, width)) = row {
@@ -499,8 +500,8 @@ impl<'a> Walker<'a> {
         args: &[ExprId],
         imm: Option<u8>,
     ) -> Result<ValueId, WalkError> {
-        use crate::c5::simd;
-        use crate::c5::simd::{Form, Ret};
+        use crate::badc_codegen::simd;
+        use crate::badc_codegen::simd::{Form, Ret};
         let row = simd::get(op);
         let form = row.form;
         if let Form::Sve(f) = form {
@@ -535,11 +536,11 @@ impl<'a> Walker<'a> {
     fn walk_sve_row(
         &mut self,
         b: &mut SsaBuilder,
-        (op, form): (u32, crate::c5::simd::SveForm),
+        (op, form): (u32, crate::badc_codegen::simd::SveForm),
         args: &[ExprId],
         imm: Option<u8>,
     ) -> Result<ValueId, WalkError> {
-        use crate::c5::simd::{SveElems, SveShape};
+        use crate::badc_codegen::simd::{SveElems, SveShape};
         let mut ops: alloc::vec::Vec<ValueId> = alloc::vec::Vec::with_capacity(args.len());
         for &a in args {
             let sve = crate::c5::ast::expr_ty(self.ast.expr(a)).and_then(|t| self.sve_kind(t));
@@ -548,11 +549,11 @@ impl<'a> Walker<'a> {
                 None => self.walk_expr_rvalue(b, a)?,
             });
         }
-        let lane = crate::c5::simd::get(op).int_width;
+        let lane = crate::badc_codegen::simd::get(op).int_width;
         match form.shape {
             SveShape::Load | SveShape::Store => {
                 let store = form.shape == SveShape::Store;
-                let kind = crate::c5::op::Intrinsic::sve_governed(lane, store);
+                let kind = crate::badc_codegen::op::Intrinsic::sve_governed(lane, store);
                 Ok(b.intrinsic(kind as i64, ops))
             }
             SveShape::Reduce if form.elems == SveElems::Float && lane == 4 => {
@@ -573,7 +574,7 @@ impl<'a> Walker<'a> {
         imm: Option<u8>,
         mut ops: alloc::vec::Vec<ValueId>,
     ) -> ValueId {
-        let row = crate::c5::simd::get(op);
+        let row = crate::badc_codegen::simd::get(op);
         let result_bytes = if row.form.returns_vector() {
             i64::from(row.ret_bytes())
         } else {

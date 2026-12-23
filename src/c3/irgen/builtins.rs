@@ -2,11 +2,11 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, AtomicRmwOp, BinOp, BitCountOp, FpCastKind, FpMask, LoadKind, MemOrder, StoreKind,
     ValueId,
 };
-use crate::c5::op::Intrinsic;
+use crate::badc_codegen::op::Intrinsic;
 
 use super::stmt::FuncIrGen;
 use crate::c3::hir::{C3Builtin, TypedExpr};

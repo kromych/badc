@@ -66,12 +66,12 @@ use super::super::ast::expr_ty;
 use super::super::ast::{
     Decl, Expr, ExprId, LocalInit, MemTransferOp, SLOT_ALIGN, SrcPos, Stmt, StmtId, UnOp,
 };
-use super::super::ir::BinOp;
 use super::super::token::Token;
 use super::Compiler;
 use super::expr::{MAX_MEM_TRANSFER_ALIGN, mem_transfer_fits};
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::ir::BinOp;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     add_ptr_level, has_volatile_marker, is_bool_ty, is_floating_ty, is_pointer_ty,
     is_struct_value_ty, is_unsigned_ty, narrow_const_int, strip_object_const, unsigned_ty,
 };

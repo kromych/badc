@@ -88,7 +88,7 @@ fn parser_and_ast_dump() {
 
 #[test]
 fn type_table_layouts_follow_the_c3_type_sizes() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     use types::{TypeId, TypeTable};
     // C3 fixes `int` at 32 bits, `long` at 64 and `int128` at 128; `usz` is
     // pointer sized; a slice is a pointer and a length, and `any` a pointer
@@ -175,7 +175,7 @@ fn struct_members_after_inner_aggregates_follow_their_padded_size() {
 
 #[test]
 fn c_char_signedness_follows_the_target_c_abi() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     // Plain `char` is unsigned under AAPCS64 on Linux and signed on Apple
     // arm64 and Windows arm64, as the C frontend has it.
     for (target, signed) in [
@@ -241,7 +241,7 @@ fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
         is_interface: false,
         file: parse(src)?,
     };
-    analyze_units(&[unit], crate::c5::target::Target::LinuxX64)
+    analyze_units(&[unit], crate::badc_codegen::target::Target::LinuxX64)
 }
 
 /// The 128-bit pattern of the `bits`-wide value `v`, sign-extended for a
@@ -2208,7 +2208,7 @@ fn imports_pull_the_bundled_standard_library_modules() {
     assert!(!is_stdlib_module("app::io"));
     let mut all = std_units;
     all.push(unit);
-    analyze_units(&all, crate::c5::target::Target::LinuxX64).expect("analyzes with std");
+    analyze_units(&all, crate::badc_codegen::target::Target::LinuxX64).expect("analyzes with std");
 }
 
 #[cfg(feature = "std")]
@@ -3584,7 +3584,7 @@ fn types_optionals_operators_inline_methods_and_errors() {
 /// whose C library has no `syscall`, refuses it.
 #[test]
 fn syscall_builtin_calls_the_c_library_syscall() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let src = "fn int main() => (int)$$syscall(39, 1, 2);";
     for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
         let opts = CompileOptions::default()
@@ -3646,7 +3646,7 @@ fn syscall_builtin_calls_the_c_library_syscall() {
 /// host processor's are nonzero and do not decrease.
 #[test]
 fn sysclock_reads_the_processors_counter() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let src = "fn int main() {\n\
                    ulong t1 = $$sysclock();\n\
                    int x;\n\
@@ -3690,7 +3690,7 @@ fn sysclock_reads_the_processors_counter() {
 /// import it from their C library.
 #[test]
 fn atexit_is_a_c_library_import_except_on_linux() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let src = "extern fn int atexit(void* func);\nfn void bye() {}\n\
                fn int main() { return atexit((void*)&bye); }";
     for target in [
@@ -3715,7 +3715,7 @@ fn atexit_is_a_c_library_import_except_on_linux() {
 /// external function the link takes from badc's C library.
 #[test]
 fn an_extern_function_binds_as_the_headers_bind_it() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let names = ["fflush", "labs", "pow", "strdup"];
     let src = "extern fn int fflush(void* f);\nextern fn long labs(long x);\n\
                extern fn double pow(double x, double y);\nextern fn char* strdup(char* s);\n\
@@ -3793,7 +3793,7 @@ fn narrow_call_results_are_extended() {
 /// for the target.
 #[test]
 fn rounding_modes_are_the_bundled_fenv_values() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let src = "#include <fenv.h>\nFE_TOWARDZERO FE_TONEAREST FE_UPWARD FE_DOWNWARD\n";
     for target in [
         Target::MacOSAarch64,
@@ -6378,8 +6378,8 @@ fn a_windows_program_requests_the_libraries_c3c_links_by_default() {
 
 /// The `(gpr, fpr)` masks an `asm { }` block's template takes as clobbers.
 #[cfg(feature = "inline-asm")]
-fn asm_writes(target: crate::c5::target::Target, t: &str) -> (u32, u32) {
-    crate::c5::codegen::asm_template_writes(target, t.as_bytes())
+fn asm_writes(target: crate::badc_codegen::target::Target, t: &str) -> (u32, u32) {
+    crate::badc_codegen::asm_template_writes(target, t.as_bytes())
 }
 
 /// SYSCALL writes RCX and R11, CPUID the four accumulators, a one-operand
@@ -6387,7 +6387,7 @@ fn asm_writes(target: crate::c5::target::Target, t: &str) -> (u32, u32) {
 #[test]
 #[cfg(feature = "inline-asm")]
 fn asm_block_x86_instructions_write_their_implicit_registers() {
-    let x = crate::c5::target::Target::LinuxX64;
+    let x = crate::badc_codegen::target::Target::LinuxX64;
     let gprs = |t| asm_writes(x, t).0;
     let (ax, cx, dx, bx, si, di) = (1, 1 << 1, 1 << 2, 1 << 3, 1 << 6, 1 << 7);
     assert_eq!(gprs("movq $39, %%rax\nsyscall"), ax | cx | 1 << 11);
@@ -6416,7 +6416,7 @@ fn asm_block_x86_instructions_write_their_implicit_registers() {
 #[test]
 #[cfg(feature = "inline-asm")]
 fn asm_block_aarch64_instructions_write_their_implicit_registers() {
-    let a = crate::c5::target::Target::LinuxAarch64;
+    let a = crate::badc_codegen::target::Target::LinuxAarch64;
     assert_eq!(asm_writes(a, "bl f"), (1 << 30, 0));
     assert_eq!(asm_writes(a, "mov x8, #93\nsvc #0"), (1 << 8, 0));
     assert_eq!(asm_writes(a, "add %0, %1, %2"), (0, 0));
@@ -6430,8 +6430,8 @@ fn asm_block_aarch64_instructions_write_their_implicit_registers() {
 #[test]
 #[cfg(feature = "inline-asm")]
 fn asm_block_aarch64_operands_bind_in_written_order() {
-    use crate::c5::ir::{AsmConstraint, Inst};
-    use crate::c5::target::Target;
+    use crate::badc_codegen::ir::{AsmConstraint, Inst};
+    use crate::badc_codegen::target::Target;
     for target in [Target::LinuxAarch64, Target::MacOSAarch64] {
         let lower = |body: &str| {
             let src = alloc::format!(
@@ -6441,7 +6441,7 @@ fn asm_block_aarch64_operands_bind_in_written_order() {
                 .with_target(target)
                 .with_stdlib(false);
             let prog = compile_source_with_options(&src, &opts).expect("compiles");
-            let asm = (crate::c5::codegen::ssa::bodies::prebuilt(&prog)
+            let asm = (crate::badc_codegen::ssa::bodies::prebuilt(&prog)
                 .iter()
                 .flat_map(|f| &f.insts))
             .find_map(|i| match i {
@@ -6471,7 +6471,7 @@ fn asm_block_aarch64_operands_bind_in_written_order() {
 /// on; a `$if` condition naming no constant is an error, not a false one.
 #[test]
 fn env_constants_follow_the_target_and_ct_if_diagnoses_an_unresolved_path() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     for (target, os, arch) in [
         (Target::LinuxX64, "LINUX", "X86_64"),
         (Target::LinuxAarch64, "LINUX", "AARCH64"),
@@ -6515,7 +6515,7 @@ fn env_constants_follow_the_target_and_ct_if_diagnoses_an_unresolved_path() {
 /// the other targets import it from their C library.
 #[test]
 fn snprintf_is_a_c_library_import_except_on_windows() {
-    use crate::c5::target::Target;
+    use crate::badc_codegen::target::Target;
     let src = "extern fn int snprintf(char* buf, usz size, char* fmt, ...);\n\
                fn int main() { char[8] buf; return snprintf(&buf, 8, \"%d\", 7); }";
     for target in [
@@ -6620,7 +6620,7 @@ fn analyze_with(
         is_interface: false,
         file: parse(src).expect("parses"),
     };
-    analyze_units_with_warnings(&[unit], crate::c5::target::Target::LinuxX64, cfg)
+    analyze_units_with_warnings(&[unit], crate::badc_codegen::target::Target::LinuxX64, cfg)
 }
 
 fn feature_config(set: &[&str], removed: &[&str]) -> SemaConfig {

@@ -42,7 +42,7 @@ impl<'a> Walker<'a> {
                 // whole statement: the seal's own trap is the code the
                 // intrinsic would emit, so the statement is the seal.
                 if let Expr::Intrinsic { kind, .. } = self.ast.expr(e)
-                    && *kind == crate::c5::op::Intrinsic::Trap as i64
+                    && *kind == crate::badc_codegen::op::Intrinsic::Trap as i64
                 {
                     // Under `-fsanitize=unreachable`, its handler's call first.
                     let check = self.ast.checks.get(&e).copied();
@@ -62,7 +62,9 @@ impl<'a> Walker<'a> {
                     if matches!(self.ast.expr(*callee), Expr::Ident { sym, .. }
                         if self.symbols.get(*sym as usize).is_some_and(|s| s.is_noreturn)));
                 let noreturn_intrinsic = match self.ast.expr(e) {
-                    Expr::Intrinsic { kind, .. } => crate::c5::op::Intrinsic::is_noreturn(*kind),
+                    Expr::Intrinsic { kind, .. } => {
+                        crate::badc_codegen::op::Intrinsic::is_noreturn(*kind)
+                    }
                     Expr::MsIntrinsic { op, .. } => op.is_noreturn(),
                     _ => false,
                 };

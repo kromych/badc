@@ -5,8 +5,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 
 use crate::Target;
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{StoreKind, ValueId};
+use crate::badc_codegen::ir::{StoreKind, ValueId};
+use crate::badc_codegen::ssa::build::SsaBuilder;
 
 use crate::fortran::hir::*;
 use crate::fortran::parser::entry::SELECTOR;

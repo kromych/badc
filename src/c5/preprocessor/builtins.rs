@@ -7,8 +7,8 @@
 //! the parser's library-alias binding are all derived from them, so they
 //! cannot drift apart.
 
-use crate::c5::op::Intrinsic;
-use crate::c5::target::Target;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::Target;
 
 /// How badc supplies a builtin.
 #[derive(Clone, Copy)]
@@ -588,8 +588,8 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
         },
         None => {
             library_alias(name).is_some()
-                || crate::c5::simd::lookup(name)
-                    .is_some_and(|op| crate::c5::simd::on_target(op, target))
+                || crate::badc_codegen::simd::lookup(name)
+                    .is_some_and(|op| crate::badc_codegen::simd::on_target(op, target))
         }
     }
 }

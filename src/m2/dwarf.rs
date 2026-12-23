@@ -6,11 +6,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag};
-use crate::c5::program::VariableInfo;
-use crate::c5::types::Ty;
-use crate::c5::types::{EnumDef, StructDef, StructField};
-use crate::c5::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
+use crate::badc_backend::debug_info::{
+    FnShape, ObjectType, Shape, TypeShapes, VOID_PTR, VOID_TAG, int_tag,
+};
+use crate::badc_codegen::program::VariableInfo;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{EnumDef, StructDef, StructField};
+use crate::badc_codegen::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 
 use super::hir::TypedProc;
 use super::irgen::{LocalStorage, ParamStorage};

@@ -5,15 +5,17 @@
 //! `__builtin_constant_p`.
 
 use super::super::ast::Spelling;
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::expr::TypeName;
 use super::{Compiler, Extent, ObjectRef};
-use crate::c5::ir::object_size_fallback;
-use crate::c5::types::StructField;
-use crate::c5::types::Ty;
-use crate::c5::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::ir::object_size_fallback;
+use crate::badc_codegen::types::StructField;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
+    is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth,
+};
 
 impl Compiler {
     /// Whether `sizeof ( id )` is the bare-identifier form: the identifier
@@ -244,7 +246,7 @@ impl Compiler {
             match self.ast.expr(id) {
                 Expr::Cast { child, .. } => id = *child,
                 Expr::Binary {
-                    op: super::super::ir::BinOp::Add | super::super::ir::BinOp::Sub,
+                    op: crate::badc_codegen::ir::BinOp::Add | crate::badc_codegen::ir::BinOp::Sub,
                     lhs,
                     ..
                 } => id = *lhs,
@@ -316,7 +318,7 @@ impl Compiler {
             );
             let node = self.ast.push_expr(
                 super::super::ast::Expr::Intrinsic {
-                    kind: crate::c5::op::Intrinsic::ObjectSize as i64,
+                    kind: crate::badc_codegen::op::Intrinsic::ObjectSize as i64,
                     args: alloc::vec![id, type_lit],
                     ty,
                 },
@@ -676,7 +678,7 @@ impl Compiler {
                 let pos = self.ast_src_pos();
                 let node = self.ast.push_expr(
                     super::super::ast::Expr::Intrinsic {
-                        kind: crate::c5::op::Intrinsic::ConstantP as i64,
+                        kind: crate::badc_codegen::op::Intrinsic::ConstantP as i64,
                         args: alloc::vec![id],
                         ty: self.ty,
                     },
@@ -705,8 +707,8 @@ impl Compiler {
     /// accesses, and division do not.
     fn constant_p_operand_defers(&self, id: super::super::ast::ExprId) -> bool {
         use super::super::ast::{Expr, UnOp};
-        use super::super::ir::BinOp;
-        use crate::c5::types::{is_struct_value_ty, is_volatile_ty, segment_of_ty};
+        use crate::badc_codegen::ir::BinOp;
+        use crate::badc_codegen::types::{is_struct_value_ty, is_volatile_ty, segment_of_ty};
         let plain_load =
             |ty| !is_volatile_ty(ty) && segment_of_ty(ty).is_none() && !is_struct_value_ty(ty);
         match self.ast.expr(id) {

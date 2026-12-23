@@ -24,8 +24,8 @@ use super::eval::{EvalEnv, EvalFrame, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::options::{self, Operand};
 use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
-use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::{F128, Format};
+use crate::badc_codegen::bigint::BigInt;
+use crate::badc_codegen::softfloat::{F128, Format};
 
 /// Whether the cast builtin `name` takes its destination from an error
 /// union's payload and from an optional's child; `None` for other builtins.

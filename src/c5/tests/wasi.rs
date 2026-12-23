@@ -8,11 +8,11 @@ use std::sync::OnceLock;
 
 use super::node::{NodeWorker, Unsupported, WasiRunResult};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
-use crate::c5::codegen::{NativeOptions, OutputKind};
+use crate::badc_backend::object::{Machine, dwarf_read};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::target::Target;
+use crate::badc_codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
-use crate::c5::diag::Code;
-use crate::c5::object::{Machine, dwarf_read};
-use crate::c5::target::Target;
 use crate::emit_native_reporting;
 use crate::runtime::embedded_runtime;
 use crate::{WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, parse_wasm_object};
@@ -52,7 +52,7 @@ fn compile_wasi_obj(
     optimize: bool,
     debug_info: bool,
     auto_var_init: AutoVarInit,
-) -> Result<WasmObject, crate::c5::C5Error> {
+) -> Result<WasmObject, crate::badc_codegen::C5Error> {
     compile_wasi_obj_opts(src, source_name, optimize, false, debug_info, auto_var_init)
 }
 
@@ -63,7 +63,7 @@ fn compile_wasi_obj_opts(
     simd128: bool,
     debug_info: bool,
     auto_var_init: AutoVarInit,
-) -> Result<WasmObject, crate::c5::C5Error> {
+) -> Result<WasmObject, crate::badc_codegen::C5Error> {
     let opts = CompileOptions {
         source_label: source_name.to_string(),
         no_entry_point: true,
@@ -83,7 +83,10 @@ fn compile_wasi_obj_opts(
     parse_wasm_object(&emitted.image, source_name)
 }
 
-fn link_wasi_objs(objs: Vec<WasmObject>, strip_debug: bool) -> Result<Vec<u8>, crate::c5::C5Error> {
+fn link_wasi_objs(
+    objs: Vec<WasmObject>,
+    strip_debug: bool,
+) -> Result<Vec<u8>, crate::badc_codegen::C5Error> {
     let mut items = Vec::with_capacity(objs.len() + 1);
     items.push(WasmLinkItem::Object(Box::new(
         cached_wasi_runtime_obj().clone(),
@@ -1371,7 +1374,7 @@ fn wasi_libm_matches_the_interpreters_bits() {
 #[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn each_wasm_on_demand_sources_index_lists_the_names_it_defines() {
     use crate::OnDemandSources;
-    use crate::c5::codegen::wasm::reloc::sym_flag;
+    use crate::badc_codegen::wasm::reloc::sym_flag;
     use alloc::collections::BTreeSet;
     let mut wrong = Vec::new();
     for target in Target::ALL.into_iter().filter(|t| t.is_wasm()) {
@@ -1399,15 +1402,15 @@ fn each_wasm_on_demand_sources_index_lists_the_names_it_defines() {
                 optimize: true,
                 ..Default::default()
             };
-            let build = crate::c5::codegen::wasm::lower_unit(
+            let build = crate::badc_codegen::wasm::lower_unit(
                 &crate::runtime::BundledRuntime,
-                crate::c5::vm::run_ctfe_call,
+                crate::badc_backend::vm::run_ctfe_call,
                 &program,
                 target,
                 &reloc,
             )
             .unwrap_or_else(|e| panic!("{target:?} {label}: {e}"));
-            let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
+            let bytes = crate::badc_backend::object::wasm::write_wasm_relocatable(&build);
             let object = parse_wasm_object(&bytes, label).expect("object");
             let in_object: BTreeSet<String> = (object.symbols.iter())
                 .filter(|s| s.flags & (sym_flag::BINDING_LOCAL | sym_flag::UNDEFINED) == 0)

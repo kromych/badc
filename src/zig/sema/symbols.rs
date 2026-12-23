@@ -7,8 +7,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 
-use crate::c5::mach_o_name::MachOSection;
-use crate::c5::target::BinaryFormat;
+use crate::badc_codegen::mach_o_name::MachOSection;
+use crate::badc_codegen::target::BinaryFormat;
 use crate::zig::ast::{ExprId, PtrSize};
 use crate::zig::hir::{
     ExternFnId, GlobalId, HirExportAlias, HirExportTarget, HirExternFn, HirGlobal, HirGlobalInit,

@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 
 use super::access::{load_kind_for, load_kind_for_width, store_kind_for};
 use super::*;
-use crate::c5::ir::{AsmBlock, AsmConstraint, AsmOperand, BitCountOp};
+use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, BitCountOp};
+use crate::badc_codegen::types::pointee_ty;
 use crate::c5::ms_intrinsic::{BitModify, Op};
-use crate::c5::types::pointee_ty;
 
 fn asm_operand(constraint: AsmConstraint, is_output: bool, width: u8) -> AsmOperand {
     AsmOperand {

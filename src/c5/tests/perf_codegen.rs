@@ -12,7 +12,7 @@ use super::codegen::{
     elf_func_value, function_bytes, function_words, optimized_function_full_pool,
 };
 use crate::Target;
-use crate::c5::codegen::ssa::thread_state;
+use crate::badc_codegen::ssa::thread_state;
 use std::collections::BTreeSet;
 
 /// The relocatable object of `src` at `-O` or `-O0`, over the full register
@@ -53,7 +53,7 @@ fn object_with(
         output_kind: OutputKind::Relocatable,
         ..level
     };
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(caps.0, caps.1, || {
         emit_native_with_options(&program, target, opts)
     })
     .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"))
@@ -80,7 +80,7 @@ fn object_fixed(src: &str, target: Target, names: &[&str]) -> Vec<u8> {
         fixed_regs: fixed,
         ..NativeOptions::new().with_optimize()
     };
-    crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+    crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
         emit_native_with_options(&program, target, opts)
     })
     .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"))
@@ -1616,7 +1616,7 @@ pub(super) fn ssa_dump_for(src: &str, name: &str, target: Target, optimize: bool
         output_kind: OutputKind::Relocatable,
         ..native.with_dump_ssa()
     };
-    let dump = crate::c5::codegen::lower_for(&program, target, opts)
+    let dump = crate::badc_codegen::lower_for(&program, target, opts)
         .unwrap_or_else(|e| panic!("lower: {e:?}"))
         .ssa_dump;
     let head = format!("; name={name}\n");
@@ -1713,8 +1713,8 @@ fn void_external_call_result_is_not_extended() {
 /// `unsigned char` of the same band asks for its own.
 #[test]
 fn void_binding_asks_for_no_extension() {
-    use crate::c5::codegen::{ReturnExt, return_extension};
-    use crate::c5::types::is_void_ty;
+    use crate::badc_codegen::types::is_void_ty;
+    use crate::badc_codegen::{ReturnExt, return_extension};
     let program = crate::Compiler::with_target(
         "#pragma dylib(libc, \"libc.so.6\")\n\
          #pragma binding(libc::ext_void, \"ext_void\")\n\
@@ -1755,8 +1755,8 @@ fn void_binding_asks_for_no_extension() {
 /// a sign extension; a binding with no prototype records none.
 #[test]
 fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
-    use crate::c5::codegen::{ReturnExt, return_extension};
-    use crate::c5::types::Ty;
+    use crate::badc_codegen::types::Ty;
+    use crate::badc_codegen::{ReturnExt, return_extension};
     let program = crate::Compiler::with_target(
         "#pragma dylib(libc, \"libc.so.6\")\n\
          #pragma binding(libc::ext_schar, \"ext_schar\")\n\
@@ -1789,9 +1789,9 @@ fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
 /// it is 4 bytes (LLP64).
 #[test]
 fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
-    use crate::c5::codegen::return_rides_low_word;
-    use crate::c5::types::Ty;
-    use crate::c5::types::{unsigned_ty, void_ty};
+    use crate::badc_codegen::return_rides_low_word;
+    use crate::badc_codegen::types::Ty;
+    use crate::badc_codegen::types::{unsigned_ty, void_ty};
     let targets = [
         Target::LinuxX64,
         Target::LinuxAarch64,
@@ -1800,14 +1800,14 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     ];
     for target in targets {
         assert!(return_rides_low_word(
-            crate::c5::types::plain_char_ty(true),
+            crate::badc_codegen::types::plain_char_ty(true),
             target
         ));
         for ty in [Ty::Bool, Ty::Char, Ty::Short, Ty::Int] {
             assert!(return_rides_low_word(ty as i64, target), "{ty:?}");
             assert!(return_rides_low_word(unsigned_ty(ty as i64), target));
             assert!(!return_rides_low_word(
-                crate::c5::types::add_ptr_level(ty as i64),
+                crate::badc_codegen::types::add_ptr_level(ty as i64),
                 target
             ));
         }
@@ -5597,7 +5597,7 @@ fn a64_touches_simd_fp(w: u32) -> bool {
 /// popcount of it.
 #[test]
 fn bit_count_builtins_lower_to_one_instruction() {
-    use crate::c5::ir::{BitCountOp, Inst};
+    use crate::badc_codegen::ir::{BitCountOp, Inst};
     const SRC: &str = "int a(unsigned x) { return __builtin_clz(x); }\n\
 int b(unsigned long long x) { return __builtin_clzll(x); }\n\
 int c(unsigned x) { return __builtin_ctz(x); }\n\
@@ -5618,7 +5618,7 @@ int l(unsigned long long x) { return __builtin_parityll(x); }\n";
     )
     .compile()
     .expect("compile");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+    let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
         .expect("produce_ssa_funcs");
     let mut m = Misses::default();
     for (name, want) in [
@@ -5790,7 +5790,7 @@ long idl(long n) { return n; }\n";
 /// floating operand keeps `Inst::Fneg` (6.5.3.3p3).
 #[test]
 fn integer_negation_lowers_to_one_negate() {
-    use crate::c5::ir::{BinOp, Inst};
+    use crate::badc_codegen::ir::{BinOp, Inst};
     let target = Target::LinuxX64;
     let funcs = |src: &str| {
         let program = crate::Compiler::with_options(
@@ -5800,7 +5800,7 @@ fn integer_negation_lowers_to_one_negate() {
         )
         .compile()
         .expect("compile");
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
             .expect("produce_ssa_funcs")
     };
     let negates = funcs(NEGATES);
@@ -6471,7 +6471,7 @@ mod scaling {
             (250, 2000),
             |_| {},
             |f| {
-                crate::c5::codegen::ssa::slot_coalesce::run(
+                crate::badc_codegen::ssa::slot_coalesce::run(
                     core::slice::from_mut(f),
                     false,
                     Default::default(),
@@ -6494,7 +6494,7 @@ mod scaling {
             (250, 4000),
             |_| {},
             |f| {
-                crate::c5::codegen::ssa::vector_slots::run(f);
+                crate::badc_codegen::ssa::vector_slots::run(f);
             },
         );
         assert!(
@@ -6977,15 +6977,15 @@ fn wide_vectors(n: usize) -> String {
 fn wide_block_growth(
     optimize: bool,
     (small, large): (usize, usize),
-    prep: impl Fn(&mut crate::c5::ir::FunctionSsa),
-    pass: impl Fn(&mut crate::c5::ir::FunctionSsa),
+    prep: impl Fn(&mut crate::badc_codegen::ir::FunctionSsa),
+    pass: impl Fn(&mut crate::badc_codegen::ir::FunctionSsa),
 ) -> f64 {
     use super::thread_cpu_time;
     use core::time::Duration;
     const ROUNDS: u32 = 8;
     let batch = (large / small) as u32;
     let walk = |n: usize| {
-        use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+        use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
         let opts = crate::CompileOptions::default()
             .with_no_entry_point(true)
             .with_optimize(optimize);
@@ -7001,7 +7001,7 @@ fn wide_block_growth(
         f
     };
     let (small, large) = (walk(small), walk(large));
-    let cost = |f: &crate::c5::ir::FunctionSsa, reps: u32| {
+    let cost = |f: &crate::badc_codegen::ir::FunctionSsa, reps: u32| {
         let mut total = Duration::ZERO;
         for _ in 0..reps {
             let mut g = f.clone();
@@ -10338,7 +10338,7 @@ void pull(void) {\n\
 }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         // The full register files, which the plan's measure is taken with.
-        let dump = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || ssa_dump_for(SRC, "pull", target, true),
@@ -10658,7 +10658,7 @@ fn x64_branch_groups_stay_within_32_byte_windows() {
             ..NativeOptions::new().with_optimize()
         };
         // The full banks, whatever caps the environment sets.
-        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let obj = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || emit_native_with_options(&program, Target::LinuxX64, opts),
@@ -10740,7 +10740,7 @@ unsigned long mix(struct big *d, const struct big *s, unsigned long *w, double x
             },
             ..NativeOptions::new().with_optimize()
         };
-        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let obj = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || emit_native_with_options(&program, Target::LinuxX64, opts),
@@ -10974,7 +10974,7 @@ fn objdump_decoding_skips_a_drive_letter_path_line() {
 /// lengths reach all four span kinds under the default register allocation.
 #[test]
 fn x64_jumps_across_padding_prefixes_land_on_their_targets() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(jumps_across_padding_prefixes);
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(jumps_across_padding_prefixes);
 }
 
 fn jumps_across_padding_prefixes() {
@@ -11140,7 +11140,7 @@ fn x64_jumps_that_never_pad_reserve_no_room() {
             branches_within_32b: on,
             ..NativeOptions::new().with_optimize()
         };
-        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let obj = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || emit_native_with_options(&program, Target::LinuxX64, opts),
@@ -11197,7 +11197,7 @@ int once(int x) {\n\
             },
             ..NativeOptions::new().with_optimize()
         };
-        let obj = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let obj = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || emit_native_with_options(&program, Target::LinuxX64, opts),
@@ -11495,7 +11495,7 @@ int parse(void) {\n\
                 return failed;\n\
 }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        crate::c5::codegen::ssa::reg_alloc::with_allocation_check(|| object_at(SRC, target, true));
+        crate::badc_codegen::ssa::reg_alloc::with_allocation_check(|| object_at(SRC, target, true));
     }
 }
 
@@ -11780,8 +11780,8 @@ fn no_section_reference_lands_ahead_of_a_mergeable_element() {
     // Patterns no immediate form builds, so each is a literal on both targets.
     const SRC: &str = "double scale(double x) { return x * 3.14159 + 0.1; }\n\
 float shrink(float x) { return x * 0.3f; }\n";
-    use crate::c5::linker::relocatable::{EtSymRef, parse_et_rel};
-    use crate::c5::object::elf_abi::{SHF_MERGE, STT_SECTION};
+    use crate::badc_backend::linker::relocatable::{EtSymRef, parse_et_rel};
+    use crate::badc_backend::object::elf_abi::{SHF_MERGE, STT_SECTION};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let obj = parse_et_rel(&object_at(SRC, target, true), "a.o").expect("parse");
         let mut literal_refs = 0;
@@ -12344,7 +12344,7 @@ void advance(struct body *b, int n, double dt) {\n\
     }\n\
 }\n";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        let dump = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+        let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
             usize::MAX,
             usize::MAX,
             || ssa_dump_for(SRC, "advance", target, true),
@@ -12502,7 +12502,7 @@ fn loop_vec_uses_the_low_word_for_an_unsigned_trip_bound() {
         }";
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         for name in ["sum", "low"] {
-            let dump = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            let dump = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(
                 usize::MAX,
                 usize::MAX,
                 || ssa_dump_for(SRC, name, target, true),
@@ -13083,8 +13083,8 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
             vectorize_slp: vec_on,
             ..NativeOptions::new().with_optimize().with_dump_ssa()
         };
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
-            crate::c5::codegen::lower_for(&program, target, opts)
+        crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+            crate::badc_codegen::lower_for(&program, target, opts)
         })
         .unwrap_or_else(|e| panic!("lower ({target:?}, vec={vec_on}): {e:?}"))
         .ssa_dump
@@ -13204,7 +13204,7 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
 
 #[test]
 fn vectorize_adversarial_edge_cases_preserve_relocations_avx512_and_semantics() {
-    use crate::c5::linker::relocatable::parse_et_rel;
+    use crate::badc_backend::linker::relocatable::parse_et_rel;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, X86Features};
 
     // 1. Nested `restrict` inside a `sizeof(function-pointer)` array bound does not leak
@@ -14537,7 +14537,7 @@ fn a64_indirect_tail_call_under_bti_stays_a_call() {
         },
         ..NativeOptions::new().with_optimize()
     };
-    let obj = crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    let obj = crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         emit_native_with_options(&program, target, opts)
     })
     .expect("emit");
@@ -14675,8 +14675,8 @@ int sw_dense(int x, int y) {
     );
     // Also verify 2-GPR pressure stress allocation passes cleanly on all functions.
     #[cfg(feature = "codegen_test")]
-    crate::c5::codegen::ssa::reg_alloc::with_allocation_check(|| {
-        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    crate::badc_codegen::ssa::reg_alloc::with_allocation_check(|| {
+        crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
             object_at(SRC, Target::LinuxX64, true)
         })
     });
@@ -15013,8 +15013,8 @@ int entry(int a, int b) {
 
 #[test]
 fn flags_survive_bswap_guards_16bit_rol() {
-    use crate::c5::codegen::ssa::selection::flags_survive;
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::ssa::selection::flags_survive;
     assert!(flags_survive(&Inst::Bswap { value: 0, width: 4 }, true));
     assert!(flags_survive(&Inst::Bswap { value: 0, width: 8 }, true));
     assert!(!flags_survive(&Inst::Bswap { value: 0, width: 2 }, true));
@@ -15357,7 +15357,7 @@ fn a64_asm_clobbering_x30_saves_lr() {
         omit_frame_pointer: Some(true),
         ..NativeOptions::new().with_optimize()
     };
-    let obj = crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    let obj = crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         emit_native_with_options(&program, target, opts)
     })
     .expect("emit");
@@ -15470,7 +15470,7 @@ fn unit_of_many_functions(n: usize) -> String {
 /// A unit's object is the same whatever the threads its lowering runs on.
 #[test]
 fn a_unit_lowers_to_the_same_object_on_one_thread_and_on_four() {
-    use crate::c5::codegen::ssa::pool::with_threads;
+    use crate::badc_codegen::ssa::pool::with_threads;
     let src = unit_of_many_functions(80);
     for target in [
         Target::LinuxX64,

@@ -1,12 +1,12 @@
 //! An `f80` or `f128` read as a binary64 scalar, as `@floatCast` to `f64`
-//! reads it, narrows as `crate::c5::softfp` does, and a binary64 stored
+//! reads it, narrows as `crate::badc_codegen::softfp` does, and a binary64 stored
 //! into one, as a narrower float converted to it is, widens exactly. The
 //! backend converts the target's `long double` format; the other converts
 //! through the branch-free integer sequences here.
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
-use crate::c5::target::{LongDoubleKind, Target};
+use crate::badc_codegen::ir::{BinOp, BitCountOp, FpCastKind, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ssa::build::SsaBuilder;
+use crate::badc_codegen::target::{LongDoubleKind, Target};
 
 const SIGN: i64 = i64::MIN;
 const MANT52: i64 = (1 << 52) - 1;

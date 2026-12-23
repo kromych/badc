@@ -1,14 +1,14 @@
 //! SSA lowering of elemental intrinsics applied to scalar operands.
 
-use crate::c5::debug_info::VOID_PTR;
+use crate::badc_backend::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{
+use crate::badc_codegen::ir::{
     ArgWidths, BinOp, BitCountOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId,
 };
-use crate::c5::op::Intrinsic;
-use crate::c5::target::CallConv;
-use crate::c5::types::Ty;
+use crate::badc_codegen::op::Intrinsic;
+use crate::badc_codegen::target::CallConv;
+use crate::badc_codegen::types::Ty;
 
 use crate::fortran::hir::*;
 use crate::fortran::types::*;

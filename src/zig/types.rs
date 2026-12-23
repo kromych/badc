@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::target::{LongDoubleKind, Target};
+use crate::badc_codegen::target::{LongDoubleKind, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
 use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq};

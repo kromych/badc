@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use super::cond::Operand;
-use crate::c5::target::{CodeModel, Target};
+use crate::badc_codegen::target::{CodeModel, Target};
 
 /// What one unit's Aro configuration depends on.
 #[derive(Debug, Clone)]
@@ -877,7 +877,7 @@ fn darwin_os(name: &str) -> bool {
 
 /// Aro's `Diagnostics.warningExists` for the `-W` option `name`.
 fn warning_exists(name: &str) -> bool {
-    crate::c5::diag::foreign_warning_slot(name)
+    crate::badc_codegen::diag::foreign_warning_slot(name)
         .is_some_and(|i| KNOWN_WARNINGS.binary_search(&i).is_ok())
         || listed(OTHER_WARNINGS, name)
 }
@@ -910,7 +910,7 @@ const KNOWN_WARNINGS: [u16; word_count(KNOWN_WARNING_NAMES)] = {
             end += 1;
         }
         let (word, tail) = rest.split_at(end);
-        out[i] = crate::c5::diag::foreign_warning_slot_of(word);
+        out[i] = crate::badc_codegen::diag::foreign_warning_slot_of(word);
         rest = if tail.is_empty() {
             tail
         } else {

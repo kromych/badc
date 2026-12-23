@@ -2,10 +2,10 @@
 //! target's platform against the deployment target as clang checks it.
 
 use super::Compiler;
-use crate::c5::diag::Code;
-use crate::c5::error::C5Error;
-use crate::c5::symbol::Disuse;
-use crate::c5::target::BinaryFormat;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::symbol::Disuse;
+use crate::badc_codegen::target::BinaryFormat;
 use crate::c5::token::Token;
 use alloc::format;
 use alloc::string::String;

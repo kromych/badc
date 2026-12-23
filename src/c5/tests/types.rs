@@ -1035,7 +1035,7 @@ fn an_assignment_whose_value_is_used_reads_its_left_operand() {
 /// unused in `second` and ends no lifetime there, the outer `k` stays unread.
 #[test]
 fn a_binding_starts_with_no_uses() {
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::ir::Inst;
     let src = "void g(int *p);\n\
                int first(void) { int n = 1; g(&n); return n; }\n\
                void second(void) { { int n = 2; } }\n\
@@ -1066,7 +1066,7 @@ fn a_binding_starts_with_no_uses() {
     k_lines.sort_unstable();
     assert_eq!(k_lines, [5, 6]);
     let funcs =
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&p, crate::Target::host(), false, true)
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&p, crate::Target::host(), false, true)
             .expect("ssa");
     let second = funcs.iter().find(|f| f.name == "second").expect("second");
     assert!(
@@ -2807,7 +2807,7 @@ fn constants_of_an_enum_wider_than_int_have_the_enumerated_type() {
         let lines: Vec<u32> = program
             .warnings
             .iter()
-            .filter(|w| w.code == crate::c5::diag::Code::ENUM_CONVERSION)
+            .filter(|w| w.code == crate::badc_codegen::diag::Code::ENUM_CONVERSION)
             .filter_map(|w| w.loc.as_ref().map(|l| l.line))
             .collect();
         assert_eq!(lines, [6, 7], "{t:?}");
@@ -3484,7 +3484,7 @@ fn long_double_carries_the_significand_of_its_format() {
 /// with the sink.
 #[test]
 fn a_warning_reported_before_a_hard_error_rides_with_it() {
-    use crate::c5::diag::{Code, Level};
+    use crate::badc_codegen::diag::{Code, Level};
     let src = "#pragma frobnicate\nint main(void) { int x = ; return 0; }\n";
     let err = crate::c5::Compiler::new(src.to_string())
         .compile()
@@ -3520,7 +3520,7 @@ fn a_warning_reported_before_a_hard_error_rides_with_it() {
 #[test]
 fn a_return_mismatch_is_an_error_the_user_can_lower() {
     use super::Vm;
-    use crate::c5::diag::{Code, Config, Level};
+    use crate::badc_codegen::diag::{Code, Config, Level};
     use crate::{CompileOptions, Compiler, Target};
     let with_level = |src: &str, level: Level| {
         let mut config = Config::new();
@@ -3563,7 +3563,7 @@ fn a_return_mismatch_is_an_error_the_user_can_lower() {
 #[test]
 fn int_conversion_is_an_error_the_user_can_lower() {
     use super::Vm;
-    use crate::c5::diag::{Code, Config, Level};
+    use crate::badc_codegen::diag::{Code, Config, Level};
     use crate::{CompileOptions, Compiler, Target};
     let compile = |src: &str, config: Config| {
         let opts = CompileOptions::default().with_diag(config);
@@ -3625,7 +3625,7 @@ fn int_conversion_is_an_error_the_user_can_lower() {
 /// libc binding's approximated type pass.
 #[test]
 fn an_incompatible_function_pointer_conversion_is_rejected() {
-    use crate::c5::diag::{Code, Config, Level};
+    use crate::badc_codegen::diag::{Code, Config, Level};
     use crate::{CompileOptions, Compiler, Target};
     let decls = "static double d(double x) { return x; }\n\
                  static int i1(int x) { return x; }\n\

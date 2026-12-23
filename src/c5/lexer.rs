@@ -1,15 +1,15 @@
-use crate::c5::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::error::C5Error;
 use super::ident::{self, Dollar};
-use super::symbol::Symbol;
 use super::token::{Tok, Token};
-use crate::c5::line_marker::parse_line_marker;
-use crate::c5::types::Ty;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::line_marker::parse_line_marker;
+use crate::badc_codegen::symbol::Symbol;
+use crate::badc_codegen::types::Ty;
 
 /// Member-alignment cap when no `#pragma pack(N)` is active: none.
 /// A member's alignment is then whatever its type or an explicit
@@ -55,7 +55,7 @@ enum PackDirective {
 #[derive(Debug, Clone, Copy)]
 enum VisibilityDirective {
     /// `push(<vis>)`, `None` for `default`.
-    Push(Option<crate::c5::program::SymVisibility>),
+    Push(Option<crate::badc_codegen::program::SymVisibility>),
     /// `pop` -- drop one frame (no-op at the bottom).
     Pop,
 }
@@ -269,7 +269,7 @@ fn parse_pragma_visibility_line(body: &[u8]) -> Option<VisibilityDirective> {
     let after_open = rest.strip_prefix('(')?;
     let close = after_open.find(')')?;
     let vis = after_open[..close].trim();
-    crate::c5::program::SymVisibility::from_gcc_name(vis).map(VisibilityDirective::Push)
+    crate::badc_codegen::program::SymVisibility::from_gcc_name(vis).map(VisibilityDirective::Push)
 }
 
 /// `pragma STDC FP_CONTRACT ON|OFF|DEFAULT` (C99 7.12.2) as the state it
@@ -502,7 +502,7 @@ lexer! {
 
         /// The target's `long double` format. Set from the target after
         /// construction, like `wchar_bytes`.
-        pub long_double: crate::c5::target::LongDoubleKind,
+        pub long_double: crate::badc_codegen::target::LongDoubleKind,
 
         /// `true` when the most recent `'"'` string-literal token came from
         /// a wide (`L"..."`, `u"..."`, `U"..."`) literal. The element width is
@@ -565,7 +565,7 @@ lexer! {
         /// Scanned inline like `pack`, and read by the declaration
         /// paths as the default for a declaration that carries no explicit
         /// `visibility` attribute.
-        visibility_stack: Vec<Option<crate::c5::program::SymVisibility>>,
+        visibility_stack: Vec<Option<crate::badc_codegen::program::SymVisibility>>,
         /// Whether `#pragma STDC FP_CONTRACT` is on at the current position
         /// (C99 7.12.2): a product may be contracted with the add or subtract
         /// of the same expression that uses it. Scanned inline like `pack`.
@@ -807,7 +807,7 @@ impl Lexer {
             float_suffix_f32: false,
             float_suffix_long: false,
             ld_image: 0,
-            long_double: crate::c5::target::LongDoubleKind::F64,
+            long_double: crate::badc_codegen::target::LongDoubleKind::F64,
             str_is_wide: false,
             str_elem_bytes: 4,
             str_prefix: StrPrefix::None,
@@ -852,7 +852,7 @@ impl Lexer {
 
     /// The visibility the `#pragma GCC visibility` extent at the current
     /// source position states (`Some(None)` for default); `None` outside any.
-    pub fn visibility(&self) -> Option<Option<crate::c5::program::SymVisibility>> {
+    pub fn visibility(&self) -> Option<Option<crate::badc_codegen::program::SymVisibility>> {
         (self.visibility_stack.len() > 1).then(|| *self.visibility_stack.last().unwrap())
     }
 
@@ -954,9 +954,10 @@ impl Lexer {
         let frac = &self.src[frac_start..frac_end];
         if self.float_suffix_long {
             let fmt = self.long_double.format();
-            self.ld_image = crate::c5::softfloat::F128::from_hex(int, frac, exp, fmt).image(fmt);
+            self.ld_image =
+                crate::badc_codegen::softfloat::F128::from_hex(int, frac, exp, fmt).image(fmt);
         }
-        Ok(super::softfp::hex_float(
+        Ok(crate::badc_codegen::softfp::hex_float(
             int,
             frac,
             exp,
@@ -1826,8 +1827,10 @@ impl Lexer {
         let mut image = 0;
         if self.float_suffix_long {
             let fmt = self.long_double.format();
-            let v = crate::c5::softfloat::F128::from_decimal(lit, fmt);
-            image = v.unwrap_or(crate::c5::softfloat::F128::NAN).image(fmt);
+            let v = crate::badc_codegen::softfloat::F128::from_decimal(lit, fmt);
+            image = v
+                .unwrap_or(crate::badc_codegen::softfloat::F128::NAN)
+                .image(fmt);
         }
         Ok((f.to_bits() as i64, image))
     }
@@ -2666,9 +2669,8 @@ pub(crate) fn resolve_symbol(
         return i;
     }
     symbols.push(Symbol {
-        name: String::from_utf8_lossy(name).to_string(),
         token: Token::Id as i64,
-        ..Default::default()
+        ..Symbol::named(String::from_utf8_lossy(name).into_owned())
     });
     index.record(hash);
     symbols.len() - 1
@@ -2677,9 +2679,8 @@ pub(crate) fn resolve_symbol(
 fn add_keyword(symbols: &mut Vec<Symbol>, index: &mut SymbolIndex, name: &str, token: i64) {
     let hash = hash_name(name.as_bytes());
     symbols.push(Symbol {
-        name: name.to_string(),
         token,
-        ..Default::default()
+        ..Symbol::named(name.to_string())
     });
     index.record(hash);
 }
@@ -2980,7 +2981,7 @@ pub fn predefined_symbols() -> Vec<PredefinedSymbol> {
 pub(crate) fn init_symbols(
     symbols: &mut Vec<Symbol>,
     index: &mut SymbolIndex,
-    dylibs: &[crate::c5::program::DylibSpec],
+    dylibs: &[crate::badc_codegen::program::DylibSpec],
 ) -> Vec<ShadowedBinding> {
     let mut shadowed = Vec::new();
     for (name, tok) in KEYWORDS {
@@ -3068,7 +3069,7 @@ pub(crate) struct ShadowedBinding {
 /// `init_symbols`, so the result names the dylib whose binding the
 /// symbol table actually retained.
 fn lookup_binding_dylib<'a>(
-    dylibs: &'a [crate::c5::program::DylibSpec],
+    dylibs: &'a [crate::badc_codegen::program::DylibSpec],
     local_name: &str,
 ) -> Option<&'a str> {
     for spec in dylibs {

@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::cpu_features::{self, Features, Model};
-use crate::c5::{Aarch64Features, Target, X86Features};
+use crate::{Aarch64Features, Target, X86Features};
 
 /// The CPU the options select. Empty for the target's baseline.
 #[derive(Debug, Clone, Default)]

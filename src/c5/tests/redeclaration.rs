@@ -2,7 +2,7 @@
 //! conflicts are errors, the GNU C forms warn, the rest compose.
 
 use super::{Compiler, Vm};
-use crate::c5::diag::Code;
+use crate::badc_codegen::diag::Code;
 
 /// The rows compile for x86-64 Linux; the PE targets give enums the same
 /// types, which `an_enum_takes_the_type_gcc_gives_on_the_pe_targets` checks.
@@ -304,8 +304,8 @@ fn a_function_keeps_one_calling_convention() {
     // (C99 6.2.7p2). `F` names the convention foreign to the target and `N`
     // the target's own; every call and the definition of `f` follow the
     // convention a row accepts.
-    use crate::c5::ir::Inst;
-    use crate::c5::target::CallConv;
+    use crate::badc_codegen::ir::Inst;
+    use crate::badc_codegen::target::CallConv;
     #[derive(Clone, Copy)]
     enum Outcome {
         Foreign,
@@ -500,7 +500,7 @@ fn a_function_keeps_one_calling_convention() {
                 assert_eq!(def.conv, want, "{target:?} {decls}: the definition");
             }
             let funcs =
-                crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
+                crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
                     .expect("ssa");
             for (func, inst) in funcs
                 .iter()

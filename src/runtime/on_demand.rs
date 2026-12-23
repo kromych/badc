@@ -6,13 +6,15 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::C5Error;
+use crate::badc_codegen::program::Program;
+use crate::badc_codegen::target::Target;
 use crate::c5::compiler::{CompileOptions, Compiler};
-use crate::c5::program::Program;
-use crate::c5::target::Target;
 use crate::runtime::embedded_source_label;
 
-use crate::c5::linker::TargetCLibrary;
-use crate::c5::linker::on_demand::{Member, RuntimeMembers, RuntimeSources, map_concurrently};
+use crate::badc_backend::linker::TargetCLibrary;
+use crate::badc_backend::linker::on_demand::{
+    Member, RuntimeMembers, RuntimeSources, map_concurrently,
+};
 
 /// The on-demand sources for one target, indexed once a run needs them and
 /// each compiled once a name its index lists is wanted.
@@ -205,7 +207,7 @@ impl RuntimeSources for OnDemandSources {
         }
         let mut units = self.extra_programs.clone();
         units.insert(self.programs_ahead, program.clone());
-        crate::c5::joined::settle(&mut units)?;
+        crate::badc_backend::joined::settle(&mut units)?;
         units[..=self.programs_ahead].rotate_right(1);
         Ok(Some(units))
     }

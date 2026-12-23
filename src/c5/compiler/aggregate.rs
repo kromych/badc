@@ -9,14 +9,14 @@ use crate::c5::token::is_decl_modifier;
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::diag::Code;
-use super::super::error::C5Error;
 use super::super::token::Token;
 use super::Compiler;
 use super::decl_base;
-use crate::c5::types::Ty;
-use crate::c5::types::{AnonBitfield, AnonMember, StructField};
-use crate::c5::types::{
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{AnonBitfield, AnonMember, StructField};
+use crate::badc_codegen::types::{
     as_long_double, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up, struct_id_of,
     struct_ty_for,
 };
@@ -68,7 +68,7 @@ struct MemberBase {
     group_alignas: bool,
     /// `packed` among the specifiers, which packs every declarator.
     group_packed: bool,
-    base_spelling: crate::c5::symbol::DeclSpelling,
+    base_spelling: crate::badc_codegen::symbol::DeclSpelling,
     type_align_override: usize,
     /// The specifiers name no type: each declarator takes `int`.
     implicit_int: bool,
@@ -161,12 +161,12 @@ impl Compiler {
                 format!("member alignment {m_align} is not a power of two"),
             ));
         }
-        if m_align > crate::c5::target::MAX_STATIC_ALIGN as i64 {
+        if m_align > crate::badc_codegen::target::MAX_STATIC_ALIGN as i64 {
             return Err(self.compile_err(
                 Code::LIMIT,
                 format!(
                     "member alignment {m_align} is not supported (at most {})",
-                    crate::c5::target::MAX_STATIC_ALIGN
+                    crate::badc_codegen::target::MAX_STATIC_ALIGN
                 ),
             ));
         }
@@ -190,7 +190,7 @@ impl Compiler {
             Some((id, false)) => {
                 self.tag_scopes.bind(name, id);
                 self.structs[id] =
-                    crate::c5::types::StructDef::incomplete_tag(name, is_union, false);
+                    crate::badc_codegen::types::StructDef::incomplete_tag(name, is_union, false);
                 (id, None)
             }
             None => self.register_aggregate_tag(name, is_union)?,
@@ -536,7 +536,8 @@ impl Compiler {
             }
             let field_spelling = self.decl_spelling(base_spelling);
             let enum_tag = incomplete_enum_tag.filter(|&t| {
-                crate::c5::types::is_pointer_ty(field_ty) || self.is_ms_forward_enum(t as usize)
+                crate::badc_codegen::types::is_pointer_ty(field_ty)
+                    || self.is_ms_forward_enum(t as usize)
             });
             self.zig_note_field(struct_id);
             self.structs[struct_id].fields.push(StructField {
@@ -650,7 +651,7 @@ impl Compiler {
         // keeps its boundary regardless.
         if self.target.align_anon_bitfield() {
             let cap = if width == 0 {
-                crate::c5::target::MAX_STATIC_ALIGN
+                crate::badc_codegen::target::MAX_STATIC_ALIGN
             } else if packed {
                 1
             } else {
@@ -665,7 +666,7 @@ impl Compiler {
     /// attribute list that may follow it.
     fn parse_bitfield_width(&mut self, ty: i64, named: bool) -> Result<u32, C5Error> {
         // C11 6.7.2.1p5: no atomic type is among the bit-field types.
-        if crate::c5::types::is_atomic_object_ty(ty) {
+        if crate::badc_codegen::types::is_atomic_object_ty(ty) {
             return Err(self.compile_err(Code::INVALID_DECLARATION, "bit-field has atomic type"));
         }
         self.next()?; // `:`
@@ -879,7 +880,7 @@ impl Compiler {
             if is_union && field_storage > layout.offset {
                 layout.offset = field_storage;
             }
-            if layout.offset > crate::c5::types::MAX_OBJECT_BYTES as usize {
+            if layout.offset > crate::badc_codegen::types::MAX_OBJECT_BYTES as usize {
                 let kind = if is_union { "union" } else { "structure" };
                 return Err(self.compile_err(
                     Code::LIMIT,
@@ -923,7 +924,7 @@ impl Compiler {
                 if !self.structs[id].fields.is_empty() {
                     if self.std.c23_keywords() {
                         self.structs
-                            .push(crate::c5::types::StructDef::incomplete_tag(
+                            .push(crate::badc_codegen::types::StructDef::incomplete_tag(
                                 name, is_union, false,
                             ));
                         return Ok((self.structs.len() - 1, Some(id)));
@@ -1015,7 +1016,7 @@ impl Compiler {
             // `void m;` is a constraint violation (incomplete
             // type) c5 doesn't reject here; such a field just
             // allocates 1 byte, per the representation.
-            crate::c5::types::void_ty()
+            crate::badc_codegen::types::void_ty()
         } else if self.lex.tk == Token::Float {
             self.next()?;
             Ty::Float as i64
@@ -1104,7 +1105,8 @@ impl Compiler {
         // as for any other declaration, so a pointer declarator points to one.
         field_base = self.apply_pending_vector_size(field_base)?;
         self.adopt_base_addr_space(field_base);
-        field_base = crate::c5::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
+        field_base =
+            crate::badc_codegen::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
         self.check_atomic_type(field_base)?;
         let base_spelling = self.take_base_spelling();
 
@@ -1324,7 +1326,7 @@ impl Compiler {
         };
         let struct_align = layout
             .align
-            .min(crate::c5::target::MAX_STATIC_ALIGN)
+            .min(crate::badc_codegen::target::MAX_STATIC_ALIGN)
             .min(pack)
             .max(self.anon_zero_bitfield_align(struct_id))
             .max(self.pragma_bitfield_align(struct_id));
@@ -1339,8 +1341,9 @@ impl Compiler {
         self.structs[struct_id].size = total;
         self.structs[struct_id].align = struct_align;
         self.structs[struct_id].explicit_align = layout.explicit.min(struct_align) as u32;
-        self.structs[struct_id].natural_align =
-            layout.natural.min(crate::c5::target::MAX_STATIC_ALIGN);
+        self.structs[struct_id].natural_align = layout
+            .natural
+            .min(crate::badc_codegen::target::MAX_STATIC_ALIGN);
         self.structs[struct_id].member_align = struct_align;
         self.structs[struct_id].is_complete = true;
         if layout.windows_to_fit {
@@ -1433,7 +1436,7 @@ impl Compiler {
         let honored = def.is_union
             && n > 0
             && def.fields[0].bit_width == 0
-            && !crate::c5::types::is_floating_scalar(def.fields[0].ty)
+            && !crate::badc_codegen::types::is_floating_scalar(def.fields[0].ty)
             && (0..n)
                 .map(|i| self.packed_member_storage(struct_id, i))
                 .max()
@@ -1771,7 +1774,7 @@ impl Compiler {
             }
             i += 1;
         }
-        let align = cur.align.min(crate::c5::target::MAX_STATIC_ALIGN);
+        let align = cur.align.min(crate::badc_codegen::target::MAX_STATIC_ALIGN);
         let sd = &mut self.structs[struct_id];
         sd.size = round_up(cur.size, cur.round.min(align));
         sd.align = align;
@@ -1798,7 +1801,7 @@ impl Compiler {
             .map(|a| {
                 a.declared_align()
                     .max(a.explicit_align as usize)
-                    .min(crate::c5::target::MAX_STATIC_ALIGN)
+                    .min(crate::badc_codegen::target::MAX_STATIC_ALIGN)
             })
             .max()
             .unwrap_or(1)

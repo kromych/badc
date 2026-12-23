@@ -3,7 +3,7 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use crate::c5::ir::{BinOp as SsaBinOp, LoadKind, StoreKind, ValueId};
+use crate::badc_codegen::ir::{BinOp as SsaBinOp, LoadKind, StoreKind, ValueId};
 
 use super::super::ast::{BinOp, ForKind};
 use super::super::error::Loc;

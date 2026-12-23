@@ -3,11 +3,11 @@ use super::builtins;
 use super::directive::header_name;
 use super::include::IncludeForm;
 use super::text::{literal_prefix_len, pp_number_len, skip_literal, strip_c_comments};
-use crate::c5::diag::Code;
-use crate::c5::error::C5Error;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::target::Target;
 use crate::c5::ident::{self, Dollar};
 use crate::c5::lexer::{Ucn, decode_utf8, encode_utf8, scan_ucn};
-use crate::c5::target::Target;
 use alloc::format;
 use alloc::string::{String, ToString};
 
@@ -61,11 +61,12 @@ impl Preprocessor {
             "__has_builtin" => builtins::has_builtin(operand, self.target),
             "__has_feature" | "__has_extension" => {
                 let extension = op == "__has_extension";
-                let who =
-                    match self.target.binary_format() == crate::c5::target::BinaryFormat::MachO {
-                        true => builtins::BADC | builtins::BADC_DARWIN,
-                        false => builtins::BADC,
-                    };
+                let who = match self.target.binary_format()
+                    == crate::badc_codegen::target::BinaryFormat::MachO
+                {
+                    true => builtins::BADC | builtins::BADC_DARWIN,
+                    false => builtins::BADC,
+                };
                 builtins::has_feature(operand, self.std.0, who, extension)
             }
             "__has_c_attribute" => return c_attribute(operand, self.target),
@@ -1387,8 +1388,8 @@ pub(super) fn c_attribute(operand: &str, target: Target) -> u32 {
 /// `__has_attribute(NAME)` on `target`: `dllimport` / `dllexport` are known
 /// on the PE targets only, and `availability` on Darwin's, as GCC has them.
 pub(super) fn has_attribute(name: &str, target: Target) -> bool {
+    use crate::badc_codegen::target::BinaryFormat;
     use crate::c5::attr::{Attr, gnu_attribute};
-    use crate::c5::target::BinaryFormat;
     match gnu_attribute(name) {
         Some(Attr::Dllimport | Attr::Dllexport) => target.binary_format() == BinaryFormat::Pe,
         Some(Attr::Availability) => target.binary_format() == BinaryFormat::MachO,

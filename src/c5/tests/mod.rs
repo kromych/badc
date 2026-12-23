@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 use super::lexer::{self as lex_helpers, Lexer};
-use super::symbol::Symbol;
 use super::token::{Tok, Token};
 use super::{C5Error, Compiler, Program, Vm};
+use crate::badc_codegen::symbol::Symbol;
 
 mod aarch64_simd;
 // These modules emit / link native images (via `emit_native*` and the
@@ -762,7 +762,7 @@ where
 /// `bounds` are live, so each lowering reads its operands from stack slots,
 /// and the scalar stack slots colored by spans.
 pub(crate) fn crowded<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
-    use crate::c5::codegen::ssa::{reg_alloc::with_crowd_bounds, slot_coalesce::with_spans};
+    use crate::badc_codegen::ssa::{reg_alloc::with_crowd_bounds, slot_coalesce::with_spans};
     with_crowd_bounds(bounds, || with_spans(f))
 }
 
@@ -1846,7 +1846,7 @@ pub fn single_image_or_linked(
         Ok(bytes) => Ok(bytes),
         Err(e)
             if (e.diagnostics().iter())
-                .any(|d| d.code == crate::c5::diag::Code::UNDEFINED_SYMBOL) =>
+                .any(|d| d.code == crate::badc_codegen::diag::Code::UNDEFINED_SYMBOL) =>
         {
             link_executable_with_runtime(program, target, opts).map_err(|e| format!("link: {e}"))
         }

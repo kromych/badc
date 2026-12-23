@@ -539,14 +539,14 @@ fn the_jit_builds_a_units_ssa_once() {
         .compile()
         .expect("compile failed");
     for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
-        let before = crate::c5::codegen::ssa::thread_state::work().ssa_builds;
+        let before = crate::badc_codegen::ssa::thread_state::work().ssa_builds;
         let exit = beside_others(src, || {
             jit_run_with_options(&program, &["once".to_string()], opts, &mut |_| {})
         })
         .expect("jit_run_with_options failed");
         assert_eq!(exit, 42);
         assert_eq!(
-            crate::c5::codegen::ssa::thread_state::work().ssa_builds - before,
+            crate::badc_codegen::ssa::thread_state::work().ssa_builds - before,
             1
         );
     }
@@ -808,7 +808,7 @@ fn a_programs_exception_handlers_end_with_its_run() {
 #[cfg(windows)]
 #[test]
 fn a_programs_code_outlasts_a_call_to_its_handler() {
-    use crate::c5::codegen::RELEASE_WAITS;
+    use crate::badc_backend::RELEASE_WAITS;
     use std::ffi::c_void;
     use std::sync::atomic::Ordering::SeqCst;
     unsafe extern "system" {
@@ -1497,7 +1497,7 @@ fn while_loop_terminates() {
 #[cfg(feature = "std")]
 fn while_loop_promotes_counter_through_phi_under_phi_promote() {
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let src = r#"
         int main() {
             int i;
@@ -1518,7 +1518,7 @@ fn while_loop_promotes_counter_through_phi_under_phi_promote() {
         let mut funcs =
             produce_ssa_funcs(&program, Target::host(), false, true).expect("produce_ssa_funcs");
         for f in &mut funcs {
-            crate::c5::codegen::ssa::mem2reg::run(f);
+            crate::badc_codegen::ssa::mem2reg::run(f);
         }
         let main = funcs
             .iter()
@@ -1526,15 +1526,15 @@ fn while_loop_promotes_counter_through_phi_under_phi_promote() {
             .expect("main not found");
         main.insts
             .iter()
-            .filter(|i| matches!(i, crate::c5::ir::Inst::Phi { .. }))
+            .filter(|i| matches!(i, crate::badc_codegen::ir::Inst::Phi { .. }))
             .count()
     };
     // Scope the promotion flag to the current test thread so a
     // concurrent test on a different thread is not affected.
     let phis_off =
-        crate::c5::codegen::ssa::mem2reg::with_phi_promote_override(false, count_phis_in_main);
+        crate::badc_codegen::ssa::mem2reg::with_phi_promote_override(false, count_phis_in_main);
     let (phis_on, result) =
-        crate::c5::codegen::ssa::mem2reg::with_phi_promote_override(true, || {
+        crate::badc_codegen::ssa::mem2reg::with_phi_promote_override(true, || {
             (
                 count_phis_in_main(),
                 jit_exit_native_optimized(src, &["jit-phi-promote"]),
@@ -1623,7 +1623,7 @@ fn dead_phi_exit_move_does_not_clobber_return_under_phi_promote() {
             return 0;
         }
     "#;
-    let result = crate::c5::codegen::ssa::mem2reg::with_phi_promote_override(true, || {
+    let result = crate::badc_codegen::ssa::mem2reg::with_phi_promote_override(true, || {
         jit_exit_native_optimized(src, &["jit-dead-phi"])
     });
     assert_eq!(result, 0, "dead-phi exit-move clobbered the return value");
@@ -1647,7 +1647,7 @@ fn phi_predecessor_parallel_copy_handles_reg_spill_conflict() {
     path.push("ssa_call_result_spill.c");
     let src =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
         jit_exit(&src, &["phi-parallel-copy"])
     });
     assert_eq!(
@@ -1687,7 +1687,7 @@ fn spill_slot_beyond_imm12_reach() {
     src.push_str(&format!("  return s == {expected} ? 7 : 0;\n"));
     src.push_str("}\n");
     src.push_str("int main() { return (int)f(); }\n");
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(&src, &["spill-imm12-reach"])
     });
     assert_eq!(
@@ -1715,7 +1715,7 @@ fn modulo_with_spilled_divisor_under_pressure() {
             return s; // 1 + 3 + 5 = 9
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["mod-spill"])
     });
     assert_eq!(
@@ -1754,7 +1754,7 @@ fn aggregate_parts_under_pressure() {
             return g_sum == 6674 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["aggregate-parts-pressure"])
     });
     assert_eq!(
@@ -1784,7 +1784,7 @@ fn fp_param_incoming_reg_clobber_under_pressure() {
             return sum4(1.0f, 2.0, 3.0f, 4.0) == 10.0 ? 0 : 5;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["fp-param-incoming-clobber"])
     });
     assert_eq!(
@@ -1822,7 +1822,7 @@ fn indirect_call_spilled_target_under_pressure() {
             return run(&t, a, 5, b, 9) == 3085 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(3, 3, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(3, 3, || {
         jit_exit_native_optimized(src, &["indirect-spill-target"])
     });
     assert_eq!(
@@ -1866,11 +1866,11 @@ fn inline_asm_operands_under_pressure() {
             return asm_sum5(6, 7, 8, 9, 12) == 42 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["asm-operands-pressure"])
     });
     assert_eq!(result, 0, "asm operand captured from a shifted spill slot");
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["asm-operands-pressure-opt"])
     });
     assert_eq!(
@@ -1915,14 +1915,14 @@ fn register_asm_variable_pinned_to_staging_scratch_neighbor() {
     );
     // Under a 2-register cap the operands spill, so the staging exercises
     // the scratch path that must not reuse the bound register.
-    let capped = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let capped = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["reg-asm-scratch-neighbor-cap"])
     });
     assert_eq!(
         capped, 0,
         "bound register not honored under register pressure"
     );
-    let capped_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let capped_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["reg-asm-scratch-neighbor-cap-opt"])
     });
     assert_eq!(
@@ -1966,14 +1966,14 @@ fn inline_asm_memory_output_to_local_under_pressure() {
             return asm_store4(6, 7, 8, 9) == 9876 ? 0 : 1;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit(src, &["asm-mem-output-pressure"])
     });
     assert_eq!(
         result, 0,
         "inline-asm memory output captured a corrupt destination address under pressure"
     );
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 2, || {
         jit_exit_native_optimized(src, &["asm-mem-output-pressure-opt"])
     });
     assert_eq!(
@@ -2001,7 +2001,7 @@ fn division_with_spilled_dividend_under_pressure() {
             return s; // 100+50+33+25+20+16 = 244
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["div-spill"])
     });
     assert_eq!(
@@ -2047,7 +2047,7 @@ fn variadic_va_list_survives_spilled_operands_under_pressure() {
             return sum(3, 11, 22, 33); // 2 * 66 = 132
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["va-spill"])
     });
     assert_eq!(
@@ -2142,7 +2142,7 @@ fn division_with_call_result_divisor_and_spilled_dst_under_pressure() {
             return (int)(acc + g[3]); // 1000/3/3/3/3/3/3 = 1
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(src, &["div-call-spill"])
     });
     assert_eq!(
@@ -2169,7 +2169,7 @@ fn multiply_by_immediate_with_spilled_result_under_pressure() {
             return s; // 7 * (0+1+2+3+4+5) = 105
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["mul-imm-spill"])
     });
     assert_eq!(
@@ -2204,7 +2204,7 @@ fn and_with_low_32_bit_mask_lowers_without_scratch() {
             return (int)(s & 0xffffffffUL); // 0x44657799
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["and-lo32-mask"])
     });
     assert_eq!(
@@ -2362,7 +2362,7 @@ fn fp_diamond_phi_under_pressure() {
             return (int)t; // 15 + 15 = 30
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
         jit_exit(src, &["fp-diamond"])
     });
     assert_eq!(
@@ -2392,7 +2392,7 @@ fn fp_loop_carried_phi_under_pressure() {
             return (int)sum; // 1.5+2.5+3+4+9 = 20
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(8, 1, || {
         jit_exit(src, &["fp-loop-acc"])
     });
     assert_eq!(
@@ -2466,14 +2466,14 @@ fn fp_load_into_spill_preserves_live_operand_under_pressure() {
             return (int)r;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["fp-load-spill-operand"])
     });
     assert_eq!(
         result, 22,
         "an FP load into a spill slot staged through a pooled d-register and clobbered a live operand"
     );
-    let result_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(src, &["fp-load-spill-operand-opt"])
     });
     assert_eq!(
@@ -2522,14 +2522,14 @@ fn mcpy_src_scratch_preserves_live_pointer_under_pressure() {
             return (g_seen == &ctx) ? 42 : 7;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
         jit_exit(src, &["mcpy-src-scratch"])
     });
     assert_eq!(
         result, 42,
         "Mcpy source scratch clobbered a live pointer the allocator parked in rcx"
     );
-    let result_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
+    let result_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(2, 8, || {
         jit_exit_native_optimized(src, &["mcpy-src-scratch-opt"])
     });
     assert_eq!(
@@ -2551,7 +2551,7 @@ fn fp_load_f64_into_spill_preserves_live_operand_under_pressure() {
             return (int)r;
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["fp-load-f64-spill-operand"])
     });
     assert_eq!(
@@ -2587,14 +2587,14 @@ fn fp_inttofp_cast_into_spill_preserves_live_operand_under_pressure() {
             return (int)(g_phase[2] * -1000.0);
         }
     "#;
-    let result = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit(src, &["fp-inttofp-spill-operand"])
     });
     assert_eq!(
         result, 2748,
         "an IntToFp cast into a spill slot staged through a pooled d-register and clobbered a live operand"
     );
-    let result_opt = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
+    let result_opt = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(1, 1, || {
         jit_exit_native_optimized(src, &["fp-inttofp-spill-operand-opt"])
     });
     assert_eq!(
@@ -3017,7 +3017,7 @@ fn variable_shift_to_spill_under_pressure() {
             return (int)(r & 0xffu); // 200
         }
     "#;
-    let cap = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
+    let cap = crate::badc_codegen::ssa::reg_alloc::with_pool_size_override(3, 2, || {
         jit_exit(src, &["shift-spill-cap"])
     });
     assert_eq!(
@@ -3034,7 +3034,7 @@ fn dead_strip_drops_unused_static_function() {
     // references is dropped before codegen. The entry, a called static, and
     // an external function all survive; only the unreferenced static is gone.
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let src = "static int never_called(int x){return x+100;}\n\
                static int helper(int x){return x*2;}\n\
                int used_export(int x){return x-1;}\n\
@@ -3067,7 +3067,7 @@ fn asm_template_leading_token_is_not_a_reference() {
     // does. `8:` covers the mnemonic that leads its statement behind a label.
     // The operand spells the static as the host's assembly does.
     use crate::Target;
-    use crate::c5::codegen::ssa::shadow::produce_ssa_funcs;
+    use crate::badc_codegen::ssa::shadow::produce_ssa_funcs;
     let callee = if cfg!(target_vendor = "apple") {
         "_target"
     } else {
@@ -3524,7 +3524,7 @@ fn a_failed_load_leaves_the_loaded_modules_callable() {
     let add: extern "C" fn(i32, i32) -> i32 =
         unsafe { core::mem::transmute(module.symbol("add").expect("add")) };
     assert_eq!(add(2, 3), 5);
-    crate::c5::codegen::FAIL_ONCE_PLACED.with(|f| f.set(true));
+    crate::badc_backend::FAIL_ONCE_PLACED.with(|f| f.set(true));
     let failed = load("int one(void) { return 1; }");
     assert!(failed.is_err(), "the load was to fail once placed");
     assert_eq!(add(2, 3), 5);

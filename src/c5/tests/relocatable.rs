@@ -3,13 +3,13 @@
 //! the round-tripped output (section extents, symbol resolution,
 //! relocation rewriting, script handling).
 
-use crate::c5::object::elf_abi::{EM_AARCH64, STB_GLOBAL, STB_LOCAL};
+use crate::badc_backend::object::elf_abi::{EM_AARCH64, STB_GLOBAL, STB_LOCAL};
 
-use crate::c5::linker::relocatable::{
+use crate::badc_backend::linker::relocatable::{
     EtGroup, EtRel, EtReloc, EtSection, EtSym, EtSymRef, RelinkOptions, glob_match,
     link_relocatable, parse_et_rel, parse_module_script,
 };
-use crate::c5::{
+use crate::{
     CompileOptions, Compiler, NativeOptions, OutputKind, Target, emit_native_with_options,
 };
 
@@ -59,7 +59,7 @@ fn a_relocated_thread_local_slot_holds_zero_like_a_data_slot() {
 /// the first unit's zero-filled variable through an external reference.
 #[test]
 fn thread_local_notes_follow_their_code_and_storage() {
-    use crate::c5::linker::object::{ElfTpoffTarget, NativeObject, parse_native_elf};
+    use crate::badc_backend::linker::object::{ElfTpoffTarget, NativeObject, parse_native_elf};
 
     // Each site, its variable and whether the access is by name. On ELF
     // the external access has only an initial-exec relocation.
@@ -143,7 +143,7 @@ fn owned_and_borrowed_emit_agree() {
             ..Default::default()
         };
         let borrowed = emit_native_with_options(&program, target, opts.clone()).expect("emit");
-        let owned = crate::c5::emit_native_with_options_owned(program, target, opts).expect("emit");
+        let owned = crate::emit_native_with_options_owned(program, target, opts).expect("emit");
         assert_eq!(borrowed, owned, "{target:?}");
     }
 }
@@ -291,7 +291,7 @@ fn asm_label_renames_every_emitted_symbol() {
     // A GNU asm-label is the assembler name of the entity: definitions,
     // undefined references and the relocations against them all carry it,
     // and the identifier reaches the object nowhere.
-    use crate::c5::object::elf_abi::{STB_LOCAL, STB_WEAK, STV_HIDDEN};
+    use crate::badc_backend::object::elf_abi::{STB_LOCAL, STB_WEAK, STV_HIDDEN};
     let a = compile_obj(
         "int fn(void) __asm__(\"real_fn\");\n\
          int fn(void) { return 1; }\n\
@@ -375,7 +375,7 @@ fn an_internal_linkage_data_alias_names_its_target() {
     // `static T a __attribute__((alias("t")))` is an additional local name
     // for `t`'s storage: the alias symbol takes `t`'s section, value and
     // size.
-    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_OBJECT};
+    use crate::badc_backend::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_OBJECT};
     let a = compile_obj(
         "struct id { unsigned v, d, cls; };\n\
          static const struct id tbl[] = { { 1, 2, 3 }, { 0, 0, 0 } };\n\
@@ -614,7 +614,7 @@ fn a_unit_without_functions_places_its_objects_as_any_unit_does() {
 /// without the option, at -O0 and -O.
 #[test]
 fn no_plt_calls_load_the_callee_from_its_got_entry() {
-    use crate::c5::object::elf_reloc_types::*;
+    use crate::badc_codegen::elf_reloc_types::*;
     let src = "extern void g(int);\n\
                __attribute__((visibility(\"hidden\"))) extern void h(void);\n\
                static void s(void) {}\n\
@@ -1026,7 +1026,7 @@ fn block_static_shadowing_extern_keeps_per_instance_objects() {
 
 #[test]
 fn discard_all_converts_local_relocs_to_section_relative() {
-    use crate::c5::linker::relocatable::DiscardLocals;
+    use crate::badc_backend::linker::relocatable::DiscardLocals;
     let a = compile_obj(
         "static int hidden = 9;\n\
          int reach(void) { return hidden; }\n",
@@ -1147,7 +1147,7 @@ fn debug_reference_to_a_discarded_object_resolves_to_null() {
 /// share, and every reference lands on a string start.
 #[test]
 fn debug_info_names_reach_a_deduplicated_debug_str() {
-    use crate::c5::object::elf_abi::{SHF_MERGE, SHF_STRINGS};
+    use crate::badc_backend::object::elf_abi::{SHF_MERGE, SHF_STRINGS};
     let obj = compile_obj_with_debug_info(
         "struct P { int x; int y; };\n\
          int first(struct P *p) { int x = p->x; return x; }\n\
@@ -1369,7 +1369,7 @@ fn aarch64_feature_bits_merge_per_tag_across_a_relocatable_link() {
 /// input withholds, rather than concatenating the notes.
 #[test]
 fn property_notes_merge_across_a_relocatable_link() {
-    use crate::c5::linker::gnu_property::{self, Property};
+    use crate::badc_backend::linker::gnu_property::{self, Property};
     const AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
     const STACK_SIZE: u32 = 1;
     let note = |props: &[(u32, usize, u64)]| {
@@ -1429,7 +1429,7 @@ fn property_notes_merge_across_a_relocatable_link() {
 /// does not carry the instructions would disarm the whole image.
 #[test]
 fn a_hardened_object_carries_the_matching_property_note() {
-    use crate::c5::linker::gnu_property::{self, Property};
+    use crate::badc_backend::linker::gnu_property::{self, Property};
     const AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
     const SRC: &str = "extern int g(int);\nint f(int x) { return g(x) + 1; }\n";
     let obj = |hardening: crate::Hardening| -> EtRel {
@@ -1507,7 +1507,7 @@ fn a_hardened_object_carries_the_matching_property_note() {
 /// the descriptor zero: 20 bytes of SHA-1, or lld's 8-byte `fast` id.
 #[test]
 fn build_id_note_is_emitted_and_stable() {
-    use crate::c5::codegen::BuildId;
+    use crate::badc_codegen::BuildId;
     let a = compile_obj("int v(void) { return 2; }\n", "a.o");
     for (style, len) in [(BuildId::Sha1, 20), (BuildId::Fast, 8)] {
         let opts = RelinkOptions {
@@ -1541,8 +1541,8 @@ fn build_id_note_is_emitted_and_stable() {
 /// and every `DW_FORM_strp` reference is rewritten onto that copy.
 #[test]
 fn a_native_link_folds_debug_str_across_units() {
-    use crate::c5::linker::link::link_native_objects;
-    use crate::c5::linker::object::{NativeSymSection, parse_native_elf};
+    use crate::badc_backend::linker::link::link_native_objects;
+    use crate::badc_backend::linker::object::{NativeSymSection, parse_native_elf};
 
     let compile = |src: &str| {
         let copts = CompileOptions {
@@ -1627,8 +1627,8 @@ fn a_native_link_folds_debug_str_across_units() {
 /// when the link places the section apart from its unit's other code.
 #[test]
 fn debug_info_follows_a_function_into_its_named_code_section() {
-    use crate::c5::linker::link::link_native_objects;
-    use crate::c5::linker::object::parse_native_elf;
+    use crate::badc_backend::linker::link::link_native_objects;
+    use crate::badc_backend::linker::object::parse_native_elf;
 
     let compile = |src: &str| {
         let copts = CompileOptions {
@@ -1653,7 +1653,7 @@ fn debug_info_follows_a_function_into_its_named_code_section() {
     let b = compile("int second(int x) { return x - 1; }\n");
     let merged = link_native_objects(&[a, b]).expect("link");
     let at = merged.defined.get("named").expect("named is defined").value;
-    let offsets = |relocs: &[crate::c5::linker::link::DebugTextReloc]| -> Vec<u64> {
+    let offsets = |relocs: &[crate::badc_backend::linker::link::DebugTextReloc]| -> Vec<u64> {
         relocs.iter().map(|r| r.merged_text_offset).collect()
     };
     let (info, line) = (
@@ -1672,9 +1672,9 @@ fn debug_info_follows_a_function_into_its_named_code_section() {
 
 #[test]
 fn emit_relocs_survive_into_final_elf() {
-    use crate::c5::linker::link::link_native_objects;
-    use crate::c5::linker::object::parse_native_elf;
-    use crate::c5::linker::{emit_x86_64_plt, write_native_image_from_merged_ex};
+    use crate::badc_backend::linker::link::link_native_objects;
+    use crate::badc_backend::linker::object::parse_native_elf;
+    use crate::badc_backend::linker::{emit_x86_64_plt, write_native_image_from_merged_ex};
 
     let compile = |src: &str, no_entry: bool| {
         let copts = CompileOptions {
@@ -1714,7 +1714,7 @@ fn emit_relocs_survive_into_final_elf() {
             OutputKind::Executable,
             Target::LinuxX64,
             None,
-            &crate::c5::ImageOptions {
+            &crate::badc_backend::ImageOptions {
                 emit_relocs: emit,
                 ..Default::default()
             },
@@ -1734,7 +1734,7 @@ fn emit_relocs_survive_into_final_elf() {
     // The emitted .rela.text carries every applied entry; count the
     // SHT_RELA sections' entries whose sh_flags carry SHF_INFO_LINK
     // (the .rela.dyn dynamic section is SHF_ALLOC instead).
-    use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
+    use crate::badc_backend::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
     let ehdr: Elf64Ehdr = read_struct(&with, 0).unwrap();
     let mut emitted = 0usize;
     for i in 0..ehdr.e_shnum as usize {
@@ -1756,7 +1756,7 @@ fn emit_relocs_survive_into_final_elf() {
 /// objects into one copy in the linked image.
 #[test]
 fn comment_section_is_a_mergeable_single_line_identification() {
-    use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
+    use crate::badc_backend::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
     let copts = CompileOptions {
         no_entry_point: true,
         ..Default::default()
@@ -1812,7 +1812,7 @@ fn comment_section_is_a_mergeable_single_line_identification() {
 
 #[test]
 fn ld_invocation_detection() {
-    use crate::c5::linker::ld_driver::is_ld_invocation;
+    use crate::badc_backend::linker::ld_driver::is_ld_invocation;
     assert!(is_ld_invocation("/usr/bin/ld", None));
     assert!(is_ld_invocation("ld", Some("-r")));
     assert!(is_ld_invocation("aarch64-linux-gnu-ld", None));
@@ -2064,7 +2064,7 @@ impl<'a> Img<'a> {
 #[test]
 fn extended_section_numbering_round_trips() {
     const N: usize = 0xff00 + 16;
-    use crate::c5::object::elf_abi::SHN_XINDEX;
+    use crate::badc_backend::object::elf_abi::SHN_XINDEX;
     let names: Vec<String> = (0..N).map(|i| alloc::format!(".s{i}")).collect();
     let secs: Vec<(&str, u64, &[u8])> = names
         .iter()
@@ -2141,7 +2141,7 @@ fn extended_section_numbering_round_trips() {
 /// local or global, reaches that section through `SHT_SYMTAB_SHNDX`.
 #[test]
 fn a_written_object_past_the_index_range_numbers_its_sections_extended() {
-    use crate::c5::object::elf_abi::SHN_XINDEX;
+    use crate::badc_backend::object::elf_abi::SHN_XINDEX;
     use core::fmt::Write;
     const N: usize = 0xff00 + 16;
     let last = alloc::format!(".d{}", N - 1);
@@ -2239,7 +2239,7 @@ fn merged_string_tables_share_suffixes() {
 /// producer keeps it. Bodies shrink in place, so the file keeps its
 /// layout.
 fn to_rel_form(bytes: &[u8]) -> Vec<u8> {
-    use crate::c5::linker::object::elf_reloc_field_width;
+    use crate::badc_backend::linker::object::elf_reloc_field_width;
     let mut out = bytes.to_vec();
     let img = Img { b: bytes };
     let machine = img.u16(18);
@@ -2375,7 +2375,7 @@ fn compile_pie_optimized(src: &str, target: Target) -> EtRel {
 /// requires. An object whose address escapes stays, with its relocation.
 #[test]
 fn const_pointer_objects_fold_to_their_address_in_a_pie_object() {
-    use crate::c5::object::elf_reloc_types as rt;
+    use crate::badc_codegen::elf_reloc_types as rt;
     const FOLDED: &str = "\
 static const char *const file_scope = \"file scope\";\n\
 static const struct { const char *name; int n; } agg = {\"aggregate\", 7};\n\
@@ -2476,7 +2476,7 @@ const char *const *through(void) { return &escaped; }\n";
 /// size. The row shape is what this pins.
 #[test]
 fn a_relocatable_link_renders_gnu_ld_map_rows() {
-    use crate::c5::linker::relocatable::link_relocatable_with_map;
+    use crate::badc_backend::linker::relocatable::link_relocatable_with_map;
 
     let a = compile_obj("int av;\nint af(void) { return av; }\n", "a.o");
     let b = compile_obj("int bv;\nint bf(void) { return bv; }\n", "b.o");

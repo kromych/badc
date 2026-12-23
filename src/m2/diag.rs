@@ -2,8 +2,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::c5::C5Error;
-use crate::c5::diag::{Code, Diagnostic, Loc};
+use crate::badc_codegen::C5Error;
+use crate::badc_codegen::diag::{Code, Diagnostic, Loc};
 
 use super::span::{LineMap, Span};
 
@@ -32,7 +32,7 @@ impl ErrorKind {
             ErrorKind::Type => Code::INCOMPATIBLE_TYPES,
             ErrorKind::Semantic => Code::INVALID_DECLARATION,
             ErrorKind::RangeException => Code::RANGE_EXCEPTION,
-            ErrorKind::UnknownPragma => crate::c5::preprocessor::UNKNOWN_PRAGMA,
+            ErrorKind::UnknownPragma => crate::badc_codegen::diag::UNKNOWN_PRAGMA,
         }
     }
 

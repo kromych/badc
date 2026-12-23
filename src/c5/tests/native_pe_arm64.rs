@@ -16,7 +16,7 @@
 //! the suite natively. WINE on Apple Silicon ships only the
 //! `x86_64-windows` and `i386-windows` DLL sets, not
 //! `aarch64-windows`, so macOS hosts only get the format-
-//! validation check in [`super::super::codegen::pe::tests`].
+//! validation check in [`crate::badc_codegen::pe::tests`].
 
 #![cfg(any(
     all(target_os = "windows", target_arch = "aarch64"),

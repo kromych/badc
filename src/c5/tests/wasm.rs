@@ -3,16 +3,16 @@
 //! the optimizer's pass policy on Wasm targets, and the frontends' Wasm objects.
 
 use super::{Compiler, Vm, fixture_tables, load_fixture};
-use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
-use crate::c5::codegen::ssa::pipeline::{OptimizedUnit, optimize_unit};
-use crate::c5::codegen::{LowerMode, NativeOptions, ResolvedImports};
+use crate::badc_codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+use crate::badc_codegen::diag::{Code, Sink};
+use crate::badc_codegen::ir::{BinOp, Inst};
+use crate::badc_codegen::ssa::pipeline::{OptimizedUnit, optimize_unit};
+use crate::badc_codegen::target::Target;
+use crate::badc_codegen::{LowerMode, NativeOptions, ResolvedImports};
 use crate::c5::compiler::{
     AutoVarInit, CompileOptions, StructReturnAbi, host_abi_agg_desc, passes_by_reference,
     struct_return_abi,
 };
-use crate::c5::diag::{Code, Sink};
-use crate::c5::ir::{BinOp, Inst};
-use crate::c5::target::Target;
 
 fn compile_wasm(src: &str, target: Target, freestanding: bool) -> crate::Program {
     let opts = CompileOptions {
@@ -40,7 +40,7 @@ fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
     let imports = ResolvedImports::default();
     let mut sink = Sink::new(Default::default(), prog.diag_control.clone());
     optimize_unit(
-        crate::c5::vm::run_ctfe_call,
+        crate::badc_backend::vm::run_ctfe_call,
         &prog,
         Target::Wasm32,
         &native,
@@ -461,7 +461,9 @@ fn wasm_basic_c_abi_classification_and_wide_arity() {
                 saw_wide_call = true;
             }
             if call.ret_slot_local != 0 {
-                assert!(crate::c5::types::is_void_ty(call.ret_type_tag.unwrap()));
+                assert!(crate::badc_codegen::types::is_void_ty(
+                    call.ret_type_tag.unwrap()
+                ));
                 saw_outptr_void = true;
             }
         }
@@ -544,7 +546,7 @@ fn wasm_optimize_unit_pass_policy() {
     // -O0: split_crit_edges runs on Wasm so no critical edge enters a phi block.
     let opt0 = optimize_wasm(src, false);
     for f in &opt0.funcs {
-        let succ_graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(f);
+        let succ_graph = crate::badc_codegen::ssa::mem2reg::SuccGraph::current(f);
         let preds = succ_graph.preds();
         for (bi, _) in f.blocks.iter().enumerate() {
             let succs = succ_graph.of(bi as u32);
@@ -658,7 +660,7 @@ fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
         check_bos.blocks
     );
     match check_bos.blocks[0].terminator {
-        crate::c5::ir::Terminator::Return(Some(v)) => {
+        crate::badc_codegen::ir::Terminator::Return(Some(v)) => {
             assert!(
                 matches!(check_bos.insts[v as usize], Inst::Imm(0)),
                 "expected check_bos to fold to Imm(0), got {:?}",
@@ -691,7 +693,7 @@ fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
         "expected const_pair null check to fold"
     );
     match reader.blocks[0].terminator {
-        crate::c5::ir::Terminator::Return(Some(v)) => {
+        crate::badc_codegen::ir::Terminator::Return(Some(v)) => {
             assert!(
                 matches!(reader.insts[v as usize], Inst::Imm(43)),
                 "expected read_const_pair to fold to Imm(43), got {:?}",

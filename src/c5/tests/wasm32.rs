@@ -5,10 +5,10 @@
 
 use super::node::{CallResult, NodeWorker};
 use super::{Compiler, fixture_tables, load_fixture};
-use crate::c5::codegen::{NativeOptions, OutputKind};
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::target::Target;
+use crate::badc_codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
-use crate::c5::diag::Code;
-use crate::c5::target::Target;
 use crate::{NativeEmit, emit_native_reporting};
 
 fn emit_wasm(src: &str, optimize: bool, listing: bool) -> NativeEmit {
@@ -534,10 +534,10 @@ fn wasm32_relocatable_object_and_unsupported_return_address() {
     let emitted = emit_native_reporting(prog, Target::Wasm32, nopts, None)
         .expect("relocatable wasm .o emission");
     assert!(
-        crate::c5::linker::is_wasm_object(&emitted.image),
+        crate::badc_backend::linker::is_wasm_object(&emitted.image),
         "relocatable wasm .o must carry linking v2 custom section"
     );
-    let parsed = crate::c5::linker::parse_wasm_object(&emitted.image, "unit.o")
+    let parsed = crate::badc_backend::linker::parse_wasm_object(&emitted.image, "unit.o")
         .expect("parse relocatable wasm .o");
     assert_eq!(parsed.funcs.len(), 1);
     assert_eq!(parsed.funcs[0].name, "main");
@@ -684,12 +684,12 @@ fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
         let mut unknown = obj.image.clone();
         unknown[object_relocs(&obj.image, "unit.o")[0].0] = 0x7E;
         assert!(
-            crate::c5::linker::parse_wasm_object(&unknown, "unknown.o").is_err(),
+            crate::badc_backend::linker::parse_wasm_object(&unknown, "unknown.o").is_err(),
             "a relocation type outside the Tool Conventions set was accepted"
         );
-        let parsed = crate::c5::linker::parse_wasm_object(&obj.image, "unit.o")
+        let parsed = crate::badc_backend::linker::parse_wasm_object(&obj.image, "unit.o")
             .expect("parse relocatable wasm .o");
-        let options = crate::c5::linker::WasmLinkOptions {
+        let options = crate::badc_backend::linker::WasmLinkOptions {
             no_entry: true,
             exports: vec!["entry_run".to_string(), "__wasm_call_ctors".to_string()],
             ..Default::default()

@@ -13,14 +13,14 @@ fn run_vm_and_jit(src: &str, expected: i64) {
     run_program_vm_and_jit(prog, expected);
 }
 
-fn run_program_vm_and_jit(mut prog: crate::c5::program::Program, expected: i64) {
+fn run_program_vm_and_jit(mut prog: crate::badc_codegen::program::Program, expected: i64) {
     enter_test_main(&mut prog);
     let vm_rc = Vm::new(prog.clone()).run().expect("vm run");
     assert_eq!(vm_rc, expected, "VM mismatch");
     run_program_jit(&prog, expected);
 }
 
-fn enter_test_main(prog: &mut crate::c5::program::Program) {
+fn enter_test_main(prog: &mut crate::badc_codegen::program::Program) {
     if let Some(sym) = prog
         .symbols
         .iter()
@@ -31,7 +31,7 @@ fn enter_test_main(prog: &mut crate::c5::program::Program) {
     }
 }
 
-fn run_program_jit(prog: &crate::c5::program::Program, expected: i64) {
+fn run_program_jit(prog: &crate::badc_codegen::program::Program, expected: i64) {
     let opt_levels: &[bool] = if cfg!(feature = "optimizer") {
         &[false, true]
     } else {
@@ -586,7 +586,7 @@ fn a_function_without_instructions_lowers_under_either_alignment() {
                 strict_align,
                 ..NativeOptions::default().with_dump_ssa()
             };
-            let build = crate::c5::codegen::lower_for(&out.program, target, native)
+            let build = crate::badc_codegen::lower_for(&out.program, target, native)
                 .unwrap_or_else(|e| panic!("{target:?} strict_align={strict_align}: {e}"));
             let head = format!("fn ent_pc={pc} ");
             let empty = build
@@ -630,7 +630,7 @@ fn unreferenced_internal_functions_are_dropped() {
             output_kind: OutputKind::Relocatable,
             ..NativeOptions::default().with_dump_ssa()
         };
-        let build = crate::c5::codegen::lower_for(&out.program, target, native).expect("lower");
+        let build = crate::badc_codegen::lower_for(&out.program, target, native).expect("lower");
         let lowered = |name: &str| build.ssa_dump.contains(&format!("fn ent_pc={} ", pc(name)));
         assert!(
             lowered("live") && lowered("viadata"),
@@ -731,7 +731,7 @@ export fn main() void = { _ = counter; };
 
 #[test]
 fn executes_aggregate_vaarg_and_verifies_cross_target_descriptors() {
-    use crate::c5::op::VaArgDesc;
+    use crate::badc_codegen::op::VaArgDesc;
 
     let src = r#"
 type pair_i64 = struct { a: i64, b: i64 };
@@ -882,7 +882,7 @@ export fn main() void = { _ = test_main(); };
 
 #[test]
 fn emits_align_1_for_packed_struct_field_accesses() {
-    use crate::c5::ir::{Inst, LoadKind, StoreKind};
+    use crate::badc_codegen::ir::{Inst, LoadKind, StoreKind};
 
     let src = format!(
         "{MINI_RT}\n{}",
@@ -922,7 +922,7 @@ export fn main() void = { _ = test_main(); };
     // 1. Inspect lowered SSA for `read_write_packed`: every multi-byte Load/Store/Mcpy
     //    on `@packed` fields must carry `align = 1`.
     let prog = compile_source(&src, Target::LinuxX64).expect("compile packed");
-    let f = crate::c5::codegen::ssa::bodies::prebuilt(&prog)
+    let f = crate::badc_codegen::ssa::bodies::prebuilt(&prog)
         .iter()
         .find(|f| f.name.contains("read_write_packed"))
         .expect("read_write_packed SSA");
@@ -1054,7 +1054,7 @@ fn emits_dwarf_debug_sections_with_multi_file_source_locations() {
         // Verify lowered SSA carries non-zero line/file rows for both subunits.
         let mut saw_file0 = false;
         let mut saw_file1 = false;
-        for f in crate::c5::codegen::ssa::bodies::prebuilt(&out.program) {
+        for f in crate::badc_codegen::ssa::bodies::prebuilt(&out.program) {
             for s in &f.inst_src {
                 if s.line > 0 && s.file == 0 {
                     saw_file0 = true;
@@ -1269,8 +1269,8 @@ export fn main() void = {
 
 #[test]
 fn aggregate_abi_classes_and_lowering_edge_cases() {
-    use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
-    use crate::c5::ir::Inst;
+    use crate::badc_codegen::abi_classify::{AggClass, classify_aggregate};
+    use crate::badc_codegen::ir::Inst;
 
     // 1. SysV AMD64 @packed classification (MEMORY) & AAPCS64 HFA union detection.
     let abi_src = r#"
@@ -1355,7 +1355,7 @@ export fn read_emb(o: *outer_emb) i64 = {
 
     // Embedded @packed fields and packed array iteration must emit align=1 loads.
     let prog_emb = crate::hare::lower::lower_unit(&hir_x64, Target::LinuxX64).expect("lower");
-    let read_emb_fn = crate::c5::codegen::ssa::bodies::prebuilt(&prog_emb)
+    let read_emb_fn = crate::badc_codegen::ssa::bodies::prebuilt(&prog_emb)
         .iter()
         .find(|f| f.name == "read_emb")
         .expect("read_emb");
@@ -1765,7 +1765,7 @@ fn an_optimized_program_keeps_only_the_fallback_it_calls() {
 #[cfg(feature = "debuginfo")]
 #[test]
 fn debug_info_describes_globals_and_locals_by_declared_type() {
-    use crate::c5::debug_model::{Location, Type};
+    use crate::badc_backend::debug_model::{Location, Type};
     let src = "\
 type myint = int;
 type pt = struct { x: int, y: int };
@@ -1783,7 +1783,7 @@ export fn main() void = {
     opts.emit_native_init_funcs = true;
     opts.runtime_fallback = true;
     let prog = compile(&[("main.ha", src)], opts).expect("compile").program;
-    let info = crate::c5::elf_debug_info(&prog, Target::LinuxX64);
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxX64);
     let unit = &info.units[0];
     assert!(
         unit.globals.iter().any(|g| g.name == "g_count"),
@@ -2156,7 +2156,7 @@ case let s: str => return s;
         ..NativeOptions::default().with_dump_ssa()
     };
     let build =
-        crate::c5::codegen::lower_for(&out.program, Target::LinuxX64, native).expect("lower");
+        crate::badc_codegen::lower_for(&out.program, Target::LinuxX64, native).expect("lower");
     let returns = build.ssa_dump.matches("terminator Return").count();
     assert_eq!(returns, 2, "one return per case:\n{}", build.ssa_dump);
     assert!(
@@ -2210,7 +2210,7 @@ export fn main() void = {
             "__DATA,__hare_test"
         ]
     );
-    let raw = crate::c5::mach_o_symbol_name("section$start$__DATA$__hare_init");
+    let raw = crate::badc_codegen::mach_o_symbol_name("section$start$__DATA$__hare_init");
     assert_eq!(bound.as_deref(), Some(&*raw));
     assert_eq!(natives, 0);
     let (names, bound, _) = sections(Target::LinuxX64);

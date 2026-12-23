@@ -1147,7 +1147,7 @@ pub fn main() u8 {
         prog.default_libs
     );
     assert!(
-        crate::c5::codegen::ssa::bodies::prebuilt(&prog)
+        crate::badc_codegen::ssa::bodies::prebuilt(&prog)
             .iter()
             .any(|f| f.inst_src.iter().any(|s| s.line > 0)),
         "expected non-zero source lines in Zig SSA functions"
@@ -10688,7 +10688,7 @@ fn bundled_compiler_rt_declares_every_float_routine() {
     }
     use crate::zig::rt_routines::{RtOp, conversion, routine};
     use RtOp::*;
-    let target = crate::c5::target::Target::LinuxAarch64;
+    let target = crate::badc_codegen::target::Target::LinuxAarch64;
     let ops = [
         Add, Sub, Mul, Div, Fmod, Sqrt, Floor, Ceil, Trunc, Round, Fma,
     ];
@@ -10709,7 +10709,7 @@ fn bundled_compiler_rt_declares_every_float_routine() {
         let name = name.expect("a routine for every operation and conversion");
         assert!(src.contains(&format!("pub fn {name}(")), "{name}");
     }
-    let x64 = crate::c5::target::Target::LinuxX64;
+    let x64 = crate::badc_codegen::target::Target::LinuxX64;
     let narrow = ops
         .iter()
         .flat_map(|&op| [32, 64].map(|b| routine(op, b, x64)));
@@ -12017,7 +12017,7 @@ pub fn main() u8 {
 /// compiler-rt's widenings, which keep a NaN signaling where the x87 does not.
 #[test]
 fn f80_and_f128_images_convert_as_softfp_on_every_target() {
-    use crate::c5::softfp;
+    use crate::badc_codegen::softfp;
     let widen_in: [u64; 17] = [
         0,
         1 << 63,
@@ -13489,12 +13489,12 @@ pub fn main() u8 {
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile failed");
-        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
+        let funcs = crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
             .expect("ssa");
         let mask = (funcs.iter().flat_map(|f| f.insts.iter()))
             .find_map(|i| match i {
-                crate::c5::ir::Inst::Call { call, .. }
-                | crate::c5::ir::Inst::CallExt { call, .. }
+                crate::badc_codegen::ir::Inst::Call { call, .. }
+                | crate::badc_codegen::ir::Inst::CallExt { call, .. }
                     if call.args.len() == 6 =>
                 {
                     Some(call.fp_arg_mask.clone())
@@ -19833,7 +19833,7 @@ pub fn main() u8 {
 /// library's data under the VM, as the link binds it.
 #[test]
 fn an_extern_c_variable_of_the_c_library_is_bound() {
-    let crate::c5::target::StdStream::Data(name) = Target::host().std_stream(1) else {
+    let crate::badc_codegen::target::StdStream::Data(name) = Target::host().std_stream(1) else {
         return;
     };
     let src = alloc::format!(
@@ -20133,8 +20133,9 @@ pub fn main() u8 {
 "#;
     run_zig_both(src, 42);
     let prog = compile_source(src).expect("compile failed");
-    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, prog.target, false, true)
-        .expect("ssa");
+    let funcs =
+        crate::badc_codegen::ssa::shadow::produce_ssa_funcs(&prog, prog.target, false, true)
+            .expect("ssa");
     let insts: usize = funcs.iter().map(|f| f.insts.len()).sum();
     assert!(insts < 2000, "{insts} instructions");
 }
@@ -20449,8 +20450,8 @@ pub fn main() u8 {
 /// baseline; the x86 extensions reach code generation as for C.
 #[test]
 fn builtin_cpu_is_the_cpu_the_options_select() {
-    use crate::c5::{Aarch64Features, X86Features};
     use crate::zig::cpu::CpuChoice;
+    use crate::{Aarch64Features, X86Features};
     let choice = |model: Option<&str>, names: alloc::vec::Vec<(&'static str, bool)>| CpuChoice {
         model: model.map(String::from),
         features: names,
@@ -20738,7 +20739,7 @@ pub fn main() u8 {
     };
     let prog = compile_source_with_options(src, &opts)
         .unwrap_or_else(|errs| panic!("{}", format_errors(src, &errs)));
-    let info = crate::c5::elf_debug_info(&prog, Target::LinuxX64);
+    let info = crate::badc_backend::elf_debug_info(&prog, Target::LinuxX64);
     let unit = &info.units[0];
     assert_eq!(unit.language, 0x27, "DW_LANG_Zig");
     let names: alloc::vec::Vec<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();

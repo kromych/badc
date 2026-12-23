@@ -1,5 +1,5 @@
-use crate::c5::diag::Code;
-use crate::c5::error::C5Error;
+use crate::badc_codegen::diag::Code;
+use crate::badc_codegen::error::C5Error;
 use crate::c5::ident::{self, Dollar, key};
 use alloc::format;
 use alloc::string::String;

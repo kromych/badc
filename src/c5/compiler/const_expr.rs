@@ -27,17 +27,17 @@
 //! single biggest run of related methods in the parser. Splitting
 //! it makes the parser body easier to read.
 
-use super::super::diag::Code;
+use crate::badc_codegen::diag::Code;
 use alloc::format;
 
-use super::super::error::C5Error;
-use super::super::softfloat::{F128, Format};
 use super::super::token::Token;
 use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
-use crate::c5::types::Ty;
-use crate::c5::types::{
+use crate::badc_codegen::error::C5Error;
+use crate::badc_codegen::softfloat::{F128, Format};
+use crate::badc_codegen::types::Ty;
+use crate::badc_codegen::types::{
     add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty, is_long_double_ty,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty, long_double_ty,
     narrow_const_int, pointee_ty, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
@@ -152,7 +152,7 @@ pub(super) struct ConstTypeName {
     /// the outermost `*`.
     pub object_is_const: bool,
     /// The function type the named type leads to, and its depth.
-    pub fn_ty: Option<(crate::c5::symbol::FnType, i64)>,
+    pub fn_ty: Option<(crate::badc_codegen::symbol::FnType, i64)>,
     /// The named type is a function type.
     pub is_function: bool,
 }
@@ -329,9 +329,10 @@ impl ConstVal {
     fn to_floating(self, ty: i64, ld: Format) -> Self {
         let fmt = float_format(ty, ld);
         let val = match self {
-            ConstVal::Int { val, ty: from, .. } if is_unsigned_ty(from) => {
-                F128::from_big(&super::super::bigint::BigInt::from_u128(val as u128), fmt)
-            }
+            ConstVal::Int { val, ty: from, .. } if is_unsigned_ty(from) => F128::from_big(
+                &crate::badc_codegen::bigint::BigInt::from_u128(val as u128),
+                fmt,
+            ),
             ConstVal::Int { val, .. } => F128::from_i128(val, fmt),
             ConstVal::Float { val, ty: from } if float_format(from, ld) != fmt => val.quieted(),
             ConstVal::Float { val, .. } => val,
@@ -384,7 +385,7 @@ impl ConstVal {
     /// negative.
     pub(super) fn as_float(self) -> f64 {
         match self {
-            ConstVal::Int { val, ty, .. } if crate::c5::types::is_unsigned_ty(ty) => {
+            ConstVal::Int { val, ty, .. } if crate::badc_codegen::types::is_unsigned_ty(ty) => {
                 val as u128 as f64
             }
             ConstVal::Int { val, .. } => val as f64,
@@ -1078,7 +1079,7 @@ impl Compiler {
     /// 0, and `bswap` reverses the bytes and carries the fixed-width unsigned
     /// result type (`uint16_t` / `uint32_t` / `uint64_t`).
     fn try_fold_bit_builtin(&mut self) -> Result<Option<ConstVal>, C5Error> {
-        use crate::c5::op::Intrinsic;
+        use crate::badc_codegen::op::Intrinsic;
         if self.lex.tk != Token::Id {
             return Ok(None);
         }
@@ -1346,8 +1347,8 @@ impl Compiler {
             ConstVal::Float { val, .. } if is_bool => i128::from(!val.is_zero()),
             v => v.as_i128(),
         };
-        let unsigned =
-            is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::c5::types::is_ptr32_ty(ty));
+        let unsigned = is_unsigned_ty(ty)
+            || (is_pointer_ty(ty) && !crate::badc_codegen::types::is_ptr32_ty(ty));
         let val = narrow_const_int(self.size_of_type(ty), unsigned, is_bool, val);
         ConstVal::Int {
             val,
@@ -1734,7 +1735,7 @@ impl Compiler {
                 root: ConstRoot::Label(label),
                 elem_size: 1,
                 pointee: None,
-                ty: self.ptr_level(crate::c5::types::void_ty()),
+                ty: self.ptr_level(crate::badc_codegen::types::void_ty()),
                 function: false,
             }));
         }
@@ -2198,7 +2199,7 @@ impl Compiler {
 
     /// The `size_t` type tag of the target.
     pub(super) fn size_t_ty(&self) -> i64 {
-        crate::c5::types::size_t_ty(self.target)
+        crate::badc_codegen::types::size_t_ty(self.target)
     }
 
     /// The `ptrdiff_t` type tag: the signed type of `size_t`'s width.
@@ -2498,7 +2499,10 @@ impl Compiler {
         let base_is_fn = core::mem::take(&mut self.pending.base_is_function_type);
         let absorbed = base_is_fn && ptr_levels > 0;
         let ty = if absorbed {
-            crate::c5::types::absorb_function_level(ptr.ty, crate::c5::types::ptr_depth_of(ty))
+            crate::badc_codegen::types::absorb_function_level(
+                ptr.ty,
+                crate::badc_codegen::types::ptr_depth_of(ty),
+            )
         } else {
             ptr.ty
         };
@@ -2518,7 +2522,7 @@ impl Compiler {
             dims,
             object_is_const: outer_const
                 || (base_is_const && ptr_levels == 0)
-                || crate::c5::types::is_const_object_ty(ty),
+                || crate::badc_codegen::types::is_const_object_ty(ty),
             fn_ty,
             is_function,
         })
@@ -2712,7 +2716,7 @@ impl Compiler {
         if self.is_func_name_ident() {
             let (off, sym, bytes) = self.intern_func_name_object();
             self.next()?;
-            let elem_ty = crate::c5::types::pointee_ty(self.func_name_ptr_ty());
+            let elem_ty = crate::badc_codegen::types::pointee_ty(self.func_name_ptr_ty());
             return Ok(ConstDesig {
                 value: off,
                 ty: self.array_desig_ty(elem_ty, &[], bytes),
@@ -2898,11 +2902,12 @@ impl Compiler {
     /// pointee (6.5.6p8), or by bytes for a `function` pointer (GNU C).
     pub(super) fn const_pointer_of(&self, v: i128, ty: i64, function: bool) -> ConstVal {
         let pointee = (!function).then(|| pointee_ty(ty));
-        let value = if self.target.ptr_width_bytes() == 4 && !crate::c5::types::is_ptr32_ty(ty) {
-            u64::from(v as u32) as i64
-        } else {
-            v as i64
-        };
+        let value =
+            if self.target.ptr_width_bytes() == 4 && !crate::badc_codegen::types::is_ptr32_ty(ty) {
+                u64::from(v as u32) as i64
+            } else {
+                v as i64
+            };
         ConstVal::Addr(ConstAddr {
             value,
             root: ConstRoot::None,
@@ -3400,7 +3405,7 @@ impl Compiler {
                 value: off,
                 root: ConstRoot::Data(sym),
                 elem_size: 1,
-                pointee: Some(crate::c5::types::pointee_ty(ty)),
+                pointee: Some(crate::badc_codegen::types::pointee_ty(ty)),
                 ty,
                 function: false,
             }));
@@ -3448,11 +3453,13 @@ impl Compiler {
                 self.symbols[idx].binding.was_read = true;
                 self.next()?;
                 return Ok(match v {
-                    crate::c5::symbol::ConstObjectValue::Int(i) if is_pointer_ty(ty) => {
+                    crate::badc_codegen::symbol::ConstObjectValue::Int(i) if is_pointer_ty(ty) => {
                         self.const_pointer_of(i as i128, ty, function)
                     }
-                    crate::c5::symbol::ConstObjectValue::Int(i) => self.const_int_of(i as i128, ty),
-                    crate::c5::symbol::ConstObjectValue::FloatBits(b) => {
+                    crate::badc_codegen::symbol::ConstObjectValue::Int(i) => {
+                        self.const_int_of(i as i128, ty)
+                    }
+                    crate::badc_codegen::symbol::ConstObjectValue::FloatBits(b) => {
                         let ld = self.ld_format();
                         ConstVal::float(F128::from_image(b, float_format(ty, ld)), ty, ld)
                     }
@@ -3673,6 +3680,7 @@ fn read_image_int(image: &[u8], at: usize, size: usize, ty: i64) -> i128 {
     for k in 0..size {
         v |= (image[at + k] as u64) << (k * 8);
     }
-    let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::c5::types::is_ptr32_ty(ty));
+    let unsigned =
+        is_unsigned_ty(ty) || (is_pointer_ty(ty) && !crate::badc_codegen::types::is_ptr32_ty(ty));
     narrow_const_int(size, unsigned, false, v as i128)
 }

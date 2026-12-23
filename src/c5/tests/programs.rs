@@ -630,10 +630,13 @@ fn the_interpreter_refuses_an_aarch64_template_as_the_native_lowering_does() {
             .compile()
             .expect(&src);
         let opts = NativeOptions::default();
-        let native =
-            crate::c5::object::emit_native_single_tu_for_test(&program, Target::LinuxAarch64, opts)
-                .expect_err(&src)
-                .to_string();
+        let native = crate::badc_backend::object::emit_native_single_tu_for_test(
+            &program,
+            Target::LinuxAarch64,
+            opts,
+        )
+        .expect_err(&src)
+        .to_string();
         let err = super::Vm::new(program).run().expect_err(&src).to_string();
         let why = &err[err.find("inline asm:").expect(&err)..];
         assert!(
@@ -1220,7 +1223,7 @@ fn post_inline_dead_data_repack() {
 /// section alignment and the padding ahead of the page with it.
 #[test]
 fn a_narrower_live_set_never_grows_the_packed_image() {
-    use crate::c5::codegen::ssa::shadow::{
+    use crate::badc_codegen::ssa::shadow::{
         LiveSets, ReachGraph, apply_data_liveness, compute_live_sets, produce_ssa_funcs,
     };
     let src = "_Alignas(4096) long page[512] = {1}; \
@@ -1237,7 +1240,7 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
     let funcs = produce_ssa_funcs(&program, crate::Target::LinuxX64, false, true).expect("ssa");
     let graph = ReachGraph::new(&program, crate::Target::LinuxX64);
     let sets = compute_live_sets(&funcs, &Default::default(), &graph, false, None);
-    let addr = |out: &crate::c5::program::Program, name: &str| {
+    let addr = |out: &crate::badc_codegen::program::Program, name: &str| {
         out.symbols
             .iter()
             .find(|s| s.name == name)
@@ -1255,7 +1258,7 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
             program.clone(),
             sets,
             &sets.func_pcs,
-            crate::c5::codegen::ssa::shadow::ZeroFill::All,
+            crate::badc_codegen::ssa::shadow::ZeroFill::All,
             false,
             1,
             None,
@@ -1271,7 +1274,8 @@ fn a_narrower_live_set_never_grows_the_packed_image() {
     let (narrow_out, narrow_bss) = pack(&sets);
     let page_interval = interval(addr(&program, "page"));
     let (no_page_out, no_page_bss) = pack(&with_live(&|i| sets.data_live[i] && i != page_interval));
-    let size = |out: &crate::c5::program::Program, bss: i64| out.data.len() + bss as usize;
+    let size =
+        |out: &crate::badc_codegen::program::Program, bss: i64| out.data.len() + bss as usize;
     assert!(
         size(&narrow_out, narrow_bss) <= size(&wide_out, wide_bss)
             && size(&no_page_out, no_page_bss) <= size(&narrow_out, narrow_bss),
@@ -1938,7 +1942,7 @@ fn a_parameter_named_like_its_function_keeps_the_function_type() {
 /// `-Wno-varargs` silences each.
 #[test]
 fn va_start_and_va_arg_operands_draw_varargs() {
-    use crate::c5::diag::{Code, Config, Level};
+    use crate::badc_codegen::diag::{Code, Config, Level};
     use crate::{CompileOptions, Target};
     let lines = |src: &str, t: Target, varargs: Level| -> Vec<u32> {
         let mut diag = Config::new();
@@ -2041,7 +2045,7 @@ fn msvc_scalar_intrinsics_give_the_documented_values() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn msvc_instruction_intrinsics_encode_their_instructions() {
-    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+    crate::badc_codegen::ssa::reg_alloc::with_default_registers(|| {
         use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
         let fixture = super::load_fixture("msvc_intrinsics_instructions.c");
         let traps = "#include <intrin.h>\nvoid brk(void) { __debugbreak(); }\n\
@@ -10145,7 +10149,7 @@ fn an_allocation_past_the_memory_limit_returns_null() {
 /// low bits; on a 64-bit host the conversion is the plain one.
 #[test]
 fn a_guest_value_past_the_host_width_stays_out_of_range() {
-    use crate::c5::vm::{host_index, host_index_u64};
+    use crate::badc_backend::vm::{host_index, host_index_u64};
     assert_eq!(host_index(0x10), 0x10);
     assert_eq!(host_index(-1), usize::MAX);
     let wide = 0x1_0000_0010_u64;

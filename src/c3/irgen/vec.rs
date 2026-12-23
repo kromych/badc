@@ -7,7 +7,7 @@
 
 use alloc::vec::Vec;
 
-use crate::c5::ir::{BinOp, ValueId};
+use crate::badc_codegen::ir::{BinOp, ValueId};
 
 use super::stmt::FuncIrGen;
 use super::store_kind_for;

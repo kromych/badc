@@ -157,7 +157,7 @@ fn bool fmt_float_of(any arg, double* out) @private {
 // Digits are built in reverse; a field wider than the buffer ends the call.
 fn bool FmtState.ntoa(&self, uint128 value, bool negative, uint base) @private {
     char[256] buf;
-    long len = 0;
+    int len = 0;
     if (!value) self.hash = false;
     if (!self.has_prec || value) {
         char past_10 = (self.upper ? 'A' : 'a') - 10;
@@ -183,7 +183,7 @@ fn bool FmtState.ntoa(&self, uint128 value, bool negative, uint base) @private {
             len--;
             if (len) len--;
         }
-        if (len + 1 >= buf.len) return false;
+        if (len >= buf.len - 1) return false;
         char tag = base == 16 ? 'x' : base == 8 ? 'o' : 'b';
         buf[len++] = self.upper ? tag - 32 : tag;
         buf[len++] = '0';
@@ -194,7 +194,7 @@ fn bool FmtState.ntoa(&self, uint128 value, bool negative, uint base) @private {
     }
     if (!len) return true;
     if (!self.zeropad && !self.left) self.pad(' ', self.width, len);
-    for (long i = len; i > 0; i--) self.put(buf[i - 1]);
+    for (int i = len; i > 0; i--) self.put(buf[i - 1]);
     if (self.left) self.pad(' ', self.width, len);
     return true;
 }
@@ -307,7 +307,7 @@ fn void FmtState.float_hex(&self, double y, bool is_neg) @private {
     if (y != 0) e2--;
     String xdigits = self.upper ? "0123456789ABCDEF" : "0123456789abcdef";
     char[22] buf;
-    long outlen = 0;
+    int outlen = 0;
     do {
         int xd = (int)y;
         buf[outlen++] = xdigits[xd];
@@ -320,13 +320,13 @@ fn void FmtState.float_hex(&self, double y, bool is_neg) @private {
     for (int e = e2 < 0 ? -e2 : e2; e; e /= 10) ebuf[el++] = (char)('0' + e % 10);
     if (!el) ebuf[el++] = '0';
     long explen = (long)el + 2;
-    long l = p && outlen - 2 < p ? explen + p + 2 : outlen + explen;
+    long l = p && (long)outlen - 2 < p ? explen + p + 2 : outlen + explen;
     if (!self.left && !self.zeropad) self.pad(' ', self.width, pl + l);
     if (is_neg || self.plus) self.put(is_neg ? '-' : '+');
     self.put('0');
     self.put(self.upper ? 'X' : 'x');
     if (self.zeropad) self.pad('0', self.width, pl + l);
-    for (long i = 0; i < outlen; i++) self.put(buf[i]);
+    for (int i = 0; i < outlen; i++) self.put(buf[i]);
     self.pad('0', l - outlen - explen, 0);
     self.put(self.upper ? 'P' : 'p');
     self.put(e2 < 0 ? '-' : '+');

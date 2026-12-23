@@ -780,7 +780,7 @@ fn int main(String[] args) {
     int heap_val = *hp;
     libc::free(hp);
     io::printfn(
-        "c3=%d,%d sum=%d v128=%lld ptr=%d long=%d wasi=%d argc=%d arg1=%s",
+        "c3=%d,%d sum=%d v128=%d ptr=%d long=%d wasi=%d argc=%d arg1=%s",
         r.a,
         r.b,
         heap_val,

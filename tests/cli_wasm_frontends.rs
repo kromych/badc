@@ -834,6 +834,43 @@ fn int main(String[] args) {
     }
 }
 
+/// `@wasmMemorySize` gives the memory's size in 64 KiB pages, and
+/// `@wasmMemoryGrow` the size before it grows, or -1 when it cannot.
+#[test]
+fn zig_wasm_memory_size_and_grow() {
+    let dir = tempdir("zig-memory");
+    write_src(
+        &dir,
+        "mem.zig",
+        r#"
+pub fn main() u8 {
+    const pages = @wasmMemorySize(0);
+    if (pages == 0) return 1;
+    const prev = @wasmMemoryGrow(0, 1);
+    if (prev < 0 or @as(usize, @intCast(prev)) != pages) return 2;
+    if (@wasmMemorySize(0) != pages + 1) return 3;
+    if (@TypeOf(@wasmMemorySize(0)) != usize or @TypeOf(@wasmMemoryGrow(0, 1)) != isize) return 4;
+    if (@wasmMemoryGrow(0, ~@as(usize, 0) >> 1) != -1) return 5;
+    if (@wasmMemorySize(0) != pages + 1) return 6;
+    return 0;
+}
+"#,
+    );
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        for opt in [&[][..], &["-O", "--verify-ssa"][..]] {
+            let out = format!("mem_{tgt}_{}.wasm", opt.len());
+            let mut args = vec!["--target", tgt];
+            args.extend(opt);
+            args.extend(["mem.zig", "-o", &out]);
+            must_badc(&dir, &args);
+            if common::engine_runs(&dir.join(&out)) {
+                let run = run_wasi(&dir.join(&out), &["mem"], &[], &[]);
+                assert_eq!(run.exit, 0, "{tgt} {opt:?} stderr: {}", run.stderr);
+            }
+        }
+    }
+}
+
 #[test]
 fn zig_wasm_freestanding_wasi_tests_and_c_interop() {
     let dir = tempdir("zig");

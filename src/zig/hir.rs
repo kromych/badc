@@ -525,6 +525,11 @@ pub enum HirBuiltinOp {
     /// The address the current function returns to.
     ReturnAddress,
     FrameAddress,
+    /// `memory.size` of the memory its `Int` operand indexes, in 64 KiB pages.
+    WasmMemorySize,
+    /// `memory.grow` of the memory its `Int` operand indexes by the second
+    /// operand: the size before, or -1.
+    WasmMemoryGrow,
     ErrorName,
     /// `x catch unreachable` reaching its handler with the error code
     /// `args[0]`: the safe modes panic naming the error.

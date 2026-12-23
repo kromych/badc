@@ -362,6 +362,33 @@ impl Sema {
             // As in Zig, comptime code has no return address; folded runtime code has one.
             "returnAddress" => (!self.folding_runtime)
                 .then(|| TypedComptime::new(TypeId::USIZE, ComptimeVal::Int(0))),
+            // A run-time instruction has a type under @TypeOf and no comptime value.
+            "frameAddress" | "wasmMemorySize" | "wasmMemoryGrow" => {
+                if name != "frameAddress" {
+                    self.wasm_memory_index(site, &frame.env(), name, args[0])?;
+                }
+                let ty = if name == "wasmMemoryGrow" {
+                    let delta = self.arg_val(file, cid, frame, args[1], Some(TypeId::USIZE))?;
+                    let at = self.files[file.0 as usize].ast.expr(args[1]).span;
+                    if delta.val.holds_runtime() {
+                        if !self.coercion_ok(delta.ty, TypeId::USIZE, false) {
+                            self.err_coercion(file, at, delta.ty, TypeId::USIZE);
+                            return None;
+                        }
+                    } else {
+                        self.coerce_comptime(file, at, delta, TypeId::USIZE);
+                    }
+                    TypeId::ISIZE
+                } else {
+                    TypeId::USIZE
+                };
+                if self.typeof_operand {
+                    Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue))
+                } else {
+                    self.err_comptime_failed(file, span, "unable to evaluate comptime expression");
+                    None
+                }
+            }
             "inComptime" => Some(TypedComptime::new(
                 TypeId::BOOL,
                 ComptimeVal::Bool(!self.folding_runtime),
@@ -1284,6 +1311,30 @@ impl Sema {
                 None
             }
         }
+    }
+
+    /// The memory index of `@wasmMemorySize` or `@wasmMemoryGrow`.
+    pub(super) fn wasm_memory_index(
+        &mut self,
+        site: EvalSite,
+        env: &EvalEnv,
+        name: &str,
+        arg: ExprId,
+    ) -> Option<i128> {
+        let EvalSite { file, cid, span } = site;
+        let reason = "wasm memory index must be comptime-known";
+        let index = self.resolve_comptime_int(file, cid, env, arg, TypeId::U32, reason)?;
+        let target = self.config.target;
+        if target.is_wasm() {
+            return Some(index);
+        }
+        let arch = crate::zig::stdlib::target_tags(target).0;
+        let msg = format!(
+            "builtin @{name} is available when targeting WebAssembly; targeted CPU architecture \
+             is {arch}"
+        );
+        self.err(file, span, msg);
+        None
     }
 
     /// The operation of `@reduce` that `op` names; `None` after an error.

@@ -14478,6 +14478,69 @@ fn a_mach_o_section_of_export_is_a_valid_specifier() {
     assert!(compile_source_with_options(src, &linux).is_ok());
 }
 
+/// `@wasmMemorySize` and `@wasmMemoryGrow` exist only on WebAssembly and
+/// take a comptime-known memory index, and like `@frameAddress` they have
+/// no comptime value, as Zig's Sema requires.
+#[test]
+fn wasm_memory_builtins_need_a_wasm_target_and_a_comptime_index() {
+    let wasm = CompileOptions::default().with_target(Target::Wasm32Wasi);
+    let linux = CompileOptions::default().with_target(Target::LinuxX64);
+    let first = |src: &str, o: &CompileOptions| {
+        let errs = compile_source_with_options(src, o).expect_err("refused");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        let note = errs[0].notes.first().map(|n| n.message.clone());
+        (errs[0].message.clone(), note)
+    };
+    let not_wasm = |name: &str, arch: &str| {
+        format!(
+            "builtin @{name} is available when targeting WebAssembly; targeted CPU architecture \
+             is {arch}"
+        )
+    };
+    let grow = "pub fn main() u8 {\n    return if (@wasmMemoryGrow(0, 1) >= 0) 0 else 1;\n}\n";
+    let size = "pub fn main() u8 {\n    return @intCast(@wasmMemorySize(0));\n}\n";
+    for target in Target::ALL {
+        let opts = CompileOptions::default().with_target(target);
+        if target.is_wasm() {
+            compile_source_with_options(grow, &opts).expect("grow");
+            compile_source_with_options(size, &opts).expect("size");
+        } else {
+            let arch = if target.is_aarch64() {
+                "aarch64"
+            } else {
+                "x86_64"
+            };
+            assert_eq!(first(grow, &opts).0, not_wasm("wasmMemoryGrow", arch));
+            assert_eq!(first(size, &opts).0, not_wasm("wasmMemorySize", arch));
+        }
+    }
+    let signed = "var d: i32 = 1;\npub fn main() void { _ = @wasmMemoryGrow(0, d); }\n";
+    assert_eq!(first(signed, &wasm).0, "expected type `usize`, found `i32`");
+    let index = "pub fn main() u8 {\n    var i: u32 = 0;\n    _ = &i;\n    return @intCast(@wasmMemorySize(i));\n}\n";
+    for o in [&wasm, &linux] {
+        let want = (
+            "unable to resolve comptime value",
+            "wasm memory index must be comptime-known",
+        );
+        let (msg, note) = first(index, o);
+        assert_eq!((msg.as_str(), note.as_deref()), (want.0, Some(want.1)));
+    }
+    for (src, o) in [
+        ("@wasmMemorySize(0)", &wasm),
+        ("@wasmMemoryGrow(0, 1)", &wasm),
+        ("@frameAddress()", &linux),
+    ] {
+        let src = format!(
+            "pub fn main() u8 {{\n    const x = comptime {src};\n    return @intCast(x);\n}}\n"
+        );
+        assert_eq!(
+            first(&src, o).0,
+            "unable to evaluate comptime expression",
+            "{src}"
+        );
+    }
+}
+
 /// `@extern` gives a pointer to the variable or function its options
 /// name: one this program defines, the same object for each use of a
 /// name, and an optional pointer for a weak symbol.

@@ -11379,6 +11379,37 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             "call" => self.check_call_builtin(args, target_ty, span),
+            "wasmMemorySize" | "wasmMemoryGrow" => {
+                let site = EvalSite {
+                    file: self.file,
+                    cid: self.cid,
+                    span,
+                };
+                let Some(index) = self.sema.wasm_memory_index(site, &env, name, args[0]) else {
+                    return self.void_expr(span);
+                };
+                let index = HirExpr {
+                    kind: HirExprKind::Int(index),
+                    ty: TypeId::U32,
+                    span: self.expr_span(args[0]),
+                };
+                let (op, ty, args) = if name == "wasmMemorySize" {
+                    (HirBuiltinOp::WasmMemorySize, TypeId::USIZE, vec![index])
+                } else {
+                    let d = self.check_expr(args[1], Some(TypeId::USIZE));
+                    let delta = self.coerce_value(args[1], d, TypeId::USIZE);
+                    (
+                        HirBuiltinOp::WasmMemoryGrow,
+                        TypeId::ISIZE,
+                        vec![index, delta],
+                    )
+                };
+                HirExpr {
+                    kind: HirExprKind::Builtin { op, args },
+                    ty,
+                    span,
+                }
+            }
             "TypeOf" => {
                 // The type is the comptime evaluation's; one that failed
                 // leaves the operands' peer type to be reported here.

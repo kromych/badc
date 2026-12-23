@@ -4464,6 +4464,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let r = self.as_scalar(r, in_ty);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
+            HirBuiltinOp::WasmMemorySize => self
+                .b
+                .intrinsic(Intrinsic::WasmMemorySize as i64, args.to_vec()),
+            HirBuiltinOp::WasmMemoryGrow => {
+                // memory.grow returns all ones on failure, -1 in Zig's isize.
+                let pages = self
+                    .b
+                    .intrinsic(Intrinsic::WasmMemoryGrow as i64, args.to_vec());
+                let bits = self.types().bit_size_of(ret_ty) as u16;
+                normalize_int(&mut self.b, pages, true, bits)
+            }
             HirBuiltinOp::Sqrt | HirBuiltinOp::Floor | HirBuiltinOp::Ceil | HirBuiltinOp::Trunc => {
                 let intr = match (op, is_f32) {
                     (HirBuiltinOp::Sqrt, true) => Intrinsic::Sqrtf,

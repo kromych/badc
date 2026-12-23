@@ -13,25 +13,7 @@ pub const COMPILER_RT_SOURCE: &str = include_str!("compiler_rt.zig");
 /// and CPU.
 pub fn builtin_source(opts: &super::CompileOptions) -> String {
     let (target, test_mode, mode) = (opts.target, opts.test_mode, opts.build_mode);
-    let os_tag = match target {
-        Target::MacOSAarch64 => "macos",
-        Target::LinuxX64 | Target::LinuxAarch64 => "linux",
-        Target::WindowsX64 | Target::WindowsAarch64 => "windows",
-        Target::Wasm32 | Target::Wasm64 => "freestanding",
-        Target::Wasm32Wasi | Target::Wasm64Wasi => "wasi",
-    };
-    let arch_tag = match target {
-        Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => "aarch64",
-        Target::LinuxX64 | Target::WindowsX64 => "x86_64",
-        Target::Wasm32 | Target::Wasm32Wasi => "wasm32",
-        Target::Wasm64 | Target::Wasm64Wasi => "wasm64",
-    };
-    let abi_tag = match target {
-        Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm64 => "none",
-        Target::LinuxX64 | Target::LinuxAarch64 => "gnu",
-        Target::WindowsX64 | Target::WindowsAarch64 => "msvc",
-        Target::Wasm32Wasi | Target::Wasm64Wasi => "musl",
-    };
+    let (arch_tag, os_tag, abi_tag, _) = target_tags(target);
     let mode_name = mode.tag_name();
     let words = super::cpu::bundled_cpu_words(target, &opts.cpu);
     let (n_words, index_bits) = (
@@ -208,13 +190,12 @@ pub const zig_backend: CompilerBackend = .other;
     )
 }
 
-/// The `builtin` module in the form Zig's compiler generates, over Zig's
-/// own `std`: the target's baseline CPU, default OS version range, and
-/// standard dynamic linker come from `std.Target`.
-pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
-    let (target, test_mode) = (opts.target, opts.test_mode);
-    let (output_mode, link_mode) = opts.output_mode.tags();
-    let (arch, os, abi, ofmt) = match target {
+/// The tags of `target`'s `std.Target.Cpu.Arch`, `Os.Tag`, `Abi`, and
+/// `ObjectFormat`.
+pub(crate) fn target_tags(
+    target: Target,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match target {
         Target::MacOSAarch64 => ("aarch64", "macos", "none", "macho"),
         Target::LinuxX64 => ("x86_64", "linux", "gnu", "elf"),
         Target::LinuxAarch64 => ("aarch64", "linux", "gnu", "elf"),
@@ -224,7 +205,16 @@ pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
         Target::Wasm32Wasi => ("wasm32", "wasi", "musl", "wasm"),
         Target::Wasm64 => ("wasm64", "freestanding", "none", "wasm"),
         Target::Wasm64Wasi => ("wasm64", "wasi", "musl", "wasm"),
-    };
+    }
+}
+
+/// The `builtin` module in the form Zig's compiler generates, over Zig's
+/// own `std`: the target's baseline CPU, default OS version range, and
+/// standard dynamic linker come from `std.Target`.
+pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
+    let (target, test_mode) = (opts.target, opts.test_mode);
+    let (output_mode, link_mode) = opts.output_mode.tags();
+    let (arch, os, abi, ofmt) = target_tags(target);
     let mode_name = opts.build_mode.tag_name();
     let link_libc = if !target.is_wasm() || target.is_wasi() {
         "true"

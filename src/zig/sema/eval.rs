@@ -169,7 +169,7 @@ impl EvalFrame {
     }
 
     /// The bindings in scope, the innermost of each name.
-    fn env(&self) -> EvalEnv {
+    pub(super) fn env(&self) -> EvalEnv {
         let mut out = BTreeMap::new();
         for scope in &self.locals {
             out.extend(scope.iter().map(|(k, v)| (k.clone(), v.clone())));

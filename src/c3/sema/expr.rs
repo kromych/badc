@@ -4205,11 +4205,17 @@ impl Analyzer {
             let has_op = self.operators.contains_key(&(lty, ck))
                 || self.macro_operators.contains_key(&(lty, ck, false));
             let r_exp = if has_op
-                || matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
                 || (matches!(op, AssignOp::AddAssign | AssignOp::SubAssign)
                     && self.types.is_ptr(lty))
             {
                 None
+            } else if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                // Shift counts keep their own type, except that a brace list
+                // takes the vector type just as it does for `<<` and `>>`.
+                let arg = self.vaarg_source(rhs);
+                let counts = self.resolve_macro_expr_kind(arg.as_ref().unwrap_or(rhs));
+                (self.types.is_vector(lty) && matches!(counts.kind, ExprKind::InitList(_)))
+                    .then_some(lty)
             } else if matches!(op, AssignOp::AddAssign | AssignOp::SubAssign)
                 && let Some((ve, vlen)) = self.types.vector_info(lty)
                 && self.types.is_ptr(ve)
@@ -8355,7 +8361,7 @@ impl Analyzer {
                         }
                     }
                 }
-                StmtKind::Return(Some(e)) if !matches!(e.kind, ExprKind::InitList(_)) => {
+                StmtKind::Return(Some(e)) => {
                     out_exprs.push(e);
                 }
                 StmtKind::Block(inner) => {
@@ -8504,12 +8510,37 @@ impl Analyzer {
         }
     }
 
-    fn preinfer_macro_block_ret_ty(&mut self, stmts: &[crate::c3::ast::Stmt]) -> Option<TypeId> {
+    // Without a declared type, a macro returning only brace lists must
+    // fold before the caller can convert its result to an aggregate.
+    fn macro_list_ret_ty(&mut self, mdecl: &MacroDecl, list: &Expr) -> TypeId {
+        match &mdecl.ret {
+            Some(ty) => self.resolve_const_type(ty, list, None),
+            None => TypeId::CT_UNTYPED_LIST,
+        }
+    }
+
+    fn preinfer_macro_block_ret_ty(
+        &mut self,
+        mdecl: &MacroDecl,
+        stmts: &[crate::c3::ast::Stmt],
+    ) -> Option<TypeId> {
         let mut local_names = alloc::collections::BTreeSet::new();
         let mut exprs = Vec::new();
         let mut has_rethrow = false;
         self.collect_macro_return_candidates(stmts, &mut local_names, &mut exprs, &mut has_rethrow);
-        exprs.retain(|e| !Self::expr_mentions_any_ident(e, &local_names));
+        if let Some(first) = exprs.first()
+            && exprs
+                .iter()
+                .all(|e| matches!(e.kind, ExprKind::InitList(_)))
+        {
+            return Some(self.macro_list_ret_ty(mdecl, first));
+        }
+        // Mixed returns can give a list its type, e.g. an early `return {};`
+        // followed by a return of a local slice.
+        exprs.retain(|e| {
+            !matches!(e.kind, ExprKind::InitList(_))
+                && !Self::expr_mentions_any_ident(e, &local_names)
+        });
         if exprs.is_empty() {
             return None;
         }
@@ -8652,7 +8683,12 @@ impl Analyzer {
                 }
             }
             FnBody::Expr(e) => {
-                let checked = self.check_expr(e, ret_ty);
+                let hint = if explicit_ret.is_none() && matches!(e.kind, ExprKind::InitList(_)) {
+                    Some(self.macro_list_ret_ty(mdecl, e))
+                } else {
+                    ret_ty
+                };
+                let checked = self.check_expr(e, hint);
                 let res = if let Some(eret) = explicit_ret {
                     self.coerce_expr(checked, eret)
                 } else {
@@ -8667,7 +8703,8 @@ impl Analyzer {
                 res
             }
             FnBody::Block(stmts, _) => {
-                let inferred_ret = explicit_ret.or_else(|| self.preinfer_macro_block_ret_ty(stmts));
+                let inferred_ret =
+                    explicit_ret.or_else(|| self.preinfer_macro_block_ret_ty(mdecl, stmts));
                 let exit_label = self.alloc_label();
                 self.macro_exit_labels.insert(exit_label);
                 self.macro_ret_stack.push(super::MacroReturnTarget {

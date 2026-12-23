@@ -1192,6 +1192,32 @@ fn an_untyped_list_is_indexed_at_compile_time() {
     assert_eq!(run_all(&typed), 32);
 }
 
+/// A runtime macro argument prevents folding even if the return value
+/// ignores it. The caller's destination cannot type the macro's list.
+#[test]
+fn a_macro_returning_an_untyped_list_must_fold_before_assignment() {
+    let pre = "struct Test { struct { int a; } }\n";
+    for body in ["{ return {{}}; }", "=> {{}};", "{ return {}; }"] {
+        let src = format!(
+            "{pre}macro make(int x) {body}\nfn int main() {{ Test t = make(3); return 0; }}\n"
+        );
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("returns an untyped list")),
+            "{src}: {errs:?}"
+        );
+    }
+    let src = String::from(pre)
+        + "macro Test make(int x) { return {{}}; }\n\
+           macro pair($x) => { $x, 31 };\n\
+           macro int[*] typed(int x) => { x, 31 };\n\
+           macro pick(int x) { if (x == 0) return {}; int[2] r = {x, 31}; return r; }\n\
+           fn int main() { Test t = make(3); Test u = {{}}; int[2] a = pair(1);\n\
+                           int[2] b = pick(1); return a[1] + b[1] + typed(3)[0]; }\n";
+    analyze(&src).expect(&src);
+}
+
 /// An untyped list needs compile-time indices and slice bounds within it
 /// and constant elements, and two of them do not compare.
 #[test]
@@ -2995,6 +3021,27 @@ fn ct_for_foreach_switch_and_eval() {
         }
     "#;
     assert_eq!(run_all(src), 82);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn vector_shift_assignments_take_runtime_lane_counts() {
+    let src = r#"
+        fn int main() {
+            int[<2>] z = { 1, 2 };
+            int x = 1;
+            z <<= { x, 2 };
+            z >>= { 0, x };
+            z <<= 1;
+            return z.x * 10 + z.y;
+        }
+    "#;
+    assert_eq!(run_all(src), 48);
+    let errors = analyze(&src.replace("{ x, 2 }", "{ x, 2, 3 }")).unwrap_err();
+    assert!(errors.iter().any(|e| {
+        e.message
+            .contains("Too many (3) elements in initializer, expected 2.")
+    }));
 }
 
 #[test]

@@ -709,6 +709,8 @@ fn c_sanitize(name: &str) -> String {
 #[test]
 fn external_names_and_cnames_follow_c3c() {
     let text = include_str!("../../tests/fixtures/c3/extern_names.txt");
+    // Splitting on "\n== " would leave a trailing '\r' on each result in a CRLF checkout.
+    let text = text.replace("\r\n", "\n");
     let mut cases = 0;
     for block in text.split("\n== ").skip(1) {
         let (name, rest) = block.split_once('\n').unwrap();

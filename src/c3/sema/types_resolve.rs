@@ -1712,7 +1712,7 @@ impl Analyzer {
             };
         }
 
-        // Pointer `T*` -> `any` or `Interface` (`{ ptr, T.typeid }`)
+        // Pointer `T*` -> `any` or `Interface` (`{ ptr, T::typeid }`)
         if (target_ty == TypeId::ANY || self.types.is_interface(target_ty))
             && self.types.is_ptr(expr.ty)
         {

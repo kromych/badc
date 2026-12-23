@@ -1071,7 +1071,7 @@ fn int main() {\n\
     IntOp op = &add;\n\
     Ops ops = { &add, 1 };\n\
     int got = op(1, 2) + g_op(3, 4) + ops.op(5, 6) + (int)sl.len + sh.area() + vec[3] + (int)m + (int)u;\n\
-    return got + (opt ?? 0) + (int)f.kind + (a.type == Rect.typeid ? 1 : 0) + (int)text.len;\n\
+    return got + (opt ?? 0) + (int)f.kind + (a.type == Rect::typeid ? 1 : 0) + (int)text.len;\n\
 }\n";
     let mut dbg = debug_c3(src);
     stop_at_in(&mut dbg, "main.c3", 30);

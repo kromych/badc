@@ -67,13 +67,12 @@ pub enum TopDecl {
         default: Vec<TopDecl>,
         span: Span,
     },
+    /// `$assert cond : msg, args;`, or `$error msg, args;` without a
+    /// condition.
     CtAssert {
-        cond: Expr,
+        cond: Option<Expr>,
         msg: Option<Expr>,
-        span: Span,
-    },
-    CtError {
-        msg: Expr,
+        args: Vec<Expr>,
         span: Span,
     },
     CtEcho {
@@ -236,6 +235,7 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    pub name_span: Span,
     pub is_union: bool,
     pub generic_params: Vec<GenericParam>,
     pub interfaces: Vec<TypeExpr>,
@@ -295,6 +295,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone)]
 pub struct BitstructDecl {
     pub name: String,
+    pub name_span: Span,
     pub interfaces: Vec<TypeExpr>,
     pub backing: TypeExpr,
     pub attrs: Vec<Attribute>,
@@ -588,11 +589,13 @@ pub enum StmtKind {
         cases: Vec<(Vec<CasePattern>, Vec<Stmt>)>,
         default: Vec<Stmt>,
     },
+    /// `$assert cond : msg, args;`, or `$error msg, args;` without a
+    /// condition.
     CtAssert {
-        cond: Expr,
+        cond: Option<Expr>,
         msg: Option<Expr>,
+        args: Vec<Expr>,
     },
-    CtError(Expr),
     CtEcho(Expr),
     InlineAsm {
         template: Vec<u8>,
@@ -775,6 +778,11 @@ pub enum ExprKind {
     BytesLit(Vec<u8>),
     Null,
     Ident(String),
+    /// An attribute macro's own constant, bound before argument substitution.
+    AttrConst {
+        module: String,
+        name: String,
+    },
     Path {
         segments: Vec<String>,
         generic_args: Vec<GenericArg>,

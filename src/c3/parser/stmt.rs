@@ -126,10 +126,14 @@ impl Parser {
             TokenKind::CtSwitch => self.parse_ct_switch_stmt(start),
             TokenKind::CtError => {
                 self.bump();
-                let e = self.parse_expr();
+                let (msg, args) = self.parse_ct_message();
                 let end = self.expect(&TokenKind::Semi, "`;`");
                 Stmt {
-                    kind: StmtKind::CtError(e),
+                    kind: StmtKind::CtAssert {
+                        cond: None,
+                        msg: Some(msg),
+                        args,
+                    },
                     span: start.merge(end),
                 }
             }
@@ -1227,6 +1231,16 @@ impl Parser {
         }
     }
 
+    /// The message of `$error` or `$assert` and its format arguments.
+    pub(crate) fn parse_ct_message(&mut self) -> (Expr, Vec<Expr>) {
+        let msg = self.parse_expr();
+        let mut args = Vec::new();
+        while self.eat(&TokenKind::Comma) {
+            args.push(self.parse_expr());
+        }
+        (msg, args)
+    }
+
     fn parse_assert_stmt(&mut self, start: Span, is_ct: bool) -> Stmt {
         self.bump(); // `assert` or `$assert`
         if !is_ct && self.eat(&TokenKind::LParen) {
@@ -1264,7 +1278,11 @@ impl Parser {
         };
         let end = self.expect(&TokenKind::Semi, "`;`");
         let kind = if is_ct {
-            StmtKind::CtAssert { cond, msg }
+            StmtKind::CtAssert {
+                cond: Some(cond),
+                msg,
+                args,
+            }
         } else {
             StmtKind::Assert { cond, msg, args }
         };

@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::stmt::InitRule;
-use super::{Analyzer, has_attr};
+use super::{Analyzer, LayoutDeclKind, has_attr};
 use crate::c3::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
 };
@@ -68,7 +68,7 @@ impl Analyzer {
                 if self.has_unresolved_typedef(e) {
                     if !self.in_defined_probe {
                         self.pending_array_elem_checks
-                            .push((self.cur_unit_idx, e, te.span));
+                            .push((self.cur_unit_idx, e, te.span, None));
                     }
                 } else if !self.is_valid_array_or_slice_elem(e) {
                     self.fatal_err(
@@ -83,12 +83,8 @@ impl Analyzer {
             }
             TypeExprKind::Array(inner, len_expr) => {
                 let e = self.resolve_type(inner);
-                if self.has_unresolved_typedef(e) {
-                    if !self.in_defined_probe {
-                        self.pending_array_elem_checks
-                            .push((self.cur_unit_idx, e, te.span));
-                    }
-                } else if !self.is_valid_array_or_slice_elem(e) {
+                let unresolved = self.has_unresolved_typedef(e);
+                if !unresolved && !self.is_valid_array_or_slice_elem(e) {
                     self.fatal_err(
                         te.span,
                         format!(
@@ -96,16 +92,10 @@ impl Analyzer {
                             self.types.type_name(e)
                         ),
                     );
-                } else if !self.in_defined_probe
-                    && !self
-                        .unit_external_only
-                        .get(self.cur_unit_idx)
-                        .copied()
-                        .unwrap_or(false)
-                {
-                    self.pending_array_elem_checks
-                        .push((self.cur_unit_idx, e, te.span));
                 }
+                // A field may be a pointer to an array of the enclosing
+                // type. Check the byte limit once its layout is available.
+                let defer_size = !self.layouts_in_progress.is_empty() && !self.in_defined_probe;
                 let len_err_before = self.errors.len();
                 let len = match self.eval_const_int(len_expr) {
                     None => {
@@ -127,6 +117,12 @@ impl Analyzer {
                         self.err(len_expr.span, "An array may not have zero length.");
                         1
                     }
+                    Some(n) if n as u128 > super::validate_types::MAX_TYPE_BYTE_SIZE => {
+                        self.err(te.span, "Type size exceeds maximum allowed size.");
+                        1
+                    }
+                    Some(n) if defer_size => n as u64,
+                    Some(_) if !self.require_layout(e) => 1,
                     Some(n) => {
                         let esz = u128::from(self.types.size_of(e).max(1));
                         if (n as u128).saturating_mul(esz)
@@ -139,6 +135,22 @@ impl Analyzer {
                         }
                     }
                 };
+                if !self.in_defined_probe
+                    && (defer_size
+                        || unresolved
+                        || !self
+                            .unit_external_only
+                            .get(self.cur_unit_idx)
+                            .copied()
+                            .unwrap_or(false))
+                {
+                    self.pending_array_elem_checks.push((
+                        self.cur_unit_idx,
+                        e,
+                        te.span,
+                        defer_size.then_some(len),
+                    ));
+                }
                 self.types.make_array(e, len)
             }
             TypeExprKind::InferredArray(inner) => {
@@ -146,7 +158,7 @@ impl Analyzer {
                 if self.has_unresolved_typedef(e) {
                     if !self.in_defined_probe {
                         self.pending_array_elem_checks
-                            .push((self.cur_unit_idx, e, te.span));
+                            .push((self.cur_unit_idx, e, te.span, None));
                     }
                 } else if !self.is_valid_array_or_slice_elem(e) {
                     self.fatal_err(
@@ -191,6 +203,7 @@ impl Analyzer {
                         self.err(len_expr.span, "A vector may not have a zero width.");
                         1
                     }
+                    Some(_) if !self.require_layout(e) => 1,
                     Some(n) => {
                         let bits = (n as u128)
                             .saturating_mul(u128::from(self.types.size_of(e).max(1)))
@@ -750,6 +763,80 @@ impl Analyzer {
         fallback
     }
 
+    /// Computes the layout of the struct, union, or bitstruct `ty` holds by
+    /// value, through arrays, vectors, and distinct types, if it is not
+    /// computed yet, in the context of its declaration. False when that
+    /// layout is being computed: a member or size of the type needs itself,
+    /// reported at its declaration (c3c sema_decls.c, "Recursive definition").
+    pub(crate) fn require_layout(&mut self, ty: TypeId) -> bool {
+        let mut t = ty;
+        loop {
+            if self.unresolved_typedef_ids.contains(&t) && !self.resolve_layout_decl(t) {
+                return false;
+            }
+            match self.types.get(t).kind {
+                TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => t = elem,
+                TypeKind::Distinct { inner, .. } | TypeKind::Optional(inner) => t = inner,
+                TypeKind::Struct(_) | TypeKind::Bitstruct(_) => break,
+                _ => return true,
+            }
+        }
+        self.resolve_layout_decl(t)
+    }
+
+    pub(super) fn resolve_layout_decl(&mut self, t: TypeId) -> bool {
+        if !self.types.lacks_layout(t) && !self.unresolved_typedef_ids.contains(&t) {
+            return true;
+        }
+        let Some(ld) = self.layout_decls.remove(&t) else {
+            let open = self.layouts_in_progress.iter_mut().find(|(p, ..)| *p == t);
+            if let Some((_, at, name)) = open
+                && let Some(name) = name.take()
+            {
+                let at = *at;
+                self.err(at, format!("Recursive definition of '{name}'."));
+            }
+            return false;
+        };
+        let (at, name) = match &ld.decl {
+            LayoutDeclKind::Struct(d) => (d.name_span, d.name.clone()),
+            LayoutDeclKind::Bitstruct(d) => (d.name_span, d.name.clone()),
+            LayoutDeclKind::Typedef(d) => (d.span, d.name.clone()),
+        };
+        // A failed alias probe can read a layout whose members still need
+        // other aliases. Retry that declaration with its dependencies in scope.
+        let mark = self.errors.len();
+        let original =
+            (self.probing_alias_at == Some(self.generic_depth)).then(|| self.types.get(t).clone());
+        self.layouts_in_progress.push((t, at, Some(name)));
+        self.in_decl_context(&ld.module, ld.unit, ld.env.as_deref(), |this| {
+            match &ld.decl {
+                LayoutDeclKind::Struct(decl) => {
+                    this.finish_struct_layout(&ld.module, t, decl);
+                    if original.is_none() || this.errors.len() == mark {
+                        this.record_resolved_struct(&ld.module, ld.unit, t, decl);
+                    }
+                }
+                LayoutDeclKind::Bitstruct(decl) => {
+                    this.finish_bitstruct_layout(&ld.module, t, decl)
+                }
+                LayoutDeclKind::Typedef(decl) => this.finish_typedef(&ld.module, t, decl),
+            }
+        });
+        self.layouts_in_progress.pop();
+        if let Some(original) = original
+            && self.errors.len() > mark
+        {
+            self.types.entries[t.index()] = original;
+            if matches!(ld.decl, LayoutDeclKind::Typedef(_)) {
+                self.unresolved_typedef_ids.insert(t);
+            }
+            self.layout_decls.insert(t, ld);
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
         if !self
             .unit_external_only
@@ -828,6 +915,9 @@ impl Analyzer {
                         continue;
                     }
                     let fty = self.resolve_type(ty);
+                    if !self.require_layout(fty) {
+                        continue;
+                    }
                     let fsz = self.types.size_of(fty);
                     let tal = self.types.align_of(fty);
                     let fal = match self.eval_align_attr(attrs, *span) {
@@ -836,7 +926,7 @@ impl Analyzer {
                         None if packed => 1,
                         None => tal,
                     };
-                    let ftags = self.collect_tag_attrs(attrs);
+                    let ftags = self.check_nested_tags(attrs);
                     for fname in names {
                         let off = place.place(fsz, fal);
                         fields.push(FieldLayout {
@@ -905,7 +995,7 @@ impl Analyzer {
                             align: sal,
                         },
                     );
-                    let sub_member_tags = self.collect_tag_attrs(attrs);
+                    let sub_member_tags = self.check_nested_tags(attrs);
                     direct_out.push(super::DirectMemberInfo {
                         name: name.clone().unwrap_or_default(),
                         ty: sub_tid,
@@ -942,6 +1032,9 @@ impl Analyzer {
                         continue;
                     }
                     let bty = self.resolve_type(backing);
+                    if !self.require_layout(bty) {
+                        continue;
+                    }
                     let bsz = self.types.size_of(bty);
                     let b_align = self.eval_align_attr(attrs, *bspan);
                     let is_be = has_attr(attrs, "bigendian");
@@ -967,7 +1060,7 @@ impl Analyzer {
                         b_align,
                     );
                     self.anon_sub_types.insert(btid);
-                    let btags = self.collect_tag_attrs(attrs);
+                    let btags = self.check_nested_tags(attrs);
                     direct_out.push(super::DirectMemberInfo {
                         name: name.clone().unwrap_or_default(),
                         ty: btid,
@@ -1023,7 +1116,12 @@ impl Analyzer {
         let mut next_val = 0i128;
         for v in &decl.variants {
             let val = if let Some(ref ve) = v.value {
-                self.eval_const_int(ve).unwrap_or(next_val)
+                // The declaration's members are not all in scope yet.
+                // finish_enum_layout checks the initializer in member order.
+                let mark = self.errors.len();
+                let value = self.eval_const_int(ve);
+                self.errors.truncate(mark);
+                value.unwrap_or(next_val)
             } else {
                 next_val
             };
@@ -1034,6 +1132,9 @@ impl Analyzer {
                 const_value: None,
                 assoc_values: Vec::new(),
             });
+        }
+        if !self.require_layout(backing) {
+            return;
         }
         let bsz = self.types.size_of(backing);
         let bal = self.types.align_of(backing);
@@ -1064,6 +1165,9 @@ impl Analyzer {
             .as_ref()
             .map(|t| self.resolve_type(t))
             .unwrap_or(TypeId::INT);
+        if !self.require_layout(backing) {
+            return;
+        }
         self.validate_enum_decl_rules(tid, decl, backing);
         let assoc_fields: Vec<(String, TypeId)> = decl
             .assoc_params
@@ -1206,6 +1310,9 @@ impl Analyzer {
         let mut next_bit: u32 = 0;
         for f in raw {
             let fty = self.resolve_type(&f.ty);
+            if !self.require_layout(fty) {
+                continue;
+            }
             let (lo, width) = if let Some(ref lo_expr) = f.bit_lo {
                 let lo_i = self.eval_const_int(lo_expr).unwrap_or(-1);
                 let hi_i = if let Some(ref hi_expr) = f.bit_hi {
@@ -1261,6 +1368,11 @@ impl Analyzer {
     pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
         self.check_type_tag_self_ref(&bs.name, &bs.attrs);
         let backing = self.resolve_type(&bs.backing);
+        let backing = if self.require_layout(backing) {
+            backing
+        } else {
+            TypeId::INT
+        };
         let backing_ok = self.validate_bitstruct_backing(backing, bs.backing.span);
         let fields = if backing_ok {
             let resolved = self.resolve_bitstruct_fields(&bs.fields, backing);
@@ -1279,7 +1391,7 @@ impl Analyzer {
             self.type_tags.insert(tid, btags);
         }
         for (i, f) in bs.fields.iter().enumerate() {
-            let ftags = self.collect_tag_attrs(&f.attrs);
+            let ftags = self.check_nested_tags(&f.attrs);
             if !ftags.is_empty() {
                 self.field_tags.insert((tid, i), ftags);
             }
@@ -1461,6 +1573,51 @@ impl Analyzer {
             };
         }
 
+        if let TypedExprKind::BytesLit(bytes) = &expr.kind
+            && self.types.ptr_elem(target_ty).is_some_and(|pe| {
+                pe == TypeId::VOID || self.types.int_info(pe).is_some_and(|(b, _)| b == 8)
+            })
+        {
+            return TypedExpr {
+                kind: TypedExprKind::CStringLit(bytes.clone()),
+                ty: target_ty,
+                span,
+            };
+        }
+
+        if !matches!(expr.kind, TypedExprKind::Const(ConstVal::Null))
+            && self.conversion(expr.ty, target_ty) != super::validate_casts::Conversion::Check
+        {
+            self.err(
+                span,
+                format!(
+                    "cannot implicitly convert `{}` to `{}`",
+                    self.canonical_type_qname(expr.ty),
+                    self.canonical_type_qname(target_ty)
+                ),
+            );
+            return expr;
+        }
+
+        // A slice with a known length can also name the exact backing array.
+        if let Some(se) = self.types.slice_elem(expr.ty)
+            && let Some(pe) = self.types.ptr_elem(target_ty)
+            && let Some((ae, n)) = self.types.array_info(pe)
+            && ae == se
+            && self.const_slice_len(&expr) == Some(n)
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
         // A constant slice converts to an array of its length, as in c3c.
         if let Some((_, n)) = self.types.array_info(target_ty)
             && self.types.slice_elem(expr.ty) == self.types.array_info(target_ty).map(|(e, _)| e)
@@ -1472,13 +1629,7 @@ impl Analyzer {
         // String/bytes literal -> ZString / char* / void*, `typedef String = inline char[]`, or `char[N]` / `ichar[N]`.
         if let TypedExprKind::StringLit(ref bytes) | TypedExprKind::BytesLit(ref bytes) = expr.kind
         {
-            if (matches!(expr.kind, TypedExprKind::StringLit(_))
-                || (matches!(expr.kind, TypedExprKind::BytesLit(_))
-                    && self.types.ptr_elem(target_ty).is_some_and(|pe| {
-                        pe == TypeId::VOID || self.types.int_info(pe).is_some_and(|(b, _)| b == 8)
-                    })))
-                && self.types.is_ptr(target_ty)
-            {
+            if matches!(expr.kind, TypedExprKind::StringLit(_)) && self.types.is_ptr(target_ty) {
                 return TypedExpr {
                     kind: TypedExprKind::CStringLit(bytes.clone()),
                     ty: target_ty,
@@ -1634,8 +1785,8 @@ impl Analyzer {
                 span,
                 format!(
                     "cannot implicitly convert `{}` to `{}`",
-                    self.types.type_name(expr.ty),
-                    self.types.type_name(target_ty)
+                    self.canonical_type_qname(expr.ty),
+                    self.canonical_type_qname(target_ty)
                 ),
             );
             return expr;
@@ -1817,8 +1968,8 @@ impl Analyzer {
             span,
             format!(
                 "cannot implicitly convert `{}` to `{}`",
-                self.types.type_name(from),
-                self.types.type_name(target_ty)
+                self.canonical_type_qname(from),
+                self.canonical_type_qname(target_ty)
             ),
         );
         expr
@@ -2176,6 +2327,9 @@ impl Analyzer {
         if from == to || self.types.is_inline_distinct_subtype(from, to) {
             return true;
         }
+        if self.conversion(from, to) != super::validate_casts::Conversion::Check {
+            return false;
+        }
         if self.find_inline_struct_offset(from, to).is_some() {
             return true;
         }
@@ -2360,8 +2514,7 @@ impl Analyzer {
             && (pe == TypeId::VOID
                 || ((pe == se
                     || self.types.is_inline_distinct_subtype(se, pe)
-                    || self.can_ptr_compat_no_align_increase(se, pe)
-                    || self.types.array_info(pe).is_some_and(|(ae, _)| ae == se))
+                    || self.can_ptr_compat_no_align_increase(se, pe))
                     && self.types.align_of(se) >= self.types.align_of(pe)))
         {
             return true;

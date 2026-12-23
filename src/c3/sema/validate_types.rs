@@ -354,10 +354,22 @@ impl Analyzer {
 
         // Validate array/slice types formed over void/optional or structs containing flexible array members.
         let arr_checks = core::mem::take(&mut self.pending_array_elem_checks);
-        for (uidx, elem_tid, span) in arr_checks {
-            if self.has_unresolved_typedef(elem_tid) {
-                self.pending_array_elem_checks.push((uidx, elem_tid, span));
+        for (uidx, elem_tid, span, deferred_len) in arr_checks {
+            if self.has_unresolved_typedef(elem_tid)
+                || deferred_len.is_some() && !self.layouts_in_progress.is_empty()
+            {
+                self.pending_array_elem_checks
+                    .push((uidx, elem_tid, span, deferred_len));
                 continue;
+            }
+            if let Some(len) = deferred_len
+                && self.require_layout(elem_tid)
+                && u128::from(len) * u128::from(self.types.size_of(elem_tid).max(1))
+                    > MAX_TYPE_BYTE_SIZE
+            {
+                let prev_u = core::mem::replace(&mut self.cur_unit_idx, uidx);
+                self.err(span, "Type size exceeds maximum allowed size.");
+                self.cur_unit_idx = prev_u;
             }
             if !self.is_valid_array_or_slice_elem(elem_tid) {
                 let prev_u = core::mem::replace(&mut self.cur_unit_idx, uidx);
@@ -525,9 +537,9 @@ impl Analyzer {
     }
 
     fn validate_one_struct_decl(&mut self, tid: TypeId, decl: &StructDecl) {
-        if self.struct_has_value_cycle(tid) {
+        if self.struct_has_value_cycle(tid, true) {
             self.err(
-                decl.span,
+                decl.name_span,
                 format!("Recursive definition of '{}'.", decl.name),
             );
             return;
@@ -844,31 +856,32 @@ impl Analyzer {
     }
 
     pub(crate) fn type_has_value_cycle(&self, root: TypeId) -> bool {
-        self.struct_has_value_cycle(root)
+        self.struct_has_value_cycle(root, false)
     }
 
-    fn struct_has_value_cycle(&self, root: TypeId) -> bool {
+    /// Whether `root` needs itself through by-value members, array and
+    /// vector elements, and the by-value parameters of the function types a
+    /// generic instance it holds is instantiated with; with `via_fn_arg`, only
+    /// a cycle through such a parameter, which layout does not follow.
+    fn struct_has_value_cycle(&self, root: TypeId, via_fn_arg: bool) -> bool {
         let mut visited = BTreeSet::new();
         let mut stack = Vec::new();
-        self.push_struct_value_deps(root, &mut stack);
-        while let Some(cur) = stack.pop() {
-            if cur == root {
+        self.push_struct_value_deps(root, false, &mut stack);
+        while let Some((cur, via)) = stack.pop() {
+            if cur == root && (via || !via_fn_arg) {
                 return true;
             }
-            if !visited.insert(cur) {
-                continue;
+            if visited.insert((cur, via)) {
+                self.push_struct_value_deps(cur, via, &mut stack);
             }
-            self.push_struct_value_deps(cur, &mut stack);
         }
         false
     }
 
-    fn push_struct_value_deps(&self, tid: TypeId, out: &mut Vec<TypeId>) {
+    fn push_struct_value_deps(&self, tid: TypeId, via: bool, out: &mut Vec<(TypeId, bool)>) {
         match &self.types.get(tid).kind {
             TypeKind::Struct(sl) => {
-                for f in &sl.fields {
-                    out.push(f.ty);
-                }
+                out.extend(sl.fields.iter().map(|f| (f.ty, via)));
                 if let Some((mname, _)) = sl.name.rsplit_once("::")
                     && self.generic_inst_mods.contains(mname)
                     && let Some(args) = self.generic_inst_args.get(mname)
@@ -877,29 +890,28 @@ impl Analyzer {
                         if let ConstVal::Typeid(raw) = cv
                             && let Some(gtid) = self.find_type_by_stable_id(*raw)
                         {
-                            self.push_fnptr_arg_deps(gtid, out);
+                            self.push_fn_param_deps(gtid, out);
                         }
                     }
                 }
             }
-            TypeKind::Distinct { inner, .. } | TypeKind::Optional(inner) => out.push(*inner),
-            TypeKind::Array { elem, len } if *len > 0 => out.push(*elem),
-            TypeKind::Vector { elem, .. } => out.push(*elem),
+            TypeKind::Distinct { inner, .. } | TypeKind::Optional(inner) => out.push((*inner, via)),
+            TypeKind::Array { elem, len } if *len > 0 => out.push((*elem, via)),
+            TypeKind::Vector { elem, .. } => out.push((*elem, via)),
             _ => {}
         }
     }
 
-    fn push_fnptr_arg_deps(&self, tid: TypeId, out: &mut Vec<TypeId>) {
+    /// The by-value parameter types of the function type `tid`, which c3c
+    /// completes when it instantiates a generic with that function type; it
+    /// does not complete the return type.
+    fn push_fn_param_deps(&self, tid: TypeId, out: &mut Vec<(TypeId, bool)>) {
         let tid = self.types.unwrap_distinct(self.types.unwrap_optional(tid));
-        if let TypeKind::FnPtr { ret, params, .. } = &self.types.get(tid).kind {
-            let r = self.types.unwrap_optional(*ret);
-            if !self.types.is_ptr(r) && !self.types.is_slice(r) {
-                out.push(r);
-            }
+        if let TypeKind::FnPtr { params, .. } = &self.types.get(tid).kind {
             for &p in params {
                 let pu = self.types.unwrap_optional(p);
                 if !self.types.is_ptr(pu) && !self.types.is_slice(pu) {
-                    out.push(pu);
+                    out.push((pu, true));
                 }
             }
         }

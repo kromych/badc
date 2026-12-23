@@ -98,10 +98,10 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         TopDecl::CtSwitch { .. } => {
             let _ = writeln!(out, "{pad}($switch ...)");
         }
-        TopDecl::CtAssert { .. } => {
+        TopDecl::CtAssert { cond: Some(_), .. } => {
             let _ = writeln!(out, "{pad}($assert ...)");
         }
-        TopDecl::CtError { .. } => {
+        TopDecl::CtAssert { cond: None, .. } => {
             let _ = writeln!(out, "{pad}($error ...)");
         }
         TopDecl::CtEcho { .. } => {
@@ -189,10 +189,10 @@ fn dump_stmt(stmt: &Stmt, out: &mut String, indent: usize) {
         StmtKind::CtSwitch { .. } => {
             let _ = writeln!(out, "{pad}($switch)");
         }
-        StmtKind::CtAssert { .. } => {
+        StmtKind::CtAssert { cond: Some(_), .. } => {
             let _ = writeln!(out, "{pad}($assert)");
         }
-        StmtKind::CtError(_) => {
+        StmtKind::CtAssert { cond: None, .. } => {
             let _ = writeln!(out, "{pad}($error)");
         }
         StmtKind::CtEcho(_) => {

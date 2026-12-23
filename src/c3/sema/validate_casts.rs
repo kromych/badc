@@ -766,6 +766,19 @@ impl Analyzer {
         if to == TypeId::VOID || inner.ty == to {
             return;
         }
+        let null_object = matches!(inner.kind, TypedExprKind::Const(ConstVal::Null))
+            && matches!(self.conversion_group(to), Group::Any | Group::Interface);
+        if !null_object && self.conversion(inner.ty, to) == Conversion::Invalid {
+            self.err(
+                span,
+                format!(
+                    "Cannot cast '{}' to '{}'.",
+                    self.canonical_type_qname(inner.ty),
+                    self.canonical_type_qname(to)
+                ),
+            );
+            return;
+        }
         // `(Bitstruct)val`: backing size / constant range check.
         if let TypeKind::Bitstruct(ref bl) =
             self.types.get(self.types.unwrap_distinct(to)).kind.clone()
@@ -891,10 +904,7 @@ impl Analyzer {
                     if el.variants.is_empty() || u > max_ord {
                         self.err(
                             span,
-                            format!(
-                                "The value '{u}' exceeds the max ordinal '{max_ord}' for '{}'.",
-                                self.types.type_name(to)
-                            ),
+                            format!("The value '{u}' exceeds the max ordinal '{max_ord}'."),
                         );
                     }
                 }
@@ -1003,15 +1013,15 @@ impl Analyzer {
             }
             return;
         }
-        if self.types.is_int(to_u) && ptr_like(from_u) {
+        if self.types.is_int(to_u)
+            && (ptr_like(from_u) || matches!(from_u, TypeId::TYPEID | TypeId::FAULT))
+        {
             let ptr_sz = self.types.size_of(TypeId::VOID_PTR);
-            if !matches!(inner.kind, TypedExprKind::Const(ConstVal::Null))
-                && self.types.size_of(to_u) < ptr_sz
-            {
+            if self.types.size_of(to_u) < ptr_sz {
                 self.err(
                     span,
                     format!(
-                        "Cannot cast pointer '{}' to narrower integer '{}'.",
+                        "Casting '{}' to '{}' is not allowed because the destination is smaller than a pointer.",
                         self.types.type_name(inner.ty),
                         self.types.type_name(to)
                     ),
@@ -1332,5 +1342,161 @@ fn format_eval_num(n: EvalNum) -> alloc::string::String {
         EvalNum::Signed(v) => format!("{v}"),
         EvalNum::Unsigned(u) => format!("{u}"),
         EvalNum::Float(f) => format!("{f}"),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Group {
+    Void,
+    Bool,
+    Integer,
+    Float,
+    Pointer,
+    VoidPointer,
+    Function,
+    Address,
+    Any,
+    Interface,
+    Slice,
+    Array,
+    Vector,
+    Enum,
+    Bitstruct,
+    Record,
+    Optional,
+    List,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Conversion {
+    Check,
+    Explicit,
+    Invalid,
+}
+
+impl Analyzer {
+    fn conversion_group(&self, ty: TypeId) -> Group {
+        use Group::*;
+        if ty == TypeId::CT_UNTYPED_LIST {
+            return List;
+        }
+        match &self.types.get(self.types.unwrap_distinct(ty)).kind {
+            TypeKind::Void => Void,
+            TypeKind::Bool => Bool,
+            TypeKind::Int { .. } => Integer,
+            TypeKind::Float { .. } => Float,
+            TypeKind::Ptr(TypeId::VOID) => VoidPointer,
+            TypeKind::Ptr(_) => Pointer,
+            TypeKind::FnPtr { .. } => Function,
+            TypeKind::Typeid | TypeKind::Fault => Address,
+            TypeKind::Any => Any,
+            TypeKind::Interface(_) => Interface,
+            TypeKind::Slice(_) => Slice,
+            TypeKind::Array { .. } => Array,
+            TypeKind::Vector { .. } => Vector,
+            TypeKind::Enum(e) if e.is_constset => self.conversion_group(e.backing),
+            TypeKind::Enum(_) => Enum,
+            TypeKind::Bitstruct(_) => Bitstruct,
+            TypeKind::Struct(_) => Record,
+            TypeKind::Optional(_) => Optional,
+            TypeKind::Distinct { .. } => unreachable!(),
+        }
+    }
+
+    fn compatible_storage(&self, from: TypeId, to: TypeId) -> bool {
+        let a = self.types.unwrap_distinct(from);
+        let b = self.types.unwrap_distinct(to);
+        a == b
+            || a == TypeId::VOID
+            || b == TypeId::VOID
+            || (self.types.is_int(a)
+                && self.types.is_int(b)
+                && self.types.size_of(a) == self.types.size_of(b))
+            || (self.types.is_ptr(a) && self.types.is_ptr(b))
+    }
+
+    /// First select a conversion by the two type groups. Size, range,
+    /// element compatibility and implicit widening depend on the full types.
+    pub(super) fn conversion(&self, from: TypeId, to: TypeId) -> Conversion {
+        use Conversion::*;
+        use Group::*;
+        let source = self.types.unwrap_distinct(from);
+        let target = self.types.unwrap_distinct(to);
+        if source == target {
+            return Check;
+        }
+        if self.find_inline_struct_offset(from, to).is_some() {
+            return Check;
+        }
+        if let TypeKind::Enum(e) = &self.types.get(source).kind
+            && e.is_inline_backing
+            && !e.is_constset
+        {
+            return self.conversion(e.backing, to);
+        }
+        let pair = (self.conversion_group(from), self.conversion_group(to));
+        match pair {
+            (Array | Vector, Array | Vector) => {
+                let Some((a, n)) = self
+                    .types
+                    .array_info(source)
+                    .or_else(|| self.types.vector_info(source))
+                else {
+                    return Invalid;
+                };
+                let Some((b, m)) = self
+                    .types
+                    .array_info(target)
+                    .or_else(|| self.types.vector_info(target))
+                else {
+                    return Invalid;
+                };
+                if n != m && n != 0 && m != 0 {
+                    return Invalid;
+                }
+                if matches!(pair.1, Array) && !self.compatible_storage(a, b) {
+                    return Invalid;
+                }
+            }
+            (Slice, Slice)
+                if !self.compatible_storage(
+                    self.types.slice_elem(source).unwrap(),
+                    self.types.slice_elem(target).unwrap(),
+                ) =>
+            {
+                return Invalid;
+            }
+            (Bitstruct, Integer) if self.types.size_of(source) > self.types.size_of(target) => {
+                return Invalid;
+            }
+            (Enum, Enum) | (Bitstruct, Bitstruct) => return Invalid,
+            _ => {}
+        }
+        match pair {
+            (_, Void) | (Optional, _) | (_, Optional) => Check,
+            (Bool, Bool) | (Integer | Float, Integer | Float) => Check,
+            (Bool, Integer | Float) | (Integer | Float, Bool) => Explicit,
+            (Pointer | VoidPointer, Pointer | VoidPointer)
+            | (Pointer, Interface | Any | Slice)
+            | (Function, Function | VoidPointer)
+            | (VoidPointer, Function)
+            | (Interface, Interface | Any | VoidPointer)
+            | (Any, Any | VoidPointer)
+            | (Slice, Pointer | VoidPointer | Slice | Array | Vector)
+            | (Array | Vector, Array | Vector | Slice)
+            | (Bool | Integer | Float, Vector)
+            | (List, Record | Bitstruct | Array | Vector | Slice)
+            | (Record, Record)
+            | (Enum, Integer) => Check,
+            (Integer, Pointer | VoidPointer | Function | Enum | Bitstruct)
+            | (Pointer | VoidPointer | Function | Address, Integer | Bool | Vector)
+            | (Address, VoidPointer | Pointer)
+            | (Any | Interface, Pointer | Bool)
+            | (Any, Interface)
+            | (Slice | Enum, Bool)
+            | (Bitstruct, Bool | Integer | Array)
+            | (Array, Bitstruct) => Explicit,
+            _ => Invalid,
+        }
     }
 }

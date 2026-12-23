@@ -2015,6 +2015,13 @@ fn collect_decl_embeds(decl: &super::ast::TopDecl, out: &mut Vec<String>) {
             }
         }
         TopDecl::Const(c) => collect_expr_embeds(&c.value, out),
+        TopDecl::CtAssert {
+            cond, msg, args, ..
+        } => {
+            for e in cond.iter().chain(msg).chain(args) {
+                collect_expr_embeds(e, out);
+            }
+        }
         TopDecl::Fn(f) => match &f.body {
             Some(FnBody::Block(stmts, _)) => stmts.iter().for_each(|s| collect_stmt_embeds(s, out)),
             Some(FnBody::Expr(e)) => collect_expr_embeds(e, out),
@@ -2098,8 +2105,11 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
                 }
             }
         }
-        StmtKind::Expr(e) | StmtKind::CtEcho(e) | StmtKind::CtError(e) => {
-            collect_expr_embeds(e, out)
+        StmtKind::Expr(e) | StmtKind::CtEcho(e) => collect_expr_embeds(e, out),
+        StmtKind::CtAssert { cond, msg, args } => {
+            for e in cond.iter().chain(msg).chain(args) {
+                collect_expr_embeds(e, out);
+            }
         }
         StmtKind::Return(Some(e)) => collect_expr_embeds(e, out),
         StmtKind::If {
@@ -2157,7 +2167,7 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
             }
         }
         StmtKind::Defer { body, .. } => collect_stmt_embeds(body, out),
-        StmtKind::Assert { cond, .. } | StmtKind::CtAssert { cond, .. } => {
+        StmtKind::Assert { cond, .. } => {
             collect_expr_embeds(cond, out);
         }
         StmtKind::CtIf {

@@ -122,10 +122,12 @@ impl Parser {
             TokenKind::CtSwitch => Some(self.parse_ct_switch_top()),
             TokenKind::CtError => {
                 let start = self.bump().span;
-                let msg = self.parse_expr();
+                let (msg, args) = self.parse_ct_message();
                 let end = self.expect(&TokenKind::Semi, "`;`");
-                Some(TopDecl::CtError {
-                    msg,
+                Some(TopDecl::CtAssert {
+                    cond: None,
+                    msg: Some(msg),
+                    args,
                     span: start.merge(end),
                 })
             }
@@ -166,15 +168,17 @@ impl Parser {
             TokenKind::CtAssert => {
                 let start = self.bump().span;
                 let cond = self.parse_expr();
-                let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
-                    Some(self.parse_expr())
+                let (msg, args) = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
+                    let (m, args) = self.parse_ct_message();
+                    (Some(m), args)
                 } else {
-                    None
+                    (None, Vec::new())
                 };
                 let end = self.expect(&TokenKind::Semi, "`;`");
                 Some(TopDecl::CtAssert {
-                    cond,
+                    cond: Some(cond),
                     msg,
+                    args,
                     span: start.merge(end),
                 })
             }
@@ -892,7 +896,7 @@ impl Parser {
             self.validate_non_callable_contracts(spec, true);
         }
         let start = self.bump().span;
-        let (name, _) = self.expect_any_ident("struct name");
+        let (name, name_span) = self.expect_any_ident("struct name");
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -916,6 +920,7 @@ impl Parser {
         let end = self.prev_span();
         StructDecl {
             name,
+            name_span,
             is_union,
             generic_params,
             interfaces,
@@ -1128,7 +1133,7 @@ impl Parser {
 
     fn parse_bitstruct_decl(&mut self) -> BitstructDecl {
         let start = self.expect(&TokenKind::Bitstruct, "`bitstruct`");
-        let (name, _) = self.expect_any_ident("bitstruct name");
+        let (name, name_span) = self.expect_any_ident("bitstruct name");
         let mut interfaces = Vec::new();
         if self.eat(&TokenKind::LParen) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
@@ -1146,6 +1151,7 @@ impl Parser {
         let end = self.prev_span();
         BitstructDecl {
             name,
+            name_span,
             interfaces,
             backing,
             attrs,

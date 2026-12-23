@@ -4128,10 +4128,9 @@ impl Analyzer {
                 ordered_vals.push((tid, ConstVal::Typeid(stid)));
                 new_type_env.insert(gp.name.clone(), tid);
             } else {
-                let (cty, val) = match arg {
-                    super::ast::GenericArg::Expr(e) => self
-                        .eval_const_typed(e)
-                        .unwrap_or((TypeId::INT, ConstVal::Int(0))),
+                let mark = self.errors.len();
+                let (folded, arg_span) = match arg {
+                    super::ast::GenericArg::Expr(e) => (self.eval_const_typed(e), e.span),
                     super::ast::GenericArg::Type(te) => {
                         if let super::ast::TypeExprKind::Named { path, .. } = &te.kind {
                             let fake = if path.len() == 1 {
@@ -4148,17 +4147,13 @@ impl Analyzer {
                                     span: te.span,
                                 }
                             };
-                            self.eval_const_typed(&fake)
-                                .unwrap_or((TypeId::INT, ConstVal::Int(0)))
+                            (self.eval_const_typed(&fake), te.span)
                         } else {
-                            self.err(
-                                span,
-                                format!("expected constant argument for `{}`", gp.name),
-                            );
-                            (TypeId::INT, ConstVal::Int(0))
+                            (None, te.span)
                         }
                     }
                 };
+                let (cty, val) = self.generic_value_arg(folded, arg_span, mark)?;
                 key_parts.push(self.generic_value_key(cty, &val));
                 ordered_vals.push((cty, val.clone()));
                 new_const_env.insert(gp.name.clone(), val);
@@ -4172,6 +4167,62 @@ impl Analyzer {
             key_parts,
             ordered_vals,
         })
+    }
+
+    /// A generic value argument as c3c takes it: a compile-time integer,
+    /// bool, enum, or fault constant, a constdef value as its backing type.
+    fn generic_value_arg(
+        &mut self,
+        folded: Option<(TypeId, ConstVal)>,
+        span: Span,
+        mark: usize,
+    ) -> Option<(TypeId, ConstVal)> {
+        let Some((ty, v)) = folded else {
+            if self.errors.len() == mark {
+                self.err(span, "Expected a compile time expression.");
+            }
+            return None;
+        };
+        let flat = self.types.unwrap_distinct(ty);
+        let scalar = matches!(
+            v,
+            ConstVal::Int(_) | ConstVal::Uint(_) | ConstVal::Bool(_) | ConstVal::Fault(_)
+        );
+        // TODO(#3148): an alias is resolved before the typedefs, so a typedef
+        // value there is checked by its value alone.
+        let mut unfinished = false;
+        let mut t = ty;
+        while let super::types::TypeKind::Distinct { inner, .. } = self.types.get(t).kind {
+            unfinished |= self.unresolved_typedef_ids.contains(&t);
+            t = inner;
+        }
+        let allowed = match &self.types.get(flat).kind {
+            _ if unfinished => true,
+            super::types::TypeKind::Enum(e) if e.is_constset => self.types.is_int(e.backing),
+            super::types::TypeKind::Enum(e) => {
+                let max = e.variants.len().saturating_sub(1);
+                let ord = validate_flow::const_to_i128(&v);
+                if !ord.is_some_and(|o| (0..=max as i128).contains(&o)) {
+                    let shown = ord.map_or_else(|| format!("{v:?}"), |o| format!("{o}"));
+                    self.err(
+                        span,
+                        format!("The value '{shown}' exceeds the max ordinal '{max}'."),
+                    );
+                    return None;
+                }
+                true
+            }
+            super::types::TypeKind::Bool | super::types::TypeKind::Fault => true,
+            _ => self.types.is_int(flat),
+        };
+        if !allowed || !scalar {
+            self.err(
+                span,
+                "Only integer, bool, fault and enum values may be generic arguments.",
+            );
+            return None;
+        }
+        Some((ty, v))
     }
 
     fn save_pending_queues(&mut self) -> PendingQueues {

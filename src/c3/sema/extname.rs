@@ -134,18 +134,20 @@ impl Analyzer {
             (TypeKind::Enum(e), ConstVal::Int(_) | ConstVal::Uint(_)) if !e.is_constset => {
                 self.mangle_type(flat, s);
                 s.push('_');
-                let ord = const_to_i128(v).unwrap_or(0);
-                s.push_str(e.variants.get(ord as usize).map_or("", |va| &va.name));
+                let ord = const_to_i128(v).and_then(|o| usize::try_from(o).ok());
+                s.push_str(&e.variants[ord.expect("an enum argument's ordinal")].name);
             }
             (_, ConstVal::Fault(0)) => s.push_str("null"),
             (_, ConstVal::Fault(id)) => {
                 s.push_str("fault_");
-                s.push_str(self.faults.get(*id as usize - 1).map_or("", |f| &f.name));
+                s.push_str(&self.faults[*id as usize - 1].name);
             }
             (_, ConstVal::Bool(b)) => s.push(if *b { 't' } else { 'f' }),
             (_, ConstVal::Int(n)) => s.push_str(&format!("{n}").replace('-', "_")),
             (_, ConstVal::Uint(n)) => s.push_str(&format!("{n}")),
-            _ => s.push_str(&format!("{v:?}")),
+            _ => {
+                unreachable!("generic value arguments are integer, bool, enum, or fault constants")
+            }
         }
     }
 
@@ -209,7 +211,9 @@ impl Analyzer {
             ConstVal::Uint(n) => key.push_str(&format!("{n}")),
             ConstVal::Bool(b) => key.push(if *b { 't' } else { 'f' }),
             ConstVal::Fault(id) => key.push_str(&format!("F{id}")),
-            _ => key.push_str(&format!("{v:?}")),
+            _ => {
+                unreachable!("generic value arguments are integer, bool, enum, or fault constants")
+            }
         }
         key
     }

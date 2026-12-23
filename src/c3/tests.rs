@@ -782,6 +782,40 @@ fn path_qualified_type_values_and_properties_parse_as_expressions() {
     assert_eq!(run_all(src), 166);
 }
 
+/// A generic value argument is a compile-time integer, bool, enum, or fault
+/// constant, a constdef value as its backing type; c3c 0.8.7 refuses the
+/// others with these messages.
+#[test]
+fn generic_value_arguments_are_integer_bool_enum_or_fault_constants() {
+    let head = "module k <N>;\nfn int kf() => 1;\nmodule h;\nenum En { AA, BB }\n\
+                constdef Cd : int { X = 5 }\nconstdef Cs : String { P = \"p\" }\n\
+                typedef Dn = int;\nfaultdef BAD;\nmodule app;\nimport k, h;\n";
+    let only = "Only integer, bool, fault and enum values may be generic arguments.";
+    for (arg, msg) in [
+        ("1.5", only),
+        ("\"s\"", only),
+        ("h::Cs.P", only),
+        ("null", only),
+        ("(int*)null", only),
+        ("ARR", only),
+        ("v", "Expected a compile time expression."),
+        ("(h::En)5", "The value '5' exceeds the max ordinal '1'."),
+    ] {
+        let src = format!(
+            "{head}const int[2] ARR = {{ 1, 2 }};\n\
+             fn int main() {{ int v = 3; return k::kf{{{arg}}}(); }}\n"
+        );
+        let errs = analyze(&src).expect_err(&src);
+        assert!(errs.iter().any(|e| e.message == msg), "{arg}: {errs:?}");
+    }
+    let src = format!(
+        "{head}const fault NF = {{}};\nfn int main() => k::kf{{3}}() + k::kf{{true}}() \
+         + k::kf{{h::En.BB}}() + k::kf{{h::Cd.X}}() + k::kf{{(h::Dn)4}}() + k::kf{{h::BAD}}() \
+         + k::kf{{NF}}() - 7;\n"
+    );
+    assert_eq!(run_all(&src), 0);
+}
+
 /// A compiler-made global is live only through a reference: the storage an
 /// attempt to evaluate a constant made and dropped is not emitted.
 #[test]

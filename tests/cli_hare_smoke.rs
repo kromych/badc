@@ -1265,6 +1265,52 @@ fn cli_hare_run_reports_a_signal_as_the_shell_does() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A C library function that a `@symbol` declaration names binds under
+/// `--jit` with an object input, as in a native link, and the object's own
+/// definition of it wins.
+#[test]
+fn cli_hare_a_symbol_declaration_of_a_c_function_binds_under_the_jit_with_an_object() {
+    let dir = temp_dir("jit_c_library");
+    let ha = dir.join("p.ha");
+    std::fs::write(
+        &ha,
+        "@symbol(\"cbrt\") fn cbrt(x: f64) f64;\n\
+         @symbol(\"exit\") fn c_exit(code: int) never;\n\
+         export fn main() void = {\n\tlet x: f64 = 8.0;\n\tc_exit(cbrt(x): int);\n};\n",
+    )
+    .unwrap();
+    let object = |name: &str, text: &str| {
+        let (c, o) = (dir.join(format!("{name}.c")), dir.join(format!("{name}.o")));
+        std::fs::write(&c, text).unwrap();
+        let out = Command::new(badc_bin())
+            .arg("-c")
+            .arg(&c)
+            .arg("-o")
+            .arg(&o)
+            .output()
+            .expect("badc -c");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        o
+    };
+    let helper = object("u", "int unused_helper(void) { return 0; }\n");
+    let own = object("own", "double cbrt(double x) { return x + 1.0; }\n");
+    for (obj, want) in [(&helper, 2), (&own, 9)] {
+        let out = Command::new(badc_bin())
+            .arg("--jit")
+            .arg(&ha)
+            .arg(obj)
+            .output()
+            .expect("badc --jit");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(want), "{}: {err}", obj.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A match whose cases leave a type of its value unselected is reported as
 /// `match-not-exhaustive`: a warning by default, an error under
 /// `-Werror=match-not-exhaustive`, nothing under `-Wno-match-not-exhaustive`,

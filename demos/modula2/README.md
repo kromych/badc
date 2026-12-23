@@ -79,14 +79,12 @@ module undefined fails the smoke. `$BADC_M2_REQUIRE_LIBGM2=1` makes helpers
 that are not built a failure; the gate's lanes (Apple clang on macOS, g++
 on Linux, cl on Windows) and CI's frontends runners set it.
 
-On Linux, 7 of the run programs that pass on macOS and Windows fail:
-
-- `convert1`, `longint1`, `longint2`, `longint6` and `testbuiltins` call
-  C's `log10l`, `fabsl`, `sinl` and `powl` through gm2-libs' `Builtins`,
-  `cbuiltin` and `libm`, which declare them with `LONGREAL`; badc's is a
-  binary64, C's `long double` there is wider. TODO(#3362)
-- `testmath` and `testmath2` reach C's `sqrt` through `MathLib0`, which
-  the JIT's image, linked with the helpers, leaves undefined. TODO(#3363)
+On Linux, 4 of the run programs that pass on macOS and Windows fail:
+`convert1`, `longint1`, `longint2` and `testbuiltins` call C's `log10l`,
+`fabsl` and `powl` through gm2-libs' `Builtins` and `libm`, which declare
+them with `LONGREAL`; badc's is a binary64, C's `long double` there is
+wider. `longint6` calls `sinl` through `cbuiltin` the same way and passes,
+as it does not check the result. TODO(#3362)
 
 The ISO checks keep the bundled modules. Over gm2's ISO library, 21 of
 the ISO programs that pass with them stop:

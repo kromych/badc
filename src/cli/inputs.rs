@@ -9,6 +9,12 @@ use super::script_link::LinkInputCli;
 
 use super::diag::eprint_diagnostic;
 
+/// The C library a hosted executable of `cli`'s target links implicitly, as a
+/// compiler driver's `-lc` does; none for wasm or a freestanding link.
+pub(crate) fn executable_c_library(cli: &Cli) -> Option<badc::TargetCLibrary> {
+    (!cli.target.is_wasm() && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target))
+}
+
 /// The relocation machine `target`'s objects use, for selecting a
 /// universal (fat) Mach-O container's slice.
 pub(crate) fn target_machine(target: Target) -> badc::NativeMachine {
@@ -807,10 +813,8 @@ impl Inputs {
         // and ld64 reports a reference a dylib leaves unresolved, so a PE
         // or Mach-O shared link takes the library.
         let hosted = match cli.mode {
-            Mode::NativeExecutable => !cli.target.is_wasm(),
-            Mode::SharedLibrary => {
-                !cli.target.is_wasm() && cli.target.binary_format() != badc::BinaryFormat::Elf
-            }
+            Mode::NativeExecutable => true,
+            Mode::SharedLibrary => cli.target.binary_format() != badc::BinaryFormat::Elf,
             _ => false,
         };
         // clang's Darwin driver ends every hosted link with `-lSystem`. Under
@@ -832,8 +836,7 @@ impl Inputs {
             eprintln!("badc: error: {e}");
             std::process::exit(1);
         }
-        self.target_libc =
-            (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
+        self.target_libc = executable_c_library(cli).filter(|_| hosted);
     }
     /// Append a library name (as from a C3 manifest's `linked-libraries`) to be
     /// resolved on the next [`Self::resolve_libraries`] pass.

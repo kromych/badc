@@ -81,9 +81,8 @@ pub(crate) fn run_jit_linked(
     argv: &[String],
 ) -> super::Exec {
     let format = cli.target.binary_format();
-    if !cli.freestanding && format != BinaryFormat::Elf {
-        inputs.target_libc = Some(badc::TargetCLibrary::new(cli.target));
-    }
+    // The image stands in for an executable, so it takes an executable's C library.
+    inputs.target_libc = super::inputs::executable_c_library(&cli);
     // The loader finds a library by the path it was given; on Windows a
     // DLL loaded first satisfies the image's import of it.
     let mut preload_dlls: Vec<PathBuf> = Vec::new();

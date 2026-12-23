@@ -1845,6 +1845,7 @@ pim/run/pass@gm2-libs longfor.mod
 pim/run/pass@gm2-libs longint3.mod
 pim/run/pass@gm2-libs longint4.mod
 pim/run/pass@gm2-libs longint5.mod
+pim/run/pass@gm2-libs longint6.mod
 pim/run/pass@gm2-libs longint7.mod
 pim/run/pass@gm2-libs longint8.mod
 pim/run/pass@gm2-libs longtypes10.mod
@@ -1893,6 +1894,8 @@ pim/run/pass@gm2-libs testfpufunc2.mod
 pim/run/pass@gm2-libs testimportconst.mod
 pim/run/pass@gm2-libs testlarge.mod
 pim/run/pass@gm2-libs testlarge2.mod
+pim/run/pass@gm2-libs testmath.mod
+pim/run/pass@gm2-libs testmath2.mod
 pim/run/pass@gm2-libs testnextproc.mod
 pim/run/pass@gm2-libs testparam.mod
 pim/run/pass@gm2-libs testreturnstr.mod

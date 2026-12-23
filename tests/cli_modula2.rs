@@ -11,6 +11,8 @@ mod c_abi;
 mod const_sweep;
 #[path = "cli_modula2/def_binding.rs"]
 mod def_binding;
+#[path = "cli_modula2/jit_c_library.rs"]
+mod jit_c_library;
 #[path = "cli_modula2/opaque.rs"]
 mod opaque;
 #[path = "cli_modula2/ordinal_operands.rs"]

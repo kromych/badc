@@ -1002,6 +1002,32 @@ impl<'a> BodyChecker<'a> {
                 None,
             );
         }
+        if inf_types.len() + inf_consts.len() < tpl.generics.len() {
+            let err_cand = self.try_err_hint.or_else(|| {
+                if self.is_inferring_ret {
+                    return None;
+                }
+                if let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty) {
+                    ret_et
+                        .variants
+                        .iter()
+                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                        .map(|v| v.fields[0].ty)
+                } else {
+                    None
+                }
+            });
+            if let Some(ec) = err_cand {
+                self.seed_from_expected_generic(
+                    gid,
+                    &tpl.generics,
+                    Some(ec),
+                    &mut inf_types,
+                    &mut inf_consts,
+                    tpl.mod_id,
+                );
+            }
+        }
         if self.sema.core_result_gid() == Some(self.unwrap_generic_type_alias(gid))
             && tpl.generics.len() == 2
         {

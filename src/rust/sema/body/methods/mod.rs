@@ -71,6 +71,118 @@ fn expr_is_pure_place_ast(e: &Expr) -> bool {
 }
 
 impl<'a> BodyChecker<'a> {
+    pub(in crate::rust::sema) fn traits_in_scope_for_method(
+        &mut self,
+        method: &str,
+    ) -> Vec<crate::rust::sema::TraitId> {
+        self.sema.sync_trait_item_indices();
+        let Some(cand_tids) = self.sema.traits_by_method.get(method).cloned() else {
+            return Vec::new();
+        };
+        if cand_tids.is_empty() {
+            return Vec::new();
+        }
+        let mod_set = self.sema.mod_in_scope_traits(self.mod_id);
+        let mut extra_set: Option<hashbrown::HashSet<crate::rust::sema::TraitId>> = None;
+        let has_extra = self.impl_trait_id.is_some()
+            || !self.param_trait_bound_hints.is_empty()
+            || !self.ty_trait_bound_hints.is_empty();
+        let mut out = Vec::new();
+        if has_extra {
+            let mut seeds: Vec<crate::rust::sema::TraitId> = Vec::new();
+            if let Some(itid) = self.impl_trait_id {
+                seeds.push(itid);
+            }
+            for hints in self
+                .param_trait_bound_hints
+                .values()
+                .chain(self.ty_trait_bound_hints.values())
+            {
+                for &(btid, _) in hints {
+                    seeds.push(btid);
+                }
+            }
+            let extra = extra_set.get_or_insert_with(|| {
+                let mut s = hashbrown::HashSet::new();
+                for seed in seeds {
+                    for stid in self.sema.collect_supertraits(seed) {
+                        if s.insert(stid) {
+                            let tr_mod = self.sema.traits[stid.0 as usize].mod_id;
+                            let assoc_bounds: Vec<Vec<String>> = self.sema.traits[stid.0 as usize]
+                                .decl
+                                .items
+                                .iter()
+                                .filter_map(|it| match it {
+                                    TraitItem::Type {
+                                        trait_bound_args, ..
+                                    } => Some(
+                                        trait_bound_args
+                                            .iter()
+                                            .map(|(bp, _)| bp.clone())
+                                            .collect::<Vec<_>>(),
+                                    ),
+                                    _ => None,
+                                })
+                                .flatten()
+                                .collect();
+                            for bp in assoc_bounds {
+                                if let Some(ab_tid) = self.sema.resolve_trait_path(&bp, tr_mod) {
+                                    for ab_sup in self.sema.collect_supertraits(ab_tid) {
+                                        s.insert(ab_sup);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                s
+            });
+            for tid in cand_tids {
+                if mod_set.contains(&tid) || extra.contains(&tid) {
+                    out.push(tid);
+                }
+            }
+        } else {
+            for tid in cand_tids {
+                if mod_set.contains(&tid) {
+                    out.push(tid);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn find_in_scope_trait_method_ex(
+        &mut self,
+        target_ty: TypeId,
+        method: &str,
+        in_scope: &[TraitId],
+        trait_arg_tys: &[TypeId],
+        require_self: bool,
+        want_ref_opt: Option<bool>,
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+        for &tid in in_scope {
+            if let Some(m) = self.sema.find_trait_impl_method_ex(
+                target_ty,
+                method,
+                Some(tid),
+                trait_arg_tys,
+                require_self,
+            ) {
+                if let Some(wr) = want_ref_opt
+                    && matches!(
+                        m.2.params.first(),
+                        Some(FnParam::SelfParam { is_ref, .. }) if *is_ref != wr
+                    )
+                {
+                    continue;
+                }
+                return Some(m);
+            }
+        }
+        None
+    }
+
     fn hir_place_has_immut_deref_or_index(&self, expr: &HirExpr) -> bool {
         match &expr.kind {
             HirExprKind::Field { base, .. }
@@ -248,10 +360,7 @@ impl<'a> BodyChecker<'a> {
                 && let MethodCallExpr {
                     receiver, method, ..
                 } = __mc.as_ref()
-                && matches!(
-                    method.as_str(),
-                    "context" | "with_context" | "map_err" | "or_raise" | "or_error"
-                )
+                && method == "map_err"
             {
                 peeled = receiver;
             }
@@ -263,13 +372,10 @@ impl<'a> BodyChecker<'a> {
                     ..
                 } = __mc.as_ref()
                 && args.is_empty()
+                && method == "transpose"
+                && self.receiver_is_option_like(tr_recv)
             {
-                if method == "optional" {
-                    return true;
-                }
-                if method == "transpose" && self.receiver_is_option_like(tr_recv) {
-                    return true;
-                }
+                return true;
             }
             if let ExprKind::MethodCall(__mc) = &peeled.kind
                 && let MethodCallExpr {
@@ -396,44 +502,9 @@ impl<'a> BodyChecker<'a> {
         }
         if let ExprKind::MethodCall(__mc) = &expr.kind
             && let MethodCallExpr {
-                receiver,
-                method,
-                args,
-                ..
+                receiver, method, ..
             } = __mc.as_ref()
         {
-            if method == "pipe"
-                && args.len() == 1
-                && let ExprKind::Path { segs, args: __pa } = &args[0].kind
-                && __pa.parent_ty_args().is_empty()
-                && __pa.ty_args().is_empty()
-            {
-                let ret_te_mod: Option<(TypeExpr, usize)> = if let Some(gfid) =
-                    self.sema.resolve_generic_fn_path(segs, self.mod_id)
-                {
-                    let tpl = &self.sema.generic_fns[gfid.0 as usize];
-                    tpl.decl.ret.clone().map(|rt| (rt, tpl.mod_id))
-                } else if segs.len() >= 2
-                    && let Some(raw_gid) = self
-                        .sema
-                        .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
-                    && let Some((_, imp, fdecl, _)) = self.sema.find_generic_impl_for_type_template(
-                        self.unwrap_generic_type_alias(raw_gid),
-                        segs.last().unwrap(),
-                    )
-                {
-                    fdecl.ret.clone().map(|rt| (rt, imp.mod_id))
-                } else {
-                    None
-                };
-                if let Some((ret_te, rmod)) = ret_te_mod
-                    && let TypeExprKind::Path { segs: rsegs, .. } = &ret_te.kind
-                    && let Some(rgid) = self.sema.resolve_generic_type_path(rsegs, rmod)
-                    && Some(self.unwrap_generic_type_alias(rgid)) == self.sema.core_option_gid()
-                {
-                    return true;
-                }
-            }
             if matches!(method.as_str(), "parse" | "try_into" | "try_from") {
                 return false;
             }

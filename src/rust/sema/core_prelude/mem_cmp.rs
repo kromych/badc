@@ -1694,20 +1694,20 @@ pub mod cell {
         }
     }
 
-    pub struct Ref<T> {
+    pub struct Ref<T: ?Sized> {
         value: *const T,
     }
-    impl<T> Ref<T> {
+    impl<T: ?Sized> Ref<T> {
         pub fn deref(&self) -> &T {
             unsafe { &*self.value }
         }
         pub fn clone(orig: &Ref<T>) -> Ref<T> {
             Ref { value: orig.value }
         }
-        pub fn map<U, F: FnOnce(&T) -> &U>(orig: Ref<T>, f: F) -> Ref<U> {
+        pub fn map<U: ?Sized, F: FnOnce(&T) -> &U>(orig: Ref<T>, f: F) -> Ref<U> {
             Ref { value: f(orig.deref()) as *const U }
         }
-        pub fn filter_map<U, F: FnOnce(&T) -> crate::option::Option<&U>>(
+        pub fn filter_map<U: ?Sized, F: FnOnce(&T) -> crate::option::Option<&U>>(
             orig: Ref<T>,
             f: F,
         ) -> crate::result::Result<Ref<U>, Ref<T>> {
@@ -1722,38 +1722,38 @@ pub mod cell {
         type Target = T;
         fn deref(&self) -> &T { unsafe { &*self.value } }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for Ref<T> {
+    impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for Ref<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(self.deref(), f)
         }
     }
-    impl<T: crate::fmt::Display> crate::fmt::Display for Ref<T> {
+    impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for Ref<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Display::fmt(self.deref(), f)
         }
     }
 
-    pub struct RefMut<T> {
+    pub struct RefMut<T: ?Sized> {
         value: *mut T,
     }
-    impl<T> RefMut<T> {
+    impl<T: ?Sized> RefMut<T> {
         pub fn deref(&self) -> &T {
             unsafe { &*self.value }
         }
         pub fn deref_mut(&mut self) -> &mut T {
             unsafe { &mut *self.value }
         }
-        pub fn map<U, F: FnOnce(&mut T) -> &mut U>(mut orig: RefMut<T>, f: F) -> RefMut<U> {
+        pub fn map<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(mut orig: RefMut<T>, f: F) -> RefMut<U> {
             RefMut { value: f(orig.deref_mut()) as *mut U }
         }
-        pub fn map_split<U, V, F: FnOnce(&mut T) -> (&mut U, &mut V)>(
+        pub fn map_split<U: ?Sized, V: ?Sized, F: FnOnce(&mut T) -> (&mut U, &mut V)>(
             mut orig: RefMut<T>,
             f: F,
         ) -> (RefMut<U>, RefMut<V>) {
             let (u, v) = f(orig.deref_mut());
             (RefMut { value: u as *mut U }, RefMut { value: v as *mut V })
         }
-        pub fn filter_map<U, F: FnOnce(&mut T) -> crate::option::Option<&mut U>>(
+        pub fn filter_map<U: ?Sized, F: FnOnce(&mut T) -> crate::option::Option<&mut U>>(
             mut orig: RefMut<T>,
             f: F,
         ) -> crate::result::Result<RefMut<U>, RefMut<T>> {
@@ -1771,18 +1771,18 @@ pub mod cell {
     impl<T: ?Sized> crate::ops::DerefMut for RefMut<T> {
         fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.value } }
     }
-    impl<T: crate::fmt::Debug> crate::fmt::Debug for RefMut<T> {
+    impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for RefMut<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(self.deref(), f)
         }
     }
-    impl<T: crate::fmt::Display> crate::fmt::Display for RefMut<T> {
+    impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for RefMut<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Display::fmt(self.deref(), f)
         }
     }
 
-    pub struct RefCell<T> {
+    pub struct RefCell<T: ?Sized> {
         value: UnsafeCell<T>,
     }
 
@@ -1818,26 +1818,6 @@ pub mod cell {
             }
         }
         #[inline]
-        pub fn borrow(&self) -> Ref<T> {
-            Ref { value: self.value.get() as *const T }
-        }
-        #[inline]
-        pub fn borrow_mut(&self) -> RefMut<T> {
-            RefMut { value: self.value.get() }
-        }
-        #[inline]
-        pub fn try_borrow(&self) -> crate::result::Result<Ref<T>, BorrowError> {
-            crate::result::Result::Ok(self.borrow())
-        }
-        #[inline]
-        pub fn try_borrow_mut(&self) -> crate::result::Result<RefMut<T>, BorrowMutError> {
-            crate::result::Result::Ok(self.borrow_mut())
-        }
-        #[inline]
-        pub unsafe fn try_borrow_unguarded(&self) -> crate::result::Result<&T, BorrowError> {
-            unsafe { crate::result::Result::Ok(&*self.value.get()) }
-        }
-        #[inline]
         pub fn replace(&self, t: T) -> T {
             unsafe { crate::ptr::replace(self.value.get(), t) }
         }
@@ -1857,6 +1837,28 @@ pub mod cell {
         #[inline]
         pub const fn into_inner(self) -> T {
             self.value.into_inner()
+        }
+    }
+    impl<T: ?Sized> RefCell<T> {
+        #[inline]
+        pub fn borrow(&self) -> Ref<T> {
+            Ref { value: self.value.get() as *const T }
+        }
+        #[inline]
+        pub fn borrow_mut(&self) -> RefMut<T> {
+            RefMut { value: self.value.get() }
+        }
+        #[inline]
+        pub fn try_borrow(&self) -> crate::result::Result<Ref<T>, BorrowError> {
+            crate::result::Result::Ok(self.borrow())
+        }
+        #[inline]
+        pub fn try_borrow_mut(&self) -> crate::result::Result<RefMut<T>, BorrowMutError> {
+            crate::result::Result::Ok(self.borrow_mut())
+        }
+        #[inline]
+        pub unsafe fn try_borrow_unguarded(&self) -> crate::result::Result<&T, BorrowError> {
+            unsafe { crate::result::Result::Ok(&*self.value.get()) }
         }
         #[inline]
         pub fn get_mut(&mut self) -> &mut T {

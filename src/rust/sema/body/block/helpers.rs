@@ -1470,7 +1470,10 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn untyped_deferred_container_gid(&self, e: &Expr) -> Option<(GenericTypeId, bool)> {
+    pub(super) fn untyped_deferred_container_gid(
+        &mut self,
+        e: &Expr,
+    ) -> Option<(GenericTypeId, bool)> {
         if self.is_core_vec_empty_init(e) {
             return self.sema.core_vec_gid().map(|g| (g, false));
         }
@@ -1483,15 +1486,70 @@ impl<'a> BodyChecker<'a> {
             && __pa.parent_ty_args().is_empty()
             && __pa.ty_args().is_empty()
             && segs.len() >= 2
-            && matches!(
-                segs[segs.len() - 2].as_str(),
-                "FuturesUnordered" | "FuturesOrdered" | "SelectAll"
-            )
             && segs.last().map(String::as_str) == Some("new")
             && let Some(raw_gid) = self
                 .sema
                 .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
             && self.sema.generic_types[raw_gid.0 as usize].generics.len() == 1
+            && let eff = self.unwrap_generic_type_alias(raw_gid)
+            && let Some((_, push_imp, push_fd, _)) =
+                self.sema.find_generic_impl_for_type_template(eff, "push")
+            && push_fd.params.len() == 2
+            && matches!(push_fd.params.first(), Some(FnParam::SelfParam { .. }))
+            && {
+                let fut_tid = self.sema.core_trait_id("future", "Future");
+                let has_fut_or_stream = |sema: &Sema,
+                                         gens: &[GenericParam],
+                                         wheres: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+                                         m: usize| {
+                    gens.iter().any(|gp| {
+                        matches!(gp, GenericParam::Type(tp) if tp.trait_bounds.iter().any(|bp| {
+                            sema.resolve_trait_path(bp, m) == fut_tid
+                                || bp.last().map(String::as_str) == Some("Stream")
+                        }))
+                    }) || wheres.iter().any(|(_, bp, _)| {
+                        sema.resolve_trait_path(bp, m) == fut_tid
+                            || bp.last().map(String::as_str) == Some("Stream")
+                    })
+                };
+                self.sema.sync_trait_impl_index();
+                has_fut_or_stream(
+                    self.sema,
+                    &push_imp.block.generics,
+                    &push_imp.block.where_trait_bounds,
+                    push_imp.mod_id,
+                ) || self
+                    .sema
+                    .find_generic_impl_for_type_template(eff, "new")
+                    .is_some_and(|(_, imp, _, _)| {
+                        has_fut_or_stream(
+                            self.sema,
+                            &imp.block.generics,
+                            &imp.block.where_trait_bounds,
+                            imp.mod_id,
+                        )
+                    })
+                    || {
+                        let gt = &self.sema.generic_types[eff.0 as usize];
+                        has_fut_or_stream(self.sema, &gt.generics, &[], gt.mod_id)
+                    }
+                    || ["poll_next", "poll"].into_iter().any(|pm| {
+                        self.sema
+                            .trait_impl_by_generic_target
+                            .get(&super::super::super::GidNameRef(eff, pm))
+                            .is_some_and(|idxs| {
+                                idxs.iter().any(|&idx| {
+                                    let timpl = &self.sema.trait_impls[idx];
+                                    has_fut_or_stream(
+                                        self.sema,
+                                        &timpl.block.generics,
+                                        &timpl.block.where_trait_bounds,
+                                        timpl.mod_id,
+                                    )
+                                })
+                            })
+                    })
+            }
         {
             return Some((raw_gid, true));
         }

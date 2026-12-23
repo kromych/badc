@@ -1375,7 +1375,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     for (tpath, aname, rhs_ty) in all_assoc {
                         if aname == "Item"
-                            && tpath.last().is_some_and(|s| {
+                            && (tpath.last().is_some_and(|s| {
                                 matches!(
                                     s.as_str(),
                                     "IntoIterator"
@@ -1383,9 +1383,24 @@ impl<'a> BodyChecker<'a> {
                                         | "DoubleEndedIterator"
                                         | "ExactSizeIterator"
                                         | "FusedIterator"
-                                        | "SliceLike"
                                 )
-                            })
+                            }) || self.sema.resolve_trait_path(tpath, tpl_mod).is_some_and(
+                                |tid| {
+                                    let ii = self.sema.core_trait_id("iter", "IntoIterator");
+                                    let it = self.sema.core_trait_id("iter", "Iterator");
+                                    self.sema.traits[tid.0 as usize]
+                                        .decl
+                                        .supertraits
+                                        .iter()
+                                        .any(|sp| {
+                                            let st = self.sema.resolve_trait_path(
+                                                sp,
+                                                self.sema.traits[tid.0 as usize].mod_id,
+                                            );
+                                            st.is_some() && (st == ii || st == it)
+                                        })
+                                },
+                            ))
                         {
                             let item_ty = self
                                 .try_resolve_under(

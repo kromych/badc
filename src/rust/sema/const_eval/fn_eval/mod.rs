@@ -388,7 +388,7 @@ impl Sema {
                             let gid = crate::rust::sema::generics::GenericTypeId(
                                 self.generic_types.len() as u32,
                             );
-                            self.generic_types.push(
+                            self.generic_types.push(alloc::rc::Rc::new(
                                 crate::rust::sema::generics::GenericTypeTemplate {
                                     mod_id: sub_id,
                                     name: aname.clone(),
@@ -398,7 +398,7 @@ impl Sema {
                                         ty.clone(),
                                     ),
                                 },
-                            );
+                            ));
                             self.modules[sub_id]
                                 .generic_types
                                 .insert(aname.clone(), gid);
@@ -450,7 +450,7 @@ impl Sema {
                             let gid = crate::rust::sema::generics::GenericTypeId(
                                 self.generic_types.len() as u32,
                             );
-                            self.generic_types.push(
+                            self.generic_types.push(alloc::rc::Rc::new(
                                 crate::rust::sema::generics::GenericTypeTemplate {
                                     mod_id: sub_id,
                                     name: s.name.clone(),
@@ -460,7 +460,7 @@ impl Sema {
                                         s.as_ref().clone(),
                                     ),
                                 },
-                            );
+                            ));
                             self.modules[sub_id]
                                 .generic_types
                                 .insert(s.name.clone(), gid);
@@ -534,7 +534,7 @@ impl Sema {
                             let gid = crate::rust::sema::generics::GenericTypeId(
                                 self.generic_types.len() as u32,
                             );
-                            self.generic_types.push(
+                            self.generic_types.push(alloc::rc::Rc::new(
                                 crate::rust::sema::generics::GenericTypeTemplate {
                                     mod_id: sub_id,
                                     name: e.name.clone(),
@@ -544,7 +544,7 @@ impl Sema {
                                         e.as_ref().clone(),
                                     ),
                                 },
-                            );
+                            ));
                             self.modules[sub_id]
                                 .generic_types
                                 .insert(e.name.clone(), gid);

@@ -248,13 +248,7 @@ impl<'a> BodyChecker<'a> {
                 && chunk_args.is_empty()
                 && matches!(
                     chunk_m.as_str(),
-                    "as_chunks"
-                        | "as_chunks_mut"
-                        | "as_rchunks"
-                        | "as_rchunks_mut"
-                        | "bp_as_chunks"
-                        | "bp_as_chunks_mut"
-                        | "bp_as_rchunks"
+                    "as_chunks" | "as_chunks_mut" | "as_rchunks" | "as_rchunks_mut"
                 )
             {
                 let is_rchunk = chunk_m.contains("rchunks");

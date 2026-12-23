@@ -140,7 +140,7 @@ impl<'a> BodyChecker<'a> {
                         a0_ty != rty
                             && self.sema.types.is_int(a0_ty)
                             && self
-                                .find_trait_method_by_sig(rty, method, 0, args, None)
+                                .find_trait_method_by_sig(rty, method, 0, args, None, None)
                                 .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
                                 .is_some_and(|(_, impl_subst, fdecl, _, fn_mod, _)| {
                                     let Some(FnParam::Typed { ty: pte, .. }) = fdecl.params.get(1)

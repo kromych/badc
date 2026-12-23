@@ -491,7 +491,7 @@ pub(crate) struct Sema {
     pub(crate) allow_tait: bool,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
-    pub(crate) generic_types: Vec<GenericTypeTemplate>,
+    pub(crate) generic_types: Vec<alloc::rc::Rc<GenericTypeTemplate>>,
     pub(crate) generic_fns: Vec<GenericFnTemplate>,
     pub(crate) generic_impls: Vec<GenericImplTemplate>,
     pub(crate) generic_impl_method_index: HashMap<String, Vec<(usize, usize)>>,
@@ -545,6 +545,12 @@ pub(crate) struct Sema {
     pending_fns: Vec<PendingFn>,
     pending_extern_fns: Vec<PendingExternFn>,
     pending_impls: Vec<PendingImpl>,
+    pending_impl_const_fns: HashMap<String, Vec<usize>>,
+    pending_impl_const_fns_len: usize,
+    pub(crate) traits_by_method: HashMap<String, Vec<TraitId>>,
+    pub(crate) traits_by_assoc_type: HashMap<String, Vec<TraitId>>,
+    traits_item_index_len: usize,
+    mod_in_scope_traits_cache: HashMap<usize, (usize, usize, alloc::rc::Rc<HashSet<TraitId>>)>,
     pending_uses: Vec<PendingUse>,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
@@ -702,6 +708,12 @@ impl Sema {
             pending_fns: Vec::new(),
             pending_extern_fns: Vec::new(),
             pending_impls: Vec::new(),
+            pending_impl_const_fns: HashMap::new(),
+            pending_impl_const_fns_len: 0,
+            traits_by_method: HashMap::new(),
+            traits_by_assoc_type: HashMap::new(),
+            traits_item_index_len: 0,
+            mod_in_scope_traits_cache: HashMap::new(),
             pending_uses: Vec::new(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
@@ -733,6 +745,129 @@ impl Sema {
     }
 
     #[inline]
+    pub(crate) fn sync_trait_item_indices(&mut self) {
+        if self.traits.len() < self.traits_item_index_len {
+            self.traits_by_method.clear();
+            self.traits_by_assoc_type.clear();
+            self.traits_item_index_len = 0;
+            self.mod_in_scope_traits_cache.clear();
+        }
+        while self.traits_item_index_len < self.traits.len() {
+            let idx = self.traits_item_index_len;
+            self.traits_item_index_len += 1;
+            let tid = TraitId(idx as u32);
+            for it in &self.traits[idx].decl.items {
+                match it {
+                    TraitItem::Fn(f) => {
+                        let list = self.traits_by_method.entry(f.name.clone()).or_default();
+                        if !list.contains(&tid) {
+                            list.push(tid);
+                        }
+                    }
+                    TraitItem::Type { name, .. } => {
+                        let list = self.traits_by_assoc_type.entry(name.clone()).or_default();
+                        if !list.contains(&tid) {
+                            list.push(tid);
+                        }
+                    }
+                    TraitItem::Const { .. } => {}
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_mod_in_scope_traits(&mut self, mod_id: usize) {
+        let mut cur = mod_id;
+        while cur < self.modules.len() {
+            self.mod_in_scope_traits_cache.remove(&cur);
+            if !self.modules[cur].is_transparent_scope {
+                break;
+            }
+            match self.modules[cur].parent {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+    }
+
+    pub(crate) fn mod_in_scope_traits(&mut self, mod_id: usize) -> alloc::rc::Rc<HashSet<TraitId>> {
+        let mut base = mod_id;
+        let mut extra_tids: Vec<TraitId> = Vec::new();
+        while self.modules[base].is_transparent_scope {
+            for &tid in self.modules[base].traits.values() {
+                if !extra_tids.contains(&tid) {
+                    extra_tids.push(tid);
+                }
+            }
+            if let Some(p) = self.modules[base].parent {
+                base = p;
+            } else {
+                break;
+            }
+        }
+        let traits_len = self.modules[base].traits.len();
+        let prelude_len = self
+            .prelude_mod_id
+            .map_or(0, |pmid| self.modules[pmid].traits.len());
+        let base_set = if let Some((clen, plen, cached)) = self.mod_in_scope_traits_cache.get(&base)
+            && *clen == traits_len
+            && *plen == prelude_len
+        {
+            alloc::rc::Rc::clone(cached)
+        } else {
+            let mut set = HashSet::new();
+            let mut seeds: Vec<TraitId> = self.modules[base].traits.values().copied().collect();
+            if let Some(pmid) = self.prelude_mod_id {
+                seeds.extend(self.modules[pmid].traits.values().copied());
+            }
+            for tid in seeds {
+                for stid in self.collect_supertraits(tid) {
+                    set.insert(stid);
+                }
+            }
+            let rc = alloc::rc::Rc::new(set);
+            self.mod_in_scope_traits_cache
+                .insert(base, (traits_len, prelude_len, alloc::rc::Rc::clone(&rc)));
+            rc
+        };
+        if extra_tids.is_empty() {
+            return base_set;
+        }
+        let mut merged = (*base_set).clone();
+        for tid in extra_tids {
+            for stid in self.collect_supertraits(tid) {
+                merged.insert(stid);
+            }
+        }
+        alloc::rc::Rc::new(merged)
+    }
+
+    pub(crate) fn sync_pending_impl_const_fns(&mut self) {
+        if self.pending_impls.len() < self.pending_impl_const_fns_len {
+            self.pending_impl_const_fns.clear();
+            self.pending_impl_const_fns_len = 0;
+        }
+        while self.pending_impl_const_fns_len < self.pending_impls.len() {
+            let pi = self.pending_impl_const_fns_len;
+            self.pending_impl_const_fns_len += 1;
+            let block = &self.pending_impls[pi].block;
+            if block.trait_path.is_some() || !block.generics.is_empty() {
+                continue;
+            }
+            for it in &block.items {
+                if let ItemKind::Fn(f) = &it.kind
+                    && f.is_const
+                {
+                    self.pending_impl_const_fns
+                        .entry(f.name.clone())
+                        .or_default()
+                        .push(pi);
+                }
+            }
+        }
+    }
+
     pub(crate) fn contains_inherent_const(&self, ty: TypeId, name: &str) -> bool {
         self.inherent_consts.contains_key(&TypeNameRef(ty, name))
     }
@@ -1153,24 +1288,11 @@ impl Sema {
                 .origin_file
                 .clone()
                 .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
-            #[cfg(feature = "std")]
-            let trace_meta = (
-                pf.decl.name.clone(),
-                self.modules[pf.mod_id].path_prefix.clone(),
-                pf.self_ty.map(|t| self.types.type_name(t)),
-            );
             match self.check_fn_body(pf) {
                 Ok(hf) => self.completed_hir_fns.push(hf),
                 Err(mut e) => {
                     if e.file.is_none() {
                         e.file = Some(fpath);
-                    }
-                    #[cfg(feature = "std")]
-                    if std::env::var_os("BADC_TRACE_ERRORS").is_some() {
-                        eprintln!(
-                            "[BADC_TRACE_ERR] eager fn={} self={:?} mod={} file={:?} msg={}",
-                            trace_meta.0, trace_meta.2, trace_meta.1, e.file, e.message
-                        );
                     }
                     self.errors.push(e);
                 }
@@ -1186,11 +1308,6 @@ impl Sema {
                     .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
                 let subst = pf.subst.clone();
                 let fn_name_for_err = pf.decl.name.clone();
-                #[cfg(feature = "std")]
-                let trace_meta = (
-                    self.modules[pf.mod_id].path_prefix.clone(),
-                    pf.self_ty.map(|t| self.types.type_name(t)),
-                );
                 let res = if let Some(s) = subst.clone() {
                     self.push_subst(s);
                     let r = self.check_fn_body(pf);
@@ -1206,13 +1323,6 @@ impl Sema {
                             e.file = Some(fpath.clone());
                         }
                         self.attach_mono_err_ctx(&mut e, &fpath, &fn_name_for_err, subst.as_ref());
-                        #[cfg(feature = "std")]
-                        if std::env::var_os("BADC_TRACE_ERRORS").is_some() {
-                            eprintln!(
-                                "[BADC_TRACE_ERR] mono fn={} self={:?} mod={} file={:?} msg={}",
-                                fn_name_for_err, trace_meta.1, trace_meta.0, e.file, e.message
-                            );
-                        }
                         self.errors.push(e);
                     }
                 }
@@ -1224,13 +1334,6 @@ impl Sema {
                 .map(|(&fid, _)| fid);
             if let Some(fid) = next_rpit {
                 if let Err(e) = self.ensure_rpit_fn_checked(fid) {
-                    #[cfg(feature = "std")]
-                    if std::env::var_os("BADC_TRACE_ERRORS").is_some() {
-                        eprintln!(
-                            "[BADC_TRACE_ERR] rpit fid={} name={} file={:?} msg={}",
-                            fid.0, self.fn_sigs[fid.0 as usize].name, e.file, e.message
-                        );
-                    }
                     self.pending_rpit_fns.remove(&fid);
                     self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
                     self.errors.push(e);

@@ -1170,56 +1170,29 @@ impl<'a> BodyChecker<'a> {
             r?
         } else if ann_ty.is_none()
             && hint_ty.is_none()
-            && self.nom_parser_ie.is_some()
-            && let PatKind::TupleStruct(__ts) = &pat.kind
-            && let TupleStructPat { path, elems, .. } = __ts.as_ref()
-            && path.last().map(String::as_str) == Some("Ok")
-            && elems.len() == 1
-            && let PatKind::Ident {
-                name: ok_name,
-                subpat: None,
-                ..
-            } = &elems[0].kind
-            && let Some(ok_hint) = self.scan_stmts_for_var_hint(
-                ok_name,
-                &block.stmts[stmt_idx + 1..],
-                block.tail.as_deref(),
-                expected,
+            && self.solved_call_hints.is_empty()
+            && matches!(
+                ie.kind,
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall(_)
+                    | ExprKind::Try(_)
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Closure { .. }
             )
-        {
-            let prev_tok_le = self.try_ok_hint.replace(ok_hint);
-            let r = self.check_expr(ie, None);
-            self.try_ok_hint = prev_tok_le;
-            r?
-        } else if ann_ty.is_none()
-            && hint_ty.is_none()
-            && let Some((nom_i, nom_e)) = self.nom_parser_ie
-            && let Some((nom_tok, nom_ep, nom_csig)) = self.infer_winnow_let_hints(
+            && let solved = crate::rust::sema::infer_cx::solve_expr::solve_local_binding_call_hints(
+                self,
                 pat,
                 ie,
                 &block.stmts[stmt_idx + 1..],
                 block.tail.as_deref(),
                 expected,
-                nom_i,
-                nom_e,
+                None,
             )
+            && !solved.is_empty()
         {
-            let prev_tok_w = self.try_ok_hint;
-            let prev_ep_w = self.expected_partial_ty.clone();
-            let prev_cs_w = self.expected_closure_sig.clone();
-            if let Some(t) = nom_tok {
-                self.try_ok_hint = Some(t);
-            }
-            if let Some(ep) = nom_ep {
-                self.expected_partial_ty = Some(ep);
-            }
-            if let Some(cs) = nom_csig {
-                self.expected_closure_sig = Some(cs);
-            }
+            self.solved_call_hints = solved;
             let r = self.check_expr(ie, None);
-            self.try_ok_hint = prev_tok_w;
-            self.expected_partial_ty = prev_ep_w;
-            self.expected_closure_sig = prev_cs_w;
+            self.solved_call_hints.clear();
             r?
         } else {
             self.check_expr(ie, ann_ty.or(hint_ty))?

@@ -1,6 +1,7 @@
 //! Statement-list forward variable-hint scanning and pattern hint-environment bindings.
 
 use super::*;
+use crate::rust::sema::body::ast_util::stmt_mentions_ident;
 
 impl<'a> BodyChecker<'a> {
     pub(in super::super) fn scan_stmts_for_var_hint(
@@ -18,10 +19,16 @@ impl<'a> BodyChecker<'a> {
         let mut last_mention_idx: Option<usize> = None;
         let mut scan_tracked: hashbrown::HashSet<&str> = hashbrown::HashSet::new();
         scan_tracked.insert(name);
+        let mut st_idents: hashbrown::HashSet<&str> = hashbrown::HashSet::new();
         for (i, st) in stmts.iter().enumerate() {
-            let mut st_idents = hashbrown::HashSet::new();
-            collect_stmt_idents(st, &mut st_idents);
-            if st_idents.iter().any(|id| scan_tracked.contains(*id)) {
+            let hit = if scan_tracked.len() <= 4 {
+                scan_tracked.iter().any(|&id| stmt_mentions_ident(st, id))
+            } else {
+                st_idents.clear();
+                collect_stmt_idents(st, &mut st_idents);
+                st_idents.iter().any(|id| scan_tracked.contains(*id))
+            };
+            if hit {
                 last_mention_idx = Some(i);
                 if let StmtKind::Let(__ls) = &st.kind
                     && let LetStmt { pat, .. } = __ls.as_ref()
@@ -39,9 +46,13 @@ impl<'a> BodyChecker<'a> {
         }
         let tail_mentions = !shadowed
             && tail.is_some_and(|te| {
-                let mut t_idents = hashbrown::HashSet::new();
-                collect_expr_idents(te, &mut t_idents);
-                t_idents.iter().any(|id| scan_tracked.contains(*id))
+                if scan_tracked.len() <= 4 {
+                    scan_tracked.iter().any(|&id| expr_mentions_ident(te, id))
+                } else {
+                    st_idents.clear();
+                    collect_expr_idents(te, &mut st_idents);
+                    st_idents.iter().any(|id| scan_tracked.contains(*id))
+                }
             });
         if last_mention_idx.is_none() && !tail_mentions {
             return None;
@@ -387,9 +398,6 @@ impl<'a> BodyChecker<'a> {
                                                     | "as_chunks_mut"
                                                     | "as_rchunks"
                                                     | "as_rchunks_mut"
-                                                    | "bp_as_chunks"
-                                                    | "bp_as_chunks_mut"
-                                                    | "bp_as_rchunks"
                                             ) });
                                 if is_as_chunks
                                     && let ExprKind::MethodCall(__mc) = &ie.kind && let MethodCallExpr { method, .. } = __mc.as_ref()

@@ -98,7 +98,7 @@ impl<'a> BodyChecker<'a> {
                     && let MethodCallExpr {
                         receiver, method, ..
                     } = __mc.as_ref()
-                    && matches!(method.as_str(), "map_err" | "context" | "with_context")
+                    && method == "map_err"
                 {
                     call_expr = receiver.as_ref();
                 }

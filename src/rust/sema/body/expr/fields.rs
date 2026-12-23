@@ -251,10 +251,7 @@ impl<'a> BodyChecker<'a> {
                         && let MethodCallExpr {
                             receiver, method, ..
                         } = __mc.as_ref()
-                        && matches!(
-                            method.as_str(),
-                            "map_err" | "ok_or" | "ok_or_else" | "context" | "with_context"
-                        )
+                        && matches!(method.as_str(), "map_err" | "ok_or" | "ok_or_else")
                     {
                         cur = receiver;
                     }
@@ -1446,47 +1443,26 @@ impl<'a> BodyChecker<'a> {
         elem_ty: TypeId,
         span: Span,
     ) -> Option<TypeId> {
-        let eff_tgid = self.unwrap_generic_type_alias(tgid);
-        let eff_name = self.sema.generic_types[eff_tgid.0 as usize].name.clone();
-        let (tmod, tgens) = {
-            let tpl = &self.sema.generic_types[tgid.0 as usize];
-            (tpl.mod_id, tpl.generics.clone())
-        };
-        let is_map = matches!(
-            eff_name.as_str(),
-            "BTreeMap" | "HashMap" | "IndexMap" | "UnordMap"
-        );
-        let mut margs = if is_map {
-            let TypeKind::Tuple(tt) = self.sema.types.get(elem_ty) else {
-                return None;
-            };
-            if tt.elems.len() != 2 {
-                return None;
-            }
-            vec![MonoArg::Type(tt.elems[0]), MonoArg::Type(tt.elems[1])]
-        } else if matches!(eff_name.as_str(), "Box" | "Rc" | "Arc") {
-            let slice_ty = self.sema.types.intern_slice(elem_ty);
-            vec![MonoArg::Type(slice_ty)]
-        } else {
-            vec![MonoArg::Type(elem_ty)]
-        };
-        let skip_n = margs.len();
-        for gp in tgens.iter().skip(skip_n) {
-            if let GenericParam::Type(__tp) = gp
-                && let TypeGenericParam {
-                    default: Some(def_te),
-                    ..
-                } = __tp.as_ref()
-                && let Ok(dt) = self.sema.resolve_type(def_te, tmod, None)
-            {
-                margs.push(MonoArg::Type(dt));
-            } else {
-                return None;
-            }
+        if let Some(ct) = crate::rust::sema::infer_cx::queries::solve_from_iterator_container(
+            self,
+            tgid,
+            &[],
+            elem_ty,
+            None,
+            span,
+        ) {
+            return Some(ct);
         }
-        self.sema
-            .instantiate_generic_type_mono(tgid, margs, span)
-            .ok()
+        let eff_tgid = self.unwrap_generic_type_alias(tgid);
+        let eff_name = self.sema.generic_types[eff_tgid.0 as usize].name.as_str();
+        if matches!(eff_name, "Box" | "Rc" | "Arc") {
+            let slice_ty = self.sema.types.intern_slice(elem_ty);
+            return self
+                .sema
+                .instantiate_generic_type_mono(tgid, vec![MonoArg::Type(slice_ty)], span)
+                .ok();
+        }
+        None
     }
 
     pub(super) fn infer_collect_vs_empty_match_ty(
@@ -1500,19 +1476,6 @@ impl<'a> BodyChecker<'a> {
         for &(pat, blk_opt, expr_item) in items {
             if container_gid.is_none()
                 && let Some(gid) = self.extract_unannotated_ctor_gid(expr_item)
-                && matches!(
-                    self.sema.generic_types[gid.0 as usize].name.as_str(),
-                    "Vec"
-                        | "HashSet"
-                        | "BTreeSet"
-                        | "VecDeque"
-                        | "BinaryHeap"
-                        | "IndexSet"
-                        | "UnordSet"
-                        | "BTreeMap"
-                        | "HashMap"
-                        | "IndexMap"
-                )
             {
                 container_gid = Some(gid);
             }
@@ -1864,19 +1827,6 @@ impl<'a> BodyChecker<'a> {
             for (stmts, tail) in &live {
                 if container_gid.is_none()
                     && let Some(gid) = self.extract_unannotated_ctor_gid(tail)
-                    && matches!(
-                        self.sema.generic_types[gid.0 as usize].name.as_str(),
-                        "Vec"
-                            | "HashSet"
-                            | "BTreeSet"
-                            | "VecDeque"
-                            | "BinaryHeap"
-                            | "IndexSet"
-                            | "UnordSet"
-                            | "BTreeMap"
-                            | "HashMap"
-                            | "IndexMap"
-                    )
                 {
                     container_gid = Some(gid);
                 }

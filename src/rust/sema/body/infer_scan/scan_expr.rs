@@ -2553,18 +2553,6 @@ impl<'a> BodyChecker<'a> {
                         ) || self.sema.vec_elem_ty(cur).is_some()
                         {
                             true
-                        } else if let Some((bgid, bmargs)) =
-                            self.sema.mono_type_origin.get(&cur).cloned()
-                            && matches!(
-                                self.sema.generic_types[bgid.0 as usize].name.as_str(),
-                                "IndexSlice" | "IndexVec"
-                            )
-                            && let Some(&MonoArg::Type(idx_ty)) = bmargs.first()
-                        {
-                            if let Some(t) = self.unwrap_var_use(index, name, idx_ty) {
-                                return Some(t);
-                            }
-                            false
                         } else if let Some(idx_tid) = self.sema.core_trait_id("ops", "Index") {
                             if let ExprKind::Tuple(es) = &index.kind
                                 && !es.is_empty()

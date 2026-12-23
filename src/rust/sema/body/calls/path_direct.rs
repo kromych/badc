@@ -1007,6 +1007,7 @@ impl<'a> BodyChecker<'a> {
                                 fn_name,
                                 non_self_args[0],
                                 false,
+                                None,
                             )
                             .filter(|c| {
                                 matches!(c.2.params.first(), Some(FnParam::SelfParam { .. }))

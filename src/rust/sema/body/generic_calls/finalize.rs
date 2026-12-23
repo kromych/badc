@@ -119,18 +119,6 @@ impl<'a> BodyChecker<'a> {
         }
 
         if expected.is_none()
-            && decl.name == "layer"
-            && args.is_empty()
-            && decl.generics.len() == 1
-            && let Some(sub_ty) = self.layer_subscriber_hint
-            && let GenericParam::Type(__tp) = &decl.generics[0]
-            && let TypeGenericParam { name, .. } = __tp.as_ref()
-            && !inf_types.contains_key(name)
-        {
-            inf_types.insert(name.clone(), sub_ty);
-        }
-
-        if expected.is_none()
             && let Some(ref ret_te) = decl.ret
             && let TypeExprKind::ImplTrait(__it) = &ret_te.kind
             && let ImplTraitTypeExpr { assoc_bounds, .. } = __it.as_ref()
@@ -632,91 +620,6 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if self.nom_parser_ie.is_some() && !decl.generics.is_empty() {
-                for gp in &decl.generics {
-                    if let GenericParam::Type(__tp) = gp
-                        && let TypeGenericParam {
-                            name,
-                            trait_bound_args,
-                            ..
-                        } = __tp.as_ref()
-                        && !inf_types.contains_key(name)
-                    {
-                        let acc_elem_te = trait_bound_args
-                            .iter()
-                            .find_map(|(bp, ba)| {
-                                (bp.last().map(String::as_str) == Some("Accumulate"))
-                                    .then(|| match ba.first() {
-                                        Some(GenericArg::Type(te)) => Some(te.clone()),
-                                        _ => None,
-                                    })
-                                    .flatten()
-                            })
-                            .or_else(|| {
-                                decl.where_trait_bounds.iter().find_map(|(lhs, bp, ba)| {
-                                    (bp.last().map(String::as_str) == Some("Accumulate")
-                                        && matches!(
-                                            &lhs.kind,
-                                            TypeExprKind::Path { segs, args }
-                                                if segs.len() == 1 && args.is_empty() && &segs[0] == name
-                                        ))
-                                    .then(|| match ba.first() {
-                                        Some(GenericArg::Type(te)) => Some(te.clone()),
-                                        _ => None,
-                                    })
-                                    .flatten()
-                                })
-                            });
-                        if let Some(elem_te) = acc_elem_te {
-                            if let Some(ok_ty) = self.try_ok_hint {
-                                inf_types.insert(name.clone(), ok_ty);
-                            } else if let Some(elem_ty) = self.try_resolve_under(
-                                &elem_te,
-                                tpl_mod,
-                                self_ty,
-                                eff_impl_subst,
-                                &inf_types,
-                                &inf_consts,
-                            ) {
-                                let partial_acc = self.expected_partial_ty.clone().and_then(
-                                    |(ep_mod, ep_te, _)| {
-                                        if let TypeExprKind::Path { segs, args } = &ep_te.kind
-                                            && args.len() == 1
-                                            && type_expr_has_infer(&ep_te)
-                                            && let Some(gid) = self
-                                                .sema
-                                                .resolve_generic_type_path(segs, ep_mod)
-                                                .map(|g| self.unwrap_generic_type_alias(g))
-                                        {
-                                            self.sema
-                                                .instantiate_generic_type_mono(
-                                                    gid,
-                                                    vec![MonoArg::Type(elem_ty)],
-                                                    span,
-                                                )
-                                                .ok()
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                );
-                                if let Some(pa) = partial_acc {
-                                    inf_types.insert(name.clone(), pa);
-                                } else if decl.name == "separated"
-                                    && let Some(vgid) = self.sema.core_vec_gid()
-                                    && let Ok(vty) = self.sema.instantiate_generic_type_mono(
-                                        vgid,
-                                        vec![MonoArg::Type(elem_ty)],
-                                        span,
-                                    )
-                                {
-                                    inf_types.insert(name.clone(), vty);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             if !decl.where_assoc_bounds.is_empty() || !all_where_traits.is_empty() {
                 self.propagate_where_bounds(
                     &decl.where_assoc_bounds,
@@ -1166,53 +1069,6 @@ impl<'a> BodyChecker<'a> {
                     !inf_consts.contains_key(name)
                 }
             })
-        {
-            if let Some(isub) = eff_impl_subst {
-                self.sema.push_subst(isub.clone());
-            }
-            self.propagate_trait_bound_args(
-                &decl.generics,
-                &mut inf_types,
-                &mut inf_consts,
-                tpl_mod,
-            );
-            if eff_impl_subst.is_some() {
-                self.sema.pop_subst();
-            }
-        }
-
-        if self.nom_parser_ie.is_some()
-            && let Some(ok_ty) = self.try_ok_hint
-            && !decl.generics.is_empty()
-        {
-            for gp in &decl.generics {
-                if let GenericParam::Type(__tp) = gp
-                    && let TypeGenericParam {
-                        name,
-                        trait_bound_args,
-                        ..
-                    } = __tp.as_ref()
-                    && !inf_types.contains_key(name)
-                {
-                    let is_acc = trait_bound_args
-                        .iter()
-                        .any(|(bp, _)| bp.last().map(String::as_str) == Some("Accumulate"))
-                        || decl.where_trait_bounds.iter().any(|(lhs, bp, _)| {
-                            bp.last().map(String::as_str) == Some("Accumulate")
-                                && matches!(
-                                    &lhs.kind,
-                                    TypeExprKind::Path { segs, args }
-                                        if segs.len() == 1 && args.is_empty() && &segs[0] == name
-                                )
-                        });
-                    if is_acc {
-                        inf_types.insert(name.clone(), ok_ty);
-                    }
-                }
-            }
-        }
-
-        if self.seed_nom_parser_generics(decl, tpl_mod, &mut inf_types) && !decl.generics.is_empty()
         {
             if let Some(isub) = eff_impl_subst {
                 self.sema.push_subst(isub.clone());
@@ -1746,24 +1602,6 @@ impl<'a> BodyChecker<'a> {
         )?;
         self.sema.ensure_rpit_fn_checked(fid)?;
         let sig = self.sema.fn_sigs[fid.0 as usize].clone();
-        #[cfg(feature = "std")]
-        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
-            && sig.is_rpit
-            && sig.ret == TY_UNIT
-            && (self.sema.modules[self.mod_id]
-                .path_prefix
-                .contains("wax::token::parse")
-                || self.sema.modules[tpl_mod].path_prefix.starts_with("nom::"))
-        {
-            eprintln!(
-                "[BADC_TRACE_RPIT_UNIT] caller_mod={} callee={} fid={} tpl_mod={} needs={}",
-                self.sema.modules[self.mod_id].path_prefix,
-                decl.name,
-                fid.0,
-                self.sema.modules[tpl_mod].path_prefix,
-                sig.needs_rpit_body
-            );
-        }
 
         let mut hargs = Vec::with_capacity(sig.params.len());
         let arg_param_offset = if let Some((hrecv, recv_span)) = self_recv {

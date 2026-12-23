@@ -873,7 +873,7 @@ impl<'a> Walker<'a> {
                 _ => 0,
             };
             if !self.optimize {
-                return Ok(b.imm(crate::c5::compiler::object_size_fallback(ty, self.target)));
+                return Ok(b.imm(crate::c5::ir::object_size_fallback(ty, self.target)));
             }
             let v = self.walk_expr_rvalue(b, args[0])?;
             let t = b.imm(ty);

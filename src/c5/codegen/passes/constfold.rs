@@ -1352,7 +1352,7 @@ pub(crate) fn resolve_constant_p(
             Inst::Intrinsic { kind, .. } if *kind == Intrinsic::ConstantP as i64 => Inst::Imm(0),
             Inst::Intrinsic { kind, args } if *kind == Intrinsic::ObjectSize as i64 => {
                 let ty = args.get(1).and_then(|&t| imm_of(func, t)).unwrap_or(0);
-                Inst::Imm(crate::c5::compiler::object_size_fallback(ty, target))
+                Inst::Imm(crate::c5::ir::object_size_fallback(ty, target))
             }
             // A subobject bound no query is left to read is its pointer, and
             // a builtin's argument no fold took is the argument itself;

@@ -49,7 +49,6 @@ mod seh;
 mod sizeof_expr;
 #[macro_use]
 mod staged;
-pub(crate) use sizeof_expr::object_size_fallback;
 mod stmt;
 mod type_layout;
 mod value_builtin;

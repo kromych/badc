@@ -3986,6 +3986,20 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 /// fill or an `Inst::Mzero` runs as a loop.
 pub(crate) const MAX_MEM_FILL_ACCESSES: i64 = 32;
 
+/// `__builtin_object_size`'s answer where the size is not known: the
+/// maximum forms (types 0 and 1) `(size_t)-1`, the minimum forms 0.
+pub(crate) fn object_size_fallback(kind: i64, target: crate::c5::target::Target) -> i64 {
+    if kind & 2 == 0 {
+        if target.ptr_width_bytes() == 4 {
+            u32::MAX as i64
+        } else {
+            -1
+        }
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// A cell belongs to the first listed object that holds it: found by

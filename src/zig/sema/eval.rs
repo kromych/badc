@@ -193,17 +193,6 @@ impl Sema {
         cv.val.as_type()
     }
 
-    pub(crate) fn eval_comptime_int(
-        &mut self,
-        file: FileId,
-        cid: ContainerId,
-        env: &EvalEnv,
-        expr: ExprId,
-    ) -> Option<i128> {
-        let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, None))?;
-        cv.val.as_int()
-    }
-
     /// `expr` as a comptime-known integer of type `ty`, as Zig's `resolveInt`
     /// takes it: a value not known at comptime is an error noted with
     /// `reason`, and any other one coerces to `ty`.
@@ -242,6 +231,21 @@ impl Sema {
             }
             return None;
         };
+        if self.reported_since(cp) {
+            return None;
+        }
+        self.checked_integer(file, span, cv, ty)
+    }
+
+    /// Apply the target type before reading an integer as a length, index or count.
+    fn checked_integer(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: TypedComptime,
+        ty: TypeId,
+    ) -> Option<ComptimeVal> {
+        let cp = self.checkpoint();
         let cv = self.coerce_comptime(file, span, cv, ty);
         if self.reported_since(cp) {
             return None;
@@ -310,15 +314,49 @@ impl Sema {
         Some(self.types.intern_sentinel(cv.val))
     }
 
+    pub(super) fn checked_usize(
+        &mut self,
+        file: FileId,
+        expr: ExprId,
+        value: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let v = self.checked_integer(file, span, value, TypeId::USIZE)?;
+        Some(TypedComptime::new(TypeId::USIZE, v))
+    }
+
+    fn eval_usize_operand(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr: ExprId,
+    ) -> EvalFlow {
+        match self.eval_expr_flow(file, cid, frame, expr, Some(TypeId::USIZE)) {
+            EvalFlow::Value(cv) if !matches!(cv.val, ComptimeVal::RuntimeValue) => {
+                match self.checked_usize(file, expr, cv) {
+                    Some(cv) => EvalFlow::Value(cv),
+                    None => EvalFlow::Err,
+                }
+            }
+            other => other,
+        }
+    }
+
     pub(crate) fn eval_comptime_usize(
         &mut self,
         file: FileId,
         cid: ContainerId,
         env: &EvalEnv,
         expr: ExprId,
-    ) -> Option<u64> {
-        let v = self.eval_comptime_int(file, cid, env, expr)?;
-        if v < 0 { None } else { Some(v as u64) }
+    ) -> Option<usize> {
+        let v = self.full_comptime_scope(|s| {
+            s.eval_comptime_expr(file, cid, env, expr, Some(TypeId::USIZE))
+        })?;
+        if matches!(v.val, ComptimeVal::RuntimeValue) {
+            return None;
+        }
+        self.checked_usize(file, expr, v)?.as_usize()
     }
 
     pub(crate) fn eval_comptime_with_target(
@@ -1038,7 +1076,7 @@ impl Sema {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
-                let idx_val = match self.eval_expr_flow(file, cid, frame, index, None) {
+                let idx_val = match self.eval_usize_operand(file, cid, frame, index) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
@@ -1052,10 +1090,10 @@ impl Sema {
                         other => other,
                     };
                 }
-                let Some(idx) = idx_val.val.as_int() else {
+                let Some(idx) = idx_val.as_usize() else {
                     return EvalFlow::Err;
                 };
-                self.eval_comptime_index(file, span, base_val, idx as usize)
+                self.eval_comptime_index(file, span, base_val, idx)
             }
             ExprKind::Slice {
                 base,
@@ -1258,13 +1296,13 @@ impl Sema {
         sentinel: Option<ExprId>,
     ) -> EvalFlow {
         let EvalSite { file, cid, .. } = site;
-        let lo_known = match self.eval_expr_flow(file, cid, frame, start, None) {
-            EvalFlow::Value(v) => v.val.as_int().map(|i| i as usize),
+        let lo_known = match self.eval_usize_operand(file, cid, frame, start) {
+            EvalFlow::Value(v) => v.as_usize(),
             other => return other,
         };
         let hi = match end {
-            Some(e) => match self.eval_expr_flow(file, cid, frame, e, None) {
-                EvalFlow::Value(v) => SliceEnd::Explicit(v.val.as_int().map(|i| i as usize)),
+            Some(e) => match self.eval_usize_operand(file, cid, frame, e) {
+                EvalFlow::Value(v) => SliceEnd::Explicit(v.as_usize()),
                 other => return other,
             },
             None => SliceEnd::Len,
@@ -1574,24 +1612,17 @@ impl Sema {
             .as_type()
     }
 
-    pub(crate) fn arg_int(
+    pub(crate) fn arg_u32(
         &mut self,
         file: FileId,
         cid: ContainerId,
         frame: &mut EvalFrame,
         expr: ExprId,
-    ) -> Option<i128> {
-        self.arg_val(file, cid, frame, expr, None)?.val.as_int()
-    }
-
-    pub(crate) fn arg_usize(
-        &mut self,
-        file: FileId,
-        cid: ContainerId,
-        frame: &mut EvalFrame,
-        expr: ExprId,
-    ) -> Option<u64> {
-        u64::try_from(self.arg_int(file, cid, frame, expr)?).ok()
+    ) -> Option<u32> {
+        let v = self.arg_val(file, cid, frame, expr, Some(TypeId::U32))?;
+        let span = self.files[file.0 as usize].ast.expr(expr).span;
+        let val = self.checked_integer(file, span, v, TypeId::U32)?;
+        u32::try_from(val.as_int()?).ok()
     }
 
     /// `&base[i]` with `base` a pointer into constant bytes: a pointer into
@@ -1622,11 +1653,10 @@ impl Sema {
         let TypeKind::Pointer(p) = self.types.get(b.ty).clone() else {
             return None;
         };
-        let EvalFlow::Value(i) = self.eval_expr_flow(file, cid, frame, index, Some(TypeId::USIZE))
-        else {
+        let EvalFlow::Value(i) = self.eval_usize_operand(file, cid, frame, index) else {
             return None;
         };
-        let i = usize::try_from(i.val.as_int()?).ok()?;
+        let i = i.as_usize()?;
         let elem = match self.types.get(p.child) {
             TypeKind::Array(a) => a.child,
             _ => p.child,
@@ -1634,7 +1664,7 @@ impl Sema {
         let ty = self.types.intern_one_ptr(elem, true);
         let ptr = ComptimePtr::Bytes {
             bytes,
-            offset: offset + i,
+            offset: offset.checked_add(i)?,
             nul_terminated,
             within,
         };
@@ -1933,8 +1963,8 @@ impl Sema {
                         Some(b) => b,
                         None => self.runtime_place_attrs(file, cid, frame, base),
                     };
-                    let i = match self.eval_expr_flow(file, cid, frame, index, None) {
-                        EvalFlow::Value(v) => v.val.as_int().and_then(|i| usize::try_from(i).ok()),
+                    let i = match self.eval_usize_operand(file, cid, frame, index) {
+                        EvalFlow::Value(v) => v.as_usize(),
                         _ => None,
                     };
                     return i.map_or(b, |i| self.types.field_place(b, holder, i));
@@ -1948,8 +1978,8 @@ impl Sema {
                     },
                     _ => return temp,
                 };
-                let index = match self.eval_expr_flow(file, cid, frame, index, None) {
-                    EvalFlow::Value(v) => v.val.as_int().and_then(|i| u64::try_from(i).ok()),
+                let index = match self.eval_usize_operand(file, cid, frame, index) {
+                    EvalFlow::Value(v) => v.as_usize().map(|i| i as u64),
                     _ => None,
                 };
                 let b = match self.types.pointee_place(bt) {
@@ -2045,15 +2075,13 @@ impl Sema {
                     TypeKind::Array(a) => a.child,
                     _ => return None,
                 };
-                let EvalFlow::Value(iv) = self.eval_expr_flow(file, cid, frame, index, None) else {
+                let EvalFlow::Value(iv) = self.eval_usize_operand(file, cid, frame, index) else {
                     return None;
                 };
-                let idx = iv.val.as_int()? as i64;
-                let stride = self.size_of(elem_ty) as i64;
-                let attrs = self
-                    .types
-                    .elem_place(attrs, elem_ty, u64::try_from(idx).ok());
-                Some((id, off + idx * stride, elem_ty, attrs))
+                let idx = iv.as_usize()? as u64;
+                let delta = i64::try_from(idx.checked_mul(self.size_of(elem_ty))?).ok()?;
+                let attrs = self.types.elem_place(attrs, elem_ty, Some(idx));
+                Some((id, off.checked_add(delta)?, elem_ty, attrs))
             }
             _ => None,
         }
@@ -2154,7 +2182,7 @@ impl Sema {
             TypeKind::Array(a) if p.size == PtrSize::One => a.child,
             _ => p.child,
         };
-        path.push(ComptimePathStep::Index(offset + idx));
+        path.push(ComptimePathStep::Index(offset.checked_add(idx)?));
         let attrs = self.types.elem_place(p.pointee(), child, Some(idx as u64));
         Some((slot, path, child, attrs))
     }
@@ -2443,8 +2471,8 @@ impl Sema {
                 self.field_place(file, cid, frame, args[0], &fname, consts)
             }
             ExprKind::Index { base, index } => {
-                let idx_val = match self.eval_expr_flow(file, cid, frame, index, None) {
-                    EvalFlow::Value(v) => v.val.as_int()? as usize,
+                let idx_val = match self.eval_usize_operand(file, cid, frame, index) {
+                    EvalFlow::Value(v) => v.as_usize()?,
                     _ => return None,
                 };
                 if let Some((slot, mut path, bty, attrs)) =
@@ -2461,7 +2489,7 @@ impl Sema {
                             let idx = match path.last() {
                                 Some(&ComptimePathStep::Range { start, .. }) => {
                                     path.pop();
-                                    start + idx_val
+                                    start.checked_add(idx_val)?
                                 }
                                 _ => idx_val,
                             };
@@ -2761,7 +2789,12 @@ impl Sema {
         // The amount of `<<` and `>>` has the result type `Log2Int(@TypeOf(lhs))`.
         let shift = matches!(op, BinaryOp::Shl | BinaryOp::Shr);
         let amount_ty = shift.then(|| self.types.log2_int_type(lv.ty)).flatten();
-        let rv = match self.eval_expr_flow(file, cid, frame, rhs_expr, amount_ty) {
+        let right = if op == BinaryOp::ArrayMul {
+            self.eval_usize_operand(file, cid, frame, rhs_expr)
+        } else {
+            self.eval_expr_flow(file, cid, frame, rhs_expr, amount_ty)
+        };
+        let rv = match right {
             EvalFlow::Value(v) => v,
             other => return other,
         };
@@ -2855,11 +2888,11 @@ impl Sema {
             && let TypeKind::Pointer(p) = self.types.get(lv.ty)
             && matches!(p.size, PtrSize::Many | PtrSize::C)
         {
-            let n = rv
-                .val
-                .as_int()
-                .map(|n| if op == BinaryOp::Sub { -n } else { n });
             let elem = p.child;
+            let n = self
+                .checked_integer(file, span, rv, TypeId::USIZE)
+                .and_then(|v| v.as_int())
+                .map(|n| if op == BinaryOp::Sub { -n } else { n });
             return match n.and_then(|n| self.offset_comptime_ptr(&lv.val, elem, n)) {
                 Some(v) => EvalFlow::Value(TypedComptime::new(lv.ty, v)),
                 None => EvalFlow::Err,
@@ -2900,8 +2933,14 @@ impl Sema {
             } else {
                 (le, ls, lp)
             };
-            let count =
-                (op == BinaryOp::ArrayMul).then(|| rv.val.as_int().unwrap_or(0).max(0) as usize);
+            let count = if op == BinaryOp::ArrayMul {
+                let Some(n) = rv.as_usize() else {
+                    return EvalFlow::Err;
+                };
+                Some(n)
+            } else {
+                None
+            };
             let bytes = match count {
                 _ if elem_ty != TypeId::U8 => None,
                 Some(k) => lv
@@ -3533,7 +3572,7 @@ impl Sema {
             let (rf, rvals) = fields_of(self, rv)?;
             ([lf, rf].concat(), [lvals, rvals].concat())
         } else {
-            let n = usize::try_from(rv.val.as_int()?).ok()?;
+            let n = rv.as_usize()?;
             let fields = (0..n).flat_map(|_| lf.iter().cloned()).collect();
             (fields, (0..n).flat_map(|_| lvals.iter().cloned()).collect())
         };
@@ -3975,6 +4014,12 @@ impl Sema {
                             // A global receiver is its own place, not a copy.
                             let pty = self.types.place_ptr(ty, attrs);
                             TypedComptime::new(pty, self.global_addr(id, offset))
+                        } else if self.in_runtime_local(file, frame, base) {
+                            // An implicit address in a method call has the
+                            // same qualifiers as an explicit `&receiver`.
+                            let attrs = self.runtime_place_attrs(file, cid, frame, base);
+                            let pty = self.types.place_ptr(base_val.ty, attrs);
+                            TypedComptime::new(pty, ComptimeVal::RuntimeValue)
                         } else {
                             let pty = self.types.intern_one_ptr(base_val.ty, true);
                             TypedComptime::new(
@@ -4930,13 +4975,19 @@ impl Sema {
         for inp in inputs {
             match inp {
                 ForInput::Range { start, end } => {
-                    let s = match self.eval_expr_flow(file, cid, frame, *start, None) {
-                        EvalFlow::Value(v) => v.val.as_int().unwrap_or(0) as usize,
+                    let s = match self.eval_usize_operand(file, cid, frame, *start) {
+                        EvalFlow::Value(v) => match v.as_usize() {
+                            Some(n) => n,
+                            None => return EvalFlow::Err,
+                        },
                         other => return other,
                     };
                     let e = match end {
-                        Some(ee) => match self.eval_expr_flow(file, cid, frame, *ee, None) {
-                            EvalFlow::Value(v) => Some(v.val.as_int().unwrap_or(0) as usize),
+                        Some(ee) => match self.eval_usize_operand(file, cid, frame, *ee) {
+                            EvalFlow::Value(v) => match v.as_usize() {
+                                Some(n) => Some(n),
+                                None => return EvalFlow::Err,
+                            },
                             other => return other,
                         },
                         None => None,

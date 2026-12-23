@@ -428,6 +428,11 @@ pub struct TypedComptime {
 }
 
 impl TypedComptime {
+    pub fn as_usize(&self) -> Option<usize> {
+        debug_assert!(self.ty == TypeId::USIZE || self.val.holds_runtime());
+        usize::try_from(self.val.as_int()?).ok()
+    }
+
     pub fn new(ty: TypeId, val: ComptimeVal) -> Self {
         Self { ty, val }
     }

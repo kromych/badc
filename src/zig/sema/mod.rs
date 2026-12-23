@@ -2636,94 +2636,16 @@ impl Sema {
         node
     }
 
-    /// Whether a value of `src` never coerces to `dst` by their kinds, as
-    /// Zig's `coerceExtra` has no rule between them: `bool`, numbers,
-    /// enums, enum literals, optionals, arrays, unions, pointers other than
-    /// C pointers and structs other than tuples. A value coerces to an
-    /// optional of its type, an enum literal to an enum or a union, and an
-    /// enum and a tagged union to each other.
-    pub fn kinds_never_coerce(&self, src: TypeId, dst: TypeId) -> bool {
-        #[derive(PartialEq, Clone, Copy)]
-        enum Kind {
-            Bool,
-            Number,
-            Enum,
-            EnumLiteral,
-            Optional,
-            Array,
-            Union,
-            Pointer,
-            Struct,
-            Other,
-        }
-        let kind = |t: TypeId| match self.types.get(t) {
-            TypeKind::Bool => Kind::Bool,
-            TypeKind::Int { .. }
-            | TypeKind::ComptimeInt
-            | TypeKind::Float { .. }
-            | TypeKind::ComptimeFloat => Kind::Number,
-            TypeKind::Enum(_) => Kind::Enum,
-            TypeKind::EnumLiteral => Kind::EnumLiteral,
-            TypeKind::Optional(_) => Kind::Optional,
-            TypeKind::Array(_) => Kind::Array,
-            TypeKind::Union(_) => Kind::Union,
-            TypeKind::Pointer(p) if p.size != PtrSize::C => Kind::Pointer,
-            TypeKind::Struct(s) if !s.is_tuple => Kind::Struct,
-            _ => Kind::Other,
-        };
-        match (kind(src), kind(dst)) {
-            (Kind::Struct, Kind::Struct) => src != dst,
-            (s, d) if s == d => false,
-            (Kind::Other, _) | (_, Kind::Other) | (_, Kind::Optional) => false,
-            (Kind::EnumLiteral, Kind::Enum | Kind::Union) => false,
-            (Kind::Enum, Kind::Union) | (Kind::Union, Kind::Enum) => false,
-            _ => true,
-        }
-    }
-
-    /// Whether `{}` coerces to `dst`: `void`, or an optional or error union
-    /// of a type it coerces to.
-    pub fn void_coerces(&self, dst: TypeId) -> bool {
-        match self.types.get(dst) {
-            TypeKind::Void | TypeKind::Generic => true,
-            TypeKind::Optional(p) | TypeKind::ErrorUnion { payload: p, .. } => {
-                self.void_coerces(*p)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether a run-time value of the numeric type `src` coerces to `dst`:
-    /// an integer to an integer type holding all its values or to a float
-    /// whose significand holds its precision, a float to a float at least as
-    /// wide, never a float to an integer, as Zig's `coerceExtra`.
-    pub fn runtime_coerces(&self, src: TypeId, dst: TypeId) -> bool {
-        let t = &self.types;
-        match (
-            t.int_info(src),
-            t.int_info(dst),
-            t.float_bits(src),
-            t.float_bits(dst),
-        ) {
-            (Some((ss, sb)), Some((ds, db)), _, _) => (ss == ds && db >= sb) || (ds && db > sb),
-            (Some((ss, sb)), _, _, Some(db)) => {
-                let significand = match db {
-                    16 => 11,
-                    32 => 24,
-                    64 => 53,
-                    80 => 64,
-                    _ => 113,
-                };
-                sb - u16::from(ss) <= significand
-            }
-            (_, Some(_), Some(_), _) => false,
-            (_, _, Some(sb), Some(db)) => db >= sb,
-            _ => true,
-        }
-    }
-
     /// Reports the coercion of a `src` value to `dst` that Zig rejects.
     pub fn err_coercion(&mut self, file: FileId, span: Span, src: TypeId, dst: TypeId) {
+        // The implicit address of a function is the pointer being coerced.
+        let src = if matches!(self.types.get(src), TypeKind::Fn(_))
+            && matches!(self.types.get(dst), TypeKind::Pointer(_))
+        {
+            self.types.intern_one_ptr(src, true)
+        } else {
+            src
+        };
         let (d, s) = (self.types.type_name(dst), self.types.type_name(src));
         self.err(file, span, format!("expected type `{d}`, found `{s}`"));
     }

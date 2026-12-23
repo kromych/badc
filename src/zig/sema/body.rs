@@ -2871,28 +2871,33 @@ impl<'a> FnAnalyzer<'a> {
                     && s.is_tuple
                 {
                     let len = s.fields.len();
-                    match self
-                        .try_eval_comptime(index, None)
-                        .and_then(|cv| cv.val.as_int())
-                    {
-                        Some(i) if (0..len as i128).contains(&i) => {
-                            return self.struct_field_read(b, &s, i as usize, span);
-                        }
-                        Some(i) => self.sema.err(
-                            self.file,
-                            span,
-                            format!("index {i} outside tuple of length {len}"),
-                        ),
-                        None => self.sema.err(
+                    let Some(cv) = self.try_eval_comptime(index, Some(TypeId::USIZE)) else {
+                        self.sema.err(
                             self.file,
                             span,
                             "a tuple index must be a comptime-known integer",
-                        ),
+                        );
+                        return self.void_expr(span);
+                    };
+                    let Some(i) = self
+                        .sema
+                        .checked_usize(self.file, index, cv)
+                        .and_then(|v| v.as_usize())
+                    else {
+                        return self.void_expr(span);
+                    };
+                    if i < len {
+                        return self.struct_field_read(b, &s, i, span);
                     }
+                    self.sema.err(
+                        self.file,
+                        span,
+                        format!("index {i} outside tuple of length {len}"),
+                    );
                     return self.void_expr(span);
                 }
                 let idx_raw = self.check_expr(index, Some(TypeId::USIZE));
-                let mut idx = self.coerce_hir(idx_raw, TypeId::USIZE);
+                let mut idx = self.coerce_value(index, idx_raw, TypeId::USIZE);
                 // A comptime-known lane index is the constant that addresses
                 // the lane as a place.
                 if matches!(self.sema.types.get(b.ty), TypeKind::Vector(_))
@@ -3920,11 +3925,13 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
             } else if op == BinaryOp::ArrayMul && self.speculate_comptime(lhs_expr).is_none() {
-                let n = self.eval_comptime_checked(rhs_expr, None, rspan);
-                let Some(n) = n.and_then(|n| u64::try_from(n.val.as_int()?).ok()) else {
+                let n = self.eval_comptime_checked(rhs_expr, Some(TypeId::USIZE), rspan);
+                let Some(n) =
+                    n.and_then(|n| self.sema.checked_usize(self.file, rhs_expr, n)?.as_usize())
+                else {
                     return self.void_expr(span);
                 };
-                return self.check_runtime_cat(&[(lhs_expr, None)], n, span);
+                return self.check_runtime_cat(&[(lhs_expr, None)], n as u64, span);
             } else {
                 None
             };
@@ -3932,10 +3939,22 @@ impl<'a> FnAnalyzer<'a> {
                 Some((l, r)) => (Some(l), Some(r)),
                 None => (
                     self.eval_comptime_checked(lhs_expr, None, lspan),
-                    self.eval_comptime_checked(rhs_expr, None, rspan),
+                    self.eval_comptime_checked(
+                        rhs_expr,
+                        (op == BinaryOp::ArrayMul).then_some(TypeId::USIZE),
+                        rspan,
+                    ),
                 ),
             }) else {
                 return self.void_expr(span);
+            };
+            let rv = if op == BinaryOp::ArrayMul {
+                let Some(n) = self.sema.checked_usize(self.file, rhs_expr, rv) else {
+                    return self.void_expr(span);
+                };
+                n
+            } else {
+                rv
             };
             let diags = self.sema.reports;
             return match self.sema.eval_binary_values(self.file, span, op, lv, rv) {
@@ -4355,6 +4374,13 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        if matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            && self.sema.is_non_slice_ptr(l.ty)
+            && !self.sema.is_non_slice_ptr(r.ty)
+        {
+            let r = self.coerce_value(rhs_expr, r, TypeId::USIZE);
+            return self.binary_hir(op, l, r, span);
+        }
         self.binary_hir(op, l, r, span)
     }
 
@@ -5847,14 +5873,14 @@ impl<'a> FnAnalyzer<'a> {
         let ct_start = self
             .try_eval_comptime(start_expr, None)
             .and_then(|cv| cv.val.as_int())
-            .and_then(|v| if v >= 0 { Some(v as u64) } else { None });
+            .and_then(|v| u64::try_from(v).ok());
         let ct_end_explicit = end_expr.and_then(|e| {
             self.try_eval_comptime(e, None)
                 .and_then(|cv| cv.val.as_int())
-                .and_then(|v| if v >= 0 { Some(v as u64) } else { None })
+                .and_then(|v| u64::try_from(v).ok())
         });
         let lo_raw = self.check_expr(start_expr, Some(TypeId::USIZE));
-        let lo = self.coerce_hir(lo_raw, TypeId::USIZE);
+        let lo = self.coerce_value(start_expr, lo_raw, TypeId::USIZE);
         let env = self.current_comptime_env();
         let elem = match self.sema.types.get(base.ty) {
             TypeKind::Array(a) => a.child,
@@ -6012,7 +6038,7 @@ impl<'a> FnAnalyzer<'a> {
         let hi = match end_expr {
             Some(e) => {
                 let raw = self.check_expr(e, Some(TypeId::USIZE));
-                self.coerce_hir(raw, TypeId::USIZE)
+                self.coerce_value(e, raw, TypeId::USIZE)
             }
             None => base_len.unwrap_or(HirExpr {
                 kind: HirExprKind::Int(0),
@@ -8789,7 +8815,7 @@ impl<'a> FnAnalyzer<'a> {
             .try_eval_comptime(end?, Some(TypeId::USIZE))?
             .val
             .as_int()?;
-        u64::try_from(e - s).ok()
+        u64::try_from(e.checked_sub(s)?).ok()
     }
 
     /// The comptime-known length of the `for` operand `e` of type `ty`: an
@@ -8905,7 +8931,7 @@ impl<'a> FnAnalyzer<'a> {
                         known.push((self.expr_span(*start), n));
                     }
                     let s = self.check_expr(*start, Some(TypeId::USIZE));
-                    let s = self.coerce_hir(s, TypeId::USIZE);
+                    let s = self.coerce_value(*start, s, TypeId::USIZE);
                     let sloc =
                         self.alloc_local(format!("__fstart{i}"), TypeId::USIZE, false, None, span);
                     init_stmts.push(HirStmt::InitLocal {
@@ -8915,7 +8941,7 @@ impl<'a> FnAnalyzer<'a> {
                     });
                     if let Some(ee) = end {
                         let e = self.check_expr(*ee, Some(TypeId::USIZE));
-                        let e = self.coerce_hir(e, TypeId::USIZE);
+                        let e = self.coerce_value(*ee, e, TypeId::USIZE);
                         let el = self.alloc_local(
                             format!("__fend{i}"),
                             TypeId::USIZE,
@@ -9398,7 +9424,7 @@ impl<'a> FnAnalyzer<'a> {
                         .eval_comptime_usize(self.file, self.cid, &env, *start)
                     else {
                         let h = self.check_expr(*start, Some(TypeId::USIZE));
-                        let h = self.coerce_hir(h, TypeId::USIZE);
+                        let h = self.coerce_value(*start, h, TypeId::USIZE);
                         let loc = self.alloc_local(
                             format!("__ifstart{idx}"),
                             TypeId::USIZE,
@@ -9415,11 +9441,8 @@ impl<'a> FnAnalyzer<'a> {
                         srcs.push(InlineSrc::RuntimeRange(loc));
                         continue;
                     };
-                    let s = s as usize;
                     let e = end.and_then(|ee| {
-                        self.sema
-                            .eval_comptime_usize(self.file, self.cid, &env, ee)
-                            .map(|x| x as usize)
+                        self.sema.eval_comptime_usize(self.file, self.cid, &env, ee)
                     });
                     if let Some(ev) = e {
                         let n = ev.saturating_sub(s);
@@ -10962,7 +10985,7 @@ impl<'a> FnAnalyzer<'a> {
         let Some(t) = t else {
             return Some(v);
         };
-        let coerces = self.sema.void_coerces(t);
+        let coerces = self.sema.coercion_ok(TypeId::VOID, t, false);
         let h = self.coerce_hir(v, t);
         coerces.then_some(h)
     }
@@ -11648,7 +11671,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             "errorFromInt" => {
                 let v = self.check_expr(args[0], Some(TypeId::U16));
-                let v = self.coerce_hir(v, TypeId::U16);
+                let v = self.coerce_value(args[0], v, TypeId::U16);
                 let (code, local) = self.error_code_local(v, span);
                 let cast = HirExpr {
                     kind: HirExprKind::Cast {
@@ -11879,7 +11902,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut operand = |i: usize| {
             let v = self.check_expr(args[i], Some(ty));
-            Box::new(self.coerce_hir(v, ty))
+            Box::new(self.coerce_value(args[i], v, ty))
         };
         let (kind, ty) = match op {
             Atomic::Load => (HirExprKind::AtomicLoad { ptr }, ty),
@@ -11939,7 +11962,7 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 };
                 let val = self.check_expr(args[0], Some(elem_ty));
-                let val = self.coerce_hir(val, elem_ty);
+                let val = self.coerce_value(args[0], val, elem_ty);
                 return HirExpr {
                     kind: HirExprKind::Splat(Box::new(val)),
                     ty: dst,
@@ -12170,11 +12193,11 @@ impl<'a> FnAnalyzer<'a> {
                     .eval_type_expr(self.file, self.cid, env, args[0])
                     .unwrap_or(TypeId::F32);
                 let a0 = self.check_expr(args[1], Some(ty));
-                let a = self.coerce_hir(a0, ty);
+                let a = self.coerce_value(args[1], a0, ty);
                 let b0 = self.check_expr(args[2], Some(ty));
-                let b = self.coerce_hir(b0, ty);
+                let b = self.coerce_value(args[2], b0, ty);
                 let c0 = self.check_expr(args[3], Some(ty));
-                let c = self.coerce_hir(c0, ty);
+                let c = self.coerce_value(args[3], c0, ty);
                 (HirBuiltinOp::MulAdd, ty, vec![a, b, c])
             }
             "clz" | "ctz" | "popCount" => {
@@ -12287,9 +12310,14 @@ impl<'a> FnAnalyzer<'a> {
             }
             "memset" => {
                 let dst = self.check_expr(args[0], None);
+                if matches!(self.sema.types.get(dst.ty), TypeKind::Pointer(p) if p.is_const) {
+                    self.sema
+                        .err(self.file, dst.span, "cannot memset constant pointer");
+                    return self.void_expr(span);
+                }
                 let elem_ty = self.sema.types.memory_elem(dst.ty).unwrap_or(TypeId::U8);
                 let v0 = self.check_expr(args[1], Some(elem_ty));
-                let val = self.coerce_hir(v0, elem_ty);
+                let val = self.coerce_value(args[1], v0, elem_ty);
                 (HirBuiltinOp::Memset, TypeId::VOID, vec![dst, val])
             }
             "panic" => {
@@ -12352,51 +12380,6 @@ impl<'a> FnAnalyzer<'a> {
             },
             ty: ret_ty,
             span,
-        }
-    }
-
-    /// Why the pointer type `src` does not coerce to `dst`: it drops `const`
-    /// or `volatile`, or its child lies at another bit range of a host
-    /// integer. C pointers coerce either way, and a pointer to an empty array
-    /// or tuple drops `const`, as Zig's `checkPtrAttributes` allows.
-    fn ptr_coercion_notes(&self, src: TypeId, dst: TypeId) -> Vec<String> {
-        let t = &self.sema.types;
-        let unopt = |ty| match t.get(ty) {
-            TypeKind::Optional(inner) => *inner,
-            _ => ty,
-        };
-        let (TypeKind::Pointer(s), TypeKind::Pointer(d)) = (t.get(unopt(src)), t.get(unopt(dst)))
-        else {
-            return Vec::new();
-        };
-        let empty = match t.get(s.child) {
-            TypeKind::Array(a) => {
-                a.len == 0
-                    && (a.sentinel.is_none()
-                        || d.sentinel.is_none() && !matches!(d.size, PtrSize::C | PtrSize::Many))
-            }
-            // A pointer to a tuple coerced to a slice has its own report.
-            TypeKind::Struct(st) => {
-                st.is_tuple && (st.fields.is_empty() || d.size == PtrSize::Slice)
-            }
-            _ => false,
-        };
-        let (sp, dp) = (s.packed.unwrap_or_default(), d.packed.unwrap_or_default());
-        if s.size == PtrSize::C || d.size == PtrSize::C {
-            Vec::new()
-        } else if s.is_const && !d.is_const && !empty {
-            vec![String::from("cast discards const qualifier")]
-        } else if s.is_volatile && !d.is_volatile {
-            vec![String::from("cast discards volatile qualifier")]
-        } else {
-            let (sh, dh, so, d_o) = (sp.host_size, dp.host_size, sp.bit_offset, dp.bit_offset);
-            let host = (sh != dh).then(|| {
-                format!("pointer host size '{sh}' cannot cast into pointer host size '{dh}'")
-            });
-            let off = (so != d_o).then(|| {
-                format!("pointer bit offset '{so}' cannot cast into pointer bit offset '{d_o}'")
-            });
-            host.into_iter().chain(off).collect()
         }
     }
 
@@ -12742,10 +12725,9 @@ impl<'a> FnAnalyzer<'a> {
             (num_src, num_dst) = (a, b);
             elementwise |= av || bv;
         }
-        if self.ptr_coercion_notes(value.ty, target).is_empty()
-            && !self.sema.pointer_coercion_ok(value.ty, target)
-        {
-            self.sema.err_coercion(self.file, value.span, value.ty, dst);
+        // Lowering a pointer with incompatible attributes reports the
+        // precise qualifier, host size, or bit offset as a note.
+        if !self.sema.ptr_coercion_notes(value.ty, target).is_empty() {
             return None;
         }
         match value.kind {
@@ -12778,15 +12760,7 @@ impl<'a> FnAnalyzer<'a> {
                 return known
                     .then(|| (self.sema).coerce_comptime(self.file, value.span, cv, target));
             }
-            _ if self.sema.runtime_coerces(num_src, num_dst) => {
-                if !self.sema.coercion_ok(value.ty, dst, false)
-                    && !(src.and_then(|s| self.try_eval_comptime(s, None)).is_some()
-                        && self.sema.coercion_ok(value.ty, dst, true))
-                {
-                    (self.sema).err_coercion(self.file, value.span, value.ty, dst);
-                }
-                return None;
-            }
+            _ if self.sema.coercion_ok(value.ty, dst, false) => return None,
             _ => {}
         }
         match src.and_then(|s| self.try_eval_comptime(s, None)) {
@@ -12801,11 +12775,12 @@ impl<'a> FnAnalyzer<'a> {
             }
             Some(cv) => Some(self.sema.coerce_comptime(self.file, value.span, cv, target)),
             None => {
-                let (s, d) = if elementwise {
-                    (num_src, num_dst)
-                } else {
-                    (value.ty, target)
-                };
+                let (s, d) =
+                    if elementwise && self.sema.number_coercion(num_src, num_dst) == Some(false) {
+                        (num_src, num_dst)
+                    } else {
+                        (value.ty, dst)
+                    };
                 (self.sema).err_coercion(self.file, value.span, s, d);
                 None
             }
@@ -13017,7 +12992,7 @@ impl<'a> FnAnalyzer<'a> {
         let c = self.coerce_hir(expr, payload);
         if self.sema.reported_since(cp) {
             self.sema.rollback(cp);
-            if self.ptr_coercion_notes(src_ty, dst_ty).is_empty() {
+            if self.sema.ptr_coercion_notes(src_ty, dst_ty).is_empty() {
                 self.sema.err_coercion(self.file, span, src_ty, dst_ty);
             }
         }
@@ -13030,11 +13005,11 @@ impl<'a> FnAnalyzer<'a> {
         }
         self.sema.note_error_flow(expr.ty, dst_ty);
         let span = expr.span;
-        if expr.ty == TypeId::VOID && !self.sema.void_coerces(dst_ty) {
+        if expr.ty == TypeId::VOID && !self.sema.coercion_ok(TypeId::VOID, dst_ty, false) {
             self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
             return expr;
         }
-        let notes = self.ptr_coercion_notes(expr.ty, dst_ty);
+        let notes = self.sema.ptr_coercion_notes(expr.ty, dst_ty);
         if !notes.is_empty() {
             let (dst, src) = (
                 self.sema.types.type_name(dst_ty),
@@ -13166,6 +13141,10 @@ impl<'a> FnAnalyzer<'a> {
             self.sema.types.get(expr.ty).clone(),
             self.sema.types.get(dst_ty).clone(),
         ) {
+            if !self.sema.coercion_ok(expr.ty, dst_ty, true) {
+                self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
+                return expr;
+            }
             if let Some(c) = self.coerce_tuple_ptr(expr.clone(), (&sp, &dp), dst_ty) {
                 return c;
             }
@@ -13419,7 +13398,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
         }
-        if self.sema.kinds_never_coerce(expr.ty, dst_ty) {
+        if !self.sema.coercion_ok(expr.ty, dst_ty, true) {
             self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
         }
         expr

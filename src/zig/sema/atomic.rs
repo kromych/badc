@@ -147,7 +147,6 @@ impl Sema {
         let load = name == "atomicLoad";
         let pty = self.types.intern_one_ptr(ty, load);
         if !self.coercion_ok(ptr.ty, pty, true)
-            || !self.pointer_coercion_ok(ptr.ty, pty)
             || matches!(self.types.get(ptr.ty),TypeKind::Pointer(p) if !load && p.is_const)
         {
             self.err_coercion(file, loc, ptr.ty, pty);

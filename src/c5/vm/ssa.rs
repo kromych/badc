@@ -15,8 +15,9 @@ use super::super::ir::{
     AtomicRmwOp, BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
 };
 use super::VmMemory;
-use super::eval::{self, round_if_f32};
 use super::fenv::{BINARY32, BINARY64, Format, FpEnv, Round};
+use crate::c5::ir::eval;
+use crate::c5::ir::eval::round_if_f32;
 
 mod asm_a64;
 pub(super) mod engine;
@@ -6233,7 +6234,7 @@ fn narrow_store(value: i64, kind: StoreKind) -> i64 {
 
 /// Binop dispatch: floating arithmetic rounds and raises in the program's
 /// environment, which a comparison checks for a signaling NaN; the rest is
-/// shared with the compile-time constant folder (`super::eval`), whose
+/// shared with the compile-time constant folder (`crate::c5::ir::eval`), whose
 /// division trap re-wraps as the VM's runtime error.
 fn binop(fp: &mut FpEnv, op: BinOp, lhs: i64, rhs: i64, f: Format) -> Result<i64, C5Error> {
     let (a, b) = (lhs as u64, rhs as u64);

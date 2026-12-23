@@ -185,7 +185,7 @@ pub(crate) fn mark_compares(func: &mut FunctionSsa, with_ranges: bool) {
     }
 }
 
-/// [`crate::c5::vm::eval::fold_binop`] on the low words, under the operator's sign, when `narrow`.
+/// [`crate::c5::ir::eval::fold_binop`] on the low words, under the operator's sign, when `narrow`.
 pub(crate) fn fold_at_width(
     op: crate::c5::ir::BinOp,
     lhs: i64,
@@ -203,10 +203,10 @@ pub(crate) fn fold_at_width(
             i64::from(x as i32)
         }
     };
-    crate::c5::vm::eval::fold_binop(op, low(lhs), low(rhs))
+    crate::c5::ir::eval::fold_binop(op, low(lhs), low(rhs))
 }
 
-/// [`crate::c5::vm::eval::fold_binop`] of a division or remainder in the
+/// [`crate::c5::ir::eval::fold_binop`] of a division or remainder in the
 /// 32-bit form (`div32`): the low words under the operator's sign, and the
 /// result zero-extended as the 32-bit `div` / `idiv` leaves it.
 pub(crate) fn fold_div32(op: crate::c5::ir::BinOp, lhs: i64, rhs: i64) -> Option<i64> {
@@ -219,7 +219,7 @@ pub(crate) fn fold_div32(op: crate::c5::ir::BinOp, lhs: i64, rhs: i64) -> Option
             i64::from(x as i32)
         }
     };
-    let q = crate::c5::vm::eval::fold_binop(op, low(lhs), low(rhs))?;
+    let q = crate::c5::ir::eval::fold_binop(op, low(lhs), low(rhs))?;
     Some(i64::from(q as u32))
 }
 

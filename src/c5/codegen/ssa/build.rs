@@ -1612,7 +1612,7 @@ impl SsaBuilder {
             Inst::BinopI { op, lhs, rhs_imm } => {
                 fold_int_binop_imm(op, self.peek_const(lhs, next?)?, rhs_imm)
             }
-            Inst::Extend { value, kind, .. } => Some(crate::c5::vm::eval::eval_extend(
+            Inst::Extend { value, kind, .. } => Some(crate::c5::ir::eval::eval_extend(
                 self.peek_const(value, next?)?,
                 kind,
             )),
@@ -1896,7 +1896,7 @@ impl SsaBuilder {
     /// zero-extended. A constant operand folds. CSE-eligible.
     pub(crate) fn bswap(&mut self, value: ValueId, width: u8) -> ValueId {
         if let Some(k) = self.peek_imm(value) {
-            return self.imm(crate::c5::vm::eval::eval_bswap(k, width));
+            return self.imm(crate::c5::ir::eval::eval_bswap(k, width));
         }
         let key = PureKey::Bswap { value, width };
         if let Some(cached) = self.lookup_pure(key) {
@@ -1911,7 +1911,7 @@ impl SsaBuilder {
     /// `value`. A constant operand folds. CSE-eligible.
     pub(crate) fn bit_count(&mut self, op: BitCountOp, value: ValueId, width: u8) -> ValueId {
         if let Some(k) = self.peek_imm(value) {
-            return self.imm(crate::c5::vm::eval::eval_bit_count(op, k, width));
+            return self.imm(crate::c5::ir::eval::eval_bit_count(op, k, width));
         }
         let key = PureKey::BitCount { op, value, width };
         if let Some(cached) = self.lookup_pure(key) {
@@ -2119,7 +2119,7 @@ impl SsaBuilder {
     pub(crate) fn udiv128(&mut self, hi: ValueId, lo: ValueId, divisor: ValueId) -> ValueId {
         if let (Some(h), Some(l), Some(d)) =
             (self.peek_imm(hi), self.peek_imm(lo), self.peek_imm(divisor))
-            && let Some(q) = crate::c5::vm::eval::udiv128(h, l, d)
+            && let Some(q) = crate::c5::ir::eval::udiv128(h, l, d)
         {
             return self.imm(q);
         }
@@ -2605,7 +2605,7 @@ pub(crate) fn sign_narrow_kind(k: i64) -> Option<LoadKind> {
 
 /// Evaluate `(k1 op k2)` for two known constants; `None` keeps the
 /// runtime instruction. The arithmetic and the undefined /
-/// floating-point refusals are `vm::eval::fold_binop`'s. Refused on top
+/// floating-point refusals are `crate::c5::ir::eval::fold_binop`'s. Refused on top
 /// of those, for want of a `BinopI` form: `Mulh` / `Mulhu`, built only
 /// register-register by the constant-divide lowering, and a rotate
 /// count outside 0..64.
@@ -2614,7 +2614,7 @@ pub(crate) fn fold_int_binop_imm(op: BinOp, k1: i64, k2: i64) -> Option<i64> {
         BinOp::Mulh | BinOp::Mulhu => None,
         BinOp::Ror if !(0..64).contains(&k2) => None,
         BinOp::Ror32 if !(0..32).contains(&k2) => None,
-        _ => crate::c5::vm::eval::fold_binop(op, k1, k2),
+        _ => crate::c5::ir::eval::fold_binop(op, k1, k2),
     }
 }
 

@@ -3,7 +3,7 @@
 //! constant folder (`codegen::passes::constfold`) share one
 //! implementation of the operator semantics.
 
-use super::super::ir::{BinOp, BitCountOp, LoadKind, eval_int_binop};
+use crate::c5::ir::{BinOp, BitCountOp, LoadKind, eval_int_binop};
 
 /// The interpreter's diagnosis of a zero divisor, named for the trapping
 /// op: it reports the division rather than invoking host-level UB. The VM
@@ -117,7 +117,7 @@ pub(crate) fn fold_binop(op: BinOp, lhs: i64, rhs: i64) -> Option<i64> {
     if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) && !(0..64).contains(&rhs) {
         return None;
     }
-    if super::super::ir::is_fp_op(op) {
+    if crate::c5::ir::is_fp_op(op) {
         return None;
     }
     if matches!(op, BinOp::Div | BinOp::Mod) && lhs == i64::MIN && rhs == -1 {

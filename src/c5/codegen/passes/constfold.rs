@@ -41,11 +41,11 @@
 
 use crate::c5::codegen::ssa::operands::{for_each_operand, operand_reads};
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
+use crate::c5::ir::eval;
 use crate::c5::ir::{
     BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, fp_to_int_sat,
     is_comparison_op,
 };
-use crate::c5::vm::eval;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;

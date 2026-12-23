@@ -13,6 +13,7 @@ use super::narrow::is_cmp32;
 use super::value_range::{Range, UNIVERSE, extend_range, range_neg, shift};
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
+use crate::c5::ir::eval;
 use crate::c5::ir::{
     AsmConstraint, BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator,
     ValueId, is_fp_op,
@@ -20,7 +21,7 @@ use crate::c5::ir::{
 use crate::c5::op::Intrinsic;
 use crate::c5::program::Program;
 use crate::c5::target::Target;
-use crate::c5::vm::{self, CtfeConfig, eval};
+use crate::c5::vm::{self, CtfeConfig};
 
 mod lattice;
 use lattice::{KnownBits, LatVal, eval_binop, eval_known_bits_shift};

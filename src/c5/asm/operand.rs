@@ -247,7 +247,7 @@ impl<'a> Folder<'a> {
     fn binop(op: BinOp, l: Folded, r: Folded) -> Fold {
         let v = match (op, l, r) {
             (_, Folded::Int(a), Folded::Int(b)) => {
-                crate::c5::vm::eval::fold_binop(op, a, b).map(Folded::Int)
+                crate::c5::ir::eval::fold_binop(op, a, b).map(Folded::Int)
             }
             (BinOp::Add, Folded::Addr { base, off }, Folded::Int(c))
             | (BinOp::Add, Folded::Int(c), Folded::Addr { base, off }) => {

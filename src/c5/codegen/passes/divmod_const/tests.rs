@@ -3,8 +3,8 @@
 //! computes what the division did.
 
 use super::*;
+use crate::c5::ir::eval::{apply_binop, eval_extend};
 use crate::c5::ir::{Block, Terminator};
-use crate::c5::vm::eval::{apply_binop, eval_extend};
 
 /// One block over `insts`, returning the last value.
 fn func(insts: Vec<Inst>) -> FunctionSsa {

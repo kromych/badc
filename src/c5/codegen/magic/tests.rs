@@ -10,7 +10,7 @@
 use alloc::vec::Vec;
 
 use super::*;
-use crate::c5::vm::eval::apply_binop;
+use crate::c5::ir::eval::apply_binop;
 
 /// One recorded step. Slot 0 holds the numerator; step `i` defines
 /// slot `i + 1`.

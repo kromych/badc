@@ -9,7 +9,6 @@ use super::program::Program;
 use crate::c5::target::Target;
 
 mod debug;
-pub(crate) mod eval;
 mod fenv;
 mod link;
 mod ssa;

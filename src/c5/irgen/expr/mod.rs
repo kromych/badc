@@ -360,7 +360,7 @@ impl<'a> Walker<'a> {
                 match op {
                     UnOp::Neg => Some(v.wrapping_neg()),
                     UnOp::BitNot => Some(!v),
-                    UnOp::Renormalize { .. } => Some(crate::c5::vm::eval::eval_extend(
+                    UnOp::Renormalize { .. } => Some(crate::c5::ir::eval::eval_extend(
                         v,
                         super::access::load_kind_for(*ty, self.target),
                     )),

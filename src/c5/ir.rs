@@ -19,6 +19,7 @@
 
 use alloc::vec::Vec;
 
+pub(crate) mod eval;
 mod stamped;
 pub(crate) use stamped::{Derived, Stamped};
 

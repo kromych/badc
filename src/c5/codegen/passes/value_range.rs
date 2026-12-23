@@ -3123,7 +3123,7 @@ mod tests {
     /// from the exact operand ranges and from intervals around them.
     #[test]
     fn division_bounds_contain_every_evaluated_result() {
-        use crate::c5::vm::eval::apply_binop;
+        use crate::c5::ir::eval::apply_binop;
         let grid: [i64; 15] = [
             i64::MIN,
             i64::MIN + 1,

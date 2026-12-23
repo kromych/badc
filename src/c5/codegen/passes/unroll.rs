@@ -33,7 +33,7 @@
 //!   loop; calls are cloned per copy;
 //! * the trip count evaluates to a constant `<= MAX_TRIP` by abstract
 //!   interpretation of the header condition and latch step over the
-//!   shared VM evaluator (`vm::eval`), starting from constant phi
+//!   shared VM evaluator (`crate::c5::ir::eval`), starting from constant phi
 //!   inits;
 //! * the expansion is at most `MAX_REGION_INSTS` instructions and
 //!   `MAX_REGION_BLOCKS` blocks.
@@ -76,8 +76,8 @@ use super::super::ssa::reg_alloc::produces_fp_result;
 use super::super::ssa::tape::Rebuild;
 use super::inline::{map_v, remap_inst_operands};
 use super::layout::{natural_loops, rpo_numbers};
+use crate::c5::ir::eval;
 use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
-use crate::c5::vm::eval;
 
 /// Largest constant trip count that unrolls.
 const MAX_TRIP: usize = 16;

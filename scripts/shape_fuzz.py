@@ -53,18 +53,23 @@ The generators:
 A mismatch saves the program under `--keep` and fails the run. The reference
 is `--cc`, else the first of `clang`, `gcc`, `cc` on PATH. `calls` links every
 pairing with `badc`, which reads the reference compiler's objects on each
-host. TODO: a `cl` reference for the Windows hosts.
+host. On x86-64 Linux, where the reference is clang and gcc is on PATH, a
+`calls` program gcc and clang pass differently, which badc passes as gcc
+does in every pairing with gcc, is counted apart and fails nothing. TODO: a `cl`
+reference for the Windows hosts.
 """
 
 import argparse
 import itertools
 import os
+import platform
 import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 RUN_TIMEOUT = 20
 # A module with a 64-bit memory and a 64-bit table, as wasm64 output declares
@@ -372,6 +377,14 @@ PROMOTED = {
 }
 
 
+# A bit-field's type and its width in bits on every host; `long` is left at
+# 32 bits for LLP64.
+BITFIELD_WIDTHS = {
+    "int": 32, "unsigned": 32, "unsigned char": 8, "short": 16, "unsigned short": 16,
+    "unsigned long": 32, "long": 32, "long long": 64, "unsigned long long": 64, "_Bool": 1,
+}
+
+
 def gen_calls(rnd):
     scalars = CALL_SCALARS + ["long double", "__int128"]
 
@@ -409,11 +422,16 @@ def gen_calls(rnd):
     )
     makers, sums, layout = "", "", ""
     structs = []  # (name, keyword, passes through `...`)
+
+    def member_packed():
+        return " __attribute__((packed))" if rnd.random() < 0.1 else ""
+
     for si in range(rnd.randint(4, 8)):
         name = f"S{si}"
         union = rnd.random() < 0.12
         kw = "union" if union else "struct"
         attr = rnd.choice(["", "", "", "", "", " __attribute__((packed))", " __attribute__((aligned(16)))"])
+        pack = rnd.choice([1, 2, 4]) if not attr and rnd.random() < 0.15 else 0
         members, sets, cks, offs, n = [], "", "", "", 0
         for mi in range(rnd.randint(1, 6)):
             m = f"m{mi}"
@@ -429,28 +447,36 @@ def gen_calls(rnd):
                 offs += at
             elif k == 6 and structs and not union:
                 inner, inner_kw, _ = rnd.choice(structs)
-                members.append(f"{inner_kw} {inner} {m};")
-                sets += f"    s.{m} = mk_{inner}(k + {n});\n"
-                cks += f"    h = h * 31 + ck_{inner}(s.{m});\n"
+                count = rnd.choice([1, 1, 2, 3])
+                dims = f"[{count}]" if count > 1 else ""
+                members.append(f"{inner_kw} {inner} {m}{dims}{member_packed()};")
+                for e in range(count):
+                    at_e = f"{m}[{e}]" if dims else m
+                    sets += f"    s.{at_e} = mk_{inner}(k + {n + e});\n"
+                    cks += f"    h = h * 31 + ck_{inner}(s.{at_e});\n"
                 offs += at
             elif k in (7, 8) and not union:
-                ty = rnd.choice(["int", "unsigned", "unsigned char", "short", "unsigned long", "long", "_Bool"])
-                width = rnd.randint(1, {"unsigned char": 8, "short": 16, "_Bool": 1}.get(ty, 32))
+                ty = rnd.choice(list(BITFIELD_WIDTHS))
+                full = BITFIELD_WIDTHS[ty]
+                # gcc lays out a field of an integer mode's width as that integer.
+                modes = [w for w in (8, 16, 32, 64) if w <= full]
+                width = rnd.choice(modes) if modes and rnd.random() < 0.3 else rnd.randint(1, full)
                 if rnd.random() < 0.08:
                     members.append(f"{ty} : 0;")
-                members.append(f"{ty} {m} : {width};")
+                members.append(f"{ty} {m} : {width}{member_packed()};")
                 mask = min((1 << (width - 1)) - 1, 1000) if width > 1 else 1
                 sets += f"    s.{m} = ({ty})((k + {n}) & {mask});\n"
                 cks += f"    h = h * 31 + (unsigned long)(long)s.{m};\n"
             else:
                 ty = rnd.choice(scalars)
-                members.append(f"{ty} {m};")
+                members.append(f"{ty} {m}{member_packed()};")
                 # A union is read through the member it was written through.
                 if not union or mi == 0:
                     sets += set_leaf(f"s.{m}", ty, n)
                     cks += sum_leaf(f"s.{m}", ty)
                 offs += at
-        hdr += f"{kw} {name} {{ " + " ".join(members) + f" }}{attr};\n"
+        body = f"{kw} {name} {{ " + " ".join(members) + f" }}{attr};\n"
+        hdr += f"#pragma pack(push, {pack})\n{body}#pragma pack(pop)\n" if pack else body
         makers += (
             f"static inline {kw} {name} mk_{name}(unsigned k) {{\n    {kw} {name} s;\n"
             f"    __builtin_memset(&s, 0, sizeof s);\n{sets}    return s;\n}}\n"
@@ -1258,15 +1284,20 @@ def first_error(result):
     return (lines or [result.stderr.strip()[-160:] or "no message"])[0][:200]
 
 
+class RunFailure(str):
+    """How a program that was built failed to end, as against a failure to
+    build or link it."""
+
+
 def output_of(exe, cwd, wasm=False):
-    """What `exe` prints, or the way it failed to end."""
+    """What `exe` prints, or the RunFailure of how it failed to end."""
     argv = ["node", "--no-warnings", "-e", NODE_WASI_RUN_JS, exe] if wasm else [exe]
     try:
         done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return None, "timed out"
+        return None, RunFailure("timed out")
     if done.returncode != 0:
-        return None, f"exit status {done.returncode}"
+        return None, RunFailure(f"exit status {done.returncode}")
     return done.stdout, None
 
 
@@ -1316,9 +1347,74 @@ def first_difference(want, got):
     return "the outputs differ in length"
 
 
-def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None):
+def compiler_family(cc):
+    """"clang" or "gcc", by what `cc --version` prints, else None."""
+    try:
+        text = run([cc, "--version"], None).stdout.lower()
+    except OSError:
+        return None
+    return "clang" if "clang" in text else "gcc" if "free software foundation" in text else None
+
+
+def followed_reference(cc):
+    """gcc, where `cc` is clang on x86-64 Linux: where the two pass an
+    aggregate differently there, badc passes it as gcc does. None elsewhere:
+    on aarch64 Linux, 300 seeds showed no program gcc 16 and clang 23 pass
+    differently."""
+    if not sys.platform.startswith("linux") or platform.machine() != "x86_64" or compiler_family(cc) != "clang":
+        return None
+    gcc = shutil.which("gcc")
+    return gcc if gcc and compiler_family(gcc) == "gcc" else None
+
+
+def judge_calls(pairing, reference, plain, optimized, followed=None):
+    """The verdict on a calls program from `pairing(callee, caller)`, which
+    gives what the pairing prints, or None and how it failed. A failure of a
+    badc pairing is "differ". A value difference is "disagree" only where
+    `followed` is given, builds and runs alone, links with the reference
+    either way, one of the three pairings prints differently from the
+    reference alone or fails at run time, and every badc pairing with
+    `followed` prints what `followed` alone does."""
+    want, failure = pairing(reference, reference)
+    if want is None:
+        return "skip", "reference: " + failure
+
+    def fault(ref, expect):
+        for name, callee, caller in (
+            ("badc callee", plain, ref),
+            ("badc caller", ref, plain),
+            ("badc -O callee", optimized, ref),
+            ("badc -O caller", ref, optimized),
+            ("badc both", plain, optimized),
+        ):
+            got, failure = pairing(callee, caller)
+            if got is None:
+                return f"{name}: {failure}", True
+            if got != expect:
+                return f"{name}: " + first_difference(expect, got), False
+        return None, False
+
+    found, failed = fault(reference, want)
+    if found is None:
+        return "ok", ""
+    if failed or followed is None:
+        return "differ", found
+    alone, _ = pairing(followed, followed)
+    mixed = [pairing(followed, reference), pairing(reference, followed)]
+    if alone is None or any(got is None and not isinstance(why, RunFailure) for got, why in mixed):
+        return "differ", found
+    if alone == want and all(got == want for got, _ in mixed):
+        return "differ", found
+    also, _ = fault(followed, alone)
+    if also is not None:
+        return "differ", f"{found}; with {os.path.basename(followed[0])}, {also}"
+    names = os.path.basename(followed[0]), os.path.basename(reference[0])
+    return "disagree", "{} and {} pass it differently, and badc passes it as {}".format(*names, names[0])
+
+
+def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None, followed=None):
     """`check_run` for a callee and a caller built by each compiler in turn,
-    every pairing linked by badc."""
+    every pairing linked by badc, judged by `judge_calls`."""
     wasm = target.startswith("wasm")
     tflags = [f"--target={target}"] if target else []
     if wasm:
@@ -1388,23 +1484,8 @@ def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None):
             return None, "link: " + first_error(linked)
         return output_of("./out", cwd)
 
-    want, failure = pairing(reference, reference)
-    if want is None:
-        return "skip", "reference: " + failure
-    pairings = (
-        ("badc callee", plain, reference),
-        ("badc caller", reference, plain),
-        ("badc -O callee", optimized, reference),
-        ("badc -O caller", reference, optimized),
-        ("badc both", plain, optimized),
-    )
-    for name, callee, caller in pairings:
-        got, failure = pairing(callee, caller)
-        if got is None:
-            return "differ", f"{name}: {failure}"
-        if got != want:
-            return "differ", f"{name}: " + first_difference(want, got)
-    return "ok", ""
+    other = [followed, "-w", "-O1", "-fPIE"] if followed else None
+    return judge_calls(pairing, reference, plain, optimized, other)
 
 
 def check_ends(case, _cc, badc, cwd, target=""):
@@ -1477,6 +1558,7 @@ def fuzz(args):
               file=sys.stderr)
         return 2
     names = args.only or list(GENERATORS)
+    followed = None if wasm else followed_reference(cc)
     failed = False
     wasm_ref_root = tempfile.mkdtemp(prefix="shape-fuzz-wasmref-") if wasm else None
     wasm_ref_inc = setup_wasm_ref(badc, cc, target, wasm_ref_root) if wasm_ref_root else None
@@ -1485,7 +1567,7 @@ def fuzz(args):
         if name == "assembly" and (wasm or not sys.platform.startswith("linux")):
             print("shape_fuzz: assembly: not run, target is not native ELF")
             continue
-        tally = {"ok": 0, "skip": 0, "differ": 0}
+        tally = {"ok": 0, "skip": 0, "differ": 0, "disagree": 0}
         for seed in range(args.seed, args.seed + args.count):
             case = generate(name, seed)
             with tempfile.TemporaryDirectory(prefix="shape-fuzz-") as cwd:
@@ -1497,7 +1579,9 @@ def fuzz(args):
                 elif case.assembly:
                     verdict, detail = check_assembly(case, cc, badc, cwd)
                 elif case.calls:
-                    verdict, detail = check_calls(case, cc, badc, cwd, target=target, wasm_ref_inc=wasm_ref_inc)
+                    verdict, detail = check_calls(
+                        case, cc, badc, cwd, target=target, wasm_ref_inc=wasm_ref_inc, followed=followed
+                    )
                 else:
                     verdict, detail = check_run(
                         case,
@@ -1516,9 +1600,12 @@ def fuzz(args):
                         os.makedirs(kept, exist_ok=True)
                         for path in case.files:
                             shutil.copy(os.path.join(cwd, path), kept)
-                elif verdict == "skip" and args.verbose:
+                elif verdict in ("skip", "disagree") and args.verbose:
                     print(f"shape_fuzz: {name} seed {seed}: skipped, {detail}")
-        print(f"shape_fuzz: {name}: {tally['ok']} agree, {tally['differ']} differ, {tally['skip']} skipped")
+        counts = f"{tally['ok']} agree, {tally['differ']} differ, {tally['skip']} skipped"
+        if tally["disagree"]:
+            counts += f", {tally['disagree']} that {cc} and {followed} pass differently"
+        print(f"shape_fuzz: {name}: {counts}")
         failed |= tally["differ"] > 0
         # A generator the reference rejects wholesale checks nothing.
         if tally["ok"] == 0 and tally["differ"] == 0:
@@ -1528,6 +1615,20 @@ def fuzz(args):
         if wasm_ref_root:
             shutil.rmtree(wasm_ref_root, ignore_errors=True)
     return 1 if failed else 0
+
+
+def calls_model(changes=None):
+    """Pairings for `judge_calls` without a compiler: the reference alone
+    prints "a", badc and gcc in any pairing "b", the reference with either of
+    them "c"; `changes` replaces some."""
+    names = ("ref", "badc", "badc-O", "gcc")
+    table = {}
+    for callee in names:
+        for caller in names:
+            refs = {callee == "ref", caller == "ref"}
+            table[(callee, caller)] = ("a" if refs == {True} else "b" if refs == {False} else "c"), None
+    table.update(changes or {})
+    return table
 
 
 def self_test():
@@ -1552,6 +1653,41 @@ def self_test():
     check("calls declares what it defines", calls.files["abi.h"].count("callee"), 8)
     check("calls keeps an over-aligned aggregate out of `...`",
           all("aligned" not in line or "va_arg" not in line for line in calls.files["callee.c"].splitlines()))
+    shapes = "".join(generate("calls", seed).files["abi.h"] for seed in range(60))
+    check("calls packs a structure by #pragma pack", "#pragma pack(push, " in shapes)
+    check("calls packs a member", re.search(r"m\d+(\[\d\])?( : \d+)? __attribute__\(\(packed\)\);", shapes) is not None)
+    check("calls nests an array of structures", re.search(r"(struct|union) S\d+ m\d+\[\d\]", shapes) is not None)
+    check("calls has a bit-field of an integer mode's width", re.search(r" m\d+ : (16|32|64)[ ;]", shapes) is not None)
+    check("a missing compiler is followed by none", followed_reference("/nonexistent/cc"), None)
+    for machine, want in (("x86_64", "/usr/bin/gcc"), ("aarch64", None)):
+        with mock.patch.object(sys, "platform", "linux"), mock.patch("platform.machine", return_value=machine), \
+                mock.patch("shutil.which", return_value="/usr/bin/gcc"), \
+                mock.patch.dict(globals(), compiler_family=os.path.basename):
+            check(f"clang on {machine} Linux is followed by {want}", followed_reference("clang"), want)
+    gcc_apart = {("gcc", "gcc"): ("a", None), ("gcc", "ref"): ("a", None), ("ref", "gcc"): ("a", None)}
+    crash = (None, RunFailure("exit status -11"))
+    # gcc prints what the reference does, but the reference's callee with
+    # gcc's caller fails at run time, and badc differs from the reference.
+    crash_apart = {key: ("a", None) for key in calls_model()}
+    with_badc = ({"ref", "badc"}, {"ref", "badc-O"})
+    crash_apart.update({(e, r): ("b", None) for e, r in calls_model() if {e, r} in with_badc})
+    crash_apart[("ref", "gcc")] = crash
+    for what, table, followed, verdict in (
+        ("a program gcc and clang pass differently, badc as gcc", calls_model(), ["gcc"], "disagree"),
+        ("a badc pairing that fails", calls_model({("badc", "ref"): crash}), ["gcc"], "differ"),
+        ("gcc alone that fails at run time", calls_model({("gcc", "gcc"): crash}), ["gcc"], "differ"),
+        ("a cross pairing that fails at run time, badc as gcc", crash_apart, ["gcc"], "disagree"),
+        ("a cross pairing that fails to link",
+         {**crash_apart, ("ref", "gcc"): (None, "link: undefined `f`")}, ["gcc"], "differ"),
+        ("a cross pairing that fails at run time, a badc pairing with gcc that differs",
+         {**crash_apart, ("gcc", "badc-O"): ("d", None)}, ["gcc"], "differ"),
+        ("a badc pairing with gcc that differs", calls_model({("gcc", "badc-O"): ("d", None)}), ["gcc"], "differ"),
+        ("no compiler to follow", calls_model(), None, "differ"),
+        ("references that agree", calls_model(gcc_apart), ["gcc"], "differ"),
+        ("every pairing alike", {key: ("a", None) for key in calls_model()}, ["gcc"], "ok"),
+    ):
+        got = judge_calls(lambda callee, caller, t=table: t[(callee[0], caller[0])], ["ref"], ["badc"], ["badc-O"], followed)
+        check(f"calls judges {what}", got[0], verdict)
     dropped = {generate("dropped", seed).files["main.c"] for seed in range(400)}
     check("dropped reaches every static in every operand", len(dropped), len(DROPPED_STATICS) * len(DROPPED_OPERANDS))
     check("the first difference names both sides", first_difference("a\nb\n", "a\nc\n"), "reference `b`, badc `c`")

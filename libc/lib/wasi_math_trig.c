@@ -268,7 +268,7 @@ static const double PIo2[] = {
   2.16741683877804819444e-51,
 };
 
-static int __rem_pio2_large(double *x, double *y, int e0, int nx, int prec)
+int __rem_pio2_large(double *x, double *y, int e0, int nx, int prec)
 {
 	int32_t jz,jx,jv,jp,jk,carry,n,iq[20],i,j,k,m,q0,ih;
 	double z,fw,f[20],fq[20],q[20];
@@ -1597,9 +1597,6 @@ float atan2f(float y, float x)
 extern double __wasi_ldbl_to_f64(long double ld);
 extern long double __wasi_f64_to_ldbl(double d);
 
-long double sinl(long double x) { return __wasi_f64_to_ldbl(sin(__wasi_ldbl_to_f64(x))); }
-long double cosl(long double x) { return __wasi_f64_to_ldbl(cos(__wasi_ldbl_to_f64(x))); }
-long double tanl(long double x) { return __wasi_f64_to_ldbl(tan(__wasi_ldbl_to_f64(x))); }
 long double asinl(long double x) { return __wasi_f64_to_ldbl(asin(__wasi_ldbl_to_f64(x))); }
 long double acosl(long double x) { return __wasi_f64_to_ldbl(acos(__wasi_ldbl_to_f64(x))); }
 long double atanl(long double x) { return __wasi_f64_to_ldbl(atan(__wasi_ldbl_to_f64(x))); }

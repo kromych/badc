@@ -703,6 +703,26 @@ fn wasi_math_functions_declared_without_the_header_link() {
     }
 }
 
+/// C17 7.12: each `long double` function of <math.h> against mpfr's value
+/// correctly rounded to binary128, over tests/fixtures/wasi/ldbl_math/
+/// table.h. A row further than its function's bound prints.
+#[test]
+fn wasi_long_double_functions_stay_within_their_measured_error() {
+    let dir = tempdir("ldbl_math");
+    let check = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasi/ldbl_math/check.c");
+    let check = check.to_str().expect("a UTF-8 path");
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &["-q", target, opt, check, "-o", "check.wasm"]);
+            if common::engine_runs(&dir.join("check.wasm")) {
+                let res = run_wasi(&dir.join("check.wasm"), &["check"], &[], &[], b"");
+                let got = (res.exit, res.stdout.as_str());
+                assert_eq!(got, (0, ""), "{target} {opt}: {}", res.stderr);
+            }
+        }
+    }
+}
+
 #[test]
 fn wasi_constructors_destructors_and_atexit_order() {
     let dir = tempdir("ctor_dtor");

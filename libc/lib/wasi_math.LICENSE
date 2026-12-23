@@ -1,7 +1,8 @@
 The files libc/lib/wasi_math.c, wasi_math_exp.c, wasi_math_log.c,
-wasi_math_trig.c and wasi_math_special.c are derived from musl libc's
-src/math and src/internal/libm.h, as distributed in Zig 0.15.2's
-lib/libc/musl. Each holds the functions of the musl files listed beside it:
+wasi_math_trig.c, wasi_math_trigl.c and wasi_math_special.c are derived
+from musl libc's src/math and src/internal/libm.h, as distributed in Zig
+0.15.2's lib/libc/musl. Each holds the functions of the musl files listed
+beside it:
 
   wasi_math.c          __math_xflow.c, __math_oflow.c, __math_uflow.c,
                        __math_divzero.c, __math_invalid.c, __math_xflowf.c,
@@ -30,6 +31,8 @@ lib/libc/musl. Each holds the functions of the musl files listed beside it:
                        __sindf.c, __cosdf.c, __tandf.c, sinf.c, cosf.c,
                        tanf.c, asin.c, acos.c, atan.c, atan2.c, asinf.c,
                        acosf.c, atanf.c, atan2f.c
+  wasi_math_trigl.c    __rem_pio2l.c, __sinl.c, __cosl.c, __tanl.c, sinl.c,
+                       cosl.c, tanl.c, as far as they hold binary128
   wasi_math_special.c  erf.c, erff.c, lgamma_r.c, lgammaf_r.c, lgamma.c,
                        lgammaf.c, tgamma.c, tgammaf.c
 
@@ -42,8 +45,10 @@ defines scalbn and scalbnf inline through ldexp and ldexpf, which take the
 bodies of scalbn.c and scalbnf.c. rint and rintf round in the direction
 fesetround last set, which the files keep as software state, and lrint
 takes musl's generic form, which calls rint; nexttoward and nexttowardf
-compare y through its binary128 encoding. The `long double` functions
-round their argument to double and call the double function.
+compare y through its binary128 encoding. cbrtl, hypotl, and the `long
+double` functions of wasi_math_exp.c, wasi_math_log.c, wasi_math_trig.c and
+wasi_math_special.c round their argument to double and call the double
+function.
 
 The functions whose results the interpreter computes from src/math come
 from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds

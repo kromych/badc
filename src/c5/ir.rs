@@ -2998,9 +2998,9 @@ impl core::fmt::LowerHex for FpMask {
 /// argument / return classification. Interned per function in
 /// [`FunctionSsa::agg_descs`] and referenced by index from the call
 /// instructions' `arg_aggs` / `ret_agg` and the function's own
-/// `param_aggs` / `ret_agg`. Built by
-/// [`super::compiler::host_abi_agg_desc`]; the per-arch emit feeds it to
-/// `abi_classify::classify_aggregate`.
+/// `param_aggs` / `ret_agg`. The compiler builds the layout with
+/// [`super::compiler::host_abi_agg_desc_conv`] for the calling convention.
+/// Each target passes it to `abi_classify::classify_aggregate`.
 #[derive(Debug, Clone)]
 pub(crate) struct AggDesc {
     pub size: u32,

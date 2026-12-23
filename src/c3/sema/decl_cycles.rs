@@ -1,6 +1,6 @@
-//! Declarations that name one another: aliases and interface parents. A
-//! declaration met again while it is being resolved is reported, as in
-//! c3c, with "Recursive definition of '<name>'." at that declaration.
+//! Aliases and interface parents can form cycles. Revisiting a declaration
+//! during resolution reports `Recursive definition of '<name>'.` there,
+//! as in c3c.
 
 use alloc::collections::BTreeMap;
 use alloc::format;

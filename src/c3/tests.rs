@@ -1959,6 +1959,29 @@ fn cross_target_relocatable_emit_all_five_targets() {
     }
 }
 
+/// `@nostrip` keeps a private function and global nothing references in the
+/// unit's object; a private function without it is dropped.
+#[test]
+#[cfg(all(feature = "native-emit", feature = "target-x86_64"))]
+fn nostrip_keeps_an_unreferenced_private_definition() {
+    let src = r#"
+        module nsk;
+        fn int keep_me() @private @nostrip { return 7; }
+        int kept_global @private @nostrip = 5;
+        fn int not_kept() @private { return 1; }
+        fn int answer() { return 42; }
+    "#;
+    let target = crate::Target::LinuxX64;
+    let opts = CompileOptions::default().with_target(target);
+    let prog = compile_source_with_options(src, &opts).expect("compile");
+    let mut emit_opts = crate::NativeOptions::new();
+    emit_opts.output_kind = crate::OutputKind::Relocatable;
+    let bytes = crate::emit_native_with_options(&prog, target, emit_opts).expect("emit");
+    let has = |name: &str| bytes.windows(name.len()).any(|w| w == name.as_bytes());
+    assert!(has("__c3_nsk_keep_me\0") && has("__c3_nsk_kept_global\0"));
+    assert!(has("__c3_nsk_answer\0") && !has("__c3_nsk_not_kept\0"));
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {

@@ -804,9 +804,9 @@ fn compact_and_lower(
         )?;
         return Ok((program, 0, build));
     }
-    // With no function to probe, or the prune turned off, every object
-    // stays and only the placement into regions and zero-fill applies.
-    if !program.bodies.prunes() || shadow::data_dce_disabled() {
+    // With the prune turned off, every object stays and only the placement
+    // into regions and zero-fill applies.
+    if shadow::data_dce_disabled() {
         let sets = shadow::LiveSets::everything(&program);
         let (laid, bss_size, _map) =
             shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);

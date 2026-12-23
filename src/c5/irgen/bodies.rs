@@ -3,7 +3,7 @@
 
 use crate::c5::ast::{Expr, ExprId, FinishedFunction};
 use crate::c5::codegen::ssa::bodies::{
-    BodyOptions, FunctionBodies, Head, ssa_imports, synthetic_body_edges, unique_by_entry,
+    BodyOptions, FunctionBodies, Head, ssa_imports, synthetic_body_edges,
 };
 use crate::c5::codegen::ssa::shadow::{Node, ReachGraph};
 use crate::c5::diag::Code;
@@ -42,10 +42,11 @@ pub(crate) fn body_edges(
             continue;
         };
         if class == Token::Glo as i64 {
-            if !is_thread_local
-                && let GloAddr::Resolved(off) = glo_ident_addr(symbols, ast, id as ExprId, sym, val)
-            {
-                work.extend(graph.data(off));
+            if !is_thread_local {
+                work.extend(match glo_ident_addr(symbols, ast, id as ExprId, sym, val) {
+                    GloAddr::Resolved(off) => graph.data(off),
+                    GloAddr::Extern => graph.extern_symbol(sym),
+                });
             }
         } else if (class == Token::Fun as i64 || binding_defined_here(symbols, sym, class))
             && bound_later(symbols, sym, class).is_none()
@@ -412,14 +413,6 @@ impl FunctionBodies for CBodies {
 
     fn clone_box(&self) -> Box<dyn FunctionBodies> {
         Box::new(self.clone())
-    }
-
-    fn prunes(&self) -> bool {
-        !self.functions.is_empty()
-    }
-
-    fn whole(&self) -> Vec<FunctionSsa> {
-        unique_by_entry(&self.synthetic)
     }
 }
 

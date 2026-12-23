@@ -14,6 +14,13 @@ fn run_vm_and_jit(src: &str, expected: i64) {
 }
 
 fn run_program_vm_and_jit(mut prog: crate::c5::program::Program, expected: i64) {
+    enter_test_main(&mut prog);
+    let vm_rc = Vm::new(prog.clone()).run().expect("vm run");
+    assert_eq!(vm_rc, expected, "VM mismatch");
+    run_program_jit(&prog, expected);
+}
+
+fn enter_test_main(prog: &mut crate::c5::program::Program) {
     if let Some(sym) = prog
         .symbols
         .iter()
@@ -22,10 +29,9 @@ fn run_program_vm_and_jit(mut prog: crate::c5::program::Program, expected: i64) 
         prog.entry_pc = sym.val as usize;
         prog.entry_name = Some(sym.name.clone());
     }
+}
 
-    let vm_rc = Vm::new(prog.clone()).run().expect("vm run");
-    assert_eq!(vm_rc, expected, "VM mismatch");
-
+fn run_program_jit(prog: &crate::c5::program::Program, expected: i64) {
     let opt_levels: &[bool] = if cfg!(feature = "optimizer") {
         &[false, true]
     } else {
@@ -38,7 +44,7 @@ fn run_program_vm_and_jit(mut prog: crate::c5::program::Program, expected: i64) 
             ..NativeOptions::default()
         };
         let mut diags = Vec::new();
-        let jit_rc = jit_run_with_options(&prog, &[], nopts, &mut |d| {
+        let jit_rc = jit_run_with_options(prog, &[], nopts, &mut |d| {
             diags.push(format!("{d}"));
         })
         .unwrap_or_else(|e| panic!("JIT (opt={opt}) failed: {e} (diags={diags:?})"));
@@ -597,6 +603,61 @@ fn a_function_without_instructions_lowers_under_either_alignment() {
             );
         }
     }
+}
+
+/// An unexported function nothing reachable names is dropped before
+/// lowering; one a live object names stays.
+#[test]
+fn unreferenced_internal_functions_are_dropped() {
+    use crate::OutputKind;
+
+    let src = "fn dead() int = 1;\n\
+               fn viadata() int = 7;\n\
+               let table: [1]*fn() int = [&viadata];\n\
+               export fn live() int = table[0]();\n";
+    for target in [Target::LinuxX64, Target::MacOSAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("prune.ha", src)], opts).expect("compile");
+        // An unexported function's link name takes a `.N` suffix.
+        let pc = |name: &str| {
+            (out.program.symbols.iter())
+                .find(|s| s.defined_here && s.name.split('.').next() == Some(name))
+                .unwrap_or_else(|| panic!("`{name}`"))
+                .val
+        };
+        let native = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::default().with_dump_ssa()
+        };
+        let build = crate::c5::codegen::lower_for(&out.program, target, native).expect("lower");
+        let lowered = |name: &str| build.ssa_dump.contains(&format!("fn ent_pc={} ", pc(name)));
+        assert!(
+            lowered("live") && lowered("viadata"),
+            "{target:?}:\n{}",
+            build.ssa_dump
+        );
+        assert!(
+            !lowered("dead"),
+            "{target:?}: `dead` lowered:\n{}",
+            build.ssa_dump
+        );
+    }
+}
+
+/// A declaration of another's symbol binds to that unexported definition,
+/// which stays though nothing else names it, whichever comes first. The VM
+/// binds no reference by name.
+#[test]
+fn a_definition_named_through_another_declaration_is_kept() {
+    let src = "@symbol(\"bound_val\") let val: int = 40;\n\
+               @symbol(\"bound_val\") let ext: int;\n\
+               @symbol(\"bound_fn\") fn proto() int;\n\
+               @symbol(\"bound_fn\") fn impl() int = 2;\n\
+               export fn test_main() int = ext + proto();\n";
+    let mut prog = compile_source(src, Target::host()).expect("compile hare");
+    enter_test_main(&mut prog);
+    run_program_jit(&prog, 42);
 }
 
 #[cfg(feature = "full")]

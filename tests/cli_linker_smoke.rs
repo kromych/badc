@@ -156,6 +156,71 @@ fn two_sources_compile_separately_then_link() {
     assert_eq!(out.status.code(), Some(42), "exit code mismatch");
 }
 
+/// A reference whose asm label names a definition of its own unit binds to
+/// it, as gas binds a name within its file: a static one though another
+/// object defines the name as external, and on ELF a weak one (dyld refuses
+/// a weak definition of an executable under a name without the underscore).
+#[test]
+fn an_asm_label_binds_to_a_definition_of_its_unit() {
+    let dir = tempdir("asm-label-unit");
+    let weak = cfg!(target_os = "linux");
+    let (weak_def, weak_use) = if weak {
+        (
+            "__attribute__((weak)) int wv __asm__(\"lb_weak\") = 1;\n\
+             extern int we __asm__(\"lb_weak\");\n",
+            " + we",
+        )
+    } else {
+        ("", "")
+    };
+    let a = write_source(
+        &dir,
+        "a.c",
+        &format!(
+            "static int sv __asm__(\"lb_val\") = 40;\n\
+             extern int se __asm__(\"lb_val\");\n\
+             static int sf(void) __asm__(\"lb_fn\");\n\
+             static int sf(void) {{ return 2; }}\n\
+             extern int pf(void) __asm__(\"lb_fn\");\n\
+             {weak_def}int get(void) {{ return se + pf(){weak_use}; }}\n"
+        ),
+    );
+    let b = write_source(
+        &dir,
+        "b.c",
+        "int lb_val = 7;\nint lb_fn(void) { return 9; }\n\
+         extern int get(void);\nint main(void) { return get(); }\n",
+    );
+    for opt in ["-O0", "-O"] {
+        run(
+            Command::new(badc())
+                .args(["-c", opt])
+                .arg(&a)
+                .current_dir(&dir),
+            "compile a.c",
+        );
+        run(
+            Command::new(badc())
+                .args(["-c", opt])
+                .arg(&b)
+                .current_dir(&dir),
+            "compile b.c",
+        );
+        let exe = dir.join("prog");
+        run(
+            Command::new(badc())
+                .arg("-o")
+                .arg(&exe)
+                .arg(dir.join("a.o"))
+                .arg(dir.join("b.o"))
+                .current_dir(&dir),
+            "link",
+        );
+        let out = Command::new(&exe).output().expect("run prog");
+        assert_eq!(out.status.code(), Some(42 + i32::from(weak)), "{opt}");
+    }
+}
+
 /// Two objects carrying the same `GRP_COMDAT` group, which
 /// `.section ...,"axG",@progbits,<sig>,comdat` assembles to, link with the
 /// first group of each signature kept and the second's definitions not

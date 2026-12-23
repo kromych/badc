@@ -113,6 +113,98 @@ fn block_do_concurrent_submodule_and_ieee() {
     assert_eq!(run_all(src), 34);
 }
 
+/// A submodule's `decls` share storage that `member` is written and read
+/// through at run-time indices `1..=n`, with a variable declared after it set
+/// first: the stop code is the sum read back over 10, or 99 if the variable
+/// changed.
+#[cfg(feature = "std")]
+fn shared_storage(decls: &str, member: &str, n: u32) -> String {
+    format!(
+        r#"
+module st_parent
+  implicit none
+  interface
+    module subroutine st_put(i, v)
+      integer, intent(in) :: i, v
+    end subroutine st_put
+    module integer function st_get(i)
+      integer, intent(in) :: i
+    end function st_get
+    module integer function st_after()
+    end function st_after
+  end interface
+end module st_parent
+
+submodule (st_parent) st_sub
+  implicit none
+{decls}
+  integer :: after
+contains
+  module procedure st_put
+    if (i == 1) after = 5
+    {member}(i) = v
+  end procedure st_put
+  module procedure st_get
+    st_get = {member}(i)
+  end procedure st_get
+  module procedure st_after
+    st_after = after
+  end procedure st_after
+end submodule st_sub
+
+program st_main
+  use st_parent
+  implicit none
+  integer :: k, total
+  do k = 1, {n}
+    call st_put(k, 10 * k)
+  end do
+  total = 0
+  do k = 1, {n}
+    total = total + st_get(k)
+  end do
+  if (st_after() /= 5) stop 99
+  stop total / 10
+end program st_main
+"#
+    )
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn an_equivalence_member_inside_another_starts_no_object() {
+    let decls = "  integer :: a(4), b\n  equivalence (a(3), b)";
+    assert_eq!(run_all(&shared_storage(decls, "a", 4)), 10);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn an_equivalence_member_overlapping_another_starts_no_object() {
+    let decls = "  integer :: a(4), b(4), c\n  equivalence (a(3), b(1)), (b(4), c)";
+    assert_eq!(run_all(&shared_storage(decls, "b", 4)), 10);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn equivalence_members_at_one_address_span_the_larger() {
+    let decls = "  integer :: a(2), b(4), d\n  equivalence (a(1), b(1)), (b(4), d)";
+    assert_eq!(run_all(&shared_storage(decls, "b", 4)), 10);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn a_zero_sized_equivalence_member_starts_no_object() {
+    let decls = "  integer :: a(4), z(0)\n  equivalence (a(3), z)";
+    assert_eq!(run_all(&shared_storage(decls, "a", 4)), 10);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn common_members_of_a_submodule_share_its_block() {
+    let decls = "  integer :: x(2), y\n  common /st_blk/ x, y";
+    assert_eq!(run_all(&shared_storage(decls, "x", 2)), 3);
+}
+
 #[test]
 #[cfg(feature = "std")]
 fn submodule_isolation_block_data_and_host_character_capture() {

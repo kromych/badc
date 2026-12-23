@@ -83,8 +83,7 @@ pub(crate) fn drop_unreachable_statics(
     (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
 }
 
-/// The program's bodies in SSA, in section order; those of a unit that
-/// prunes are the ones a root reaches.
+/// The program's bodies a root reaches, in SSA and section order.
 pub(crate) fn produce_ssa_funcs(
     program: &Program,
     target: Target,
@@ -110,47 +109,44 @@ pub(crate) fn produce_ssa_funcs_on(
     super::thread_state::count(|w| w.ssa_builds += 1);
     let program = graph.program;
     let bodies = &*program.bodies;
-    if bodies.prunes() {
-        // The pass over the bodies' own form mirrors compute_live_sets and
-        // drops the unit's dead functions before lowering, so the lowering
-        // -- and the -O passes over its output -- never see them. The SSA
-        // pass below re-derives the set from the lowered bodies; the
-        // assertion catches a first pass that dropped a function the SSA
-        // pass keeps (a lowered body still naming it).
-        // Every object stays under the knob, and so must what one names.
-        let all_data = data_dce_disabled();
-        let reachable = bodies.reachable(graph, all_data);
-        let opts = super::bodies::BodyOptions {
-            target,
-            optimize,
-            jump_tables,
-        };
-        let (mut funcs, failed) = bodies.lower(program, opts, &reachable);
-        // C99 6.2.2: a function with internal linkage that no reachable
-        // code or data references is unobservable; drop it before codegen
-        // so the unused `static inline` helpers headers pull into every
-        // unit do not reach the image.
-        let unwalked = failed.iter().map(|&(pc, _)| pc).collect();
-        let live = compute_live_sets(&funcs, &unwalked, graph, all_data, None).func_pcs;
-        // The AST set also holds functions only an unevaluated operand or a
-        // folded arm names, so a failed walk is an error only once live.
-        if let Some((_, e)) = failed.into_iter().find(|(pc, _)| live.contains(pc)) {
-            return Err(e);
-        }
-        #[cfg(debug_assertions)]
-        {
-            let dropped = dropped_live_functions(program, &reachable, &live);
-            assert!(
-                dropped.is_empty(),
-                "the AST reachability dropped functions the SSA liveness keeps: {dropped:?}"
-            );
-        }
-        funcs.retain(|f| live.contains(&f.ent_pc));
-        #[cfg(feature = "codegen_test")]
-        measure_dead_data(&funcs, graph);
-        return Ok(order_by_section(funcs, program));
+    // The pass over the bodies' own form mirrors compute_live_sets and
+    // drops the unit's dead functions before lowering, so the lowering
+    // -- and the -O passes over its output -- never see them. The SSA
+    // pass below re-derives the set from the lowered bodies; the
+    // assertion catches a first pass that dropped a function the SSA
+    // pass keeps (a lowered body still naming it).
+    // Every object stays under the knob, and so must what one names.
+    let all_data = data_dce_disabled();
+    let reachable = bodies.reachable(graph, all_data);
+    let opts = super::bodies::BodyOptions {
+        target,
+        optimize,
+        jump_tables,
+    };
+    let (mut funcs, failed) = bodies.lower(program, opts, &reachable);
+    // C99 6.2.2: a function with internal linkage that no reachable
+    // code or data references is unobservable; drop it before codegen
+    // so the unused `static inline` helpers headers pull into every
+    // unit do not reach the image.
+    let unwalked = failed.iter().map(|&(pc, _)| pc).collect();
+    let live = compute_live_sets(&funcs, &unwalked, graph, all_data, None).func_pcs;
+    // The AST set also holds functions only an unevaluated operand or a
+    // folded arm names, so a failed walk is an error only once live.
+    if let Some((_, e)) = failed.into_iter().find(|(pc, _)| live.contains(pc)) {
+        return Err(e);
     }
-    Ok(order_by_section(bodies.whole(), program))
+    #[cfg(debug_assertions)]
+    {
+        let dropped = dropped_live_functions(program, &reachable, &live);
+        assert!(
+            dropped.is_empty(),
+            "the AST reachability dropped functions the SSA liveness keeps: {dropped:?}"
+        );
+    }
+    funcs.retain(|f| live.contains(&f.ent_pc));
+    #[cfg(feature = "codegen_test")]
+    measure_dead_data(&funcs, graph);
+    Ok(order_by_section(funcs, program))
 }
 
 /// The bodies lowered from source that the SSA liveness `live` keeps and
@@ -304,17 +300,33 @@ pub(crate) fn data_object_starts(program: &Program) -> Vec<i64> {
             start_set.insert(s);
         }
     }
-    for sym in &program.symbols {
-        // A `_Thread_local` symbol's `val` is an offset into the separate
-        // TLS image, not `.data`; conflating it here would plant a spurious
-        // `.data` object boundary at a coinciding low offset and split a
-        // real object.
-        if sym.class == Token::Glo as i64
-            && sym.defined_here
-            && !sym.is_thread_local
-            && (0..data_len).contains(&sym.val)
-        {
-            start_set.insert(sym.val);
+    // A `_Thread_local` symbol's `val` is an offset into the separate
+    // TLS image, not `.data`; conflating it here would plant a spurious
+    // `.data` object boundary at a coinciding low offset and split a
+    // real object.
+    let mut extents: Vec<(i64, i64)> = (program.symbols.iter())
+        .filter(|sym| {
+            sym.class == Token::Glo as i64
+                && sym.defined_here
+                && !sym.is_thread_local
+                && (0..data_len).contains(&sym.val)
+        })
+        .map(|sym| (sym.val, sym.val + sym.data_byte_size.max(0)))
+        .collect();
+    extents.sort_unstable();
+    // A symbol inside another's extent names part of that object, as a
+    // storage-associated (EQUIVALENCE) member does, and starts none.
+    let (mut reach, mut group) = (i64::MIN, None::<(i64, i64)>);
+    for (start, end) in extents {
+        match group {
+            Some((at, far)) if at == start => group = Some((at, far.max(end))),
+            _ => {
+                reach = reach.max(group.map_or(i64::MIN, |g| g.1));
+                if start >= reach {
+                    start_set.insert(start);
+                }
+                group = Some((start, end));
+            }
         }
     }
     start_set.into_iter().collect()
@@ -335,12 +347,19 @@ pub(crate) struct ReachGraph<'p> {
     /// What a symbol keeps; an object with its owner if block-scope.
     symbol_funcs: Vec<usize>,
     symbol_objects: Vec<(usize, Option<u64>)>,
+    /// What a by-name reference binds to: [`unit_names`], as the writer binds.
+    ///
+    /// [`unit_names`]: crate::c5::codegen::unit_names
+    binds: alloc::collections::BTreeMap<&'p str, Node>,
+    /// Import placeholders naming a definition of the unit.
+    import_binds: alloc::collections::BTreeMap<usize, Node>,
 }
 
 impl<'p> ReachGraph<'p> {
     /// It holds no body's own edges, so one serves a lowering before and after
     /// the -O pipeline, which adds and renames no function.
     pub(crate) fn new(program: &'p Program, target: Target) -> Self {
+        use crate::c5::codegen::UnitName;
         use crate::c5::symbol::Linkage;
         use crate::c5::token::Token;
         let starts = data_object_starts(program);
@@ -355,6 +374,8 @@ impl<'p> ReachGraph<'p> {
             data_edges: alloc::vec![Vec::new(); n],
             symbol_funcs: Vec::new(),
             symbol_objects: Vec::new(),
+            binds: alloc::collections::BTreeMap::new(),
+            import_binds: alloc::collections::BTreeMap::new(),
         };
         for s in &program.symbols {
             let keeps = (matches!(s.linkage, Linkage::External) && !s.discardable) || s.is_used;
@@ -375,9 +396,34 @@ impl<'p> ReachGraph<'p> {
                 graph.symbol_funcs.push(s.val as usize);
             }
         }
-        for h in program.bodies.heads(&program.symbols) {
+        let heads = program.bodies.heads(&program.symbols);
+        for h in &heads {
             if !h.link_name.is_empty() {
                 graph.named.insert(h.link_name, Node::Func(h.ent_pc));
+            }
+        }
+        let names =
+            crate::c5::codegen::unit_names(program, heads.iter().map(|h| (h.link_name, h.ent_pc)));
+        for (name, def) in names {
+            let node = match def {
+                UnitName::Data(off) => graph.data(off as i64),
+                UnitName::Func(pc, _) => Some(Node::Func(pc)),
+            };
+            graph.binds.extend(node.map(|n| (name, n)));
+        }
+        for (pc, name) in &program.extern_function_imports {
+            if let Some(&n) = graph.binds.get(name.as_str()) {
+                graph.import_binds.insert(*pc, n);
+            }
+        }
+        for r in &program.extern_data_relocs {
+            match (
+                graph.interval(r.data_offset as i64),
+                graph.binds.get(r.symbol_name.as_str()),
+            ) {
+                (Some(i), Some(&Node::Data(t))) => graph.data_edges[i].push(t),
+                (Some(i), Some(&Node::Func(pc))) => graph.code_edges[i].push(pc),
+                _ => {}
             }
         }
         // A slot the loader binds to a binding holds no trampoline.
@@ -417,6 +463,13 @@ impl<'p> ReachGraph<'p> {
 
     pub(crate) fn data(&self, off: i64) -> Option<Node> {
         self.interval(off).map(Node::Data)
+    }
+
+    /// The definition of the unit an extern reference to symbol `sym` binds
+    /// to by name, as an assembler binds a reference within its file.
+    pub(crate) fn extern_symbol(&self, sym: u32) -> Option<Node> {
+        let s = self.program.symbols.get(sym as usize)?;
+        (!s.defined_here).then(|| self.binds.get(s.link_name()).copied())?
     }
 
     pub(crate) fn asm_names(&self, text: &[u8], work: &mut Vec<Node>) {
@@ -512,6 +565,7 @@ impl<'p> ReachGraph<'p> {
                     if let Some(deps) = owner_deps.get(&pc) {
                         work.extend(deps.iter().map(|&d| Node::Data(d)));
                     }
+                    work.extend(self.import_binds.get(&pc).copied());
                     body_edges(pc, &mut work);
                 }
                 Node::Data(i) => {
@@ -621,6 +675,11 @@ pub(crate) fn ssa_body_edges(
                 _ => {}
             }
         }
+    }
+    let refs = (f.extern_imm_code_refs.iter()).chain(&f.extern_imm_data_refs);
+    let used = refs.filter(|&&(v, _)| counts[v as usize] > 0);
+    for &(_, sym) in f.extern_call_refs.iter().chain(used) {
+        work.extend(graph.extern_symbol(sym));
     }
 }
 
@@ -870,10 +929,7 @@ pub(crate) fn compact_program_data(
         Compaction { program, bss_size }
     };
     let data_len = program.image_len() as i64;
-    if data_len == 0 || !program.bodies.prunes() {
-        return Ok(unchanged());
-    }
-    if data_dce_disabled() {
+    if data_len == 0 || data_dce_disabled() {
         return Ok(unchanged());
     }
     // Liveness is over program functions and data; the switch dispatch

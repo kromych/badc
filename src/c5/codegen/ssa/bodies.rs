@@ -57,10 +57,6 @@ pub(crate) trait FunctionBodies:
     /// allocated, for a process that exits before it would be reused.
     fn retain(&mut self, live: &BTreeSet<usize>, leak: bool);
     fn clone_box(&self) -> Box<dyn FunctionBodies>;
-    /// Transitional: whether a lowering prunes these bodies and their data.
-    fn prunes(&self) -> bool;
-    /// Transitional: the bodies an unpruned lowering takes, in entry-pc order.
-    fn whole(&self) -> Vec<FunctionSsa>;
 }
 
 /// A unit's [`FunctionBodies`].
@@ -149,8 +145,9 @@ impl FunctionBodies for SsaBodies {
         _: BodyOptions,
         reachable: &BTreeSet<usize>,
     ) -> (Vec<FunctionSsa>, Vec<(usize, C5Error)>) {
+        let mut covered = BTreeSet::new();
         let mut out: Vec<FunctionSsa> = (self.0.iter())
-            .filter(|f| reachable.contains(&f.ent_pc))
+            .filter(|f| reachable.contains(&f.ent_pc) && covered.insert(f.ent_pc))
             .cloned()
             .collect();
         out.sort_by_key(|f| f.ent_pc);
@@ -177,31 +174,12 @@ impl FunctionBodies for SsaBodies {
     fn clone_box(&self) -> Box<dyn FunctionBodies> {
         Box::new(self.clone())
     }
-
-    fn prunes(&self) -> bool {
-        false
-    }
-
-    fn whole(&self) -> Vec<FunctionSsa> {
-        unique_by_entry(&self.0)
-    }
 }
 
 /// The bodies of a program a frontend lowered to SSA itself.
 #[cfg(test)]
 pub(crate) fn prebuilt(program: &Program) -> &[FunctionSsa] {
     program.bodies.of::<SsaBodies>().map_or(&[], |b| &b.0)
-}
-
-/// `funcs` in entry-pc order, the first of each entry pc.
-pub(crate) fn unique_by_entry(funcs: &[FunctionSsa]) -> Vec<FunctionSsa> {
-    let mut covered = BTreeSet::new();
-    let mut out: Vec<FunctionSsa> = (funcs.iter())
-        .filter(|f| covered.insert(f.ent_pc))
-        .cloned()
-        .collect();
-    out.sort_by_key(|f| f.ent_pc);
-    out
 }
 
 /// Each import binding `funcs` call or take the address of, first use first.

@@ -2821,6 +2821,36 @@ fn an_asm_label_naming_a_unit_function_binds_to_it() {
     }
 }
 
+/// A declaration whose asm label names an internal definition of the unit
+/// binds to it, as an assembler binds a reference within its file, and the
+/// definition is kept though nothing else names it.
+#[test]
+fn an_asm_label_naming_an_internal_definition_keeps_it() {
+    let src = "static int val __asm__(\"il_val\") = 40;\n\
+               extern int ext __asm__(\"il_val\");\n\
+               static int impl(void) __asm__(\"il_impl\");\n\
+               static int impl(void) { return 2; }\n\
+               extern int proto(void) __asm__(\"il_impl\");\n\
+               int main(void) { return ext + proto() == 42 ? 0 : 1; }\n";
+    if !cfg!(target_os = "macos") {
+        assert_eq!(jit_exit(src, &[]), 0);
+    }
+    #[cfg(feature = "native-emit")]
+    for target in [crate::Target::LinuxAarch64, crate::Target::LinuxX64] {
+        let program = Compiler::with_options(super::with_prelude(src), target, Default::default())
+            .compile()
+            .expect("compile");
+        for optimize in [false, true] {
+            let opts = NativeOptions {
+                optimize,
+                ..NativeOptions::default()
+            };
+            let image = crate::emit_native_with_options(&program, target, opts);
+            assert!(image.is_ok(), "{target:?} -O={optimize}: {:?}", image.err());
+        }
+    }
+}
+
 /// On Mach-O the image defines ld64's `section$start$seg$sect` and
 /// `section$end$seg$sect` for each `seg,sect` section the unit names, and
 /// keeps the section's objects and functions contiguous between them.

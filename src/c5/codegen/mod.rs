@@ -3856,9 +3856,21 @@ impl UnitDef {
     }
 }
 
+/// A name's definition in the unit: a data offset, or a function's entry
+/// pc and a byte offset from its start.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum UnitName {
+    Data(u64),
+    Func(usize, i64),
+}
+
 /// Every data object and function a unit defines, which a by-name reference
-/// binds to ahead of a `#pragma binding` when the unit is its own image.
-pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
+/// binds to as an assembler binds one within its file; `funcs` names the
+/// unit's functions with their entry pcs.
+pub(crate) fn unit_names<'a>(
+    program: &'a Program,
+    funcs: impl IntoIterator<Item = (&'a str, usize)>,
+) -> alloc::collections::BTreeMap<&'a str, UnitName> {
     use crate::c5::symbol::Linkage;
     use crate::c5::token::Token;
     let mut defs = alloc::collections::BTreeMap::new();
@@ -3870,37 +3882,48 @@ pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
             && !s.name.is_empty()
             && matches!(s.linkage, Linkage::External | Linkage::Internal)
         {
-            defs.insert(
-                s.link_name().to_string(),
-                UnitDef::Data(s.val.max(0) as u64),
-            );
+            defs.insert(s.link_name(), UnitName::Data(s.val.max(0) as u64));
         }
     }
-    for (name, &pc) in build.func_names.iter().zip(&build.func_ent_pcs) {
-        if let Some(&off) = build.pc_to_native.get(pc)
-            && !name.is_empty()
-        {
-            defs.entry(name.clone()).or_insert(UnitDef::Text(off));
+    for (name, pc) in funcs {
+        if !name.is_empty() {
+            defs.entry(name).or_insert(UnitName::Func(pc, 0));
         }
     }
     // An alias is its target, perhaps through another alias.
     for s in &program.symbols {
         if s.is_alias && s.class == Token::Glo as i64 && s.defined_here && !s.name.is_empty() {
-            defs.entry(s.link_name().to_string())
-                .or_insert(UnitDef::Data(s.val.max(0) as u64));
+            (defs.entry(s.link_name())).or_insert(UnitName::Data(s.val.max(0) as u64));
         }
     }
     for _ in &program.function_aliases {
         for a in &program.function_aliases {
-            if let Some(&UnitDef::Text(off)) = defs.get(a.target.as_str())
+            if let Some(&UnitName::Func(pc, at)) = defs.get(a.target.as_str())
                 && !defs.contains_key(a.name.as_str())
             {
-                let off = off.wrapping_add_signed(a.addend as isize);
-                defs.insert(a.name.clone(), UnitDef::Text(off));
+                defs.insert(a.name.as_str(), UnitName::Func(pc, at + a.addend));
             }
         }
     }
     defs
+}
+
+/// [`unit_names`] over the lowered functions, placed in the unit's image.
+pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
+    let lowered = (build.func_names.iter().zip(&build.func_ent_pcs))
+        .filter(|&(_, &pc)| build.pc_to_native.get(pc).is_some())
+        .map(|(name, &pc)| (name.as_str(), pc));
+    (unit_names(program, lowered).into_iter())
+        .filter_map(|(name, def)| {
+            let def = match def {
+                UnitName::Data(off) => UnitDef::Data(off),
+                UnitName::Func(pc, at) => {
+                    UnitDef::Text(build.pc_to_native.get(pc)?.wrapping_add_signed(at as isize))
+                }
+            };
+            Some((String::from(name), def))
+        })
+        .collect()
 }
 
 /// The start and end symbols a link defines for the section `name`: the

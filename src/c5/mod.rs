@@ -25,6 +25,7 @@ pub(crate) mod ir;
 mod irgen;
 pub(crate) mod layout;
 mod lexer;
+mod line_marker;
 #[cfg(feature = "linker")]
 mod linker;
 pub mod lz;

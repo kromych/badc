@@ -3025,7 +3025,7 @@ impl<'p, 's> LinePass<'p, 's> {
             return Emitted::No;
         }
         if let Some(f) = file {
-            self.current_file = crate::c5::lexer::decode_string_body(f.as_bytes());
+            self.current_file = crate::c5::line_marker::decode_string_body(f.as_bytes());
         }
         self.marker(line);
         self.presumed = line;
@@ -3049,7 +3049,7 @@ impl<'p, 's> LinePass<'p, 's> {
                 let t = tail.trim();
                 t.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
             }) {
-                self.current_file = crate::c5::lexer::decode_string_body(f.as_bytes());
+                self.current_file = crate::c5::line_marker::decode_string_body(f.as_bytes());
             }
             self.marker(line);
             self.presumed = line;

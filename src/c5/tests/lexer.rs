@@ -328,7 +328,7 @@ fn line_text_by_number_honors_line_markers() {
 /// the name they encode (C99 6.4.4.4, 6.4.3).
 #[test]
 fn a_line_marker_names_the_file_its_literal_spells() {
-    use crate::c5::lexer::parse_line_marker;
+    use crate::c5::line_marker::parse_line_marker;
     for (marker, file) in [
         (" 1 \"caf\u{e9}.c\"", "caf\u{e9}.c"),
         (" 1 \"caf\\303\\251.c\"", "caf\u{e9}.c"),

@@ -201,7 +201,7 @@ impl AsmSourceMap {
             let marker = line
                 .trim_start()
                 .strip_prefix('#')
-                .and_then(|b| crate::c5::lexer::parse_line_marker(b.as_bytes()));
+                .and_then(|b| crate::c5::line_marker::parse_line_marker(b.as_bytes()));
             let Some((name, n, returning)) =
                 marker.and_then(|m| Some((m.file?, m.line, m.returning)))
             else {

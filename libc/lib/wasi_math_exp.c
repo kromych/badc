@@ -1421,13 +1421,8 @@ float tanhf(float x)
 extern double __wasi_ldbl_to_f64(long double ld);
 extern long double __wasi_f64_to_ldbl(double d);
 
-long double expl(long double x) { return __wasi_f64_to_ldbl(exp(__wasi_ldbl_to_f64(x))); }
-long double expm1l(long double x) { return __wasi_f64_to_ldbl(expm1(__wasi_ldbl_to_f64(x))); }
 long double powl(long double x, long double y) {
     return __wasi_f64_to_ldbl(pow(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
 }
-long double sinhl(long double x) { return __wasi_f64_to_ldbl(sinh(__wasi_ldbl_to_f64(x))); }
-long double coshl(long double x) { return __wasi_f64_to_ldbl(cosh(__wasi_ldbl_to_f64(x))); }
-long double tanhl(long double x) { return __wasi_f64_to_ldbl(tanh(__wasi_ldbl_to_f64(x))); }
 
 #endif /* __wasi__ */

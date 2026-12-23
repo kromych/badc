@@ -54,6 +54,17 @@ binary128 encoding. The `long double` functions of wasi_math_exp.c,
 wasi_math_log.c and wasi_math_special.c round their argument to double and
 call the double function.
 
+The file wasi_math_expl.c is derived from FreeBSD's lib/msun at the tag
+release/15.1.0, commit 96841ea08dcfa84b954a32dc5ae1a26c28966cf4, reduced to
+binary128. It holds the functions of the msun files listed beside it:
+
+  wasi_math_expl.c     ld128/k_expl.h, ld128/s_expl.c, src/e_sinhl.c,
+                       src/e_coshl.c, src/s_tanhl.c
+
+The ports drop the comments other than the notices, define the macros of
+src/math_private.h they use over the binary128 layout of long double, and
+rename a static name two files share.
+
 The functions whose results the interpreter computes from src/math come
 from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds
 cbrt.rs, wasi_math_exp.c holds exp.rs, exp2.rs, pow.rs, expf.rs, exp2f.rs
@@ -64,8 +75,8 @@ identifies the crate.
 
 musl's license follows, its copyright sign written "(c)" and its authors'
 names in ASCII, then its notes on the math library, then the libm crate's
-license. The notices of the files ported are at the top of each of the
-files above.
+license, then the licenses of the msun files. The notices of the files
+ported are at the top of each of the files above.
 
 ----------------------------------------------------------------------
 musl as a whole is licensed under the following standard MIT license:
@@ -216,4 +227,40 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+----------------------------------------------------------------------
+The msun files carry these licenses; each file holds the notices of the
+files it ports.
+
+BSD-2-Clause, in wasi_math_expl.c (Copyright (c) 2009-2013
+Steven G. Kargl):
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice unmodified, this list of conditions, and the following
+   disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Sun Microsystems' notice, in wasi_math_expl.c:
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
 ----------------------------------------------------------------------

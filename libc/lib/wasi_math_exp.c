@@ -1418,11 +1418,4 @@ float tanhf(float x)
 	return sign ? -t : t;
 }
 
-extern double __wasi_ldbl_to_f64(long double ld);
-extern long double __wasi_f64_to_ldbl(double d);
-
-long double powl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(pow(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
-}
-
 #endif /* __wasi__ */

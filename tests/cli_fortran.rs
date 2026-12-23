@@ -1800,14 +1800,21 @@ fn fortran_bind_c_structures_cross_by_value_both_ways() {
     if cfg!(target_os = "linux") {
         for cc in ["cc", "clang"] {
             let obj = format!("cside_{cc}.o");
+            // The hosted Linux link produces a PIE even where cc defaults to fixed addresses.
             let built = Command::new(cc)
-                .args(["-O1", "-c", "cside.c", "-o", &obj])
+                .args(["-O1", "-fPIE", "-c", "cside.c", "-o", &obj])
                 .current_dir(&dir)
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if common::requires(cc, built) {
-                c_sides.push((cc, obj));
+                .output();
+            if let Err(e) = &built
+                && e.kind() == std::io::ErrorKind::NotFound
+            {
+                common::skip(&format!("no {cc}"));
+                continue;
             }
+            let built = built.unwrap();
+            let err = String::from_utf8_lossy(&built.stderr);
+            assert!(built.status.success(), "C by {cc}: {err}");
+            c_sides.push((cc, obj));
         }
     }
     for (cc, c_side) in &c_sides {
@@ -1821,6 +1828,7 @@ fn fortran_bind_c_structures_cross_by_value_both_ways() {
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(out.status.success(), "C by {cc}, {opt}: {err}");
             let run = Command::new(&bin).output().unwrap();
+            assert!(run.status.success(), "C by {cc}, {opt}: {}", run.status);
             assert_eq!(
                 String::from_utf8_lossy(&run.stdout).trim(),
                 "c=0 f=0",

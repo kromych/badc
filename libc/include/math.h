@@ -660,6 +660,18 @@ typedef double double_t;
 #define MATH_ERREXCEPT 2
 #define math_errhandling MATH_ERREXCEPT
 
+// C17 7.12p8: the values ilogb returns for a zero and a NaN, the C library's.
+#if defined(__linux__) && defined(__aarch64__)
+#define FP_ILOGB0 (-2147483647)
+#define FP_ILOGBNAN 2147483647
+#elif defined(_WIN32)
+#define FP_ILOGB0 (-2147483647 - 1)
+#define FP_ILOGBNAN 2147483647
+#else
+#define FP_ILOGB0 (-2147483647 - 1)
+#define FP_ILOGBNAN (-2147483647 - 1)
+#endif
+
 // C99 7.12.3.1: floating-point category codes returned by fpclassify, the C
 // library's values, which code built against its headers exchanges.
 #ifndef FP_NAN

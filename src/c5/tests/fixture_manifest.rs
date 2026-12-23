@@ -487,6 +487,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("libc_math_special.c", 0),
     row("libc_math_nextafter.c", 0),
     row("libc_math_logb_lgamma_remquo_nexttoward.c", 0),
+    row("libc_math_ilogb_zero_and_nan.c", 0),
     row("asctime_r_copies_asctime_text.c", 0),
     row("libc_mlock_and_fmemopen.c", 0).skip(WINDOWS, "the target has no `<sys/mman.h>`"),
     row("socket_type_peek_and_pktinfo.c", 0).skip(WINDOWS, "the target has no `<netinet/in.h>`"),

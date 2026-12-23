@@ -12,7 +12,7 @@ use alloc::format;
 use super::super::fenv::{self, BINARY32, BINARY64, DIVBYZERO, INEXACT, INVALID, OVERFLOW};
 use super::Memory;
 use crate::c5::error::C5Error;
-use crate::c5::target::LongDoubleKind;
+use crate::c5::target::{LongDoubleKind, Target};
 
 /// The functions [`call`] computes; an `l` variant only where `long double`
 /// is `double`.
@@ -324,6 +324,16 @@ enum Width {
     Long,
 }
 
+/// C17 7.12p8's FP_ILOGB0 and FP_ILOGBNAN: the target C library's values,
+/// which <math.h> defines.
+fn fp_ilogb(target: Target) -> (i32, i32) {
+    match target {
+        Target::LinuxAarch64 => (-i32::MAX, i32::MAX),
+        t if t.is_windows() => (i32::MIN, i32::MAX),
+        _ => (i32::MIN, i32::MIN),
+    }
+}
+
 fn compute(
     name: &str,
     base: &str,
@@ -432,7 +442,10 @@ fn compute(
             if x == 0.0 || !x.is_finite() {
                 mem.fp.flags |= INVALID;
             }
+            let (zero, nan) = fp_ilogb(mem.target);
             i64::from(match single {
+                _ if x == 0.0 => zero,
+                _ if x.is_nan() => nan,
                 true => crate::math::ilogbf(x as f32),
                 false => crate::math::ilogb(x),
             })

@@ -119,12 +119,6 @@ float __math_invalidf(float);
 #include <limits.h>
 #include <stdlib.h>
 
-#ifndef FP_ILOGB0
-#define FP_ILOGB0 INT_MIN
-#endif
-#ifndef FP_ILOGBNAN
-#define FP_ILOGBNAN INT_MIN
-#endif
 #define a_clz_64(x) __builtin_clzll(x)
 
 extern double __wasi_ldbl_to_f64(long double ld);

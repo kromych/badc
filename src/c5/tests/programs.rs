@@ -10012,6 +10012,29 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
     }
 }
 
+/// C17 7.12p8 under the interpreter on every target: ilogb and ilogbf return
+/// the target library's FP_ILOGB0 for a zero and FP_ILOGBNAN for a NaN, as
+/// <math.h> defines them. TODO(#2755): ilogbl of a binary128 or x87 value.
+#[test]
+fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
+    let src = r#"
+        #include <math.h>
+        int main(void) {
+            volatile double z = 0.0, n = NAN;
+            volatile float zf = 0.0f, nf = NAN;
+            return (ilogb(z) != FP_ILOGB0) | (ilogb(n) != FP_ILOGBNAN) << 1 |
+                   (ilogbf(zf) != FP_ILOGB0) << 2 | (ilogbf(nf) != FP_ILOGBNAN) << 3;
+        }
+    "#;
+    for target in crate::Target::NATIVE {
+        let options = crate::CompileOptions::default();
+        let program = crate::Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .expect("compile");
+        assert_eq!(crate::Vm::new(program).run().expect("run"), 0, "{target:?}");
+    }
+}
+
 /// `<math.h>` under the interpreter on every target: the `libm` crate's
 /// values; under `MATH_ERREXCEPT`, a pole raising divide-by-zero, a domain
 /// error invalid, and an overflow overflow (C17 7.12.1); and the functions

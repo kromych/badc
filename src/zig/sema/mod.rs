@@ -4749,7 +4749,13 @@ impl Sema {
         self.ensure_type_laid_out(ty);
         self.lower_const_slots(val, file, span);
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        if serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs).is_none() {
+            self.err(
+                file,
+                span,
+                "a pointer relocation in a packed value must start on a byte boundary",
+            );
+        }
         (bytes, relocs)
     }
 

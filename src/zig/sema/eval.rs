@@ -3360,7 +3360,7 @@ impl Sema {
                     &v.val,
                     &mut bytes,
                     &mut relocs,
-                );
+                )?;
                 let n = self.types.bit_size_of(v.ty) as usize;
                 bytes.truncate(n.div_ceil(8));
                 if !n.is_multiple_of(8)

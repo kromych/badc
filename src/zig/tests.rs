@@ -15531,6 +15531,79 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_packed_pointer_relocation_requires_a_byte_boundary() {
+    for src in [
+        r#"
+var byte: u8 = 7;
+const P = packed struct { tag: u1, p: *u8 };
+var g: P = .{ .tag = 1, .p = &byte };
+pub fn main() u8 { return g.p.*; }
+"#,
+        r#"
+const P = packed struct { tag: u3, p: ?*const u8 };
+const Inner = packed struct { value: P };
+var g: Inner = .{ .value = .{ .tag = 7, .p = &@as(u8, 7) } };
+pub fn main() u8 { return g.value.p.?.*; }
+"#,
+    ] {
+        let errs = compile_errors(src);
+        let msg = "a pointer relocation in a packed value must start on a byte boundary";
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{}",
+            format_errors(src, &errs)
+        );
+    }
+}
+
+#[test]
+fn a_comptime_bitcast_cannot_read_a_packed_symbolic_address() {
+    for tag in ["u1", "u8"] {
+        let src = alloc::format!(
+            r#"
+var byte: u8 = 7;
+const P = packed struct {{ tag: {tag}, p: *u8 }};
+const val = P{{ .tag = 1, .p = &byte }};
+var g: @Int(.unsigned, @bitSizeOf(P)) = @bitCast(val);
+pub fn main() u8 {{ return @truncate(g); }}
+"#
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "unable to resolve comptime value"),
+            "{}",
+            format_errors(&src, &errs)
+        );
+    }
+}
+
+#[test]
+fn a_packed_pointer_uses_its_offset_in_the_enclosing_global() {
+    run_zig_both(
+        r#"
+var byte: u8 = 42;
+const Inner = packed struct { tag: u7, p: *u8 };
+const Outer = packed struct { flag: u1, value: Inner };
+var other: u8 = 1;
+var pair: [2]Outer = .{
+    .{ .flag = 0, .value = .{ .tag = 6, .p = &other } },
+    .{ .flag = 1, .value = .{ .tag = 7, .p = &byte } },
+};
+const P = packed struct { tag: u3, p: ?*u8 };
+var n: P = .{ .tag = 7, .p = @ptrFromInt(1234) };
+pub fn main() u8 {
+    if (pair[0].value.p != &other or pair[1].value.p != &byte) return 1;
+    if (pair[1].flag != 1 or pair[1].value.tag != 7) return 2;
+    if (@intFromPtr(n.p.?) != 1234 or n.tag != 7) return 3;
+    return pair[1].value.p.*;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn a_pointer_to_a_packed_field_is_a_bit_pointer_into_its_host() {
     run_zig_both(
         r#"

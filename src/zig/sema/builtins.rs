@@ -2563,7 +2563,7 @@ impl Sema {
         };
         let fty = u.fields.get(idx)?.ty;
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs);
+        serialize_comptime(&self.types, &self.heap, ty, val, &mut bytes, &mut relocs)?;
         if !relocs.is_empty() {
             return None;
         }
@@ -2587,9 +2587,16 @@ impl Sema {
         }
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
         let heap = &self.heap;
-        serialize_comptime(&self.types, heap, val.ty, &val.val, &mut bytes, &mut relocs);
-        if !relocs.is_empty() {
-            return None;
+        if serialize_comptime(&self.types, heap, val.ty, &val.val, &mut bytes, &mut relocs)
+            .is_none()
+            || !relocs.is_empty()
+        {
+            // A symbolic address has no concrete bits until link time.
+            return Some(if val.ty == dst {
+                val.val.clone()
+            } else {
+                ComptimeVal::RuntimeValue
+            });
         }
         if let Some(chunks) = self.types.bitcast_chunks(val.ty, dst) {
             let mut out = vec![0; self.types.size_of(dst) as usize];

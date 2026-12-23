@@ -160,6 +160,43 @@ fn a_missing_implementation_is_undefined_with_a_note() {
     }
 }
 
+/// Units compiled apart keep what only another unit reaches: a definition
+/// module's variable that only the program names, a `FOR "C"` module's
+/// variable that only C names, a module body and FINALLY part that nothing
+/// calls, and a procedure reached only through a constant.
+#[test]
+fn an_object_built_apart_keeps_what_only_other_units_reach() {
+    let dir = TempDir::new("def-binding-keep");
+    for (name, text) in [
+        ("keep/Keep.def", include_str!("def_binding/Keep.def")),
+        ("keep/Keep.mod", include_str!("def_binding/Keep.mod")),
+        (
+            "keep/KeepMain.mod",
+            include_str!("def_binding/KeepMain.mod"),
+        ),
+        ("keep/cvar.def", include_str!("def_binding/cvar.def")),
+        ("keep/cvar.mod", include_str!("def_binding/cvar.mod")),
+        ("keep/cio.def", include_str!("def_binding/cio.def")),
+        ("keep/cio.c", include_str!("def_binding/cio.c")),
+    ] {
+        dir.write(name, text);
+    }
+    let src = dir.path.join("keep");
+    let cio = dir.path.join("cio.o");
+    let out = badc(&src, &["-c", "cio.c", "-o", cio.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    for dialect in ["iso", "gm2-iso"] {
+        for opt in ["-O0", "-O"] {
+            let [main, keep, cvar] =
+                ["KeepMain", "Keep", "cvar"].map(|m| object(&src, dialect, opt, m));
+            let out = linked(&dir.path, &[&main, &keep, &cvar, &cio]);
+            let want = "body\nhook\nmain\nfinally\n";
+            assert_eq!(out.as_deref(), Ok(want), "{dialect} {opt}");
+        }
+    }
+}
+
 /// A procedure of a foreign module written in Modula-2 takes no open
 /// array: a C caller passes no HIGH.
 #[test]

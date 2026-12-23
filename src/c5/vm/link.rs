@@ -48,8 +48,6 @@ impl VmUnit {
         host_supplies: &dyn Fn(&str) -> bool,
     ) -> Result<Self, C5Error> {
         use crate::c5::codegen::ssa::shadow;
-        // A weak function nothing defines is the null address, as a link
-        // resolves it; only a call to it, when made, fails.
         let weak: BTreeSet<String> = (program.weak_link_names().into_iter())
             .map(String::from)
             .collect();
@@ -72,11 +70,6 @@ impl VmUnit {
             ));
         }
         shadow::bind_alias_imports(&program, &mut funcs);
-        for inst in funcs.iter_mut().flat_map(|f| f.insts.iter_mut()) {
-            if matches!(inst, Inst::ImmCode(pc) if weak_fn_pcs.contains(pc)) {
-                *inst = Inst::Imm(0);
-            }
-        }
         let mut code_relocs = core::mem::take(&mut program.code_relocs);
         crate::c5::codegen::bind_code_reloc_aliases(&program, &mut code_relocs);
         program.code_relocs = code_relocs;
@@ -579,7 +572,13 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
                 if named.contains(&(i as u32)) {
                     continue;
                 }
+                // A weak function no unit defines is the null address, as a
+                // link resolves it; only a call to it, when made, fails.
+                let null = |name: &String| u.weak.contains(name) && code(name).is_none();
                 match inst {
+                    Inst::ImmCode(pc) if u.imports.get(pc).is_some_and(null) => {
+                        *inst = Inst::Imm(0);
+                    }
                     Inst::Call { target_pc: pc, .. } | Inst::ImmCode(pc) => {
                         *pc = match u.imports.get(pc) {
                             Some(name) => match code(name) {

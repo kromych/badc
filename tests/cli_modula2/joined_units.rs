@@ -136,6 +136,15 @@ const WEAK_AND_STRONG: &[Case] = &[
         2,
     ),
     (
+        "a weak reference to a function of another unit",
+        &[
+            "__attribute__((weak)) int f(void); int (*p)(void) = f;\n\
+             int main(void) { return f && p == f ? f() : 9; }",
+            "int f(void) { return 2; }",
+        ],
+        2,
+    ),
+    (
         "a struct returned in memory",
         &[
             "struct s { long a[4]; }; __attribute__((weak)) struct s f(void) { return (struct s){{1}}; }\n\

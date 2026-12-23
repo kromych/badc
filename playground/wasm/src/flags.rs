@@ -1,9 +1,11 @@
-use badc::diag::{Config as DiagConfig, Level, WarningOption};
+use badc::diag::{Code, Config as DiagConfig, Diagnostic, Level, WarningOption};
 use badc::{
     Aarch64Features, AutoVarInit, BinaryFormat, CStd, CodeModel, CompileOptions, ExecForm,
     FpContract, NativeOptions, Sanitize, SanitizerCheck, StackProtector, Target, X86ExtOption,
     X86Features,
 };
+
+use crate::link::UnitKind;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RequestMode {
@@ -261,6 +263,61 @@ impl Default for FrontendOptions {
     }
 }
 
+/// The languages that take `option`, or `None` for one that goes to every unit
+/// or to the link.
+fn languages_of(option: &str) -> Option<&'static [UnitKind]> {
+    use UnitKind::{AsmWithCpp, C, C3, Fortran, Modula2, Zig};
+    const C_ONLY: &[&str] = &[
+        "-std=",
+        "-ansi",
+        "--gnu",
+        "-trigraphs",
+        "-ftrigraphs",
+        "-fno-trigraphs",
+        "-fno-builtin",
+        "-fbuiltin",
+        "-fwrapv",
+        "-fno-wrapv",
+        "-fstrict-overflow",
+        "-fno-strict-overflow",
+        "-fsigned-char",
+        "-funsigned-char",
+        "-fshort-wchar",
+        "-fno-short-wchar",
+        "-fms-extensions",
+        "-fno-ms-extensions",
+        "-ffp-contract=",
+        "-ftrivial-auto-var-init=",
+        "-fsanitize",
+        "-fno-sanitize",
+    ];
+    const FORTRAN: &[&str] = &[
+        "--fortran-",
+        "-ffree-form",
+        "-ffixed-",
+        "-fdefault-",
+        "-fimplicit-none",
+        "-cpp",
+        "-nocpp",
+    ];
+    let is = |prefixes: &[&str]| prefixes.iter().any(|p| option.starts_with(p));
+    if is(C_ONLY) {
+        Some(&[C])
+    } else if is(&["-D", "-U", "-I", "-iquote", "-isystem"]) {
+        Some(&[C, AsmWithCpp, Fortran])
+    } else if is(FORTRAN) {
+        Some(&[Fortran])
+    } else if is(&["--m2-"]) {
+        Some(&[Modula2])
+    } else if is(&["--c3-"]) {
+        Some(&[C3])
+    } else if is(&["--zig-"]) {
+        Some(&[Zig])
+    } else {
+        None
+    }
+}
+
 pub struct ParsedFlags {
     pub target: Target,
     /// A `--target` flag names it.
@@ -282,6 +339,42 @@ pub struct ParsedFlags {
     /// The `-l<name>` libraries, which the link resolves against what the
     /// target describes: its C library and, on Windows, the system DLLs.
     pub libs: Vec<String>,
+    pub language_options: LanguageOptions,
+}
+
+/// The options given that only some languages take, with those languages.
+pub struct LanguageOptions {
+    given: Vec<(String, &'static [UnitKind])>,
+    /// The level of the warning for one without effect.
+    level: Level,
+}
+
+impl LanguageOptions {
+    /// A warning for each option that no unit of `kinds` takes.
+    pub fn unused(&self, kinds: &[UnitKind]) -> Vec<Diagnostic> {
+        let (code, level) = (Code::UNUSED_COMMAND_LINE_ARGUMENT, self.level);
+        (self.given.iter())
+            .filter(|(_, takers)| {
+                level > Level::Ignore && !takers.iter().any(|k| kinds.contains(k))
+            })
+            .map(|(option, takers)| {
+                let names: Vec<&str> = (takers.iter())
+                    .map(|kind| match kind {
+                        UnitKind::AsmWithCpp => "preprocessed assembly",
+                        other => other.language(),
+                    })
+                    .collect();
+                let names = match names.as_slice() {
+                    [start @ .., last] if start.len() > 1 => {
+                        format!("{}, and {last}", start.join(", "))
+                    }
+                    _ => names.join(" and "),
+                };
+                let text = format!("`{option}` has no effect here: it applies to {names} sources");
+                Diagnostic::new(code, level, None, text)
+            })
+            .collect()
+    }
 }
 
 /// Split a shell-like CLI options string into tokens, honoring single/double
@@ -442,6 +535,9 @@ pub fn parse_cli_flags(
     let mut defines: Vec<(String, String)> = Vec::new();
     let mut undefines: Vec<String> = Vec::new();
     let mut diag = DiagConfig::new();
+    // On without `-Wall`: an option without effect is otherwise not noticed.
+    diag.set_level(Code::UNUSED_COMMAND_LINE_ARGUMENT, Level::Warning);
+    let mut language_options = Vec::new();
     let mut std_ver = CStd::default();
     let mut gnu_dialect = false;
     let mut gnu_compat = false;
@@ -489,6 +585,14 @@ pub fn parse_cli_flags(
         if arg == "--" {
             prog_args.extend(tokens[i..].iter().cloned());
             break;
+        }
+        if let Some(languages) = languages_of(arg) {
+            let separate = matches!(arg, "-D" | "-U" | "-I" | "-iquote" | "-isystem");
+            let value = tokens.get(i).filter(|_| separate);
+            let option = value.map_or(arg.to_string(), |value| format!("{arg} {value}"));
+            if !language_options.iter().any(|(given, _)| *given == option) {
+                language_options.push((option, languages));
+            }
         }
 
         if let Some(opt) = ["-I", "-iquote", "-isystem"]
@@ -941,6 +1045,10 @@ pub fn parse_cli_flags(
         diag.pre_c99(true);
     }
 
+    let language_options = LanguageOptions {
+        given: language_options,
+        level: diag.level(Code::UNUSED_COMMAND_LINE_ARGUMENT),
+    };
     let mut copts = CompileOptions::default()
         .with_source_label("playground.c")
         .with_defines(defines)
@@ -1004,6 +1112,7 @@ pub fn parse_cli_flags(
 
     Ok(ParsedFlags {
         libs,
+        language_options,
         target,
         names_target,
         frontend,

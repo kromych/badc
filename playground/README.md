@@ -44,6 +44,8 @@ server beyond the one that serves the files. The site is published at
   module instead: `use a::b` names the project's directory `a/b`. A module
   that no other uses, such as the one with `main`, exports plain names, which
   C units and other modules reach as they are or by `@symbol`.
+  An option goes to the languages that take it, such as `-fwrapv` to C and not
+  to Hare; a warning names each one that no file of the project takes.
 * **Run:** the program is compiled to WebAssembly and runs in a Web Worker,
   or runs there in badc's interpreter (see *Engines*), with stdout and stderr
   streamed as it runs.

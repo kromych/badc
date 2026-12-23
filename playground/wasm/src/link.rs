@@ -24,7 +24,7 @@ use badc::{
 };
 
 use crate::bindings;
-use crate::flags::{BinaryKind, FrontendOptions};
+use crate::flags::{BinaryKind, FrontendOptions, LanguageOptions};
 use crate::hare::{self, HareModule};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,12 +73,14 @@ pub struct ProjectFile {
     pub frontend: FrontendOptions,
     /// For a Hare unit, the module it is.
     pub hare: Option<HareModule>,
+    /// Warnings of the command line, reported with this unit's own.
+    pub option_warnings: Vec<Diagnostic>,
 }
 
 /// The units of the frontend languages among `files`: one per Hare module, and
 /// one per other language, holding all its files and named after its program
 /// module or its first file.
-pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
+fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
     let hare_files: Vec<&ProjectFile> = (files.iter())
         .filter(|f| f.kind == UnitKind::Hare)
         .collect();
@@ -117,6 +119,7 @@ pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<P
                 .collect(),
             frontend,
             hare: None,
+            option_warnings: Vec::new(),
         })
     });
     others.chain(hare::units(&hare_files, frontend)).collect()
@@ -710,8 +713,40 @@ pub struct LinkedBuild {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// The units a project's files compile as, the C and assembly files first.
+/// The first one carries the warnings of the command line.
+pub fn project_units(
+    files: Vec<ProjectFile>,
+    frontend: FrontendOptions,
+    options: &LanguageOptions,
+) -> Vec<ProjectFile> {
+    let frontend_units = frontend_units(&files, frontend);
+    let mut units: Vec<ProjectFile> = (files.into_iter())
+        .filter(|f| f.kind != UnitKind::HeaderOrData && !f.kind.is_frontend())
+        .chain(frontend_units)
+        .collect();
+    let kinds: Vec<UnitKind> = units.iter().map(|u| u.kind).collect();
+    if let Some(first) = units.first_mut() {
+        first.option_warnings = options.unused(&kinds);
+    }
+    units
+}
+
 /// Compile one unit; `hosted` says whether the image has the C library.
 pub fn compile_unit(
+    file: &ProjectFile,
+    target: Target,
+    base_copts: &CompileOptions,
+    hosted: bool,
+) -> Result<Program, C5Error> {
+    let mut program = compile_source(file, target, base_copts, hosted)?;
+    program
+        .warnings
+        .splice(0..0, file.option_warnings.iter().cloned());
+    Ok(program)
+}
+
+fn compile_source(
     file: &ProjectFile,
     target: Target,
     base_copts: &CompileOptions,

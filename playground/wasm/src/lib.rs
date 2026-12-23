@@ -838,6 +838,7 @@ pub(crate) fn prepare_project_files(
             group: Vec::new(),
             frontend: Default::default(),
             hare: None,
+            option_warnings: Vec::new(),
         });
     }
 
@@ -1314,13 +1315,8 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
         }
     }
 
-    // Each frontend language's files compile together, as one unit.
-    let frontend_units = link::frontend_units(&project_files, parsed.frontend);
-    let units: Vec<&ProjectFile> = project_files
-        .iter()
-        .filter(|f| !matches!(f.kind, UnitKind::HeaderOrData) && !f.kind.is_frontend())
-        .chain(&frontend_units)
-        .collect();
+    let units = link::project_units(project_files, parsed.frontend, &parsed.language_options);
+    let units: Vec<&ProjectFile> = units.iter().collect();
 
     if units.is_empty() {
         return error_response(

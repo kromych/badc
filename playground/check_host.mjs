@@ -307,4 +307,29 @@ export fn main() void = if (!same("a", "b")) abort("not the project's own runtim
   console.log("7. Hare modules by directory: private names, @symbol, use, messages: ok");
 }
 
+// 8. An option goes to the units whose language takes it. One that no unit
+//    takes is reported once, unless the flags turn the warning off.
+{
+  const hare = { name: "main.ha", content: "export fn main() void = void;\n" };
+  const c = { name: "part.c", content: "int part(void) { return N; }\n" };
+  const run = (flags, files, mode) => request({ mode, flags, files }).meta;
+  const warnings = (flags, files, mode) => {
+    const meta = run(flags, files, mode);
+    assert.ok(meta.ok, JSON.stringify(meta));
+    return meta.diagnostics.map((d) => `${d.severity}: ${d.text}`);
+  };
+  const unused = (option, languages) => `warning: \`${option}\` has no effect here: it applies to ${languages} sources`;
+  for (const mode of ["run", "run-wasm", "asm", "build", "check"]) {
+    assert.deepEqual(warnings("-O -fwrapv -DN=1", [hare, c], mode), [], mode);
+    assert.deepEqual(warnings("-O -Wall -fwrapv -fwrapv -D N=1 --m2-no-checks", [hare], mode), [
+      unused("-fwrapv", "C"),
+      unused("-D N=1", "C, preprocessed assembly, and Fortran"),
+      unused("--m2-no-checks", "Modula-2"),
+    ], mode);
+  }
+  for (const off of ["-w", "-Wno-unused-command-line-argument"]) assert.deepEqual(warnings(`-fwrapv ${off}`, [hare]), []);
+  assert.equal(run("-fwrapv -Werror", [hare]).ok, false);
+  console.log("8. options per language, and those no unit takes: ok");
+}
+
 console.log("all playground host checks passed");

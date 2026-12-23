@@ -8,7 +8,7 @@ use badc::{
 
 use crate::flags::parse_cli_flags;
 use crate::json::JsonObj;
-use crate::link::{self, ProjectFile, UnitKind};
+use crate::link::{self, ProjectFile};
 use crate::{
     BrowserHost, MACRO_EXPANSION_LIMIT, STATIC_STORAGE_LIMIT, VM_MEMORY_LIMIT, WASM_STACK_BYTES,
     attach_playground_headers, compile_interp_project, epoch_secs, pack_bytes,
@@ -294,12 +294,8 @@ pub fn handle_debug_start(req: &[u8]) -> u64 {
     let user_file_names: Vec<String> = project_files.iter().map(|f| f.name.clone()).collect();
     let copts = attach_playground_headers(copts, prepared.virtual_files);
 
-    let frontend_units = link::frontend_units(&project_files, parsed.frontend);
-    let units: Vec<&ProjectFile> = project_files
-        .iter()
-        .filter(|f| !matches!(f.kind, UnitKind::HeaderOrData) && !f.kind.is_frontend())
-        .chain(&frontend_units)
-        .collect();
+    let units = link::project_units(project_files, parsed.frontend, &parsed.language_options);
+    let units: Vec<&ProjectFile> = units.iter().collect();
 
     let compiled = match compile_interp_project(
         &units,

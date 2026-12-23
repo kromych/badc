@@ -120,6 +120,7 @@ pub fn units(files: &[&ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFi
                 imports,
                 project: project.clone(),
             }),
+            option_warnings: Vec::new(),
         });
     }
     units

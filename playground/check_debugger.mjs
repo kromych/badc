@@ -410,6 +410,9 @@ int main(void) {
   assert.equal(callJson(wasm.wasm_debug_cmd, new Uint8Array(0)).ok, false);
   // A begin with no breakpoint list is malformed.
   assert.equal(callJson(wasm.wasm_debug_start, encodeDebugStart({ files: [{ name: "main.c", content: "int main(void) { return 0; }\n" }] })).status, "ready");
+  // An option that no unit takes is reported to a session as to a run.
+  const started = callJson(wasm.wasm_debug_start, encodeDebugStart({ flags: "--m2-no-checks", files: [{ name: "main.c", content: "int main(void) { return 0; }\n" }] }));
+  assert.deepEqual(started.diagnostics.map((d) => d.text), ["`--m2-no-checks` has no effect here: it applies to Modula-2 sources"]);
   const truncated = encodeDebugCmd({ op: "begin", startAction: "pause", breakpoints: [] });
   assert.equal(callJson(wasm.wasm_debug_cmd, truncated.subarray(0, truncated.length - 4)).ok, false);
 

@@ -11651,6 +11651,14 @@ impl<'a> FnAnalyzer<'a> {
                     TypeKind::Enum(_) => HirCastKind::EnumFromInt,
                     _ => HirCastKind::IntToInt,
                 };
+                if name == "enumFromInt"
+                    && let Some(val) = self
+                        .const_value(&v)
+                        .map(|n| TypedComptime::new(v.ty, n))
+                        .or_else(|| self.try_eval_comptime(args[0], None))
+                {
+                    self.sema.enum_from_int(self.file, span, dst, val);
+                }
                 HirExpr {
                     kind: HirExprKind::Cast {
                         kind,

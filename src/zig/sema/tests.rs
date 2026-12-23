@@ -322,6 +322,48 @@ fn a_comptime_only_answer_is_kept_for_a_resolved_type() {
     assert_eq!(types.comptime_only_final(outer), Some(false));
 }
 
+/// A function body's `@enumFromInt` checks a comptime-known operand against
+/// the tag type and, on an exhaustive enum, the declared values.
+#[test]
+fn enum_from_int_checks_known_operands_in_a_function() {
+    for (decl, value, want) in [
+        (
+            "enum(u8) { a = 0, b = 9 }",
+            "@as(u8, 3)",
+            "has no tag with value `3`",
+        ),
+        (
+            "enum(i8) { a = -2, b = 9 }",
+            "-3",
+            "has no tag with value `-3`",
+        ),
+        (
+            "enum(u128) { a = 1 << 127, b = 9 }",
+            "(1 << 127) + 3",
+            "has no tag with value `170141183460469231731687303715884105731`",
+        ),
+        (
+            "enum(i8) { a, _ }",
+            "-129",
+            "out of range of non-exhaustive enum",
+        ),
+    ] {
+        let src = format!(
+            "const E = {decl}; export fn f() u8 {{ const e: E = @enumFromInt({value}); \
+             return @intFromBool(e == .a); }}"
+        );
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    let src = "const E = enum(u8) { a, b = 9 }; const N = enum(u8) { a, _ };\n\
+               export fn f(n: u8) u8 {const e: E = @enumFromInt(n); const b: N = @enumFromInt(3);\n\
+               return @intFromBool(e == @as(E, @enumFromInt(9))) + @intFromEnum(b); }";
+    analyze_source(src).expect(src);
+}
+
 /// Enum and tagged union tag values are values of the tag type: an explicit
 /// one is coerced to it, an implicit one is the previous plus one, and no
 /// value is taken twice. `@intFromEnum` and `@enumFromInt` read them exactly.

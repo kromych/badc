@@ -1620,16 +1620,18 @@ def fuzz(args):
                         os.makedirs(kept, exist_ok=True)
                         for path in case.files:
                             shutil.copy(os.path.join(cwd, path), kept)
-                elif verdict in ("skip", "disagree") and args.verbose:
+                elif verdict == "disagree" and args.verbose:
+                    print(f"shape_fuzz: {name} seed {seed}: {detail}")
+                elif verdict == "skip" and args.verbose:
                     print(f"shape_fuzz: {name} seed {seed}: skipped, {detail}")
         counts = f"{tally['ok']} agree, {tally['differ']} differ, {tally['skip']} skipped"
         if tally["disagree"]:
             counts += f", {tally['disagree']} that {cc} and {followed} pass differently"
         print(f"shape_fuzz: {name}: {counts}")
         failed |= tally["differ"] > 0
-        # A generator the reference rejects wholesale checks nothing.
-        if tally["ok"] == 0 and tally["differ"] == 0:
-            print(f"shape_fuzz: {name}: the reference built none of its programs", file=sys.stderr)
+        # A reference disagreement includes a comparison with GCC.
+        if not (tally["ok"] or tally["differ"] or tally["disagree"]):
+            print(f"shape_fuzz: {name}: no programs were checked", file=sys.stderr)
             failed = True
     finally:
         if wasm_ref_root:
@@ -1726,6 +1728,12 @@ def self_test():
     ):
         got = judge_calls(lambda callee, caller, t=table: t[(callee[0], caller[0])], ["ref"], ["badc"], ["badc-O"], followed)
         check(f"calls judges {what}", got[0], verdict)
+    args = argparse.Namespace(cc="clang", badc="badc", target="", only=["calls"],
+                              seed=1, count=1, keep=None, verbose=False)
+    for verdict, status in (("disagree", 0), ("differ", 1), ("skip", 1)):
+        with mock.patch.dict(globals(), reference_compiler=lambda cc: cc, followed_reference=lambda _: "gcc",
+                             check_calls=mock.Mock(return_value=(verdict, "")), print=mock.Mock()):
+            check(f"a single calls verdict of {verdict}", fuzz(args), status)
     dropped = {generate("dropped", seed).files["main.c"] for seed in range(400)}
     check("dropped reaches every static in every operand", len(dropped), len(DROPPED_STATICS) * len(DROPPED_OPERANDS))
     check("the first difference names both sides", first_difference("a\nb\n", "a\nc\n"), "reference `b`, badc `c`")
@@ -1747,7 +1755,7 @@ def main():
     parser.add_argument("--count", type=int, default=10, help="seeds per generator (default 10)")
     parser.add_argument("--only", action="append", choices=list(GENERATORS), help="run this generator")
     parser.add_argument("--keep", help="directory that takes the programs that differ")
-    parser.add_argument("--verbose", action="store_true", help="name each skipped program")
+    parser.add_argument("--verbose", action="store_true", help="report skipped programs and reference disagreements")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     return self_test() if args.self_test else fuzz(args)

@@ -79,6 +79,15 @@ const TAG_MASK_32: i64 = 0xE000_0000;
 const CODE_POSITION_MASK_32: i64 = 0xC000_0000;
 const PAYLOAD_MASK_32: i64 = 0x1FFF_FFFF;
 
+/// First value that would occupy a tag bit of a function pointer.
+pub(super) fn code_addr_limit(target: crate::badc_codegen::target::Target) -> u64 {
+    if target.ptr_width_bytes() == 4 {
+        PAYLOAD_MASK_32 as u64 + 1
+    } else {
+        CODE_POSITION_TAG as u64
+    }
+}
+
 pub(super) fn tag_code_addr(target: crate::badc_codegen::target::Target, pc: usize) -> i64 {
     if target.ptr_width_bytes() == 4 {
         CODE_ADDR_TAG_32 | ((pc as i64) & PAYLOAD_MASK_32)

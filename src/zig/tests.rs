@@ -9732,20 +9732,19 @@ pub fn main() u8 {
 }
 "#;
     run_zig_both(src, 0);
-    // TODO(#2555): the VM's code addresses do not carry the alignment.
     let addr = r#"
-fn overaligned_fn() align(0x1000) i32 {
-    return 42;
-}
 fn other() i32 {
     return 1;
+}
+fn overaligned_fn() align(0x1000) i32 {
+    return 42;
 }
 pub fn main() u8 {
     if (other() + overaligned_fn() != 43) return 2;
     return @intFromBool(@intFromPtr(&overaligned_fn) & (0x1000 - 1) != 0);
 }
 "#;
-    assert_eq!(run_zig_jit(addr), 0);
+    run_zig_both(addr, 0);
 }
 
 /// `if (eu) |*v|` binds `v` to a pointer into the error union's payload.

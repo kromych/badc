@@ -1,5 +1,6 @@
 //! Patterns.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -7,6 +8,7 @@ use super::body::*;
 use super::defs::*;
 use super::infer::VarKind;
 use super::path::Item;
+use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::types::{FloatKind, IntKind, TypeId};
@@ -41,15 +43,46 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The type under the references that a pattern without `&` looks through, and how its
-    /// variables bind then.
-    fn peel(&mut self, ty: Ty, mode: Option<bool>) -> Res<(Ty, Option<bool>)> {
+    /// The type under the references and smart pointers of `ty` that the pattern `key` looks
+    /// through, and how its variables bind then. The pattern is for values of `own`, or for a type
+    /// that is not a struct, union, or enum.
+    fn peel(
+        &mut self,
+        key: Key,
+        ty: Ty,
+        mode: Option<bool>,
+        own: Option<AdtId>,
+    ) -> Res<(Ty, Option<bool>)> {
         let (mut ty, mut mode) = (self.structural(ty)?, mode);
-        while let TyKind::Ref(mutable, inner) = self.kind(ty) {
-            mode = Some(mutable && mode.unwrap_or(true));
-            ty = self.structural(inner)?;
+        let mut pointers = Vec::new();
+        loop {
+            let target = match self.kind(ty) {
+                TyKind::Ref(mutable, inner) => {
+                    mode = Some(mutable && mode.unwrap_or(true));
+                    Some(inner)
+                }
+                TyKind::Adt(id, _) if Some(id) != own => self.pure_deref(ty),
+                _ => None,
+            };
+            let Some(target) = target else { break };
+            pointers.push(ty);
+            ty = self.structural(target)?;
+        }
+        if !pointers.is_empty() {
+            self.out.pointers.insert(key, pointers);
         }
         Ok((ty, mode))
+    }
+
+    /// The target of a smart pointer that patterns look through.
+    fn pure_deref(&mut self, ty: Ty) -> Option<Ty> {
+        let trait_id = self.cx.lang.deref_pure?;
+        let args = Rc::new([Arg::Ty(ty)]);
+        let goal = Pred::Trait(TraitRef { trait_id, args });
+        match self.cx.holds(&goal, 0) {
+            Holds::Yes => self.cx.deref(ty),
+            _ => None,
+        }
     }
 
     /// Checks `pat` against `ty`. In a `mode`, an identifier binds by reference.
@@ -82,9 +115,9 @@ impl Checker<'_> {
                     None => Ok(()),
                 }
             }
-            PatKind::Lit(lit) => self.lit_pat(lit, ty, mode),
+            PatKind::Lit(lit) => self.lit_pat(key, lit, ty, mode),
             PatKind::Range { lo, hi, .. } => {
-                let (ty, _) = self.peel(ty, mode)?;
+                let (ty, _) = self.peel(key, ty, mode, None)?;
                 for e in [lo, hi].into_iter().flatten() {
                     let t = self.expr(e, Expect::Has(ty))?;
                     self.equate(ty, t)?;
@@ -109,27 +142,25 @@ impl Checker<'_> {
             }
             PatKind::TupleStruct(p) => {
                 let (variant, args) = self.variant_path(&p.path, &[], pat.span)?;
-                let (_, mode) = self.peel_to(ty, mode, &variant, &args)?;
+                let (_, mode) = self.peel_to(key, ty, mode, &variant, &args)?;
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(key, variant);
                 self.elems(&p.elems, p.rest_pos, &fields, mode, out)
             }
             PatKind::Struct(p) => {
                 let (variant, args) = self.variant_path(&p.path, &p.ty_args, pat.span)?;
-                let (_, mode) = self.peel_to(ty, mode, &variant, &args)?;
+                let (_, mode) = self.peel_to(key, ty, mode, &variant, &args)?;
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(key, variant);
-                for f in &p.fields {
-                    let name = self.sema.tys.symbol(&f.name);
-                    let Some((_, t)) = fields.iter().find(|(n, _)| *n == name) else {
-                        return self.err(alloc::format!("no field `{}`", f.name));
-                    };
-                    self.pat(&f.pat, *t, mode, out)?;
+                let names: Vec<&str> = p.fields.iter().map(|f| f.name.as_str()).collect();
+                let given = self.pattern_fields(&variant, &names, p.rest)?;
+                for (f, i) in p.fields.iter().zip(given) {
+                    self.pat(&f.pat, fields[i].1, mode, out)?;
                 }
                 Ok(())
             }
             PatKind::Tuple { elems, rest_pos } => {
-                let (ty, mode) = self.peel(ty, mode)?;
+                let (ty, mode) = self.peel(key, ty, mode, None)?;
                 let len = match self.kind(ty) {
                     TyKind::Tuple(ts) if rest_pos.is_some() => ts.len().max(elems.len()),
                     _ if rest_pos.is_some() => {
@@ -146,7 +177,7 @@ impl Checker<'_> {
                 self.elems(elems, rest_pos.map(|p| p as usize), &fields, mode, out)
             }
             PatKind::Slice(p) => {
-                let (ty, mode) = self.peel(ty, mode)?;
+                let (ty, mode) = self.peel(key, ty, mode, None)?;
                 let count = p.prefix.len() + p.suffix.len();
                 if self.is_var(ty) && p.rest.is_none() {
                     let elem = self.fresh();
@@ -247,12 +278,13 @@ impl Checker<'_> {
     /// The type and the mode under the references, with the type made that of the variant.
     fn peel_to(
         &mut self,
+        key: Key,
         ty: Ty,
         mode: Option<bool>,
         variant: &Variant,
         args: &[Arg],
     ) -> Res<(Ty, Option<bool>)> {
-        let (ty, mode) = self.peel(ty, mode)?;
+        let (ty, mode) = self.peel(key, ty, mode, Some(variant.adt))?;
         let own = self.sema.tys.adt(variant.adt, args.to_vec());
         self.equate(ty, own)?;
         Ok((ty, mode))
@@ -362,22 +394,31 @@ impl Checker<'_> {
                     return Ok(());
                 }
                 // A constant that is not a reference matches what references point to.
-                let (ty, _) = self.peel(ty, mode)?;
+                let own = match self.kind(t) {
+                    TyKind::Adt(id, _) => Some(id),
+                    _ => None,
+                };
+                let (ty, _) = self.peel(key, ty, mode, own)?;
                 self.equate(ty, t)
             }
             PatPath::Variant(v, args) => {
-                self.peel_to(ty, mode, &v, &args)?;
+                self.peel_to(key, ty, mode, &v, &args)?;
                 self.out.variants.insert(key, v);
                 Ok(())
             }
         }
     }
 
-    fn lit_pat(&mut self, lit: &LitPat, ty: Ty, mode: Option<bool>) -> Res<()> {
+    fn lit_pat(&mut self, key: Key, lit: &LitPat, ty: Ty, mode: Option<bool>) -> Res<()> {
         let u8_ty = self.sema.tys.int(IntKind::U8);
         let own = match lit {
             LitPat::Str(_) => {
                 let str_ty = self.sema.tys.str;
+                // The literal is a reference, but it matches the string of a smart pointer.
+                if let Some(pointers) = self.pointers_to(ty, str_ty)? {
+                    self.out.pointers.insert(key, pointers);
+                    return Ok(());
+                }
                 let own = self.sema.tys.reference(false, str_ty);
                 return self.equate(ty, own);
             }
@@ -408,8 +449,27 @@ impl Checker<'_> {
             LitPat::Char(_) => self.sema.tys.char,
             LitPat::Byte(_) => u8_ty,
         };
-        let (ty, _) = self.peel(ty, mode)?;
+        let (ty, _) = self.peel(key, ty, mode, None)?;
         self.equate(ty, own)
+    }
+
+    /// The pointers from `ty` to a place of type `target`, one of which is a smart pointer.
+    fn pointers_to(&mut self, ty: Ty, target: Ty) -> Res<Option<Vec<Ty>>> {
+        let (mut ty, mut pointers, mut is_smart) = (self.structural(ty)?, Vec::new(), false);
+        while ty != target {
+            let next = match self.kind(ty) {
+                TyKind::Ref(_, inner) => Some(inner),
+                TyKind::Adt(..) => {
+                    is_smart = true;
+                    self.pure_deref(ty)
+                }
+                _ => None,
+            };
+            let Some(next) = next else { return Ok(None) };
+            pointers.push(ty);
+            ty = self.structural(next)?;
+        }
+        Ok(is_smart.then_some(pointers))
     }
 
     pub(super) fn float_ty(&mut self, suffix: Option<&crate::rust::token::FloatSuffix>) -> Ty {

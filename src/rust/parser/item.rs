@@ -1886,6 +1886,7 @@ impl<'a> Parser<'a> {
                         },
                     )],
                     base: None,
+                    has_rest: false,
                 })),
                 span: sp,
             };
@@ -2713,7 +2714,7 @@ impl<'a> Parser<'a> {
                                 TemplateItem::Token(Token::new(TokenKind::Bang, sp)),
                                 TemplateItem::Group(
                                     Delim::Paren,
-                                    sp,
+                                    (false, false),
                                     alloc::vec![TemplateItem::Repeat {
                                         items: alloc::vec![TemplateItem::MetaVar(
                                             String::from("__t"),

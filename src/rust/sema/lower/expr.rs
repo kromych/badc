@@ -170,7 +170,12 @@ impl Lowerer<'_> {
                 HirExprKind::ArrayRepeat { value, len }
             }
             ExprKind::StructLit(s) => return self.struct_literal(e, s, ty),
-            ExprKind::Closure { params, body, .. } => return self.closure(e, params, body, ty),
+            ExprKind::Closure {
+                attrs,
+                params,
+                body,
+                ..
+            } => return self.closure(e, attrs, params, body, ty),
             ExprKind::Async(a) => return self.coroutine(e, a, ty),
             ExprKind::Range { start, end, .. } => {
                 let tys = self.field_tys(ty, 0);
@@ -663,14 +668,11 @@ impl Lowerer<'_> {
         let is_given = |i: &usize| fields.iter().any(|(j, _)| j == i);
         let missing: Vec<usize> = (0..tys.len()).filter(|i| !is_given(i)).collect();
         let Some(base) = &s.base else {
-            return self.aggregate(ty, variant, fields, span);
-        };
-        if is_rest(base) {
-            for i in missing {
+            for i in missing.into_iter().filter(|_| s.has_rest) {
                 fields.push((i, self.default_field(ty, variant as usize, i, span)?));
             }
             return self.aggregate(ty, variant, fields, span);
-        }
+        };
         if self.is_place(base) {
             let base = self.place(base, false)?;
             for i in missing {

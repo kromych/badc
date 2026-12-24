@@ -861,25 +861,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.eat(&TokenKind::LParen) {
-                let mut args = Vec::new();
-                while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    let aattrs = self.parse_outer_attrs()?;
-                    let enabled = self.cfg.attrs_enabled(&aattrs);
-                    let prev_skip = self.skip_macros;
-                    if !enabled {
-                        self.skip_macros = true;
-                    }
-                    let arg = self.parse_expr();
-                    self.skip_macros = prev_skip;
-                    let arg = arg?;
-                    if enabled {
-                        args.push(arg);
-                    }
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
-                    }
-                }
-                let end = self.expect(&TokenKind::RParen)?;
+                let (args, end) = self.parse_expr_list(&TokenKind::RParen)?;
                 let span = base.span.merge(end);
                 base = Expr {
                     kind: ExprKind::Call {
@@ -930,25 +912,7 @@ impl<'a> Parser<'a> {
                     Vec::new()
                 };
                 if self.eat(&TokenKind::LParen) {
-                    let mut args = Vec::new();
-                    while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                        let aattrs = self.parse_outer_attrs()?;
-                        let enabled = self.cfg.attrs_enabled(&aattrs);
-                        let prev_skip = self.skip_macros;
-                        if !enabled {
-                            self.skip_macros = true;
-                        }
-                        let arg = self.parse_expr();
-                        self.skip_macros = prev_skip;
-                        let arg = arg?;
-                        if enabled {
-                            args.push(arg);
-                        }
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    let end = self.expect(&TokenKind::RParen)?;
+                    let (args, end) = self.parse_expr_list(&TokenKind::RParen)?;
                     let span = base.span.merge(end);
                     base = Expr {
                         kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
@@ -975,6 +939,18 @@ impl<'a> Parser<'a> {
             break;
         }
         Ok(base)
+    }
+
+    /// The expressions separated by commas up to `close`, and the place of `close`.
+    fn parse_expr_list(&mut self, close: &TokenKind) -> Result<(Vec<Expr>, Span), RustError> {
+        let mut list = Vec::new();
+        while !self.at(close) && !self.at_eof() {
+            list.extend(self.parse_cfg_elem_expr()?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok((list, self.expect(close)?))
     }
 
     /// Parse an expression element in a comma-delimited list (such as `[...]`),
@@ -1005,7 +981,7 @@ impl<'a> Parser<'a> {
             }
             let e = self.parse_cfg_elem_expr()?;
             self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
-            return Ok(e);
+            return Ok(e.map(|e| e.with_attrs(eattrs)));
         }
         let eattrs = self.parse_outer_attrs()?;
         if !self.cfg.attrs_enabled(&eattrs) {
@@ -1066,7 +1042,7 @@ impl<'a> Parser<'a> {
             }
             self.pos = save;
         }
-        self.parse_expr().map(Some)
+        Ok(Some(self.parse_expr()?.with_attrs(eattrs)))
     }
 
     fn parse_turbofish(&mut self) -> Result<Vec<GenericArg>, RustError> {
@@ -1134,6 +1110,7 @@ impl<'a> Parser<'a> {
                             } = *__qe;
                             TypeExpr {
                                 kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                                    is_implied: false,
                                     self_ty,
                                     trait_path,
                                     trait_args,
@@ -1203,7 +1180,8 @@ impl<'a> Parser<'a> {
 
         // Optional outer attributes on expressions (e.g. `#[allow(...)] { ... }`).
         if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
-            let _ = self.parse_outer_attrs()?;
+            let attrs = self.parse_outer_attrs()?;
+            return Ok(self.parse_primary_expr(allow_struct)?.with_attrs(attrs));
         }
 
         // Qualified path expression: `<Self as Trait>::item` or `<<A as B>::C as D>::item`.
@@ -1273,6 +1251,7 @@ impl<'a> Parser<'a> {
                         } = *__qe;
                         TypeExpr {
                             kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                                is_implied: false,
                                 self_ty,
                                 trait_path,
                                 trait_args,
@@ -1480,6 +1459,7 @@ impl<'a> Parser<'a> {
             let is_move = self.eat_kw(Kw::Move);
             let mut cl = self.parse_closure_expr(is_move, allow_struct)?;
             if let ExprKind::Closure {
+                attrs,
                 is_move: cl_move,
                 params,
                 ret,
@@ -1507,6 +1487,7 @@ impl<'a> Parser<'a> {
                 };
                 cl = Expr {
                     kind: ExprKind::Closure {
+                        attrs,
                         is_move: cl_move,
                         params,
                         ret: None,
@@ -1611,85 +1592,55 @@ impl<'a> Parser<'a> {
                         span: start.merge(end),
                     });
                 }
-                let first_opt = if self.at(&TokenKind::Pound) {
-                    self.parse_cfg_elem_expr()?
-                } else {
-                    Some(self.parse_expr()?)
-                };
+                let first = self.parse_cfg_elem_expr()?;
                 if self.eat(&TokenKind::Comma) {
-                    let mut elems = Vec::new();
-                    if let Some(first) = first_opt {
-                        elems.push(first);
-                    }
-                    while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                        let el_opt = if self.at(&TokenKind::Pound) {
-                            self.parse_cfg_elem_expr()?
-                        } else {
-                            Some(self.parse_expr()?)
-                        };
-                        if let Some(el) = el_opt {
-                            elems.push(el);
-                        }
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    let end = self.expect(&TokenKind::RParen)?;
+                    let (rest, end) = self.parse_expr_list(&TokenKind::RParen)?;
                     return Ok(Expr {
-                        kind: ExprKind::Tuple(elems),
+                        kind: ExprKind::Tuple(first.into_iter().chain(rest).collect()),
                         span: start.merge(end),
                     });
                 }
-                let end = self.expect(&TokenKind::RParen)?;
-                if let Some(first) = first_opt {
-                    Ok(Expr {
+                let span = start.merge(self.expect(&TokenKind::RParen)?);
+                match first {
+                    Some(first) => Ok(Expr {
                         kind: first.kind,
-                        span: start.merge(end),
-                    })
-                } else {
-                    Ok(Expr {
-                        kind: ExprKind::Tuple(Vec::new()),
-                        span: start.merge(end),
-                    })
+                        span,
+                    }),
+                    None => Err(RustError::new(
+                        Phase::Parse,
+                        span,
+                        "removing an expression is not supported in this position",
+                    )),
                 }
             }
             TokenKind::LBracket => {
                 self.bump();
-                if self.at(&TokenKind::RBracket) {
-                    let end = self.bump().span;
-                    return Ok(Expr {
-                        kind: ExprKind::Array(Vec::new()),
-                        span: start.merge(end),
-                    });
-                }
                 let mut elems = Vec::new();
-                let mut repeat_pair: Option<(Expr, Expr)> = None;
-                while !self.at(&TokenKind::RBracket) && !self.at_eof() {
-                    let elem_opt = self.parse_cfg_elem_expr()?;
-                    if elems.is_empty() && self.eat(&TokenKind::Semi) {
+                if !self.at(&TokenKind::RBracket) {
+                    let first = self.parse_cfg_elem_expr()?;
+                    if self.eat(&TokenKind::Semi) {
                         let count = self.parse_expr()?;
-                        if let Some(elem) = elem_opt {
-                            repeat_pair = Some((elem, count));
-                        }
-                        break;
+                        let end = self.expect(&TokenKind::RBracket)?;
+                        let span = start.merge(end);
+                        let Some(value) = first else {
+                            let msg = "removing an expression is not supported in this position";
+                            return Err(RustError::new(Phase::Parse, span, msg));
+                        };
+                        return Ok(Expr {
+                            kind: ExprKind::ArrayRepeat {
+                                value: Box::new(value),
+                                count: Box::new(count),
+                            },
+                            span,
+                        });
                     }
-                    if let Some(elem) = elem_opt {
-                        elems.push(elem);
-                    }
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
+                    elems.extend(first);
+                    if !self.at(&TokenKind::RBracket) {
+                        self.expect(&TokenKind::Comma)?;
                     }
                 }
-                let end = self.expect(&TokenKind::RBracket)?;
-                if let Some((val, count)) = repeat_pair {
-                    return Ok(Expr {
-                        kind: ExprKind::ArrayRepeat {
-                            value: Box::new(val),
-                            count: Box::new(count),
-                        },
-                        span: start.merge(end),
-                    });
-                }
+                let (rest, end) = self.parse_expr_list(&TokenKind::RBracket)?;
+                elems.extend(rest);
                 Ok(Expr {
                     kind: ExprKind::Array(elems),
                     span: start.merge(end),
@@ -2136,6 +2087,7 @@ impl<'a> Parser<'a> {
         let end = body.span;
         Ok(Expr {
             kind: ExprKind::Closure {
+                attrs: ThinVec::default(),
                 is_move,
                 params: params.into(),
                 ret,
@@ -2279,13 +2231,18 @@ impl<'a> Parser<'a> {
         self.bump(); // `{`
         let mut fields = Vec::new();
         let mut base = None;
+        let mut has_rest = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let fattrs = self.parse_outer_attrs()?;
             if self.eat(&TokenKind::DotDot) {
-                if !self.at(&TokenKind::RBrace) && !self.at(&TokenKind::Comma) {
+                has_rest = self.at(&TokenKind::RBrace);
+                if !has_rest {
                     base = Some(Box::new(self.parse_expr()?));
                 }
-                let _ = self.eat(&TokenKind::Comma);
+                if self.at(&TokenKind::Comma) {
+                    let msg = "cannot use a comma after the base struct";
+                    return Err(RustError::new(Phase::Parse, self.cur().span, msg));
+                }
                 break;
             }
             let (fname, fspan) = if let TokenKind::IntLit {
@@ -2330,6 +2287,7 @@ impl<'a> Parser<'a> {
                 ty_args: lit_ty_args,
                 fields,
                 base,
+                has_rest,
             })),
             span: pspan.merge(end),
         })

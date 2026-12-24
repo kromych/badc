@@ -1049,52 +1049,16 @@ pub(super) fn collect_pat_bindings(
     by_val: &mut Vec<(LocalId, TypeId)>,
     has_by_ref: &mut bool,
 ) {
-    match &pat.kind {
-        HirPatKind::Binding {
-            local,
-            by_ref,
-            subpat,
-        } => {
-            if *by_ref {
-                *has_by_ref = true;
-            } else if !by_val.iter().any(|(l, _)| l == local) {
-                by_val.push((*local, pat.ty));
-            }
-            if let Some(sp) = subpat {
-                collect_pat_bindings(sp, by_val, has_by_ref);
-            }
+    pat.walk(&mut |p| {
+        let HirPatKind::Binding { local, by_ref, .. } = &p.kind else {
+            return;
+        };
+        if *by_ref {
+            *has_by_ref = true;
+        } else if !by_val.iter().any(|(l, _)| l == local) {
+            by_val.push((*local, p.ty));
         }
-        HirPatKind::EnumVariant(ev) => {
-            for (_, p) in &ev.fields {
-                collect_pat_bindings(p, by_val, has_by_ref);
-            }
-        }
-        HirPatKind::Struct { fields } => {
-            for (_, p) in fields {
-                collect_pat_bindings(p, by_val, has_by_ref);
-            }
-        }
-        HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-            for (_, p) in elems {
-                collect_pat_bindings(p, by_val, has_by_ref);
-            }
-        }
-        HirPatKind::Slice(sp) => {
-            for p in &sp.prefix {
-                collect_pat_bindings(p, by_val, has_by_ref);
-            }
-            for p in &sp.suffix {
-                collect_pat_bindings(p, by_val, has_by_ref);
-            }
-        }
-        HirPatKind::Deref(inner) => collect_pat_bindings(inner, by_val, has_by_ref),
-        HirPatKind::Or(alts) => {
-            for a in alts {
-                collect_pat_bindings(a, by_val, has_by_ref);
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 pub(super) fn pat_has_drop_by_val(

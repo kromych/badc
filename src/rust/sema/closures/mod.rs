@@ -2867,6 +2867,7 @@ impl<'a> BodyChecker<'a> {
                         ty_args: Vec::new(),
                         fields: clone_fields,
                         base: None,
+                        has_rest: false,
                     })),
                     span: Span::DUMMY,
                 })),

@@ -258,6 +258,7 @@ macro_rules! __shared_pointer {
                 $Rc { $ptr: self.$ptr }
             }
         }
+        unsafe impl<T: ?Sized> crate::ops::DerefPure for $Rc<T> {}
         impl<T: ?Sized> crate::ops::Deref for $Rc<T> {
             type Target = T;
             #[inline]

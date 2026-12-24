@@ -251,6 +251,7 @@ impl<'a> Parser<'a> {
                 let (next_item, nend) = self.expect_ident()?;
                 let prev_as_ty = TypeExpr {
                     kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                        is_implied: false,
                         self_ty: Box::new(cur_self_ty),
                         trait_path: cur_trait_path,
                         trait_args: cur_trait_args,

@@ -763,6 +763,8 @@ fn any_arg(args: &[GenericArg], f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool
 
 #[derive(Debug, Clone)]
 pub struct QualifiedTypeExpr {
+    /// Made from a bound `Trait<assoc: ..>`, whose `assoc` a supertrait may declare.
+    pub is_implied: bool,
     pub self_ty: Box<TypeExpr>,
     pub trait_path: Option<Vec<String>>,
     pub trait_args: Vec<GenericArg>,
@@ -1180,7 +1182,10 @@ pub struct StructLitExpr {
     pub path: Vec<String>,
     pub ty_args: Vec<GenericArg>,
     pub fields: Vec<(String, Expr)>,
+    /// `..value`
     pub base: Option<Box<Expr>>,
+    /// Ends with `..`, which has no value.
+    pub has_rest: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1390,6 +1395,14 @@ impl Expr {
         }
     }
 
+    /// Adds the attributes written before the expression. Only closures keep them.
+    pub fn with_attrs(mut self, list: Vec<Attr>) -> Self {
+        if let ExprKind::Closure { attrs, .. } = &mut self.kind {
+            *attrs = list.into();
+        }
+        self
+    }
+
     /// Whether the syntax denotes a place: a path, a dereference, a field, or an element.
     pub fn is_place(&self) -> bool {
         matches!(
@@ -1503,6 +1516,7 @@ pub enum ExprKind {
     },
     StructLit(Box<StructLitExpr>),
     Closure {
+        attrs: ThinVec<Attr>,
         is_move: bool,
         params: ThinVec<ClosureParam>,
         ret: Option<Box<TypeExpr>>,

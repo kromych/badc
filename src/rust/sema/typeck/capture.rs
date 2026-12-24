@@ -425,16 +425,15 @@ impl Uses<'_, '_> {
     fn pat(&mut self, pat: &Pat, place: Place, mode: Option<bool>) -> Res<()> {
         let key = pat_key(pat);
         let (mut place, mut mode) = (place, mode);
-        let peels = match &pat.kind {
-            PatKind::Wildcard | PatKind::Ref { .. } | PatKind::Or(_) => false,
-            PatKind::Ident { .. } => !self.out.bindings.contains_key(&key),
-            _ => true,
-        };
-        if peels {
-            while let TyKind::Ref(m, _) = self.cx.kind(place.reached) {
+        for _ in 0..self.out.pointers.get(&key).map_or(0, |ps| ps.len()) {
+            if let TyKind::Ref(m, _) = self.cx.kind(place.reached) {
                 mode = Some(m && mode.unwrap_or(true));
-                place = self.deref_step(place);
+            } else if self.is_overloaded(place.reached) {
+                let is_mut = binds_mut(pat, mode == Some(true));
+                self.record(Some(place), if is_mut { Mode::Mut } else { Mode::Ref });
+                return Ok(());
             }
+            place = self.deref_step(place);
         }
         match &pat.kind {
             PatKind::Wildcard => {}
@@ -772,7 +771,7 @@ impl Uses<'_, '_> {
 
     fn struct_literal(&mut self, e: &Expr, s: &StructLitExpr) -> Res<()> {
         s.fields.iter().try_for_each(|(_, v)| self.consume(v))?;
-        let Some(base) = s.base.as_ref().filter(|b| !is_rest(b)) else {
+        let Some(base) = &s.base else {
             return Ok(());
         };
         let Some(place) = self.place_or_walk(base, false)? else {

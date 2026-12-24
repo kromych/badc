@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod option {
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
     pub enum Option<T> {
@@ -603,6 +604,7 @@ pub mod option {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod result {
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
     pub enum Result<T, E> {

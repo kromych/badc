@@ -354,6 +354,9 @@ macro_rules! impl_uint_ext {
             pub const fn checked_next_power_of_two(self) -> crate::option::Option<$t> {
                 self.__below_next_power_of_two().checked_add(1)
             }
+            pub const fn wrapping_next_power_of_two(self) -> $t {
+                self.__below_next_power_of_two().wrapping_add(1)
+            }
             pub const fn to_le(self) -> $t { self }
             pub const fn from_le(x: $t) -> $t { x }
             pub const fn to_be(self) -> $t { self.swap_bytes() }

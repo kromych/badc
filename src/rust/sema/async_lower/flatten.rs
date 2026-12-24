@@ -1294,24 +1294,11 @@ impl<'a> AwaitFlattener<'a> {
 }
 
 pub(super) fn pat_has_by_ref_binding(pat: &HirPat) -> bool {
-    match &pat.kind {
-        HirPatKind::Binding { by_ref, subpat, .. } => {
-            *by_ref || subpat.as_deref().is_some_and(pat_has_by_ref_binding)
-        }
-        HirPatKind::EnumVariant(ev) => ev.fields.iter().any(|(_, p)| pat_has_by_ref_binding(p)),
-        HirPatKind::Struct { fields } => fields.iter().any(|(_, p)| pat_has_by_ref_binding(p)),
-        HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-            elems.iter().any(|(_, p)| pat_has_by_ref_binding(p))
-        }
-        HirPatKind::Slice(sp) => {
-            sp.rest_binding.is_some()
-                || sp.prefix.iter().any(pat_has_by_ref_binding)
-                || sp.suffix.iter().any(pat_has_by_ref_binding)
-        }
-        HirPatKind::Deref(inner) => pat_has_by_ref_binding(inner),
-        HirPatKind::Or(alts) => alts.iter().any(pat_has_by_ref_binding),
+    pat.any(&mut |p| match &p.kind {
+        HirPatKind::Binding { by_ref, .. } => *by_ref,
+        HirPatKind::Slice(s) => s.rest_binding.is_some(),
         _ => false,
-    }
+    })
 }
 
 pub(super) fn expr_may_extend_temps(types: &TypeTable, e: &HirExpr) -> bool {
@@ -1760,87 +1747,16 @@ pub(super) fn compute_async_state_locals(
                 }
             }
 
-            fn pat_has_by_ref(pat: &HirPat) -> bool {
-                match &pat.kind {
-                    HirPatKind::Binding { by_ref, subpat, .. } => {
-                        *by_ref || subpat.as_deref().is_some_and(Self::pat_has_by_ref)
-                    }
-                    HirPatKind::EnumVariant(ev) => {
-                        ev.fields.iter().any(|(_, p)| Self::pat_has_by_ref(p))
-                    }
-                    HirPatKind::Struct { fields } => {
-                        fields.iter().any(|(_, p)| Self::pat_has_by_ref(p))
-                    }
-                    HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-                        elems.iter().any(|(_, p)| Self::pat_has_by_ref(p))
-                    }
-                    HirPatKind::Slice(sp) => {
-                        sp.rest_binding.is_some()
-                            || sp.prefix.iter().any(Self::pat_has_by_ref)
-                            || sp.suffix.iter().any(Self::pat_has_by_ref)
-                    }
-                    HirPatKind::Deref(inner) => Self::pat_has_by_ref(inner),
-                    HirPatKind::Or(alts) => alts.iter().any(Self::pat_has_by_ref),
-                    HirPatKind::Wildcard
-                    | HirPatKind::IntLit(_)
-                    | HirPatKind::FloatLit(_)
-                    | HirPatKind::BoolLit(_)
-                    | HirPatKind::StrLit(_)
-                    | HirPatKind::ByteStrLit(_)
-                    | HirPatKind::IntRange(_)
-                    | HirPatKind::FloatRange { .. } => false,
-                }
-            }
-
             fn visit_pat(&mut self, pat: &HirPat) {
-                match &pat.kind {
-                    HirPatKind::Binding { local, subpat, .. } => {
-                        self.touch(*local);
-                        if let Some(sp) = subpat {
-                            self.visit_pat(sp);
+                pat.walk(&mut |p| match &p.kind {
+                    HirPatKind::Binding { local, .. } => self.touch(*local),
+                    HirPatKind::Slice(s) => {
+                        if let Some(rest) = s.rest_binding {
+                            self.touch(rest);
                         }
                     }
-                    HirPatKind::EnumVariant(ev) => {
-                        for (_, p) in &ev.fields {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Struct { fields } => {
-                        for (_, p) in fields {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
-                        for (_, p) in elems {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Slice(sp) => {
-                        for p in &sp.prefix {
-                            self.visit_pat(p);
-                        }
-                        if let Some(rb) = sp.rest_binding {
-                            self.touch(rb);
-                        }
-                        for p in &sp.suffix {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Deref(inner) => self.visit_pat(inner),
-                    HirPatKind::Or(alts) => {
-                        for p in alts {
-                            self.visit_pat(p);
-                        }
-                    }
-                    HirPatKind::Wildcard
-                    | HirPatKind::IntLit(_)
-                    | HirPatKind::FloatLit(_)
-                    | HirPatKind::BoolLit(_)
-                    | HirPatKind::StrLit(_)
-                    | HirPatKind::ByteStrLit(_)
-                    | HirPatKind::IntRange(_)
-                    | HirPatKind::FloatRange { .. } => {}
-                }
+                    _ => {}
+                });
             }
 
             fn block_has_await(blk: &HirBlock) -> bool {
@@ -1985,7 +1901,7 @@ pub(super) fn compute_async_state_locals(
                     match st {
                         HirStmt::Let { pat, init, .. } => {
                             if let Some(ie) = init {
-                                if Self::pat_has_by_ref(pat) {
+                                if pat_has_by_ref_binding(pat) {
                                     self.mark_root_addr_taken(ie);
                                 }
                                 self.visit_expr(ie);
@@ -2028,7 +1944,7 @@ pub(super) fn compute_async_state_locals(
                         }
                     }
                     HirExprKind::Match(m) => {
-                        if m.arms.iter().any(|a| Self::pat_has_by_ref(&a.pat)) {
+                        if m.arms.iter().any(|a| pat_has_by_ref_binding(&a.pat)) {
                             self.mark_root_addr_taken(&m.scrutinee);
                         }
                         self.visit_expr(&m.scrutinee);

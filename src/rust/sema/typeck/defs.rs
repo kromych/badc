@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::super::builtin_methods::BuiltinClass;
-use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind, MonoArg};
+use super::super::generics::{
+    GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
+};
 use super::super::{ExternFnId, FnId, Sema, TraitId};
 use super::capture::Capture;
 use super::instance::Instances;
@@ -118,6 +120,8 @@ pub(crate) struct FieldInfo {
     pub name: Symbol,
     pub ty: Ty,
     pub vis: Vis,
+    /// Declared with a default value.
+    pub has_default: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -183,7 +187,7 @@ pub(crate) enum Head {
     Ptr(bool),
     Ref(bool),
     Tuple(usize),
-    FnPtr(usize),
+    FnPtr,
     Dyn(Option<TraitId>),
 }
 
@@ -193,6 +197,7 @@ pub(crate) struct DefTable {
     ids: HashMap<Def, DefId>,
     infos: HashMap<DefId, Rc<DefInfo>>,
     adts: HashMap<AdtId, Rc<AdtInfo>>,
+    adt_preds: HashMap<AdtId, Rc<[Pred]>>,
     traits: HashMap<TraitId, Rc<TraitInfo>>,
     trait_impls: HashMap<usize, Option<Rc<ImplInfo>>>,
     inherent_impls: HashMap<usize, Option<Rc<ImplInfo>>>,
@@ -565,7 +570,7 @@ impl Sema {
                         is_c_abi: false,
                         is_variadic: false,
                     },
-                    preds: Rc::new([]),
+                    preds: self.adt_preds(adt)?,
                     opaques: Vec::new(),
                     scope: Rc::default(),
                 })
@@ -913,7 +918,7 @@ impl Sema {
             TyKind::Ptr(m, _) => Head::Ptr(*m),
             TyKind::Ref(m, _) => Head::Ref(*m),
             TyKind::Tuple(ts) => Head::Tuple(ts.len()),
-            TyKind::FnPtr(f) => Head::FnPtr(f.params.len()),
+            TyKind::FnPtr(_) => Head::FnPtr,
             TyKind::Dyn(d) => match &d.principal {
                 Principal::Trait(t, _) => Head::Dyn(Some(*t)),
                 _ => Head::Dyn(None),
@@ -951,7 +956,16 @@ impl Sema {
             let Some(info) = self.trait_impl(idx) else {
                 continue;
             };
-            let head = self.head_of(info.self_ty);
+            // An impl for `F: FnPtr` is one for function pointers.
+            let fn_ptr = self.lang().fn_ptr;
+            let is_fn_ptr = |p: &Pred| match p {
+                Pred::Trait(t) => Some(t.trait_id) == fn_ptr && t.self_ty() == info.self_ty,
+                _ => false,
+            };
+            let head = match self.head_of(info.self_ty) {
+                None if info.preds.iter().any(is_fn_ptr) => Some(Head::FnPtr),
+                head => head,
+            };
             let entry = self.defs.by_trait.entry(tid).or_default();
             match head {
                 Some(h) => entry.1.entry(h).or_default().push(idx),
@@ -1006,11 +1020,15 @@ impl Sema {
     }
 
     pub(super) fn type_scope(&mut self, gid: GenericTypeId) -> Res<Rc<Scope>> {
-        let tpl = Rc::clone(&self.generic_types[gid.0 as usize]);
+        let decl = Rc::clone(&self.generic_types[gid.0 as usize]);
+        self.decl_scope(AdtId::Generic(gid), &decl)
+    }
+
+    fn decl_scope(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<Rc<Scope>> {
         let bounds = BoundDecls {
-            mod_id: tpl.mod_id,
-            generics: tpl.generics.clone(),
-            where_bounds: match &tpl.kind {
+            mod_id: decl.mod_id,
+            generics: decl.generics.clone(),
+            where_bounds: match &decl.kind {
                 GenericTypeKind::Struct(d) => d.where_bounds.clone(),
                 GenericTypeKind::Enum(d) => d.where_bounds.clone(),
                 GenericTypeKind::Union(d) => d.where_bounds.clone(),
@@ -1019,14 +1037,14 @@ impl Sema {
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
         if matches!(
-            tpl.kind,
+            decl.kind,
             GenericTypeKind::Alias(_) | GenericTypeKind::OpaqueAlias(_)
         ) {
             return Ok(scope);
         }
         let mut scope = Scope::clone(&*scope);
         let args = scope.generics.identity(&mut self.tys);
-        scope.self_ty = Some(self.tys.adt(AdtId::Generic(gid), args));
+        scope.self_ty = Some(self.tys.adt(id, args));
         Ok(Rc::new(scope))
     }
 
@@ -1034,12 +1052,30 @@ impl Sema {
         if let Some(a) = self.defs.adts.get(&id) {
             return Ok(Rc::clone(a));
         }
-        let info = Rc::new(match id {
-            AdtId::Plain(tid) => self.plain_adt(tid),
-            AdtId::Generic(gid) => self.generic_adt(gid)?,
-        });
+        let decl = self.adt_decl(id)?;
+        let info = Rc::new(self.declared_adt(id, &decl)?);
         self.defs.adts.insert(id, Rc::clone(&info));
         Ok(info)
+    }
+
+    /// What the declaration of a type demands of its arguments.
+    pub(crate) fn adt_preds(&mut self, id: AdtId) -> Res<Rc<[Pred]>> {
+        if let Some(p) = self.defs.adt_preds.get(&id) {
+            return Ok(Rc::clone(p));
+        }
+        let decl = self.adt_decl(id)?;
+        let scope = self.decl_scope(id, &decl)?;
+        let preds = self.preds_of(&scope)?;
+        self.defs.adt_preds.insert(id, Rc::clone(&preds));
+        Ok(preds)
+    }
+
+    fn adt_decl(&self, id: AdtId) -> Res<Rc<GenericTypeTemplate>> {
+        let decl = match id {
+            AdtId::Generic(gid) => Some(&self.generic_types[gid.0 as usize]),
+            AdtId::Plain(tid) => self.plain_types.get(&tid),
+        };
+        decl.cloned().ok_or_else(|| self.bad_impl())
     }
 
     pub(crate) fn is_packed_adt(&self, id: AdtId) -> bool {
@@ -1054,78 +1090,30 @@ impl Sema {
         repr.packed.is_some()
     }
 
-    fn plain_adt(&mut self, tid: TypeId) -> AdtInfo {
-        let (kind, variants) = match self.types.get(tid).clone() {
-            TypeKind::Struct(s) => {
-                let ctor = match (s.is_tuple, self.unit_struct_tys.contains(&tid)) {
-                    (_, true) => CtorKind::Unit,
-                    (true, _) => CtorKind::Tuple,
-                    _ => CtorKind::Named,
-                };
-                let name = s.name.rsplit("::").next().unwrap_or("").into();
-                (AdtKind::Struct, alloc::vec![(name, ctor, s.fields.clone())])
-            }
-            TypeKind::Union(u) => {
-                let v = (String::new(), CtorKind::Named, u.fields.clone());
-                (AdtKind::Union, alloc::vec![v])
-            }
-            TypeKind::Enum(e) => {
-                let ctor = |v: &crate::rust::types::EnumVariantInfo| match v.is_tuple {
-                    true => CtorKind::Tuple,
-                    false if v.fields.is_empty() => CtorKind::Unit,
-                    false => CtorKind::Named,
-                };
-                let vs = e.variants.iter();
-                let vs = vs.map(|v| (v.name.clone(), ctor(v), v.fields.clone()));
-                (AdtKind::Enum, vs.collect())
-            }
-            _ => (AdtKind::Struct, Vec::new()),
-        };
-        let (mod_id, vis) = self.field_vis.get(&tid).cloned().unwrap_or_default();
-        let variants = variants.into_iter().map(|(name, ctor, fields)| {
-            let fields = fields.iter().enumerate().map(|(i, f)| FieldInfo {
-                name: self.tys.symbol(&f.name),
-                ty: self.ty_of(f.ty),
-                vis: vis.get(i).copied().unwrap_or(Vis::Pub),
-            });
-            let fields = fields.collect();
-            VariantInfo {
-                name: self.tys.symbol(&name),
-                ctor,
-                fields,
-            }
-        });
-        AdtInfo {
-            kind,
-            variants: variants.collect(),
-            mod_id,
-            generics: Rc::default(),
-            is_open: self.non_exhaustive.contains(&AdtId::Plain(tid)),
-        }
-    }
-
-    fn generic_adt(&mut self, gid: GenericTypeId) -> Res<AdtInfo> {
-        let tpl = Rc::clone(&self.generic_types[gid.0 as usize]);
-        let scope = self.type_scope(gid)?;
+    fn declared_adt(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<AdtInfo> {
+        let scope = self.decl_scope(id, decl)?;
         let variant = |s: &mut Self, name: &str, kind: &StructKind, is_enum: bool| {
             let (ctor, fields) = match kind {
                 StructKind::Unit => (CtorKind::Unit, Vec::new()),
                 StructKind::Tuple(fs) => {
                     let fs = fs.iter().enumerate();
-                    let fs = fs.map(|(i, f)| (alloc::format!("{i}"), &f.ty, f.vis));
+                    let fs = fs.map(|(i, f)| (alloc::format!("{i}"), &f.ty, f.vis, false));
                     (CtorKind::Tuple, fs.collect::<Vec<_>>())
                 }
                 StructKind::Named(fs) => {
-                    let fs = fs.iter().map(|f| (f.name.clone(), &f.ty, f.vis));
+                    let fs = fs
+                        .iter()
+                        .map(|f| (f.name.clone(), &f.ty, f.vis, f.default.is_some()));
                     (CtorKind::Named, fs.collect())
                 }
             };
             let mut infos = Vec::with_capacity(fields.len());
-            for (name, te, vis) in fields {
+            for (name, te, vis, has_default) in fields {
                 infos.push(FieldInfo {
                     ty: Lower::new(s, &scope).ty(te)?,
                     name: s.tys.symbol(&name),
                     vis: if is_enum { Vis::Pub } else { vis },
+                    has_default,
                 });
             }
             Ok(VariantInfo {
@@ -1134,7 +1122,7 @@ impl Sema {
                 fields: infos,
             })
         };
-        let (kind, variants) = match &tpl.kind {
+        let (kind, variants) = match &decl.kind {
             GenericTypeKind::Struct(d) => {
                 let v = variant(self, &d.name, &d.kind, false)?;
                 (AdtKind::Struct, alloc::vec![v])
@@ -1157,10 +1145,10 @@ impl Sema {
         };
         Ok(AdtInfo {
             kind,
-            mod_id: tpl.mod_id,
+            mod_id: decl.mod_id,
             generics: Rc::clone(&scope.generics),
             variants,
-            is_open: self.non_exhaustive.contains(&AdtId::Generic(gid)),
+            is_open: self.non_exhaustive.contains(&id),
         })
     }
 }

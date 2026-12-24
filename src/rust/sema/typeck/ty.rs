@@ -528,7 +528,7 @@ impl TyTable {
                 }
                 Principal::None => String::from("dyn"),
             },
-            TyKind::Var(i) => alloc::format!("?{i}"),
+            TyKind::Var(i) => names(Name::Var(*i)),
             TyKind::Error => String::from("{error}"),
         }
     }
@@ -537,7 +537,7 @@ impl TyTable {
         match c {
             Const::Value(v) => alloc::format!("{v}"),
             Const::Param(_, n) => String::from(self.name(n)),
-            Const::Var(i) => alloc::format!("?c{i}"),
+            Const::Var(_) => String::from("_"),
         }
     }
 
@@ -562,4 +562,5 @@ pub(crate) enum Name {
     Adt(AdtId),
     Trait(TraitId),
     Def(DefId),
+    Var(u32),
 }

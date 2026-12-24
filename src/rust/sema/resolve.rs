@@ -319,6 +319,7 @@ impl Sema {
                     trait_args,
                     assoc,
                     args,
+                    ..
                 } = __qt.as_ref();
                 let concrete = self.resolve_type(qself, mod_id, self_ty)?;
                 let req_trait = trait_path

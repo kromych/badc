@@ -86,8 +86,7 @@ fn aarch64_imm_constraint_letter(body: &str) -> Option<char> {
     if body.contains(['U', 'D', 'v']) {
         return None;
     }
-    body.chars()
-        .find(|c| matches!(c, 'I' | 'J' | 'K' | 'L' | 'M' | 'N'))
+    body.chars().find(|c| matches!(c, 'I'..='N'))
 }
 
 /// A 12-bit unsigned `add` / `sub` operand: the value fits the low 12 bits,

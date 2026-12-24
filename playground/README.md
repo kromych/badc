@@ -295,6 +295,8 @@ WebAssembly and need Node 26.
   example menu, the assistant's panel, a run's waits under both engines, the
   color-scheme menu, clearing the saved data, saved projects that cannot
   open, and examples in files of their own and with downloaded data.
+  The glyph atlas check reads pixels from WebGL2. In CI the headless
+  browser uses SwiftShader so the check can run without a GPU.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless

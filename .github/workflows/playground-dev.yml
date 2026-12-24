@@ -40,6 +40,15 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends binaryen
           python3 playground/build.py
+      # Exercise the Pages browser check on the branch before it reaches master.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: check the playground's debugger page
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node playground/check_ui.mjs
       - name: add DOOM
         uses: ./.github/actions/aynid
         with:

@@ -63,18 +63,12 @@ int main(void) {
 // end
 `;
 const SPIN = "int main(void) {\n    volatile int k = 0;\n    while (1) {\n        k++;\n    }\n}\n";
-// A graphics program whose frames each take at least BUSY_MS milliseconds.
-const GFX_BUSY = `#include <playground.h>
-#include <time.h>
+const GFX_TICKS = `#include <playground.h>
 
 int main(void) {
     pg_init(64, 48, "ticks");
-    while (pg_frame()) {
-        clock_t end = clock() + CLOCKS_PER_SEC / 1000 * BUSY_MS;
-        while (clock() < end) {
-        }
+    while (pg_frame())
         pg_clear(PG_RGB(0, 0, 0));
-    }
     return 0;
 }
 `;
@@ -138,6 +132,7 @@ int main(void) {
 const PAGE_HOOK = `
 window.__workers = 0;
 window.__dropStop = false;
+window.__delayTick = false;
 window.__ticks = [];
 window.__worker = { state: "none", since: 0, request: null, log: [] };
 const enterState = (state) => {
@@ -201,6 +196,12 @@ window.Worker = class extends PageWorker {
     }
     logMessage("page", msg);
     sawPosted(msg);
+    // For a slow run, hold the tick until the next page frame. The worker
+    // can then answer only after that frame, even on a slow display.
+    if (window.__delayTick && msg.type === "gfx_tick") {
+      pageRaf(() => super.postMessage(msg, transfer));
+      return;
+    }
     return super.postMessage(msg, transfer);
   }
 };
@@ -390,6 +391,10 @@ async function launchBrowser(profile) {
       // A headless page's renderer gets background priority otherwise, and
       // hardly any processor time on a busy host.
       "--disable-renderer-backgrounding",
+      // The glyph test needs WebGL2 on runners without a GPU. Give this
+      // headless browser an explicit ANGLE driver instead of relying on
+      // Chrome's automatic software fallback.
+      ...(process.env.CI ? ["--use-gl=angle", "--use-angle=swiftshader"] : []),
       // A CI runner's kernel may refuse the sandbox's user namespaces.
       ...(process.env.CI ? ["--no-sandbox"] : []),
       "about:blank",
@@ -449,6 +454,16 @@ async function loadProgram(cdp, source) {
 
 const gutterClick = (line) => `document.querySelector('#line-numbers .ln[data-line="${line}"]').click()`;
 const pausedAt = (line) => `document.getElementById("status-pill").textContent.startsWith("paused") && document.getElementById("dbg-loc-text").textContent.includes("main.c:${line}")`;
+
+function setRunLimit(cdp, seconds) {
+  return cdp.eval(`(() => {
+    const limit = document.getElementById("set-run-timeout");
+    const before = Number(limit.value);
+    limit.value = "${seconds}";
+    limit.dispatchEvent(new Event("change"));
+    return before;
+  })()`);
+}
 
 async function run(cdp, origin) {
   await cdp.send("Page.enable");
@@ -1412,6 +1427,10 @@ async function run(cdp, origin) {
     }
     const canvas = document.createElement("canvas");
     const r = m.createRenderer(canvas);
+    if (r.kind !== "webgl2") {
+      r.dispose();
+      return { kind: r.kind };
+    }
     r.executeFrame(frame);
     r.executeFrame(frame);
     const gl = r.gl;
@@ -1429,7 +1448,7 @@ async function run(cdp, origin) {
     r.dispose();
     return out;
   })()`);
-  assert.equal(glyphs.kind, "webgl2");
+  assert.equal(glyphs.kind, "webgl2", `glyph atlas requires WebGL2, got ${glyphs.kind}`);
   assert.equal(glyphs.cached, 8, "one glyph per distinct character of 'Hello 123'");
   assert.ok(glyphs.lit > 40, `text pixels: ${JSON.stringify(glyphs)}`);
   assert.ok(glyphs.minX >= 6 && glyphs.maxX - glyphs.minX > 60, `text extent: ${JSON.stringify(glyphs)}`);
@@ -1444,14 +1463,16 @@ async function run(cdp, origin) {
   await cdp.waitFor(`document.getElementById("editor-filename").textContent === "main.c"`, "the C starter");
   await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
   await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the C starter's run");
-  const ticks = async (busyMs) => {
-    await loadProgram(cdp, GFX_BUSY.replace("BUSY_MS", String(busyMs)));
+  const ticks = async (delayTick) => {
+    await loadProgram(cdp, GFX_TICKS);
     await cdp.eval(`(() => {
       window.__ticks = [];
+      window.__delayTick = ${delayTick};
       document.getElementById("run-btn").click();
     })()`);
-    await cdp.waitFor("window.__ticks.length >= 12", `12 ticks of ${busyMs} ms frames`, 60000);
+    await cdp.waitFor("window.__ticks.length >= 12", `12 ticks (delayed: ${delayTick})`, 60000);
     const got = await cdp.eval("window.__ticks.slice(2, 12)");
+    await cdp.eval("window.__delayTick = false");
     await cdp.eval(`document.getElementById("stop-btn").click()`);
     await cdp.waitFor(`document.getElementById("stop-btn").classList.contains("hidden")`, "the run stopped", 30000);
     await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the worker ready");
@@ -1467,10 +1488,10 @@ async function run(cdp, origin) {
   const runNotes = { interp: /^Ran in badc's SSA interpreter for linux-x64/, wasm: /^Ran as wasm32-wasi \(32-bit long and pointers\)/ };
   for (const engine of ["interp", "wasm"]) {
     await useEngine(engine);
-    const fast = await ticks(0);
+    const fast = await ticks(false);
     assert.ok(fast.every((t) => t.inFrame || t.framedAtSuspend), `${engine}: a tick waits for a page frame: ${JSON.stringify(fast)}`);
-    const slow = await ticks(40);
-    assert.ok(slow.every((t) => !t.inFrame), `${engine}: a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
+    const slow = await ticks(true);
+    assert.ok(slow.every((t) => t.framedAtSuspend && !t.inFrame), `${engine}: a run spanning a page frame continues at its suspension: ${JSON.stringify(slow)}`);
     assert.match(await runNote(), runNotes[engine]);
   }
   cdp.ok("18. graphics: a run waits for no page frame beyond the one that passed while it computed, under both engines: ok");
@@ -1564,12 +1585,7 @@ async function run(cdp, origin) {
 
   // The time limit is for one frame: a program outlives it, and is stopped
   // once a frame does not end.
-  const limitTo = (sec) => cdp.eval(`(() => {
-    const limit = document.getElementById("set-run-timeout");
-    limit.value = "${sec}";
-    limit.dispatchEvent(new Event("change"));
-  })()`);
-  await limitTo(1);
+  const previousLimit = await setRunLimit(cdp, 1);
   for (const engine of ["interp", "wasm"]) {
     await useEngine(engine);
     await start(GFX_STUCK);
@@ -1577,7 +1593,7 @@ async function run(cdp, origin) {
     await cdp.waitFor(`${pill} === "timed out"`, `${engine}: the endless frame stopped`);
     await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the new worker");
   }
-  await limitTo(20);
+  await setRunLimit(cdp, previousLimit);
   await useEngine("auto");
   cdp.ok("18b. suspension, the keys of a focused canvas, and the time limit of a frame: a key, no wait, an endless loop, and the choice of the engine: ok");
 
@@ -1966,11 +1982,7 @@ int main(void) {
     res.writeHead(200, { "content-type": "application/gzip" });
     res.write(packed.subarray(0, 100000));
   });
-  await cdp.eval(`(() => {
-    const limit = document.getElementById("set-run-timeout");
-    limit.value = "1";
-    limit.dispatchEvent(new Event("change"));
-  })()`);
+  const previousLimit = await setRunLimit(cdp, 1);
   const shown = `document.getElementById("run-download-text").textContent.startsWith("Downloading Blob: 97.7 KiB of ") && !document.getElementById("run-download").classList.contains("hidden")`;
   await click("run-btn");
   await cdp.waitFor(shown, "the progress");
@@ -1983,6 +1995,8 @@ int main(void) {
   await click("run-btn");
   await cdp.waitFor(shown, "the progress of a new download");
   await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal(await cdp.eval(shown), true, "the download outlives the run limit");
+  await setRunLimit(cdp, previousLimit);
   // Another view meanwhile leaves the download running, and Run joins it.
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
   await cdp.waitFor(`document.getElementById("asm-pre").textContent.includes("main")`, "the assembly during the download");
@@ -2327,11 +2341,7 @@ async function exampleLinks(cdp, origin) {
   };
 
   // A compile of 0.4 s at load 35 has passed the default 20 s limit at load 90.
-  await cdp.eval(`(() => {
-    const limit = document.getElementById("set-run-timeout");
-    limit.value = "120";
-    limit.dispatchEvent(new Event("change"));
-  })()`);
+  await setRunLimit(cdp, 120);
   const before = await savedProjects();
   let opened = 0;
   for (const ex of EXAMPLES) {

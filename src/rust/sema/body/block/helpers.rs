@@ -231,35 +231,7 @@ impl<'a> BodyChecker<'a> {
                 break;
             }
             for pf in batch {
-                let fpath = pf
-                    .origin_file
-                    .clone()
-                    .unwrap_or_else(|| self.sema.files[pf.file.0 as usize].path.clone());
-                let subst = pf.subst.clone();
-                let fn_name_for_err = pf.decl.name.clone();
-                let res = if let Some(s) = subst.clone() {
-                    self.sema.push_subst(s);
-                    let r = self.sema.check_fn_body(pf);
-                    self.sema.pop_subst();
-                    r
-                } else {
-                    self.sema.check_fn_body(pf)
-                };
-                match res {
-                    Ok(hf) => self.sema.completed_hir_fns.push(hf),
-                    Err(mut e) => {
-                        if e.file.is_none() {
-                            e.file = Some(fpath.clone());
-                        }
-                        self.sema.attach_mono_err_ctx(
-                            &mut e,
-                            &fpath,
-                            &fn_name_for_err,
-                            subst.as_ref(),
-                        );
-                        self.sema.errors.push(e);
-                    }
-                }
+                self.sema.check_pending_fn(pf);
             }
         }
         self.sema.subst_stack = saved_subst;
@@ -1648,8 +1620,10 @@ pub(super) fn stmts_have_push_on(name: &str, stmts: &[Stmt], tail: Option<&Expr>
                     ty_args,
                     args,
                 } = __mc.as_ref();
-                if matches!(method.as_str(), "push" | "push_back" | "push_front")
-                    && ty_args.is_empty()
+                if matches!(
+                    method.as_str(),
+                    "push" | "push_back" | "push_front" | "extend"
+                ) && ty_args.is_empty()
                     && args.len() == 1
                     && is_var_path(receiver, name)
                 {

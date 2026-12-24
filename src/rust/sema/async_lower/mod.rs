@@ -1579,13 +1579,6 @@ impl<'a> BodyChecker<'a> {
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![inner_scope],
             local_consts: self.local_consts.clone(),
-            local_const_restores: Vec::new(),
-            local_type_restores: Vec::new(),
-            local_fn_restores: Vec::new(),
-            local_extern_fn_restores: Vec::new(),
-            local_static_restores: Vec::new(),
-            local_submod_restores: Vec::new(),
-            local_mod_restores: Vec::new(),
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -1619,7 +1612,9 @@ impl<'a> BodyChecker<'a> {
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
             solved_call_hints: self.solved_call_hints.clone(),
+            body_types: self.body_types.clone(),
             current_expr_key: 0,
+            in_solved_tree: false,
         };
 
         let pre_body_locals_len = inner_bc.locals.len();

@@ -1090,7 +1090,7 @@ impl crate::rust::sema::Sema {
         let (ctor_name, param_tys, body_expr) = match (variant_idx, self.types.get(ty).clone()) {
             (Some(v_idx), TypeKind::Enum(e)) => {
                 let v = &e.variants[v_idx];
-                if !v.is_tuple || v.fields.is_empty() {
+                if !v.is_tuple {
                     return None;
                 }
                 let ptys: Vec<TypeId> = v.fields.iter().map(|f| f.ty).collect();
@@ -1121,7 +1121,7 @@ impl crate::rust::sema::Sema {
                 )
             }
             (None, TypeKind::Struct(s)) => {
-                if !s.is_tuple || s.fields.is_empty() {
+                if !s.is_tuple {
                     return None;
                 }
                 let ptys: Vec<TypeId> = s.fields.iter().map(|f| f.ty).collect();
@@ -1804,11 +1804,6 @@ impl<'a> BodyChecker<'a> {
             },
             ConstVal::Bytes(b) => HirExpr {
                 kind: HirExprKind::ByteStrLit(b.clone()),
-                ty,
-                span,
-            },
-            ConstVal::CStr(b) => HirExpr {
-                kind: HirExprKind::CStrLit(b.clone()),
                 ty,
                 span,
             },

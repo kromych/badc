@@ -80,40 +80,6 @@ impl Sema {
                         Some(TY_STR)
                     } else if let Some(elem) = self.vec_elem_ty(concrete) {
                         Some(self.types.intern_slice(elem))
-                    } else if let TypeKind::Struct(st) = self.types.get(concrete) {
-                        match st.name.as_str() {
-                            "OsString" => self.resolve_type_path(
-                                &[
-                                    String::new(),
-                                    String::from("core"),
-                                    String::from("ffi"),
-                                    String::from("OsStr"),
-                                ],
-                                tpl_mod,
-                                None,
-                            ),
-                            "PathBuf" => self.resolve_type_path(
-                                &[
-                                    String::new(),
-                                    String::from("core"),
-                                    String::from("path"),
-                                    String::from("Path"),
-                                ],
-                                tpl_mod,
-                                None,
-                            ),
-                            "CString" => self.resolve_type_path(
-                                &[
-                                    String::new(),
-                                    String::from("core"),
-                                    String::from("ffi"),
-                                    String::from("CStr"),
-                                ],
-                                tpl_mod,
-                                None,
-                            ),
-                            _ => None,
-                        }
                     } else {
                         None
                     };
@@ -1421,7 +1387,7 @@ impl Sema {
                 });
                 let cand = resolve_imp_args(self, imp_targs, imp_mod);
                 self.pop_subst();
-                if cand.iter().any(Option::is_some) {
+                if !cand.is_empty() {
                     if !any_match {
                         merged = Some(cand);
                         any_match = true;
@@ -1571,63 +1537,6 @@ impl Sema {
                 let Some(&bound_ty) = inf_types.get(name) else {
                     continue;
                 };
-                for (tpath, raw_targs) in trait_bound_args {
-                    if raw_targs.is_empty() {
-                        continue;
-                    }
-                    let Some(req_tid) = self.resolve_trait_path(tpath, impl_mod) else {
-                        continue;
-                    };
-                    if let Some(actual_gargs) =
-                        self.resolve_trait_impl_generic_args(bound_ty, req_tid)
-                    {
-                        for (gi, ga) in raw_targs.iter().enumerate() {
-                            match (ga, actual_gargs.get(gi).and_then(|x| x.as_ref())) {
-                                (GenericArg::Type(te), Some(&MonoArg::Type(at))) => {
-                                    self.unify_type_expr(
-                                        te,
-                                        at,
-                                        impl_generics,
-                                        inf_types,
-                                        inf_consts,
-                                        impl_mod,
-                                        self_ty,
-                                    );
-                                }
-                                (GenericArg::Const(ce), Some(&MonoArg::Const(cv))) => {
-                                    if let ExprKind::Path { segs, args: __pa } = &ce.kind
-                                        && segs.len() == 1
-                                        && __pa.parent_ty_args().is_empty()
-                                        && __pa.ty_args().is_empty()
-                                        && !inf_consts.contains_key(&segs[0])
-                                        && let Some(GenericParam::Const(__cp)) =
-                                            impl_generics.iter().find(|gp| {
-                                                matches!(gp, GenericParam::Const(__cp3) if { let ConstGenericParam { name: cn, .. } = __cp3.as_ref(); cn == &segs[0] })
-                                            }) && let ConstGenericParam { ty, .. } = __cp.as_ref()
-                                        && let Ok(cty) = self.resolve_type(ty, impl_mod, self_ty)
-                                    {
-                                        inf_consts.insert(segs[0].clone(), (cv, cty));
-                                    }
-                                }
-                                (GenericArg::Type(te), Some(&MonoArg::Const(cv))) => {
-                                    if let TypeExprKind::Path { segs, args } = &te.kind
-                                        && segs.len() == 1
-                                        && args.is_empty()
-                                        && !inf_consts.contains_key(&segs[0])
-                                        && let Some(GenericParam::Const(__cp)) =
-                                            impl_generics.iter().find(|gp| {
-                                                matches!(gp, GenericParam::Const(__cp4) if { let ConstGenericParam { name: cn, .. } = __cp4.as_ref(); cn == &segs[0] })
-                                            }) && let ConstGenericParam { ty, .. } = __cp.as_ref()
-                                        && let Ok(cty) = self.resolve_type(ty, impl_mod, self_ty)
-                                    {
-                                        inf_consts.insert(segs[0].clone(), (cv, cty));
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
                 for (tpath, assoc_name, assoc_te) in assoc_bounds {
                     let req_tid = self.resolve_trait_path(tpath, impl_mod);
                     let mut resolved_targs = Vec::new();
@@ -1685,6 +1594,63 @@ impl Sema {
                             impl_mod,
                             self_ty,
                         );
+                    }
+                }
+                for (tpath, raw_targs) in trait_bound_args {
+                    if raw_targs.is_empty() {
+                        continue;
+                    }
+                    let Some(req_tid) = self.resolve_trait_path(tpath, impl_mod) else {
+                        continue;
+                    };
+                    if let Some(actual_gargs) =
+                        self.resolve_trait_impl_generic_args(bound_ty, req_tid)
+                    {
+                        for (gi, ga) in raw_targs.iter().enumerate() {
+                            match (ga, actual_gargs.get(gi).and_then(|x| x.as_ref())) {
+                                (GenericArg::Type(te), Some(&MonoArg::Type(at))) => {
+                                    self.unify_type_expr(
+                                        te,
+                                        at,
+                                        impl_generics,
+                                        inf_types,
+                                        inf_consts,
+                                        impl_mod,
+                                        self_ty,
+                                    );
+                                }
+                                (GenericArg::Const(ce), Some(&MonoArg::Const(cv))) => {
+                                    if let ExprKind::Path { segs, args: __pa } = &ce.kind
+                                        && segs.len() == 1
+                                        && __pa.parent_ty_args().is_empty()
+                                        && __pa.ty_args().is_empty()
+                                        && !inf_consts.contains_key(&segs[0])
+                                        && let Some(GenericParam::Const(__cp)) =
+                                            impl_generics.iter().find(|gp| {
+                                                matches!(gp, GenericParam::Const(__cp3) if { let ConstGenericParam { name: cn, .. } = __cp3.as_ref(); cn == &segs[0] })
+                                            }) && let ConstGenericParam { ty, .. } = __cp.as_ref()
+                                        && let Ok(cty) = self.resolve_type(ty, impl_mod, self_ty)
+                                    {
+                                        inf_consts.insert(segs[0].clone(), (cv, cty));
+                                    }
+                                }
+                                (GenericArg::Type(te), Some(&MonoArg::Const(cv))) => {
+                                    if let TypeExprKind::Path { segs, args } = &te.kind
+                                        && segs.len() == 1
+                                        && args.is_empty()
+                                        && !inf_consts.contains_key(&segs[0])
+                                        && let Some(GenericParam::Const(__cp)) =
+                                            impl_generics.iter().find(|gp| {
+                                                matches!(gp, GenericParam::Const(__cp4) if { let ConstGenericParam { name: cn, .. } = __cp4.as_ref(); cn == &segs[0] })
+                                            }) && let ConstGenericParam { ty, .. } = __cp.as_ref()
+                                        && let Ok(cty) = self.resolve_type(ty, impl_mod, self_ty)
+                                    {
+                                        inf_consts.insert(segs[0].clone(), (cv, cty));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
             }

@@ -71,6 +71,55 @@ pub(crate) fn mul128(
     (lo, hi)
 }
 
+/// Whether the product of two 128-bit integers does not fit in 128 bits.
+pub(crate) fn mul128_overflows(
+    b: &mut SsaBuilder,
+    alo: ValueId,
+    ahi: ValueId,
+    blo: ValueId,
+    bhi: ValueId,
+    signed: bool,
+) -> ValueId {
+    if signed {
+        // The magnitudes multiply as unsigned integers; the sign decides the limit.
+        let mut abs = |lo: ValueId, hi: ValueId| {
+            let sign = b.binop_imm(BinOp::Shr, hi, 63);
+            let lo = b.binop(BinOp::Xor, lo, sign);
+            let hi = b.binop(BinOp::Xor, hi, sign);
+            let (lo, hi) = sub128(b, lo, hi, sign, sign);
+            (lo, hi, sign)
+        };
+        let (alo, ahi, a_sign) = abs(alo, ahi);
+        let (blo, bhi, b_sign) = abs(blo, bhi);
+        let over = mul128_overflows(b, alo, ahi, blo, bhi, false);
+        let (plo, phi) = mul128(b, alo, ahi, blo, bhi);
+        let top = b.binop_imm(BinOp::Lt, phi, 0);
+        let negative = b.binop(BinOp::Ne, a_sign, b_sign);
+        let lo_zero = b.binop_imm(BinOp::Eq, plo, 0);
+        let hi_min = b.binop_imm(BinOp::Eq, phi, i64::MIN);
+        let min = b.binop(BinOp::And, lo_zero, hi_min);
+        let min = b.binop(BinOp::And, min, negative);
+        let too_big = b.binop(BinOp::Xor, top, min);
+        return b.binop(BinOp::Or, over, too_big);
+    }
+    let a_big = b.binop_imm(BinOp::Ne, ahi, 0);
+    let b_big = b.binop_imm(BinOp::Ne, bhi, 0);
+    let both = b.binop(BinOp::And, a_big, b_big);
+    let above1 = b.binop(BinOp::Mulhu, ahi, blo);
+    let above2 = b.binop(BinOp::Mulhu, alo, bhi);
+    let above = b.binop(BinOp::Or, above1, above2);
+    let above = b.binop_imm(BinOp::Ne, above, 0);
+    // Without `both` only one of the two middle products is nonzero.
+    let t1 = b.binop(BinOp::Mul, ahi, blo);
+    let t2 = b.binop(BinOp::Mul, alo, bhi);
+    let middle = b.binop(BinOp::Add, t1, t2);
+    let low = b.binop(BinOp::Mulhu, alo, blo);
+    let hi = b.binop(BinOp::Add, low, middle);
+    let carry = b.binop(BinOp::Ult, hi, low);
+    let over = b.binop(BinOp::Or, both, above);
+    b.binop(BinOp::Or, over, carry)
+}
+
 pub(crate) fn shl128(
     b: &mut SsaBuilder,
     lo: ValueId,

@@ -7,6 +7,7 @@ impl<'a> BodyChecker<'a> {
     pub(super) fn infer_let_ident_hints(
         &mut self,
         name: &str,
+        by_ref_mut: Option<bool>,
         ie: &Expr,
         rem: &[Stmt],
         block: &Block,
@@ -178,13 +179,29 @@ impl<'a> BodyChecker<'a> {
                     .collect();
             }
             let need_ret = !expr_is_closure_like(ie) || closure_body_needs_hint;
-            closure_sig_hint = self.infer_closure_sig_hint_ex(
-                name,
-                rem,
-                block.tail.as_deref(),
-                expected,
-                need_ret,
-            );
+            if matches!(ie.kind, ExprKind::Closure { .. })
+                && let Some((ps, ret_opt)) =
+                    crate::rust::sema::infer_cx::solve_expr::solve_local_closure_sig(
+                        self,
+                        name,
+                        ie,
+                        rem,
+                        block.tail.as_deref(),
+                        expected,
+                    )
+                && !ps.is_empty()
+                && (!need_ret || ret_opt.is_some())
+            {
+                closure_sig_hint = Some((ps, ret_opt));
+            } else {
+                closure_sig_hint = self.infer_closure_sig_hint_ex(
+                    name,
+                    rem,
+                    block.tail.as_deref(),
+                    expected,
+                    need_ret,
+                );
+            }
             self.closure_known_param_hints = prev_ckph;
             if closure_sig_hint
                 .as_ref()
@@ -597,6 +614,7 @@ impl<'a> BodyChecker<'a> {
                     crate::rust::sema::infer_cx::solve_expr::solve_local_binding_ty(
                         self,
                         name,
+                        by_ref_mut,
                         ie,
                         rem,
                         block.tail.as_deref(),
@@ -1229,6 +1247,7 @@ impl<'a> BodyChecker<'a> {
             );
             (hint_ty, iter_item_hint) = self.infer_let_binding_fallbacks(
                 name,
+                by_ref_mut,
                 ie,
                 rem,
                 block,

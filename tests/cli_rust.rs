@@ -2428,3 +2428,37 @@ fn main() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+/// `--install` writes the Rust library under `lib/rust`, and a build that names the tree reads
+/// each file from there.
+#[test]
+fn rust_library_files_are_read_from_an_installed_tree() {
+    let dir = TempDir::new("badc-cli-rust-library");
+    let home = dir.join("home");
+    let installed = badc().arg("--install").arg(&home).status().unwrap();
+    assert!(installed.success());
+    let misc = home.join("lib").join("rust").join("core").join("misc.rs");
+    let mut text = std::fs::read_to_string(&misc).unwrap();
+    text.push_str("\npub mod installed { pub fn answer() -> i32 { 42 } }\n");
+    std::fs::write(&misc, text).unwrap();
+    let src = dir.join("prog.rs");
+    std::fs::write(&src, "fn main() -> i32 { core::installed::answer() }\n").unwrap();
+    let exe = exe_path(&dir, "prog");
+    let build = |home_flag: String| {
+        let mut cmd = badc();
+        cmd.arg(home_flag).arg("-o").arg(&exe).arg(&src);
+        cmd.output().unwrap()
+    };
+    let bundled = build(String::from("--badc-home="));
+    assert!(
+        !bundled.status.success(),
+        "the bundled library has no such module"
+    );
+    let out = build(format!("--badc-home={}", home.display()));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+}

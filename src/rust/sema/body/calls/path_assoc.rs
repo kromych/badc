@@ -1409,6 +1409,43 @@ impl<'a> BodyChecker<'a> {
                                 }
                             }
                         }
+                        if !prefilled.is_empty()
+                            && let TypeExprKind::Path {
+                                args: imp_targs, ..
+                            } = &imp.block.target.kind
+                        {
+                            for (ita, pre_opt) in imp_targs.iter().zip(prefilled.iter()) {
+                                match pre_opt {
+                                    Some(MonoArg::Type(cty)) => {
+                                        if let GenericArg::Type(ite) = ita {
+                                            self.sema.unify_type_expr(
+                                                ite,
+                                                *cty,
+                                                &combined_gens,
+                                                &mut inf_types,
+                                                &mut inf_consts,
+                                                imp.mod_id,
+                                                None,
+                                            );
+                                        }
+                                    }
+                                    Some(MonoArg::Const(cv)) => {
+                                        if let GenericArg::Type(TypeExpr {
+                                            kind: TypeExprKind::Path { segs, args },
+                                            ..
+                                        }) = ita
+                                            && segs.len() == 1
+                                            && args.is_empty()
+                                        {
+                                            inf_consts
+                                                .entry(segs[0].clone())
+                                                .or_insert((*cv, TY_USIZE));
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
                         if !exp_is_dyn_smart_from
                             && let (Some(exp_ty), Some(ret_te)) = (expected, &fdecl.ret)
                             && !crate::rust::sema::type_expr_has_impl_trait(ret_te)

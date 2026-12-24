@@ -1568,6 +1568,7 @@ pub(super) fn run_and_splice(
     let mut by_slot: BTreeMap<(usize, Vec<AstStep>, usize), Vec<Item>> = BTreeMap::new();
     let mut extra_local_macros: BTreeMap<Option<String>, BTreeMap<String, MacroDef>> =
         BTreeMap::new();
+    let mut extra_file_macros: BTreeMap<usize, BTreeMap<String, MacroDef>> = BTreeMap::new();
     type ExternMacroTable = BTreeMap<String, BTreeMap<String, MacroDef>>;
     let mut merged_extern_macros: Option<ExternMacroTable> = None;
     let mut cfg_cache: BTreeMap<Option<String>, CfgContext> = BTreeMap::new();
@@ -1632,14 +1633,26 @@ pub(super) fn run_and_splice(
                 .entry(file_crates[call.fid].clone())
                 .or_insert_with(|| scoped_extern_macros_for(crate_name, base_ext, dep_map));
             let base_scoped_ext = cached_scoped.as_ref().unwrap_or(base_ext);
-            let mut local_macros_owned =
-                extra_local_macros.get(&file_crates[call.fid]).map(|extra| {
+            let mut local_macros_owned = {
+                let crate_extra = extra_local_macros.get(&file_crates[call.fid]);
+                let file_extra = extra_file_macros.get(&call.fid);
+                if crate_extra.is_some() || file_extra.is_some() {
                     let mut m = file_scope_macros[call.fid].clone();
-                    for (k, v) in extra {
-                        m.insert(k.clone(), v.clone());
+                    if let Some(extra) = crate_extra {
+                        for (k, v) in extra {
+                            m.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
                     }
-                    m
-                });
+                    if let Some(extra) = file_extra {
+                        for (k, v) in extra {
+                            m.insert(k.clone(), v.clone());
+                        }
+                    }
+                    Some(m)
+                } else {
+                    None
+                }
+            };
             // Expose macros imported into the surrounding item/block scope (such as
             // `use mesh_worker::private;` -> `private::WORKERS!` or
             // `use vm_resource::private::STATIC_RESOLVERS;` -> `STATIC_RESOLVERS!`),
@@ -1738,7 +1751,14 @@ pub(super) fn run_and_splice(
                     }
                     let crate_key = file_crates[call.fid].clone();
                     for (k, v) in &parsed.scope_macros {
-                        let entry = extra_local_macros.entry(crate_key.clone()).or_default();
+                        // Only record macros genuinely introduced by this proc-macro
+                        // expansion, scoped to the owning file so file-local `use`
+                        // macro imports (e.g. `use pretty_assertions::assert_eq;`)
+                        // never leak into unrelated files of the same crate.
+                        if eff_local_macros.contains_key(k) {
+                            continue;
+                        }
+                        let entry = extra_file_macros.entry(call.fid).or_default();
                         if !entry.contains_key(k) {
                             entry.insert(k.clone(), v.clone());
                             added_macros = true;

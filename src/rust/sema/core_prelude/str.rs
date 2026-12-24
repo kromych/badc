@@ -1248,19 +1248,41 @@ pub mod str {
     }
 
     pub fn split_at(s: &str, mid: usize) -> (&str, &str) {
-        (&s[..mid], &s[mid..])
+        match split_at_checked(s, mid) {
+            Option::Some(pair) => pair,
+            Option::None => panic!("failed to slice string"),
+        }
     }
 
+    pub fn split_at_mut(s: &mut str, mid: usize) -> (&mut str, &mut str) {
+        match split_at_mut_checked(s, mid) {
+            Option::Some(pair) => pair,
+            Option::None => panic!("failed to slice string"),
+        }
+    }
+    pub fn split_at_mut_checked(s: &mut str, mid: usize) -> Option<(&mut str, &mut str)> {
+        if !s.is_char_boundary(mid) {
+            return Option::None;
+        }
+        let (a, b) = unsafe { s.as_bytes_mut() }.split_at_mut(mid);
+        unsafe {
+            Option::Some((
+                crate::mem::transmute::<&mut [u8], &mut str>(a),
+                crate::mem::transmute::<&mut [u8], &mut str>(b),
+            ))
+        }
+    }
     pub fn split_at_checked(s: &str, mid: usize) -> Option<(&str, &str)> {
         if is_char_boundary(s, mid) {
-            Option::Some((&s[..mid], &s[mid..]))
+            Option::Some(unsafe { split_at_unchecked(s, mid) })
         } else {
             Option::None
         }
     }
 
     pub unsafe fn split_at_unchecked(s: &str, mid: usize) -> (&str, &str) {
-        (&s[..mid], &s[mid..])
+        let (a, b) = s.as_bytes().split_at(mid);
+        unsafe { (from_utf8_unchecked(a), from_utf8_unchecked(b)) }
     }
 
     pub struct SplitNChar {
@@ -1879,11 +1901,10 @@ pub mod str {
     }
 
     pub fn repeat(s: &str, n: usize) -> crate::string::String {
-        let mut out = crate::string::String::with_capacity(s.len() * n);
-        let mut i: usize = 0;
-        while i < n {
+        let capacity = s.len().checked_mul(n).expect("capacity overflow");
+        let mut out = crate::string::String::with_capacity(capacity);
+        for _ in 0..n {
             out.push_str(s);
-            i += 1;
         }
         out
     }
@@ -3759,6 +3780,18 @@ pub mod str {
             }
         }
         EscapeDebug { buf: out, pos: 0 }
+    }
+
+    pub type EscapeUnicode = EscapeDebug;
+
+    pub fn escape_unicode(s: &str) -> EscapeUnicode {
+        let mut buf = crate::string::String::new();
+        for c in chars(s) {
+            for e in c.escape_unicode() {
+                buf.push(e);
+            }
+        }
+        EscapeDebug { buf, pos: 0 }
     }
 
     pub type EscapeDefault = EscapeDebug;

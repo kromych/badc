@@ -15,30 +15,21 @@ impl<'a> BodyChecker<'a> {
                 | "cast_signed"
                 | "cast_unsigned"
                 | "bit_width"
-                | "strict_div"
-                | "strict_rem"
-                | "strict_shl"
-                | "strict_shr"
                 | "unchecked_div"
                 | "unchecked_rem"
                 | "unchecked_shl"
                 | "unchecked_shr"
                 | "wrapping_add"
-                | "strict_add"
                 | "unchecked_add"
                 | "wrapping_sub"
-                | "strict_sub"
                 | "unchecked_sub"
                 | "wrapping_mul"
-                | "strict_mul"
                 | "unchecked_mul"
                 | "wrapping_neg"
-                | "strict_neg"
                 | "unchecked_neg"
                 | "saturating_add"
                 | "saturating_sub"
                 | "abs"
-                | "strict_abs"
                 | "min"
                 | "max"
                 | "count_ones"
@@ -55,7 +46,6 @@ impl<'a> BodyChecker<'a> {
                 | "is_infinite"
                 | "is_finite"
                 | "signum"
-                | "clamp"
                 | "fract"
                 | "round"
                 | "round_ties_even"
@@ -278,36 +268,18 @@ impl<'a> BodyChecker<'a> {
                     ty: TY_U32,
                     span,
                 };
-                return Ok(Some(HirExpr {
-                    kind: HirExprKind::Binary {
-                        op: BinOpKind::Sub,
-                        lhs: Box::new(HirExpr {
-                            kind: HirExprKind::IntLit(bits),
-                            ty: TY_U32,
-                            span,
-                        }),
-                        rhs: Box::new(lz),
-                    },
-                    ty: TY_U32,
-                    span,
-                }));
+                return Ok(Some(HirExpr::wrapping(
+                    BuiltinIntOp::WrappingSub,
+                    HirExpr::int(bits, TY_U32, span),
+                    lz,
+                )));
             }
-            if matches!(
-                method,
-                "strict_div"
-                    | "strict_rem"
-                    | "strict_shl"
-                    | "strict_shr"
-                    | "unchecked_div"
-                    | "unchecked_rem"
-                    | "unchecked_shl"
-                    | "unchecked_shr"
-            ) && args.len() == 1
+            if matches!(method, |"unchecked_div"| "unchecked_rem"
+                | "unchecked_shl"
+                | "unchecked_shr")
+                && args.len() == 1
             {
-                let rhs_ty = if matches!(
-                    method,
-                    "strict_shl" | "strict_shr" | "unchecked_shl" | "unchecked_shr"
-                ) {
+                let rhs_ty = if matches!(method, "unchecked_shl" | "unchecked_shr") {
                     TY_U32
                 } else {
                     rty
@@ -315,9 +287,9 @@ impl<'a> BodyChecker<'a> {
                 let rhs = self.check_expr(&args[0], Some(rhs_ty))?;
                 let rhs = self.coerce_expr(rhs, rhs_ty)?;
                 let op = match method {
-                    "strict_div" | "unchecked_div" => BinOpKind::Div,
-                    "strict_rem" | "unchecked_rem" => BinOpKind::Rem,
-                    "strict_shl" | "unchecked_shl" => BinOpKind::Shl,
+                    "unchecked_div" => BinOpKind::Div,
+                    "unchecked_rem" => BinOpKind::Rem,
+                    "unchecked_shl" => BinOpKind::Shl,
                     _ => BinOpKind::Shr,
                 };
                 return Ok(Some(HirExpr {
@@ -331,21 +303,12 @@ impl<'a> BodyChecker<'a> {
                 }));
             }
             let (op, ret_ty, need_arg, arg_ty) = match method {
-                "wrapping_add" | "strict_add" | "unchecked_add" => {
-                    (BuiltinIntOp::WrappingAdd, rty, true, rty)
-                }
-                "wrapping_sub" | "strict_sub" | "unchecked_sub" => {
-                    (BuiltinIntOp::WrappingSub, rty, true, rty)
-                }
-                "wrapping_mul" | "strict_mul" | "unchecked_mul" => {
-                    (BuiltinIntOp::WrappingMul, rty, true, rty)
-                }
-                "wrapping_neg" | "strict_neg" | "unchecked_neg" => {
-                    (BuiltinIntOp::WrappingNeg, rty, false, rty)
-                }
+                "wrapping_add" | "unchecked_add" => (BuiltinIntOp::WrappingAdd, rty, true, rty),
+                "wrapping_sub" | "unchecked_sub" => (BuiltinIntOp::WrappingSub, rty, true, rty),
+                "wrapping_mul" | "unchecked_mul" => (BuiltinIntOp::WrappingMul, rty, true, rty),
+                "wrapping_neg" | "unchecked_neg" => (BuiltinIntOp::WrappingNeg, rty, false, rty),
                 "saturating_add" => (BuiltinIntOp::SaturatingAdd, rty, true, rty),
                 "saturating_sub" => (BuiltinIntOp::SaturatingSub, rty, true, rty),
-                "abs" | "strict_abs" => (BuiltinIntOp::Abs, rty, false, rty),
                 "min" => (BuiltinIntOp::Min, rty, true, rty),
                 "max" => (BuiltinIntOp::Max, rty, true, rty),
                 "count_ones" => (BuiltinIntOp::CountOnes, TY_U32, false, rty),
@@ -669,134 +632,6 @@ impl<'a> BodyChecker<'a> {
                                 ty: rty,
                                 span,
                             })),
-                            ty: rty,
-                            span,
-                        }),
-                    },
-                    ty: rty,
-                    span,
-                }));
-            }
-            if method == "clamp" {
-                if args.len() != 2 {
-                    return Err(RustError::new(
-                        Phase::Sema,
-                        span,
-                        "method `clamp` expects 2 arguments",
-                    ));
-                }
-                let lo = self.check_expr(&args[0], Some(rty))?;
-                let lo = self.coerce_expr(lo, rty)?;
-                let hi = self.check_expr(&args[1], Some(rty))?;
-                let hi = self.coerce_expr(hi, rty)?;
-                let lid = self.alloc_local(String::from("__fclamp_x"), rty, false, false, span);
-                let llo = self.alloc_local(String::from("__fclamp_lo"), rty, false, false, span);
-                let lhi = self.alloc_local(String::from("__fclamp_hi"), rty, false, false, span);
-                let rx = HirExpr {
-                    kind: HirExprKind::Local(lid),
-                    ty: rty,
-                    span,
-                };
-                let rlo = HirExpr {
-                    kind: HirExprKind::Local(llo),
-                    ty: rty,
-                    span,
-                };
-                let rhi = HirExpr {
-                    kind: HirExprKind::Local(lhi),
-                    ty: rty,
-                    span,
-                };
-                let gt_hi = HirExpr {
-                    kind: HirExprKind::If {
-                        cond: Box::new(HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOpKind::Gt,
-                                lhs: Box::new(rx.clone()),
-                                rhs: Box::new(rhi.clone()),
-                            },
-                            ty: TY_BOOL,
-                            span,
-                        }),
-                        then_blk: Box::new(HirBlock {
-                            stmts: Vec::new(),
-                            tail: Some(Box::new(rhi)),
-                            ty: rty,
-                            span,
-                        }),
-                        else_expr: Some(Box::new(rx.clone())),
-                    },
-                    ty: rty,
-                    span,
-                };
-                let lt_lo = HirExpr {
-                    kind: HirExprKind::If {
-                        cond: Box::new(HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOpKind::Lt,
-                                lhs: Box::new(rx),
-                                rhs: Box::new(rlo.clone()),
-                            },
-                            ty: TY_BOOL,
-                            span,
-                        }),
-                        then_blk: Box::new(HirBlock {
-                            stmts: Vec::new(),
-                            tail: Some(Box::new(rlo)),
-                            ty: rty,
-                            span,
-                        }),
-                        else_expr: Some(Box::new(gt_hi)),
-                    },
-                    ty: rty,
-                    span,
-                };
-                return Ok(Some(HirExpr {
-                    kind: HirExprKind::Block {
-                        label_id: None,
-                        block: Box::new(HirBlock {
-                            stmts: vec![
-                                HirStmt::Let {
-                                    pat: Box::new(HirPat {
-                                        kind: HirPatKind::Binding {
-                                            local: lid,
-                                            by_ref: false,
-                                            subpat: None,
-                                        },
-                                        ty: rty,
-                                        span,
-                                    }),
-                                    init: Some(Box::new(recv.clone())),
-                                    span,
-                                },
-                                HirStmt::Let {
-                                    pat: Box::new(HirPat {
-                                        kind: HirPatKind::Binding {
-                                            local: llo,
-                                            by_ref: false,
-                                            subpat: None,
-                                        },
-                                        ty: rty,
-                                        span,
-                                    }),
-                                    init: Some(Box::new(lo)),
-                                    span,
-                                },
-                                HirStmt::Let {
-                                    pat: Box::new(HirPat {
-                                        kind: HirPatKind::Binding {
-                                            local: lhi,
-                                            by_ref: false,
-                                            subpat: None,
-                                        },
-                                        ty: rty,
-                                        span,
-                                    }),
-                                    init: Some(Box::new(hi)),
-                                    span,
-                                },
-                            ],
-                            tail: Some(Box::new(lt_lo)),
                             ty: rty,
                             span,
                         }),
@@ -1455,19 +1290,11 @@ impl<'a> BodyChecker<'a> {
             span,
         });
         let en_init = match he {
-            Some(e) if inclusive => HirExpr {
-                kind: HirExprKind::Binary {
-                    op: BinOpKind::Add,
-                    lhs: e,
-                    rhs: Box::new(HirExpr {
-                        kind: HirExprKind::IntLit(1),
-                        ty: TY_USIZE,
-                        span,
-                    }),
-                },
-                ty: TY_USIZE,
-                span,
-            },
+            Some(e) if inclusive => HirExpr::wrapping(
+                BuiltinIntOp::WrappingAdd,
+                *e,
+                HirExpr::int(1, TY_USIZE, span),
+            ),
             Some(e) => *e,
             None => len_use(span),
         };

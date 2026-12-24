@@ -81,12 +81,12 @@ pub mod ops {
     macro_rules! impl_prim_assign_ops {
         ($($t:ty),*) => {
             $(
-                impl AddAssign<$t> for $t { #[inline] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
-                impl AddAssign<&$t> for $t { #[inline] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
-                impl SubAssign<$t> for $t { #[inline] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
-                impl SubAssign<&$t> for $t { #[inline] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
-                impl MulAssign<$t> for $t { #[inline] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
-                impl MulAssign<&$t> for $t { #[inline] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
+                impl AddAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
+                impl AddAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
+                impl SubAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
+                impl SubAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
+                impl MulAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
+                impl MulAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
                 impl DivAssign<$t> for $t { #[inline] fn div_assign(&mut self, rhs: $t) { *self /= rhs; } }
                 impl DivAssign<&$t> for $t { #[inline] fn div_assign(&mut self, rhs: &$t) { *self /= *rhs; } }
                 impl RemAssign<$t> for $t { #[inline] fn rem_assign(&mut self, rhs: $t) { *self %= rhs; } }
@@ -97,10 +97,10 @@ pub mod ops {
                 impl BitOrAssign<&$t> for $t { #[inline] fn bitor_assign(&mut self, rhs: &$t) { *self |= *rhs; } }
                 impl BitXorAssign<$t> for $t { #[inline] fn bitxor_assign(&mut self, rhs: $t) { *self ^= rhs; } }
                 impl BitXorAssign<&$t> for $t { #[inline] fn bitxor_assign(&mut self, rhs: &$t) { *self ^= *rhs; } }
-                impl ShlAssign<u32> for $t { #[inline] fn shl_assign(&mut self, rhs: u32) { *self <<= rhs; } }
-                impl ShlAssign<usize> for $t { #[inline] fn shl_assign(&mut self, rhs: usize) { *self <<= rhs; } }
-                impl ShrAssign<u32> for $t { #[inline] fn shr_assign(&mut self, rhs: u32) { *self >>= rhs; } }
-                impl ShrAssign<usize> for $t { #[inline] fn shr_assign(&mut self, rhs: usize) { *self >>= rhs; } }
+                impl ShlAssign<u32> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shl_assign(&mut self, rhs: u32) { *self <<= rhs; } }
+                impl ShlAssign<usize> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shl_assign(&mut self, rhs: usize) { *self <<= rhs; } }
+                impl ShrAssign<u32> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shr_assign(&mut self, rhs: u32) { *self >>= rhs; } }
+                impl ShrAssign<usize> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shr_assign(&mut self, rhs: usize) { *self >>= rhs; } }
             )*
         };
     }
@@ -115,18 +115,18 @@ pub mod ops {
     macro_rules! impl_prim_bin_ops {
         ($($t:ty),*) => {
             $(
-                impl Add<$t> for $t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { self + rhs } }
-                impl Add<&$t> for $t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { self + *rhs } }
-                impl Add<$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { *self + rhs } }
-                impl Add<&$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
-                impl Sub<$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { self - rhs } }
-                impl Sub<&$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
-                impl Sub<$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { *self - rhs } }
-                impl Sub<&$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
-                impl Mul<$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { self * rhs } }
-                impl Mul<&$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
-                impl Mul<$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { *self * rhs } }
-                impl Mul<&$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
+                impl Add<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { self + rhs } }
+                impl Add<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { self + *rhs } }
+                impl Add<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { *self + rhs } }
+                impl Add<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
+                impl Sub<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { self - rhs } }
+                impl Sub<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
+                impl Sub<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { *self - rhs } }
+                impl Sub<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
+                impl Mul<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { self * rhs } }
+                impl Mul<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
+                impl Mul<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { *self * rhs } }
+                impl Mul<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
                 impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
                 impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
                 impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
@@ -144,30 +144,30 @@ pub mod ops {
                 impl BitXor<$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { self ^ rhs } }
                 impl BitXor<&$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: &$t) -> $t { self ^ *rhs } }
                 impl BitXor<$t> for &$t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { *self ^ rhs } }
-                impl Shl<i8> for $t { type Output = $t; #[inline] fn shl(self, rhs: i8) -> $t { self << rhs } }
-                impl Shl<i16> for $t { type Output = $t; #[inline] fn shl(self, rhs: i16) -> $t { self << rhs } }
-                impl Shl<i32> for $t { type Output = $t; #[inline] fn shl(self, rhs: i32) -> $t { self << rhs } }
-                impl Shl<i64> for $t { type Output = $t; #[inline] fn shl(self, rhs: i64) -> $t { self << rhs } }
-                impl Shl<i128> for $t { type Output = $t; #[inline] fn shl(self, rhs: i128) -> $t { self << rhs } }
-                impl Shl<isize> for $t { type Output = $t; #[inline] fn shl(self, rhs: isize) -> $t { self << rhs } }
-                impl Shl<u8> for $t { type Output = $t; #[inline] fn shl(self, rhs: u8) -> $t { self << rhs } }
-                impl Shl<u16> for $t { type Output = $t; #[inline] fn shl(self, rhs: u16) -> $t { self << rhs } }
-                impl Shl<u32> for $t { type Output = $t; #[inline] fn shl(self, rhs: u32) -> $t { self << rhs } }
-                impl Shl<u64> for $t { type Output = $t; #[inline] fn shl(self, rhs: u64) -> $t { self << rhs } }
-                impl Shl<u128> for $t { type Output = $t; #[inline] fn shl(self, rhs: u128) -> $t { self << rhs } }
-                impl Shl<usize> for $t { type Output = $t; #[inline] fn shl(self, rhs: usize) -> $t { self << rhs } }
-                impl Shr<i8> for $t { type Output = $t; #[inline] fn shr(self, rhs: i8) -> $t { self >> rhs } }
-                impl Shr<i16> for $t { type Output = $t; #[inline] fn shr(self, rhs: i16) -> $t { self >> rhs } }
-                impl Shr<i32> for $t { type Output = $t; #[inline] fn shr(self, rhs: i32) -> $t { self >> rhs } }
-                impl Shr<i64> for $t { type Output = $t; #[inline] fn shr(self, rhs: i64) -> $t { self >> rhs } }
-                impl Shr<i128> for $t { type Output = $t; #[inline] fn shr(self, rhs: i128) -> $t { self >> rhs } }
-                impl Shr<isize> for $t { type Output = $t; #[inline] fn shr(self, rhs: isize) -> $t { self >> rhs } }
-                impl Shr<u8> for $t { type Output = $t; #[inline] fn shr(self, rhs: u8) -> $t { self >> rhs } }
-                impl Shr<u16> for $t { type Output = $t; #[inline] fn shr(self, rhs: u16) -> $t { self >> rhs } }
-                impl Shr<u32> for $t { type Output = $t; #[inline] fn shr(self, rhs: u32) -> $t { self >> rhs } }
-                impl Shr<u64> for $t { type Output = $t; #[inline] fn shr(self, rhs: u64) -> $t { self >> rhs } }
-                impl Shr<u128> for $t { type Output = $t; #[inline] fn shr(self, rhs: u128) -> $t { self >> rhs } }
-                impl Shr<usize> for $t { type Output = $t; #[inline] fn shr(self, rhs: usize) -> $t { self >> rhs } }
+                impl Shl<i8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i8) -> $t { self << rhs } }
+                impl Shl<i16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i16) -> $t { self << rhs } }
+                impl Shl<i32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i32) -> $t { self << rhs } }
+                impl Shl<i64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i64) -> $t { self << rhs } }
+                impl Shl<i128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i128) -> $t { self << rhs } }
+                impl Shl<isize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: isize) -> $t { self << rhs } }
+                impl Shl<u8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u8) -> $t { self << rhs } }
+                impl Shl<u16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u16) -> $t { self << rhs } }
+                impl Shl<u32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u32) -> $t { self << rhs } }
+                impl Shl<u64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u64) -> $t { self << rhs } }
+                impl Shl<u128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u128) -> $t { self << rhs } }
+                impl Shl<usize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: usize) -> $t { self << rhs } }
+                impl Shr<i8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i8) -> $t { self >> rhs } }
+                impl Shr<i16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i16) -> $t { self >> rhs } }
+                impl Shr<i32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i32) -> $t { self >> rhs } }
+                impl Shr<i64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i64) -> $t { self >> rhs } }
+                impl Shr<i128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i128) -> $t { self >> rhs } }
+                impl Shr<isize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: isize) -> $t { self >> rhs } }
+                impl Shr<u8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u8) -> $t { self >> rhs } }
+                impl Shr<u16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u16) -> $t { self >> rhs } }
+                impl Shr<u32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u32) -> $t { self >> rhs } }
+                impl Shr<u64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u64) -> $t { self >> rhs } }
+                impl Shr<u128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u128) -> $t { self >> rhs } }
+                impl Shr<usize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: usize) -> $t { self >> rhs } }
                 impl Not for $t { type Output = $t; #[inline] fn not(self) -> $t { !self } }
                 impl Not for &$t { type Output = $t; #[inline] fn not(self) -> $t { !*self } }
             )*
@@ -177,18 +177,18 @@ pub mod ops {
     macro_rules! impl_prim_float_ops {
         ($($t:ty),*) => {
             $(
-                impl Add<$t> for $t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { self + rhs } }
-                impl Add<&$t> for $t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { self + *rhs } }
-                impl Add<$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { *self + rhs } }
-                impl Add<&$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
-                impl Sub<$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { self - rhs } }
-                impl Sub<&$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
-                impl Sub<$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { *self - rhs } }
-                impl Sub<&$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
-                impl Mul<$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { self * rhs } }
-                impl Mul<&$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
-                impl Mul<$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { *self * rhs } }
-                impl Mul<&$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
+                impl Add<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { self + rhs } }
+                impl Add<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { self + *rhs } }
+                impl Add<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { *self + rhs } }
+                impl Add<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
+                impl Sub<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { self - rhs } }
+                impl Sub<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
+                impl Sub<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { *self - rhs } }
+                impl Sub<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
+                impl Mul<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { self * rhs } }
+                impl Mul<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
+                impl Mul<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { *self * rhs } }
+                impl Mul<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
                 impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
                 impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
                 impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
@@ -197,12 +197,12 @@ pub mod ops {
                 impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
                 impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
                 impl Rem<&$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { *self % *rhs } }
-                impl AddAssign<$t> for $t { #[inline] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
-                impl AddAssign<&$t> for $t { #[inline] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
-                impl SubAssign<$t> for $t { #[inline] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
-                impl SubAssign<&$t> for $t { #[inline] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
-                impl MulAssign<$t> for $t { #[inline] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
-                impl MulAssign<&$t> for $t { #[inline] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
+                impl AddAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
+                impl AddAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
+                impl SubAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
+                impl SubAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
+                impl MulAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
+                impl MulAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
                 impl DivAssign<$t> for $t { #[inline] fn div_assign(&mut self, rhs: $t) { *self /= rhs; } }
                 impl DivAssign<&$t> for $t { #[inline] fn div_assign(&mut self, rhs: &$t) { *self /= *rhs; } }
                 impl RemAssign<$t> for $t { #[inline] fn rem_assign(&mut self, rhs: $t) { *self %= rhs; } }
@@ -214,8 +214,8 @@ pub mod ops {
     macro_rules! impl_prim_neg {
         ($($t:ty),*) => {
             $(
-                impl Neg for $t { type Output = $t; #[inline] fn neg(self) -> $t { -self } }
-                impl Neg for &$t { type Output = $t; #[inline] fn neg(self) -> $t { -*self } }
+                impl Neg for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn neg(self) -> $t { -self } }
+                impl Neg for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn neg(self) -> $t { -*self } }
             )*
         };
     }
@@ -595,215 +595,80 @@ pub mod ops {
         type TryType = ControlFlow<B, O>;
     }
 
-    macro_rules! impl_range_iter {
-        ($($t:ty),*) => {
-            $(
-                impl crate::iter::Iterator for Range<$t> {
-                    type Item = $t;
-                    #[inline]
-                    fn next(&mut self) -> crate::option::Option<$t> {
-                        if self.start < self.end {
-                            let v = self.start;
-                            self.start = self.start + 1;
-                            crate::option::Option::Some(v)
-                        } else {
-                            crate::option::Option::None
-                        }
-                    }
-                    #[inline]
-                    fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
-                        let l = if self.start < self.end {
-                            (self.end - self.start) as usize
-                        } else {
-                            0
-                        };
-                        (l, crate::option::Option::Some(l))
-                    }
-                }
-                impl crate::iter::DoubleEndedIterator for Range<$t> {
-                    #[inline]
-                    fn next_back(&mut self) -> crate::option::Option<$t> {
-                        if self.start < self.end {
-                            self.end = self.end - 1;
-                            crate::option::Option::Some(self.end)
-                        } else {
-                            crate::option::Option::None
-                        }
-                    }
-                }
-                impl crate::iter::ExactSizeIterator for Range<$t> {
-                    #[inline]
-                    fn len(&self) -> usize {
-                        if self.start < self.end {
-                            (self.end - self.start) as usize
-                        } else {
-                            0
-                        }
-                    }
-                }
-                impl crate::iter::Iterator for RangeFrom<$t> {
-                    type Item = $t;
-                    #[inline]
-                    fn next(&mut self) -> crate::option::Option<$t> {
-                        let v = self.start;
-                        self.start = self.start + 1;
-                        crate::option::Option::Some(v)
-                    }
-                }
-                impl crate::iter::Iterator for RangeInclusive<$t> {
-                    type Item = $t;
-                    #[inline]
-                    fn next(&mut self) -> crate::option::Option<$t> {
-                        if self.exhausted || self.start > self.end {
-                            self.exhausted = true;
-                            return crate::option::Option::None;
-                        }
-                        let v = self.start;
-                        if self.start == self.end {
-                            self.exhausted = true;
-                        } else {
-                            self.start = self.start + 1;
-                        }
-                        crate::option::Option::Some(v)
-                    }
-                    #[inline]
-                    fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
-                        if self.exhausted || self.start > self.end {
-                            return (0, crate::option::Option::Some(0));
-                        }
-                        let (lo, hi) = crate::iter::Step::steps_between(&self.start, &self.end);
-                        (lo.saturating_add(1), hi.and_then(|h| h.checked_add(1)))
-                    }
-                }
-                impl crate::iter::DoubleEndedIterator for RangeInclusive<$t> {
-                    #[inline]
-                    fn next_back(&mut self) -> crate::option::Option<$t> {
-                        if self.exhausted || self.start > self.end {
-                            self.exhausted = true;
-                            return crate::option::Option::None;
-                        }
-                        let v = self.end;
-                        if self.start == self.end {
-                            self.exhausted = true;
-                        } else {
-                            self.end = self.end - 1;
-                        }
-                        crate::option::Option::Some(v)
-                    }
-                }
-            )*
-        };
-    }
-
-    impl_range_iter!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
-
-    impl crate::iter::Iterator for Range<char> {
-        type Item = char;
-        #[inline]
-        fn next(&mut self) -> crate::option::Option<char> {
-            if self.start < self.end {
-                let c = self.start;
-                let mut n = (c as u32) + 1;
-                if n == 0xD800 {
-                    n = 0xE000;
-                }
-                self.start = crate::char::from_u32(n).unwrap_or(self.end);
-                crate::option::Option::Some(c)
-            } else {
-                crate::option::Option::None
-            }
-        }
-    }
-
-    impl crate::iter::DoubleEndedIterator for Range<char> {
-        #[inline]
-        fn next_back(&mut self) -> crate::option::Option<char> {
-            if self.start < self.end {
-                let mut n = (self.end as u32) - 1;
-                if n == 0xDFFF {
-                    n = 0xD7FF;
-                }
-                let c = crate::char::from_u32(n).unwrap_or(self.start);
-                self.end = c;
-                crate::option::Option::Some(c)
-            } else {
-                crate::option::Option::None
-            }
-        }
-    }
-
-    impl crate::iter::Iterator for RangeInclusive<char> {
-        type Item = char;
-        #[inline]
-        fn next(&mut self) -> crate::option::Option<char> {
-            if self.exhausted || self.start > self.end {
-                self.exhausted = true;
-                return crate::option::Option::None;
-            }
-            let c = self.start;
-            if self.start == self.end {
-                self.exhausted = true;
-            } else {
-                let mut n = (c as u32) + 1;
-                if n == 0xD800 {
-                    n = 0xE000;
-                }
-                self.start = crate::char::from_u32(n).unwrap_or(self.end);
-            }
-            crate::option::Option::Some(c)
-        }
-    }
-
-    impl crate::iter::DoubleEndedIterator for RangeInclusive<char> {
-        #[inline]
-        fn next_back(&mut self) -> crate::option::Option<char> {
-            if self.exhausted || self.start > self.end {
-                self.exhausted = true;
-                return crate::option::Option::None;
-            }
-            let c = self.end;
-            if self.start == self.end {
-                self.exhausted = true;
-            } else {
-                let mut n = (c as u32) - 1;
-                if n == 0xDFFF {
-                    n = 0xD7FF;
-                }
-                self.end = crate::char::from_u32(n).unwrap_or(self.start);
-            }
-            crate::option::Option::Some(c)
-        }
-    }
-
     impl<A: crate::iter::Step> crate::iter::Iterator for Range<A> {
         type Item = A;
         #[inline]
         fn next(&mut self) -> crate::option::Option<A> {
             if self.start < self.end {
-                let n = crate::iter::Step::forward_checked(self.start.clone(), 1)?;
-                let v = crate::mem::replace(&mut self.start, n);
-                crate::option::Option::Some(v)
+                let n = unsafe { crate::iter::Step::forward_unchecked(self.start.clone(), 1) };
+                crate::option::Option::Some(crate::mem::replace(&mut self.start, n))
             } else {
                 crate::option::Option::None
             }
         }
         #[inline]
         fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
-            crate::iter::Step::steps_between(&self.start, &self.end)
+            if self.start < self.end {
+                crate::iter::Step::steps_between(&self.start, &self.end)
+            } else {
+                (0, crate::option::Option::Some(0))
+            }
+        }
+        #[inline]
+        fn count(self) -> usize {
+            self.size_hint().1.expect("count overflowed usize")
+        }
+        #[inline]
+        fn nth(&mut self, n: usize) -> crate::option::Option<A> {
+            if let crate::option::Option::Some(v) =
+                crate::iter::Step::forward_checked(self.start.clone(), n)
+            {
+                if v < self.end {
+                    self.start = unsafe { crate::iter::Step::forward_unchecked(v.clone(), 1) };
+                    return crate::option::Option::Some(v);
+                }
+            }
+            self.start = self.end.clone();
+            crate::option::Option::None
+        }
+        #[inline]
+        fn last(mut self) -> crate::option::Option<A> {
+            self.next_back()
+        }
+        #[inline]
+        fn min(mut self) -> crate::option::Option<A> where A: crate::cmp::Ord {
+            self.next()
+        }
+        #[inline]
+        fn max(mut self) -> crate::option::Option<A> where A: crate::cmp::Ord {
+            self.next_back()
         }
     }
     impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for Range<A> {
         #[inline]
         fn next_back(&mut self) -> crate::option::Option<A> {
             if self.start < self.end {
-                let n = crate::iter::Step::backward_checked(self.end.clone(), 1)?;
-                self.end = n.clone();
-                crate::option::Option::Some(n)
+                self.end = unsafe { crate::iter::Step::backward_unchecked(self.end.clone(), 1) };
+                crate::option::Option::Some(self.end.clone())
             } else {
                 crate::option::Option::None
             }
         }
+        #[inline]
+        fn nth_back(&mut self, n: usize) -> crate::option::Option<A> {
+            if let crate::option::Option::Some(v) =
+                crate::iter::Step::backward_checked(self.end.clone(), n)
+            {
+                if v > self.start {
+                    self.end = unsafe { crate::iter::Step::backward_unchecked(v, 1) };
+                    return crate::option::Option::Some(self.end.clone());
+                }
+            }
+            self.end = self.start.clone();
+            crate::option::Option::None
+        }
     }
+    impl<A: crate::iter::Step> crate::iter::FusedIterator for Range<A> {}
     impl<A: crate::iter::Step> crate::iter::Iterator for RangeFrom<A> {
         type Item = A;
         #[inline]
@@ -811,78 +676,126 @@ pub mod ops {
             let n = crate::iter::Step::forward(self.start.clone(), 1);
             crate::option::Option::Some(crate::mem::replace(&mut self.start, n))
         }
+        #[inline]
+        fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
+            (usize::MAX, crate::option::Option::None)
+        }
+        #[inline]
+        fn nth(&mut self, n: usize) -> crate::option::Option<A> {
+            let v = crate::iter::Step::forward(self.start.clone(), n);
+            self.start = crate::iter::Step::forward(v.clone(), 1);
+            crate::option::Option::Some(v)
+        }
     }
+    impl<A: crate::iter::Step> crate::iter::FusedIterator for RangeFrom<A> {}
     impl<A: crate::iter::Step> crate::iter::Iterator for RangeInclusive<A> {
         type Item = A;
         #[inline]
         fn next(&mut self) -> crate::option::Option<A> {
-            if self.exhausted || self.start > self.end {
-                self.exhausted = true;
+            if self.is_empty() {
                 return crate::option::Option::None;
             }
-            let v = self.start.clone();
-            if self.start == self.end {
-                self.exhausted = true;
-            } else if let crate::option::Option::Some(n) =
-                crate::iter::Step::forward_checked(self.start.clone(), 1)
-            {
-                self.start = n;
+            if self.start < self.end {
+                let n = unsafe { crate::iter::Step::forward_unchecked(self.start.clone(), 1) };
+                crate::option::Option::Some(crate::mem::replace(&mut self.start, n))
             } else {
                 self.exhausted = true;
+                crate::option::Option::Some(self.start.clone())
             }
-            crate::option::Option::Some(v)
         }
         #[inline]
         fn size_hint(&self) -> (usize, crate::option::Option<usize>) {
-            if self.exhausted || self.start > self.end {
+            if self.is_empty() {
                 return (0, crate::option::Option::Some(0));
             }
             let (lo, hi) = crate::iter::Step::steps_between(&self.start, &self.end);
-            (
-                lo.saturating_add(1),
-                hi.and_then(|h| h.checked_add(1)),
-            )
+            (lo.saturating_add(1), hi.and_then(|h| h.checked_add(1)))
+        }
+        #[inline]
+        fn count(self) -> usize {
+            self.size_hint().1.expect("count overflowed usize")
+        }
+        #[inline]
+        fn nth(&mut self, n: usize) -> crate::option::Option<A> {
+            if self.is_empty() {
+                return crate::option::Option::None;
+            }
+            if let crate::option::Option::Some(v) =
+                crate::iter::Step::forward_checked(self.start.clone(), n)
+            {
+                if v < self.end {
+                    self.start = unsafe { crate::iter::Step::forward_unchecked(v.clone(), 1) };
+                    return crate::option::Option::Some(v);
+                }
+                if v == self.end {
+                    self.start = v.clone();
+                    self.exhausted = true;
+                    return crate::option::Option::Some(v);
+                }
+            }
+            self.start = self.end.clone();
+            self.exhausted = true;
+            crate::option::Option::None
+        }
+        #[inline]
+        fn last(mut self) -> crate::option::Option<A> {
+            self.next_back()
+        }
+        #[inline]
+        fn min(mut self) -> crate::option::Option<A> where A: crate::cmp::Ord {
+            self.next()
+        }
+        #[inline]
+        fn max(mut self) -> crate::option::Option<A> where A: crate::cmp::Ord {
+            self.next_back()
         }
     }
     impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for RangeInclusive<A> {
         #[inline]
         fn next_back(&mut self) -> crate::option::Option<A> {
-            if self.exhausted || self.start > self.end {
-                self.exhausted = true;
+            if self.is_empty() {
                 return crate::option::Option::None;
             }
-            let v = self.end.clone();
-            if self.start == self.end {
-                self.exhausted = true;
-            } else if let crate::option::Option::Some(n) =
-                crate::iter::Step::backward_checked(self.end.clone(), 1)
-            {
-                self.end = n;
+            if self.start < self.end {
+                let n = unsafe { crate::iter::Step::backward_unchecked(self.end.clone(), 1) };
+                crate::option::Option::Some(crate::mem::replace(&mut self.end, n))
             } else {
                 self.exhausted = true;
+                crate::option::Option::Some(self.end.clone())
             }
-            crate::option::Option::Some(v)
+        }
+        #[inline]
+        fn nth_back(&mut self, n: usize) -> crate::option::Option<A> {
+            if self.is_empty() {
+                return crate::option::Option::None;
+            }
+            if let crate::option::Option::Some(v) =
+                crate::iter::Step::backward_checked(self.end.clone(), n)
+            {
+                if v > self.start {
+                    self.end = unsafe { crate::iter::Step::backward_unchecked(v.clone(), 1) };
+                    return crate::option::Option::Some(v);
+                }
+                if v == self.start {
+                    self.end = v.clone();
+                    self.exhausted = true;
+                    return crate::option::Option::Some(v);
+                }
+            }
+            self.end = self.start.clone();
+            self.exhausted = true;
+            crate::option::Option::None
         }
     }
+    impl<A: crate::iter::Step> crate::iter::FusedIterator for RangeInclusive<A> {}
 
-    macro_rules! impl_range_inclusive_exact_size {
-        ($($t:ty),*) => {
-            $(
-                impl crate::iter::ExactSizeIterator for RangeInclusive<$t> {
-                    #[inline]
-                    fn len(&self) -> usize {
-                        if self.exhausted || self.start > self.end {
-                            0
-                        } else {
-                            ((self.end as i128) - (self.start as i128) + 1) as usize
-                        }
-                    }
-                }
-            )*
+    macro_rules! impl_exact_size_ranges {
+        ($range:ident: $($t:ty)*) => {
+            $(impl crate::iter::ExactSizeIterator for $range<$t> {})*
         };
     }
-
-    impl_range_inclusive_exact_size!(i8, i16, i32, u8, u16, u32);
+    impl_exact_size_ranges!(Range: usize u8 u16 u32 isize i8 i16 i32);
+    impl_exact_size_ranges!(RangeInclusive: u8 u16 i8 i16);
 
     impl<T: ?Sized> Deref for &T {
         type Target = T;
@@ -1258,45 +1171,79 @@ pub mod num {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
     pub enum IntErrorKind {
         Empty,
         InvalidDigit,
         PosOverflow,
         NegOverflow,
         Zero,
+        NotAPowerOfTwo,
     }
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    impl IntErrorKind {
+        const fn description(&self) -> &'static str {
+            match self {
+                IntErrorKind::Empty => "cannot parse integer from empty string",
+                IntErrorKind::InvalidDigit => "invalid digit found in string",
+                IntErrorKind::PosOverflow => "number too large to fit in target type",
+                IntErrorKind::NegOverflow => "number too small to fit in target type",
+                IntErrorKind::Zero => "number would be zero for non-zero type",
+                IntErrorKind::NotAPowerOfTwo => "number is not a power of two",
+            }
+        }
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct ParseIntError {
         pub(crate) kind: IntErrorKind,
     }
     impl ParseIntError {
-        pub fn kind(&self) -> &IntErrorKind {
-            &self.kind
-        }
+        pub const fn kind(&self) -> &IntErrorKind { &self.kind }
     }
     impl crate::fmt::Display for ParseIntError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "invalid digit found in string")
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.pad(self.kind.description())
         }
     }
     impl crate::error::Error for ParseIntError {}
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct ParseFloatError;
-    impl crate::fmt::Display for ParseFloatError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "invalid float literal")
+    pub struct TryFromIntError(pub(crate) IntErrorKind);
+    impl TryFromIntError {
+        pub const fn kind(&self) -> &IntErrorKind { &self.0 }
+        pub(crate) const fn __out_of_range(negative: bool) -> TryFromIntError {
+            TryFromIntError(if negative { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow })
         }
     }
-    impl crate::error::Error for ParseFloatError {}
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct TryFromIntError;
     impl crate::fmt::Display for TryFromIntError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "out of range integral type conversion attempted")
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.pad(self.0.description())
         }
     }
     impl crate::error::Error for TryFromIntError {}
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    enum FloatErrorKind {
+        Empty,
+        Invalid,
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct ParseFloatError {
+        kind: FloatErrorKind,
+    }
+    impl ParseFloatError {
+        pub(crate) const fn __for(text: &str) -> ParseFloatError {
+            let kind = if text.is_empty() { FloatErrorKind::Empty } else { FloatErrorKind::Invalid };
+            ParseFloatError { kind }
+        }
+    }
+    impl crate::fmt::Display for ParseFloatError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.pad(match self.kind {
+                FloatErrorKind::Empty => "cannot parse float from empty string",
+                FloatErrorKind::Invalid => "invalid float literal",
+            })
+        }
+    }
+    impl crate::error::Error for ParseFloatError {}
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
     #[repr(transparent)]
@@ -1627,7 +1574,7 @@ pub mod num {
             impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
                 type Error = TryFromIntError;
                 fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
-                    if value == 0 { Result::Err(TryFromIntError) } else { Result::Ok(NonZero(value)) }
+                    if value == 0 { Result::Err(TryFromIntError(IntErrorKind::Zero)) } else { Result::Ok(NonZero(value)) }
                 }
             }
             impl crate::convert::From<NonZero<$inner>> for $inner {
@@ -1706,7 +1653,7 @@ pub mod num {
             impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
                 type Error = TryFromIntError;
                 fn try_from(value: $inner) -> Result<NonZero<$inner>, TryFromIntError> {
-                    if value == 0 { Result::Err(TryFromIntError) } else { Result::Ok(NonZero(value)) }
+                    if value == 0 { Result::Err(TryFromIntError(IntErrorKind::Zero)) } else { Result::Ok(NonZero(value)) }
                 }
             }
             impl crate::convert::From<NonZero<$inner>> for $inner {
@@ -1768,63 +1715,34 @@ pub mod num {
         (NonZeroI32, NonZeroI128, i128),
         (NonZeroI64, NonZeroI128, i128),
     );
-    macro_rules! __impl_nonzero_try_from_u {
-        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
+    /// `TryFrom` for each pair of non-zero integer types without `From`.
+    macro_rules! __nonzero_try_from {
+        ($($src:ident: $($dst:ident)*;)*) => { $($(
             impl crate::convert::TryFrom<$src> for $dst {
-                type Error = crate::num::TryFromIntError;
-                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
-                    let raw = v.get() as u128;
-                    if raw <= (<$dty>::MAX as u128) {
-                        crate::result::Result::Ok(unsafe { $dst::new_unchecked(raw as $dty) })
-                    } else {
-                        crate::result::Result::Err(crate::num::TryFromIntError)
+                type Error = TryFromIntError;
+                fn try_from(value: $src) -> Result<$dst, TryFromIntError> {
+                    match crate::convert::TryFrom::try_from(value.get()) {
+                        Ok(value) => Ok(unsafe { $dst::new_unchecked(value) }),
+                        Err(e) => Err(e),
                     }
                 }
             }
-        )*};
+        )*)* };
     }
-    macro_rules! __impl_nonzero_try_from_i {
-        ($(($src:ident, $dst:ident, $dty:ty)),* $(,)?) => {$(
-            impl crate::convert::TryFrom<$src> for $dst {
-                type Error = crate::num::TryFromIntError;
-                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
-                    let raw = v.get() as i128;
-                    if raw >= (<$dty>::MIN as i128) && raw <= (<$dty>::MAX as i128) {
-                        crate::result::Result::Ok(unsafe { $dst::new_unchecked(raw as $dty) })
-                    } else {
-                        crate::result::Result::Err(crate::num::TryFromIntError)
-                    }
-                }
-            }
-        )*};
+    __nonzero_try_from! {
+        NonZeroI8: NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI16: NonZeroI8 NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI32: NonZeroI8 NonZeroI16 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI64: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroI128: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroIsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize;
+        NonZeroU8: NonZeroI8;
+        NonZeroU16: NonZeroI8 NonZeroI16 NonZeroIsize NonZeroU8;
+        NonZeroU32: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroUsize;
+        NonZeroU64: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroUsize;
+        NonZeroU128: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroUsize;
+        NonZeroUsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128;
     }
-    __impl_nonzero_try_from_u!(
-        (NonZeroUsize, NonZeroU8, u8),
-        (NonZeroUsize, NonZeroU16, u16),
-        (NonZeroUsize, NonZeroU32, u32),
-        (NonZeroUsize, NonZeroU64, u64),
-        (NonZeroUsize, NonZeroU128, u128),
-        (NonZeroU32, NonZeroUsize, usize),
-        (NonZeroU64, NonZeroUsize, usize),
-        (NonZeroU64, NonZeroU32, u32),
-        (NonZeroU64, NonZeroU16, u16),
-        (NonZeroU64, NonZeroU8, u8),
-        (NonZeroU32, NonZeroU16, u16),
-        (NonZeroU32, NonZeroU8, u8),
-        (NonZeroU16, NonZeroU8, u8),
-        (NonZeroU128, NonZeroU64, u64),
-        (NonZeroU128, NonZeroU32, u32),
-        (NonZeroU128, NonZeroUsize, usize),
-    );
-    __impl_nonzero_try_from_i!(
-        (NonZeroIsize, NonZeroI8, i8),
-        (NonZeroIsize, NonZeroI16, i16),
-        (NonZeroIsize, NonZeroI32, i32),
-        (NonZeroIsize, NonZeroI64, i64),
-        (NonZeroI32, NonZeroIsize, isize),
-        (NonZeroI64, NonZeroIsize, isize),
-        (NonZeroI64, NonZeroI32, i32),
-    );
 
     pub fn __parse_u64_radix(src: &str, radix: u32, max_val: u64) -> Result<u64, ParseIntError> {
         let bytes = src.as_bytes();
@@ -2248,6 +2166,35 @@ impl f32 {
         f32::from_bits(next_bits)
     }
 }
+macro_rules! impl_float_ops {
+    ($($t:ty)*) => {$(
+        impl $t {
+            pub const fn algebraic_add(self, rhs: $t) -> $t { self + rhs }
+            pub const fn algebraic_sub(self, rhs: $t) -> $t { self - rhs }
+            pub const fn algebraic_mul(self, rhs: $t) -> $t { self * rhs }
+            pub const fn algebraic_div(self, rhs: $t) -> $t { self / rhs }
+            pub const fn algebraic_rem(self, rhs: $t) -> $t { self % rhs }
+            pub fn log(self, base: $t) -> $t { self.ln() / base.ln() }
+            pub const fn clamp(self, min: $t, max: $t) -> $t {
+                if !(min <= max) {
+                    panic!("min > max, or either was NaN. min = {:?}, max = {:?}", min, max);
+                }
+                if self < min {
+                    min
+                } else if self > max {
+                    max
+                } else {
+                    self
+                }
+            }
+            pub fn abs_sub(self, other: $t) -> $t {
+                if self <= other { 0.0 } else { self - other }
+            }
+        }
+    )*};
+}
+impl_float_ops!(f32 f64);
+
 impl f64 {
     pub fn to_radians(self) -> f64 {
         self * (3.14159265358979323846264338327950288f64 / 180.0f64)
@@ -2320,19 +2267,4 @@ impl f64 {
     }
 }
 
-macro_rules! __impl_neg_prim {
-    ($($t:ty),*) => {
-        $(
-            impl crate::ops::Neg for $t {
-                type Output = $t;
-                fn neg(self) -> $t { -self }
-            }
-            impl crate::ops::Neg for &$t {
-                type Output = $t;
-                fn neg(self) -> $t { -(*self) }
-            }
-        )*
-    };
-}
-__impl_neg_prim!(i8, i16, i32, i64, i128, isize, f32, f64);
 

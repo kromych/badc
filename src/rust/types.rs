@@ -196,6 +196,14 @@ pub struct EnumVariantInfo {
     pub payload_align: u64,
 }
 
+impl EnumVariantInfo {
+    /// Whether the variant's path names a constructor: `V()` with no fields declares a
+    /// function, `V` a value.
+    pub fn has_ctor(&self) -> bool {
+        self.is_tuple || !self.fields.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnumNiche {
     pub some_idx: usize,
@@ -1533,39 +1541,18 @@ impl TypeTable {
         (out, size, max_align)
     }
 
+    /// Whether a value of `ty` holds an `UnsafeCell` outside of any pointer.
     pub fn has_interior_mutability(&self, ty: TypeId) -> bool {
-        self.has_interior_mutability_rec(ty, 0)
-    }
-
-    fn has_interior_mutability_rec(&self, ty: TypeId, depth: usize) -> bool {
-        if depth > 16 {
-            return false;
-        }
+        let any =
+            |fields: &[StructFieldInfo]| fields.iter().any(|f| self.has_interior_mutability(f.ty));
         match self.get(ty) {
             TypeKind::Struct(st) => {
-                if st.name.starts_with("UnsafeCell")
-                    || st.name.starts_with("Atomic")
-                    || st.name.starts_with("Cell")
-                    || st.name.starts_with("RefCell")
-                {
-                    return true;
-                }
-                st.fields
-                    .iter()
-                    .any(|f| self.has_interior_mutability_rec(f.ty, depth + 1))
+                st.name.split('<').next() == Some("UnsafeCell") || any(&st.fields)
             }
-            TypeKind::Enum(et) => et.variants.iter().any(|v| {
-                v.fields
-                    .iter()
-                    .any(|f| self.has_interior_mutability_rec(f.ty, depth + 1))
-            }),
-            TypeKind::Tuple(tt) => tt
-                .elems
-                .iter()
-                .any(|&e| self.has_interior_mutability_rec(e, depth + 1)),
-            TypeKind::Array { elem, len } => {
-                *len > 0 && self.has_interior_mutability_rec(*elem, depth + 1)
-            }
+            TypeKind::Union(ut) => any(&ut.fields),
+            TypeKind::Enum(et) => et.variants.iter().any(|v| any(&v.fields)),
+            TypeKind::Tuple(tt) => tt.elems.iter().any(|&e| self.has_interior_mutability(e)),
+            TypeKind::Array { elem, len } => *len > 0 && self.has_interior_mutability(*elem),
             _ => false,
         }
     }

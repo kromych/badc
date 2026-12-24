@@ -71,7 +71,9 @@ Output mode -- pick at most one (defaults to a native binary):
                            the installed copies: <dir>/include is
                            searched before the embedded headers,
                            <dir>/lib/runtime.c replaces the embedded
-                           runtime and <dir>/lib joins the -l search, so
+                           runtime, the files in <dir>/lib/rust replace
+                           the bundled Rust library's, and <dir>/lib
+                           joins the -l search, so
                            editing an installed file changes the build
                            without rebuilding badc.
   --badc-home=<dir>        Read the installed tree under <dir> (see

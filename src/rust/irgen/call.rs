@@ -89,8 +89,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             widths.set(arg_pos, 8);
             abi_idx += 1;
         }
+        let last_write = args.iter().rposition(HirExpr::may_write).unwrap_or(0);
         for (i, arg_expr) in args.iter().enumerate() {
-            let val = self.eval_expr(arg_expr);
+            let val = self.eval_operand(arg_expr, i < last_write);
             if self.terminated {
                 self.let_extend_scope = prev_ext;
                 return IrVal::Void;

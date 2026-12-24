@@ -77,7 +77,7 @@ pub(in crate::rust::sema) fn solve_from_iterator_item(
     let mut cx = InferCx::new();
     let self_id = cx.concrete(container_ty);
     let item_var = cx.fresh_ty_var();
-    cx.obligations.push(Obligation::Trait(TraitPredicate {
+    cx.register(Obligation::Trait(TraitPredicate {
         self_ty: self_id,
         trait_id: fi_tid,
         args: vec![InferArg::Type(item_var)],
@@ -102,7 +102,7 @@ pub(in crate::rust::sema) fn solve_from_iterator_container(
     let mut cx = InferCx::new();
     let coll_id = lower_adt_with_args(&mut cx, bc, raw_gid, pargs);
     let item_id = cx.concrete(item_ty);
-    cx.obligations.push(Obligation::Trait(TraitPredicate {
+    cx.register(Obligation::Trait(TraitPredicate {
         self_ty: coll_id,
         trait_id: fi_tid,
         args: vec![InferArg::Type(item_id)],
@@ -114,7 +114,7 @@ pub(in crate::rust::sema) fn solve_from_iterator_container(
         if cx.unify(bc.sema, coll_id, exp_id).is_err() {
             cx.rollback(snap);
             if let Some(dtid) = bc.sema.core_trait_id("ops", "Deref") {
-                cx.obligations.push(Obligation::Projection {
+                cx.register(Obligation::Projection {
                     target: exp_id,
                     self_ty: coll_id,
                     trait_id: Some(dtid),
@@ -141,7 +141,7 @@ pub(in crate::rust::sema) fn solve_into_iter_container(
     let mut cx = InferCx::new();
     let coll_id = lower_adt_with_args(&mut cx, bc, raw_gid, &[]);
     let item_id = cx.concrete(item_ty);
-    cx.obligations.push(Obligation::Projection {
+    cx.register(Obligation::Projection {
         target: item_id,
         self_ty: coll_id,
         trait_id: Some(ii_tid),
@@ -165,7 +165,7 @@ pub(in crate::rust::sema) fn solve_deref_target_adt(
     let mut cx = InferCx::new();
     let coll_id = lower_adt_with_args(&mut cx, bc, raw_gid, pargs);
     let target_id = cx.concrete(deref_target_ty);
-    cx.obligations.push(Obligation::Projection {
+    cx.register(Obligation::Projection {
         target: target_id,
         self_ty: coll_id,
         trait_id: Some(dtid),
@@ -191,7 +191,7 @@ pub(in crate::rust::sema) fn solve_index_output_ty(
         .map(|t| cx.concrete(t))
         .unwrap_or_else(|| cx.fresh_ty_var());
     let out_var = cx.fresh_ty_var();
-    cx.obligations.push(Obligation::Projection {
+    cx.register(Obligation::Projection {
         target: out_var,
         self_ty: self_id,
         trait_id: Some(idx_tid),
@@ -225,7 +225,7 @@ pub(in crate::rust::sema) fn solve_collect_arg_against_param_te(
     let mut cx = InferCx::new();
     let coll_id = lower_adt_with_args(&mut cx, bc, raw_gid, pargs);
     let item_id = cx.concrete(item_ty);
-    cx.obligations.push(Obligation::Trait(TraitPredicate {
+    cx.register(Obligation::Trait(TraitPredicate {
         self_ty: coll_id,
         trait_id: fi_tid,
         args: vec![InferArg::Type(item_id)],
@@ -263,7 +263,7 @@ pub(in crate::rust::sema) fn solve_collect_arg_against_param_te(
         cx.rollback(snap);
         if let Some(dtid) = bc.sema.core_trait_id("ops", "Deref") {
             let deref_target = cx.fresh_ty_var();
-            cx.obligations.push(Obligation::Projection {
+            cx.register(Obligation::Projection {
                 target: deref_target,
                 self_ty: coll_id,
                 trait_id: Some(dtid),
@@ -288,5 +288,345 @@ pub(in crate::rust::sema) fn solve_collect_arg_against_param_te(
         {
             inf_consts.insert(name, (v, crate::rust::types::TY_USIZE));
         }
+    }
+}
+
+pub(super) fn expr_mentions_env(
+    expr: &Expr,
+    env: &alloc::collections::BTreeMap<String, InferTyId>,
+) -> bool {
+    if env.is_empty() {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Path { segs, args } => {
+            segs.len() == 1
+                && args.parent_ty_args().is_empty()
+                && args.ty_args().is_empty()
+                && env.contains_key(&segs[0])
+        }
+        ExprKind::Field { base, .. }
+        | ExprKind::Unary { expr: base, .. }
+        | ExprKind::Try(base)
+        | ExprKind::Cast { expr: base, .. } => expr_mentions_env(base, env),
+        ExprKind::Index { base, index } => {
+            expr_mentions_env(base, env) || expr_mentions_env(index, env)
+        }
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Assign { lhs, rhs }
+        | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+            expr_mentions_env(lhs, env) || expr_mentions_env(rhs, env)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_mentions_env(callee, env) || args.iter().any(|a| expr_mentions_env(a, env))
+        }
+        ExprKind::MethodCall(mc) => {
+            expr_mentions_env(&mc.receiver, env)
+                || mc.args.iter().any(|a| expr_mentions_env(a, env))
+        }
+        ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().any(|e| expr_mentions_env(e, env)),
+        ExprKind::StructLit(se) => {
+            se.fields.iter().any(|(_, fe)| expr_mentions_env(fe, env))
+                || se
+                    .base
+                    .as_deref()
+                    .is_some_and(|b| expr_mentions_env(b, env))
+        }
+        ExprKind::Block { block, .. }
+        | ExprKind::ConstBlock(block)
+        | ExprKind::Loop { body: block, .. } => {
+            block.stmts.iter().any(|st| match &st.kind {
+                StmtKind::Expr { expr, .. } => expr_mentions_env(expr, env),
+                StmtKind::Let(ls) => ls
+                    .init
+                    .as_ref()
+                    .is_some_and(|ie| expr_mentions_env(ie, env)),
+                StmtKind::Item(_) => false,
+            }) || block
+                .tail
+                .as_deref()
+                .is_some_and(|t| expr_mentions_env(t, env))
+        }
+        ExprKind::Async(ae) => {
+            ae.body.stmts.iter().any(|st| match &st.kind {
+                StmtKind::Expr { expr, .. } => expr_mentions_env(expr, env),
+                StmtKind::Let(ls) => ls
+                    .init
+                    .as_ref()
+                    .is_some_and(|ie| expr_mentions_env(ie, env)),
+                StmtKind::Item(_) => false,
+            }) || ae
+                .body
+                .tail
+                .as_deref()
+                .is_some_and(|t| expr_mentions_env(t, env))
+        }
+        ExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            expr_mentions_env(cond, env)
+                || then_blk
+                    .tail
+                    .as_deref()
+                    .is_some_and(|t| expr_mentions_env(t, env))
+                || then_blk.stmts.iter().any(|st| match &st.kind {
+                    StmtKind::Expr { expr, .. } => expr_mentions_env(expr, env),
+                    StmtKind::Let(ls) => ls
+                        .init
+                        .as_ref()
+                        .is_some_and(|ie| expr_mentions_env(ie, env)),
+                    StmtKind::Item(_) => false,
+                })
+                || else_expr
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_env(e, env))
+        }
+        ExprKind::IfLet(il) => {
+            expr_mentions_env(&il.scrutinee, env)
+                || il
+                    .then_blk
+                    .tail
+                    .as_deref()
+                    .is_some_and(|t| expr_mentions_env(t, env))
+                || il.then_blk.stmts.iter().any(|st| match &st.kind {
+                    StmtKind::Expr { expr, .. } => expr_mentions_env(expr, env),
+                    StmtKind::Let(ls) => ls
+                        .init
+                        .as_ref()
+                        .is_some_and(|ie| expr_mentions_env(ie, env)),
+                    StmtKind::Item(_) => false,
+                })
+                || il
+                    .else_expr
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_env(e, env))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_mentions_env(scrutinee, env)
+                || arms.iter().any(|a| expr_mentions_env(&a.body, env))
+        }
+        ExprKind::For(fe) => {
+            expr_mentions_env(&fe.iter, env)
+                || fe.body.stmts.iter().any(|st| match &st.kind {
+                    StmtKind::Expr { expr, .. } => expr_mentions_env(expr, env),
+                    StmtKind::Let(ls) => ls
+                        .init
+                        .as_ref()
+                        .is_some_and(|ie| expr_mentions_env(ie, env)),
+                    StmtKind::Item(_) => false,
+                })
+        }
+        ExprKind::AssertEq(ae) => {
+            expr_mentions_env(&ae.lhs, env) || expr_mentions_env(&ae.rhs, env)
+        }
+        ExprKind::Closure { body, .. } => expr_mentions_env(body, env),
+        _ => false,
+    }
+}
+
+pub(super) fn expr_mentions_names(
+    expr: &Expr,
+    names: &alloc::collections::BTreeSet<String>,
+    depth: u32,
+) -> bool {
+    if names.is_empty() || depth > 48 {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Path { segs, args } => {
+            segs.len() == 1
+                && args.parent_ty_args().is_empty()
+                && args.ty_args().is_empty()
+                && names.contains(&segs[0])
+        }
+        ExprKind::Field { base, .. }
+        | ExprKind::Unary { expr: base, .. }
+        | ExprKind::Try(base)
+        | ExprKind::Cast { expr: base, .. } => expr_mentions_names(base, names, depth + 1),
+        ExprKind::Index { base, index } => {
+            expr_mentions_names(base, names, depth + 1)
+                || expr_mentions_names(index, names, depth + 1)
+        }
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Assign { lhs, rhs }
+        | ExprKind::CompoundAssign { lhs, rhs, .. } => {
+            expr_mentions_names(lhs, names, depth + 1) || expr_mentions_names(rhs, names, depth + 1)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_mentions_names(callee, names, depth + 1)
+                || args
+                    .iter()
+                    .any(|a| expr_mentions_names(a, names, depth + 1))
+        }
+        ExprKind::MethodCall(mc) => {
+            expr_mentions_names(&mc.receiver, names, depth + 1)
+                || mc
+                    .args
+                    .iter()
+                    .any(|a| expr_mentions_names(a, names, depth + 1))
+        }
+        ExprKind::Tuple(es) | ExprKind::Array(es) => {
+            es.iter().any(|e| expr_mentions_names(e, names, depth + 1))
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            expr_mentions_names(value, names, depth + 1)
+                || expr_mentions_names(count, names, depth + 1)
+        }
+        ExprKind::StructLit(se) => {
+            se.fields
+                .iter()
+                .any(|(_, fe)| expr_mentions_names(fe, names, depth + 1))
+                || se
+                    .base
+                    .as_deref()
+                    .is_some_and(|b| expr_mentions_names(b, names, depth + 1))
+        }
+        ExprKind::Block { block, .. }
+        | ExprKind::ConstBlock(block)
+        | ExprKind::Loop { body: block, .. } => block_mentions_names(block, names, depth + 1),
+        ExprKind::TryBlock(tb) => block_mentions_names(&tb.body, names, depth + 1),
+        ExprKind::Async(ae) => block_mentions_names(&ae.body, names, depth + 1),
+        ExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            expr_mentions_names(cond, names, depth + 1)
+                || block_mentions_names(then_blk, names, depth + 1)
+                || else_expr
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_names(e, names, depth + 1))
+        }
+        ExprKind::IfLet(il) => {
+            expr_mentions_names(&il.scrutinee, names, depth + 1)
+                || block_mentions_names(&il.then_blk, names, depth + 1)
+                || il
+                    .else_expr
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_names(e, names, depth + 1))
+        }
+        ExprKind::Let { scrutinee, .. } => expr_mentions_names(scrutinee, names, depth + 1),
+        ExprKind::Match { scrutinee, arms } => {
+            expr_mentions_names(scrutinee, names, depth + 1)
+                || arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|g| expr_mentions_names(g, names, depth + 1))
+                        || expr_mentions_names(&arm.body, names, depth + 1)
+                })
+        }
+        ExprKind::While(wh) => {
+            expr_mentions_names(&wh.cond, names, depth + 1)
+                || block_mentions_names(&wh.body, names, depth + 1)
+        }
+        ExprKind::WhileLet(wl) => {
+            expr_mentions_names(&wl.scrutinee, names, depth + 1)
+                || block_mentions_names(&wl.body, names, depth + 1)
+        }
+        ExprKind::For(fe) => {
+            expr_mentions_names(&fe.iter, names, depth + 1)
+                || block_mentions_names(&fe.body, names, depth + 1)
+        }
+        ExprKind::Return { value } | ExprKind::Break { value, .. } => value
+            .as_deref()
+            .is_some_and(|v| expr_mentions_names(v, names, depth + 1)),
+        ExprKind::Range { start, end, .. } => {
+            start
+                .as_deref()
+                .is_some_and(|s| expr_mentions_names(s, names, depth + 1))
+                || end
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_names(e, names, depth + 1))
+        }
+        ExprKind::AssertEq(ae) => {
+            expr_mentions_names(&ae.lhs, names, depth + 1)
+                || expr_mentions_names(&ae.rhs, names, depth + 1)
+        }
+        ExprKind::Closure { body, .. } => expr_mentions_names(body, names, depth + 1),
+        _ => false,
+    }
+}
+
+pub(super) fn stmts_mention_names(
+    stmts: &[Stmt],
+    tail: Option<&Expr>,
+    names: &alloc::collections::BTreeSet<String>,
+    depth: u32,
+) -> bool {
+    if names.is_empty() || depth > 48 {
+        return false;
+    }
+    for st in stmts {
+        match &st.kind {
+            StmtKind::Let(ls) => {
+                if ls
+                    .init
+                    .as_ref()
+                    .is_some_and(|ie| expr_mentions_names(ie, names, depth + 1))
+                    || ls
+                        .else_blk
+                        .as_ref()
+                        .is_some_and(|eb| block_mentions_names(eb, names, depth + 1))
+                {
+                    return true;
+                }
+            }
+            StmtKind::Expr { expr, .. } => {
+                if expr_mentions_names(expr, names, depth + 1) {
+                    return true;
+                }
+            }
+            StmtKind::Item(_) => {}
+        }
+    }
+    tail.is_some_and(|t| expr_mentions_names(t, names, depth + 1))
+}
+
+pub(super) fn block_mentions_names(
+    block: &Block,
+    names: &alloc::collections::BTreeSet<String>,
+    depth: u32,
+) -> bool {
+    stmts_mention_names(&block.stmts, block.tail.as_deref(), names, depth)
+}
+
+pub(super) fn collect_pat_names(pat: &Pat, out: &mut alloc::collections::BTreeSet<String>) {
+    match &pat.kind {
+        PatKind::Ident { name, subpat, .. } => {
+            out.insert(name.clone());
+            if let Some(sp) = subpat {
+                collect_pat_names(sp, out);
+            }
+        }
+        PatKind::Ref { inner, .. } => collect_pat_names(inner, out),
+        PatKind::Tuple { elems: ps, .. } | PatKind::Or(ps) => {
+            for p in ps {
+                collect_pat_names(p, out);
+            }
+        }
+        PatKind::TupleStruct(ts) => {
+            for p in &ts.elems {
+                collect_pat_names(p, out);
+            }
+        }
+        PatKind::Slice(sp) => {
+            for p in &sp.prefix {
+                collect_pat_names(p, out);
+            }
+            if let Some(Some(rname)) = &sp.rest {
+                out.insert(rname.clone());
+            }
+            for p in &sp.suffix {
+                collect_pat_names(p, out);
+            }
+        }
+        PatKind::Struct(sp) => {
+            for fp in &sp.fields {
+                collect_pat_names(&fp.pat, out);
+            }
+        }
+        _ => {}
     }
 }

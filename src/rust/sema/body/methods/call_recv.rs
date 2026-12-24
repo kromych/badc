@@ -695,9 +695,9 @@ impl<'a> BodyChecker<'a> {
             self.check_iter_expr_with_item_hint(receiver, other_item)?
         } else if recv_exp.is_none()
             && ty_args.is_empty()
-            && !self
-                .solved_call_hints
-                .contains_key(&crate::rust::sema::infer_cx::solve_expr::expr_key(receiver))
+            && self
+                .solved_hint(crate::rust::sema::infer_cx::solve_expr::expr_key(receiver))
+                .is_none()
             && {
                 fn iter_chain_has_untyped_root(this: &mut BodyChecker<'_>, e: &Expr) -> bool {
                     match &e.kind {

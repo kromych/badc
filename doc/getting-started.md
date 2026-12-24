@@ -253,13 +253,15 @@ everything after the interpreter path as a single argument (execve(2)), so
 
 ## Headers on disk
 
-The bundled headers and the C runtime source are built into the binary.
+The bundled headers, the C runtime source, and the sources of the Rust
+library are built into the binary.
 `badc --install [<dir>]` writes them under `<dir>`: by default
 `$BADC_HOME`, else `~/.badc`.
 
 A build reads the installed copies only when `--badc-home=<dir>` or
-`$BADC_HOME` names the tree. An edit to an installed header or to
-`lib/runtime.c` then takes effect without rebuilding badc. badc reads no
+`$BADC_HOME` names the tree. An edit to an installed header, to
+`lib/runtime.c`, or to a file in `lib/rust` then takes effect without
+rebuilding badc. badc reads no
 other location on its own, neither `~/.badc` nor the directory of the
 executable, so the output depends only on the command line and the
 environment. `--badc-home=` with an empty value ignores `$BADC_HOME`.

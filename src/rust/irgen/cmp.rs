@@ -64,6 +64,7 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
         ret_ty: TY_BOOL,
         targets: BTreeMap::new(),
         terminated: false,
+        overflow_checks: false,
         eq_stack: vec![ty],
         scopes: vec![Vec::new()],
         let_extend_scope: None,

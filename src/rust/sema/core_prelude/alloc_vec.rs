@@ -23,14 +23,89 @@ pub mod alloc {
     }
     impl crate::error::Error for LayoutError {}
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct TryReserveError;
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct TryReserveError {
+        kind: TryReserveErrorKind,
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub enum TryReserveErrorKind {
+        CapacityOverflow,
+        AllocError { layout: Layout, non_exhaustive: () },
+    }
+    impl TryReserveError {
+        pub fn kind(&self) -> TryReserveErrorKind {
+            self.kind.clone()
+        }
+    }
+    impl crate::convert::From<TryReserveErrorKind> for TryReserveError {
+        fn from(kind: TryReserveErrorKind) -> TryReserveError {
+            TryReserveError { kind }
+        }
+    }
     impl crate::fmt::Display for TryReserveError {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "memory allocation failed")
+            crate::fmt::Write::write_str(f, "memory allocation failed")?;
+            crate::fmt::Write::write_str(f, match self.kind {
+                TryReserveErrorKind::CapacityOverflow => {
+                    " because the computed capacity exceeded the collection's maximum"
+                }
+                TryReserveErrorKind::AllocError { .. } => {
+                    " because the memory allocator returned an error"
+                }
+            })
         }
     }
     impl crate::error::Error for TryReserveError {}
+
+    /// Resizes the buffer of a collection from `old` to `new` elements. A buffer of size 0 has
+    /// no allocation.
+    pub fn __try_resize_buffer<T>(
+        ptr: *mut T,
+        old: usize,
+        new: usize,
+    ) -> crate::result::Result<*mut T, TryReserveError> {
+        let crate::result::Result::Ok(layout) = Layout::array::<T>(new) else {
+            return crate::result::Result::Err(TryReserveErrorKind::CapacityOverflow.into());
+        };
+        let (size, align) = (crate::mem::size_of::<T>(), crate::mem::align_of::<T>());
+        let before = unsafe { Layout::from_size_align_unchecked(old * size, align) };
+        if layout.size() == before.size() {
+            return crate::result::Result::Ok(ptr);
+        }
+        let ptr = unsafe {
+            if layout.size() == 0 {
+                dealloc(ptr as *mut u8, before);
+                align as *mut u8
+            } else if before.size() == 0 {
+                alloc(layout)
+            } else {
+                realloc(ptr as *mut u8, before, layout.size())
+            }
+        };
+        if ptr.is_null() {
+            let kind = TryReserveErrorKind::AllocError { layout, non_exhaustive: () };
+            return crate::result::Result::Err(kind.into());
+        }
+        crate::result::Result::Ok(ptr as *mut T)
+    }
+
+    /// The capacity of a buffer of `cap` elements after it grows to hold `needed`.
+    pub fn __grown_capacity<T>(cap: usize, needed: usize) -> usize {
+        let least: usize = match crate::mem::size_of::<T>() {
+            1 => 8,
+            2..=1024 => 4,
+            _ => 1,
+        };
+        crate::cmp::max(crate::cmp::max(cap * 2, needed), least)
+    }
+
+    #[cold]
+    pub fn __reserve_failed(e: TryReserveError) -> ! {
+        match e.kind {
+            TryReserveErrorKind::CapacityOverflow => panic!("capacity overflow"),
+            TryReserveErrorKind::AllocError { layout, .. } => handle_alloc_error(layout),
+        }
+    }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct AllocError;
@@ -74,7 +149,7 @@ pub mod alloc {
             Layout::from_size_align(self.size_, a)
         }
         pub const fn from_size_align(size: usize, align: usize) -> crate::result::Result<Layout, LayoutError> {
-            if align == 0 || (align & (align - 1)) != 0 {
+            if align == 0 || (align & (align - 1)) != 0 || size > isize::MAX as usize - (align - 1) {
                 return crate::result::Result::Err(LayoutError);
             }
             crate::result::Result::Ok(Layout { size_: size, align_: align })
@@ -83,7 +158,12 @@ pub mod alloc {
             Layout { size_: size, align_: align }
         }
         pub const fn array<T>(n: usize) -> crate::result::Result<Layout, LayoutError> {
-            Layout::from_size_align(crate::mem::size_of::<T>() * n, crate::mem::align_of::<T>())
+            match crate::mem::size_of::<T>().checked_mul(n) {
+                crate::option::Option::Some(size) => {
+                    Layout::from_size_align(size, crate::mem::align_of::<T>())
+                }
+                crate::option::Option::None => crate::result::Result::Err(LayoutError),
+            }
         }
         pub const fn size(&self) -> usize { self.size_ }
         pub const fn align(&self) -> usize { self.align_ }
@@ -213,8 +293,29 @@ pub mod alloc {
         }
         unsafe { __c_realloc(ptr, new_size) }
     }
-    pub fn handle_alloc_error(_layout: Layout) -> ! {
-        panic!("memory allocation failed")
+    /// Memory for `layout`. The address for size 0 is only aligned.
+    pub fn __allocate(layout: Layout) -> *mut u8 {
+        match __try_allocate(layout) {
+            crate::result::Result::Ok(ptr) => ptr,
+            crate::result::Result::Err(_) => handle_alloc_error(layout),
+        }
+    }
+
+    /// Memory for `layout`; for a layout of size 0, a dangling pointer.
+    pub fn __try_allocate(layout: Layout) -> crate::result::Result<*mut u8, AllocError> {
+        if layout.size() == 0 {
+            return crate::result::Result::Ok(layout.align() as *mut u8);
+        }
+        let ptr = unsafe { alloc(layout) };
+        if ptr.is_null() {
+            crate::result::Result::Err(AllocError)
+        } else {
+            crate::result::Result::Ok(ptr)
+        }
+    }
+
+    pub fn handle_alloc_error(layout: Layout) -> ! {
+        panic!("memory allocation of {} bytes failed", layout.size())
     }
 
     pub unsafe trait GlobalAlloc {
@@ -240,14 +341,6 @@ pub mod alloc {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct AllocError;
-    impl crate::fmt::Display for AllocError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "memory allocation failed")
-        }
-    }
-    impl crate::error::Error for AllocError {}
 
     pub unsafe trait Allocator {
         fn allocate(
@@ -441,18 +534,9 @@ pub mod boxed {
 
     impl<T> Box<T> {
         pub fn new(x: T) -> Box<T> {
-            let sz = crate::mem::size_of::<T>();
-            if sz == 0 {
-                let p = crate::mem::align_of::<T>() as *mut T;
-                unsafe { crate::ptr::write(p, x); }
-                Box { __ptr: p }
-            } else {
-                let p = unsafe {
-                    crate::alloc::alloc(crate::alloc::Layout::new::<T>())
-                } as *mut T;
-                unsafe { crate::ptr::write(p, x); }
-                Box { __ptr: p }
-            }
+            let p = crate::alloc::__allocate(crate::alloc::Layout::new::<T>()) as *mut T;
+            unsafe { crate::ptr::write(p, x) };
+            Box { __ptr: p }
         }
 
         pub fn pin(x: T) -> crate::pin::Pin<Box<T>> {
@@ -460,75 +544,72 @@ pub mod boxed {
         }
 
         pub fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
-            Box::new(crate::mem::MaybeUninit::<T>::uninit())
+            let layout = crate::alloc::Layout::new::<T>();
+            Box { __ptr: crate::alloc::__allocate(layout) as *mut crate::mem::MaybeUninit<T> }
         }
 
         pub fn new_zeroed() -> Box<crate::mem::MaybeUninit<T>> {
-            Box::new(crate::mem::MaybeUninit::<T>::zeroed())
+            let mut b = Box::<T>::new_uninit();
+            unsafe { crate::ptr::write_bytes(b.__ptr, 0, 1) };
+            b
         }
 
-        pub fn new_uninit_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
-            let mut v: crate::vec::Vec<crate::mem::MaybeUninit<T>> =
-                crate::vec::Vec::with_capacity(len);
-            let mut i: usize = 0;
-            while i < len {
-                v.push(crate::mem::MaybeUninit::<T>::uninit());
-                i += 1;
-            }
-            v.into_boxed_slice()
-        }
-
-        pub fn new_zeroed_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
-            let mut v: crate::vec::Vec<crate::mem::MaybeUninit<T>> =
-                crate::vec::Vec::with_capacity(len);
-            let mut i: usize = 0;
-            while i < len {
-                v.push(crate::mem::MaybeUninit::<T>::zeroed());
-                i += 1;
-            }
-            v.into_boxed_slice()
+        pub fn try_new(x: T) -> crate::result::Result<Box<T>, crate::alloc::AllocError> {
+            let mut b = Box::<T>::try_new_uninit()?;
+            crate::result::Result::Ok(Box::write(b, x))
         }
 
         pub fn try_new_uninit() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
-            crate::result::Result::Ok(Box::<T>::new_uninit())
+            let ptr = crate::alloc::__try_allocate(crate::alloc::Layout::new::<T>())?;
+            crate::result::Result::Ok(Box { __ptr: ptr as *mut crate::mem::MaybeUninit<T> })
         }
 
         pub fn try_new_zeroed() -> crate::result::Result<Box<crate::mem::MaybeUninit<T>>, crate::alloc::AllocError> {
-            crate::result::Result::Ok(Box::<T>::new_zeroed())
+            let mut b = Box::<T>::try_new_uninit()?;
+            unsafe { crate::ptr::write_bytes(b.__ptr, 0, 1) };
+            crate::result::Result::Ok(b)
         }
 
-        pub fn try_new_uninit_slice(
-            len: usize,
-        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
-            crate::result::Result::Ok(Box::<T>::new_uninit_slice(len))
-        }
-
-        pub fn try_new_zeroed_slice(
-            len: usize,
-        ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
-            crate::result::Result::Ok(Box::<T>::new_zeroed_slice(len))
+        pub fn into_inner(boxed: Box<T>) -> T {
+            *boxed
         }
     }
 
     impl<T> Box<[T]> {
         pub fn new_uninit_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
-            Box::<T>::new_uninit_slice(len)
+            match crate::alloc::Layout::array::<T>(len) {
+                crate::result::Result::Ok(layout) => {
+                    let data = crate::alloc::__allocate(layout) as *mut crate::mem::MaybeUninit<T>;
+                    Box { __ptr: crate::ptr::slice_from_raw_parts_mut(data, len) }
+                }
+                crate::result::Result::Err(_) => crate::alloc::__reserve_failed(
+                    crate::alloc::TryReserveErrorKind::CapacityOverflow.into(),
+                ),
+            }
         }
 
         pub fn new_zeroed_slice(len: usize) -> Box<[crate::mem::MaybeUninit<T>]> {
-            Box::<T>::new_zeroed_slice(len)
+            let mut b = Box::<[T]>::new_uninit_slice(len);
+            unsafe { crate::ptr::write_bytes(b.as_mut_ptr(), 0, len) };
+            b
         }
 
         pub fn try_new_uninit_slice(
             len: usize,
         ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
-            crate::result::Result::Ok(Box::<T>::new_uninit_slice(len))
+            let crate::result::Result::Ok(layout) = crate::alloc::Layout::array::<T>(len) else {
+                return crate::result::Result::Err(crate::alloc::AllocError);
+            };
+            let data = crate::alloc::__try_allocate(layout)? as *mut crate::mem::MaybeUninit<T>;
+            crate::result::Result::Ok(Box { __ptr: crate::ptr::slice_from_raw_parts_mut(data, len) })
         }
 
         pub fn try_new_zeroed_slice(
             len: usize,
         ) -> crate::result::Result<Box<[crate::mem::MaybeUninit<T>]>, crate::alloc::AllocError> {
-            crate::result::Result::Ok(Box::<T>::new_zeroed_slice(len))
+            let mut b = Box::<[T]>::try_new_uninit_slice(len)?;
+            unsafe { crate::ptr::write_bytes(b.as_mut_ptr(), 0, len) };
+            crate::result::Result::Ok(b)
         }
     }
 
@@ -551,6 +632,26 @@ pub mod boxed {
         pub unsafe fn assume_init(self) -> Box<[T]> {
             let raw = Box::into_raw(self) as *mut [T];
             unsafe { Box::from_raw(raw) }
+        }
+    }
+
+    /// Frees the allocation of a box whose value is moved out.
+    pub unsafe fn __free<T: ?Sized>(ptr: *mut T) {
+        unsafe {
+            let layout = crate::alloc::Layout::for_value_raw(ptr);
+            if layout.size() > 0 {
+                crate::alloc::dealloc(ptr as *mut u8, layout);
+            }
+        }
+    }
+
+    impl<T: ?Sized + crate::clone::CloneToUninit> Box<T> {
+        pub fn clone_from_ref(value: &T) -> Box<T> {
+            unsafe {
+                let data = crate::alloc::__allocate(crate::alloc::Layout::for_value(value));
+                value.clone_to_uninit(data);
+                Box { __ptr: crate::ptr::__with_metadata_of(data, value as *const T) }
+            }
         }
     }
 
@@ -601,68 +702,21 @@ pub mod boxed {
     }
 
     impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Box<[T]> {
-        fn from(s: &[T]) -> Box<[T]> {
-            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(s.len());
-            let mut i: usize = 0;
-            while i < s.len() {
-                v.push(s[i].clone());
-                i += 1;
-            }
-            v.into_boxed_slice()
-        }
+        fn from(s: &[T]) -> Box<[T]> { Box::clone_from_ref(s) }
     }
 
     impl<T: crate::clone::Clone> crate::convert::From<&mut [T]> for Box<[T]> {
-        fn from(s: &mut [T]) -> Box<[T]> {
-            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(s.len());
-            let mut i: usize = 0;
-            while i < s.len() {
-                v.push(s[i].clone());
-                i += 1;
-            }
-            v.into_boxed_slice()
-        }
+        fn from(s: &mut [T]) -> Box<[T]> { Box::clone_from_ref(s) }
     }
 
     impl<T, const N: usize> crate::convert::From<[T; N]> for Box<[T]> {
-        fn from(arr: [T; N]) -> Box<[T]> {
-            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(N);
-            let mut i: usize = 0;
-            while i < N {
-                unsafe {
-                    let p = (&arr as *const [T; N] as *const T).add(i);
-                    v.push(crate::ptr::read(p));
-                }
-                i += 1;
-            }
-            crate::mem::forget(arr);
-            v.into_boxed_slice()
+        fn from(array: [T; N]) -> Box<[T]> {
+            let b: Box<[T; N]> = Box::new(array);
+            b
         }
     }
 
-    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&[T; N]> for Box<[T]> {
-        fn from(s: &[T; N]) -> Box<[T]> {
-            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(N);
-            let mut i: usize = 0;
-            while i < N {
-                v.push(s[i].clone());
-                i += 1;
-            }
-            v.into_boxed_slice()
-        }
-    }
 
-    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&mut [T; N]> for Box<[T]> {
-        fn from(s: &mut [T; N]) -> Box<[T]> {
-            let mut v: crate::vec::Vec<T> = crate::vec::Vec::with_capacity(N);
-            let mut i: usize = 0;
-            while i < N {
-                v.push(s[i].clone());
-                i += 1;
-            }
-            v.into_boxed_slice()
-        }
-    }
 
     impl<T> Box<[T]> {
         pub fn into_vec(self) -> crate::vec::Vec<T> {
@@ -740,10 +794,15 @@ pub mod boxed {
     }
 
     impl crate::convert::From<&str> for Box<str> {
-        fn from(s: &str) -> Box<str> {
-            let b: Box<[u8]> = <Box<[u8]> as crate::convert::From<&[u8]>>::from(s.as_bytes());
-            unsafe { crate::mem::transmute::<Box<[u8]>, Box<str>>(b) }
-        }
+        fn from(s: &str) -> Box<str> { Box::clone_from_ref(s) }
+    }
+
+    impl crate::convert::From<&mut str> for Box<str> {
+        fn from(s: &mut str) -> Box<str> { Box::clone_from_ref(s) }
+    }
+
+    impl crate::convert::From<Box<str>> for Box<[u8]> {
+        fn from(s: Box<str>) -> Box<[u8]> { s.into_boxed_bytes() }
     }
 
     impl crate::convert::From<crate::string::String> for Box<str> {
@@ -752,17 +811,7 @@ pub mod boxed {
         }
     }
 
-    impl crate::convert::From<&str> for Box<[u8]> {
-        fn from(s: &str) -> Box<[u8]> {
-            <Box<[u8]> as crate::convert::From<&[u8]>>::from(s.as_bytes())
-        }
-    }
 
-    impl crate::convert::From<crate::string::String> for Box<[u8]> {
-        fn from(s: crate::string::String) -> Box<[u8]> {
-            s.into_bytes().into_boxed_slice()
-        }
-    }
 
     impl<T> crate::convert::From<T> for Box<T> {
         fn from(x: T) -> Box<T> {
@@ -773,19 +822,25 @@ pub mod boxed {
     impl<T: ?Sized> crate::ops::Drop for Box<T> {
         fn drop(&mut self) {
             unsafe {
-                let align = crate::mem::align_of_val_raw(self.__ptr as *const T);
+                let layout = crate::alloc::Layout::for_value_raw(self.__ptr);
                 crate::ptr::drop_in_place(self.__ptr);
-                if crate::mem::size_of::<T>() > 0 {
-                    crate::alloc::__dealloc_aligned(self.__ptr as *mut u8, align);
+                if layout.size() > 0 {
+                    crate::alloc::dealloc(self.__ptr as *mut u8, layout);
                 }
             }
         }
     }
 
     impl<T: crate::clone::Clone> crate::clone::Clone for Box<T> {
-        fn clone(&self) -> Box<T> {
-            unsafe { Box::new((*self.__ptr).clone()) }
-        }
+        fn clone(&self) -> Box<T> { Box::new(T::clone(&**self)) }
+    }
+
+    impl<T: crate::clone::Clone> crate::clone::Clone for Box<[T]> {
+        fn clone(&self) -> Box<[T]> { Box::clone_from_ref(&**self) }
+    }
+
+    impl crate::clone::Clone for Box<str> {
+        fn clone(&self) -> Box<str> { Box::clone_from_ref(&**self) }
     }
 
     impl crate::default::Default for Box<str> {
@@ -806,17 +861,7 @@ pub mod boxed {
         }
     }
 
-    impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for Box<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            unsafe { crate::fmt::Debug::fmt(&*self.__ptr, f) }
-        }
-    }
 
-    impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for Box<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            unsafe { crate::fmt::Display::fmt(&*self.__ptr, f) }
-        }
-    }
 
     impl<T: ?Sized> crate::fmt::Pointer for Box<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
@@ -824,7 +869,7 @@ pub mod boxed {
         }
     }
 
-    impl<T: ?Sized + crate::error::Error> crate::error::Error for Box<T> {
+    impl<T: crate::error::Error> crate::error::Error for Box<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
             unsafe { crate::error::Error::source(&*self.__ptr) }
         }
@@ -960,7 +1005,7 @@ pub mod vec {
         #[inline]
         pub const fn new() -> Vec<T> {
             Vec {
-                __ptr: 8 as *mut T,
+                __ptr: crate::mem::align_of::<T>() as *mut T,
                 __len: 0,
                 __cap: 0,
             }
@@ -983,31 +1028,9 @@ pub mod vec {
         }
 
         pub fn with_capacity(capacity: usize) -> Vec<T> {
-            let elem_sz = crate::mem::size_of::<T>();
-            if capacity == 0 || elem_sz == 0 {
-                Vec {
-                    __ptr: crate::mem::align_of::<T>() as *mut T,
-                    __len: 0,
-                    __cap: if elem_sz == 0 { usize::MAX } else { 0 },
-                }
-            } else {
-                let align = crate::mem::align_of::<T>();
-                let p = if align > 16 {
-                    unsafe {
-                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                            capacity * elem_sz,
-                            align,
-                        ))
-                    } as *mut T
-                } else {
-                    unsafe { crate::alloc::malloc(capacity * elem_sz) } as *mut T
-                };
-                Vec {
-                    __ptr: p,
-                    __len: 0,
-                    __cap: capacity,
-                }
-            }
+            let mut v = Vec::new();
+            v.reserve_exact(capacity);
+            v
         }
 
         #[inline]
@@ -1057,143 +1080,71 @@ pub mod vec {
             unsafe { crate::slice::from_raw_parts_mut(p, cap - self.__len) }
         }
 
-        pub fn reserve(&mut self, additional: usize) {
-            let elem_sz = crate::mem::size_of::<T>();
-            if elem_sz == 0 {
-                return;
+        fn __resize_buffer(
+            &mut self,
+            cap: usize,
+        ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+            self.__ptr = crate::alloc::__try_resize_buffer(self.__ptr, self.__cap, cap)?;
+            self.__cap = cap;
+            crate::result::Result::Ok(())
+        }
+
+        fn __try_grow(
+            &mut self,
+            additional: usize,
+            exact: bool,
+        ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+            if additional <= self.capacity() - self.__len {
+                return crate::result::Result::Ok(());
             }
-            let needed = self.__len + additional;
-            if needed <= self.__cap {
-                return;
-            }
-            let mut new_cap = if self.__cap == 0 { 4 } else { self.__cap * 2 };
-            while new_cap < needed {
-                new_cap *= 2;
-            }
-            let align = crate::mem::align_of::<T>();
-            let new_ptr = if self.__cap == 0 {
-                if align > 16 {
-                    unsafe {
-                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                            new_cap * elem_sz,
-                            align,
-                        ))
-                    } as *mut T
-                } else {
-                    unsafe { crate::alloc::malloc(new_cap * elem_sz) } as *mut T
+            match self.__len.checked_add(additional) {
+                Option::Some(needed) if crate::mem::size_of::<T>() != 0 => {
+                    let cap = if exact {
+                        needed
+                    } else {
+                        crate::alloc::__grown_capacity::<T>(self.__cap, needed)
+                    };
+                    self.__resize_buffer(cap)
                 }
-            } else if align > 16 {
-                unsafe {
-                    crate::alloc::realloc(
-                        self.__ptr as *mut u8,
-                        crate::alloc::Layout::from_size_align_unchecked(
-                            self.__cap * elem_sz,
-                            align,
-                        ),
-                        new_cap * elem_sz,
-                    )
-                } as *mut T
-            } else {
-                unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, new_cap * elem_sz) } as *mut T
-            };
-            self.__ptr = new_ptr;
-            self.__cap = new_cap;
+                _ => {
+                    let kind = crate::alloc::TryReserveErrorKind::CapacityOverflow;
+                    crate::result::Result::Err(kind.into())
+                }
+            }
+        }
+
+        pub fn reserve(&mut self, additional: usize) {
+            if let crate::result::Result::Err(e) = self.try_reserve(additional) {
+                crate::alloc::__reserve_failed(e);
+            }
         }
 
         pub fn reserve_exact(&mut self, additional: usize) {
-            let elem_sz = crate::mem::size_of::<T>();
-            if elem_sz == 0 {
-                return;
+            if let crate::result::Result::Err(e) = self.try_reserve_exact(additional) {
+                crate::alloc::__reserve_failed(e);
             }
-            let needed = self.__len + additional;
-            if needed <= self.__cap {
-                return;
-            }
-            let align = crate::mem::align_of::<T>();
-            let new_ptr = if self.__cap == 0 {
-                if align > 16 {
-                    unsafe {
-                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                            needed * elem_sz,
-                            align,
-                        ))
-                    } as *mut T
-                } else {
-                    unsafe { crate::alloc::malloc(needed * elem_sz) } as *mut T
-                }
-            } else if align > 16 {
-                unsafe {
-                    crate::alloc::realloc(
-                        self.__ptr as *mut u8,
-                        crate::alloc::Layout::from_size_align_unchecked(
-                            self.__cap * elem_sz,
-                            align,
-                        ),
-                        needed * elem_sz,
-                    )
-                } as *mut T
-            } else {
-                unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, needed * elem_sz) }
-                    as *mut T
-            };
-            self.__ptr = new_ptr;
-            self.__cap = needed;
         }
 
         pub fn try_reserve(
             &mut self,
             additional: usize,
         ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
-            self.reserve(additional);
-            crate::result::Result::Ok(())
+            self.__try_grow(additional, false)
         }
 
         pub fn try_reserve_exact(
             &mut self,
             additional: usize,
         ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
-            self.reserve_exact(additional);
-            crate::result::Result::Ok(())
+            self.__try_grow(additional, true)
         }
 
         pub fn shrink_to(&mut self, min_capacity: usize) {
-            let elem_sz = crate::mem::size_of::<T>();
-            if elem_sz == 0 {
-                return;
-            }
-            let target = if min_capacity > self.__len {
-                min_capacity
-            } else {
-                self.__len
-            };
-            if target >= self.__cap {
-                return;
-            }
-            let align = crate::mem::align_of::<T>();
-            if target == 0 {
-                if self.__cap > 0 {
-                    unsafe { crate::alloc::__dealloc_aligned(self.__ptr as *mut u8, align); }
-                }
-                self.__ptr = align as *mut T;
-                self.__cap = 0;
-            } else {
-                let new_ptr = if align > 16 {
-                    unsafe {
-                        crate::alloc::realloc(
-                            self.__ptr as *mut u8,
-                            crate::alloc::Layout::from_size_align_unchecked(
-                                self.__cap * elem_sz,
-                                align,
-                            ),
-                            target * elem_sz,
-                        )
-                    } as *mut T
-                } else {
-                    unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, target * elem_sz) }
-                        as *mut T
-                };
-                self.__ptr = new_ptr;
-                self.__cap = target;
+            let cap = crate::cmp::max(self.__len, min_capacity);
+            if cap < self.__cap
+                && let crate::result::Result::Err(e) = self.__resize_buffer(cap)
+            {
+                crate::alloc::__reserve_failed(e);
             }
         }
 
@@ -1296,17 +1247,8 @@ pub mod vec {
         }
 
         pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> VecIntoIter<T> {
-            let start: usize = match <R as crate::ops::RangeBounds<usize>>::start_bound(&range) {
-                crate::ops::Bound::Included(s) => *s,
-                crate::ops::Bound::Excluded(s) => *s + 1usize,
-                crate::ops::Bound::Unbounded => 0usize,
-            };
-            let end: usize = match <R as crate::ops::RangeBounds<usize>>::end_bound(&range) {
-                crate::ops::Bound::Included(e) => *e + 1usize,
-                crate::ops::Bound::Excluded(e) => *e,
-                crate::ops::Bound::Unbounded => self.__len,
-            };
-            self.__drain_range(start, end)
+            let range = crate::slice::range(range, ..self.__len);
+            self.__drain_range(range.start, range.end)
         }
 
         pub fn splice<R: crate::ops::RangeBounds<usize>, I: crate::iter::IntoIterator<Item = T>>(
@@ -1315,18 +1257,7 @@ pub mod vec {
             replace_with: I,
         ) -> VecIntoIter<T> {
             let n = self.__len;
-            let start: usize = match <R as crate::ops::RangeBounds<usize>>::start_bound(&range) {
-                crate::ops::Bound::Included(s) => *s,
-                crate::ops::Bound::Excluded(s) => *s + 1usize,
-                crate::ops::Bound::Unbounded => 0usize,
-            };
-            let end: usize = match <R as crate::ops::RangeBounds<usize>>::end_bound(&range) {
-                crate::ops::Bound::Included(e) => *e + 1usize,
-                crate::ops::Bound::Excluded(e) => *e,
-                crate::ops::Bound::Unbounded => n,
-            };
-            let s = if start > n { n } else { start };
-            let e = if end > n { n } else if end < s { s } else { end };
+            let crate::ops::Range { start: s, end: e } = crate::slice::range(range, ..n);
             let mut rep: Vec<T> = Vec::new();
             let mut it = replace_with.into_iter();
             while let Option::Some(x) = it.next() {
@@ -1376,8 +1307,7 @@ pub mod vec {
 
         pub fn __drain_range(&mut self, start: usize, end: usize) -> VecIntoIter<T> {
             let n = self.__len;
-            let s = if start > n { n } else { start };
-            let e = if end > n { n } else { end };
+            let (s, e) = (start, end);
             if e <= s {
                 return Vec::<T>::new().into_iter();
             }
@@ -1406,43 +1336,33 @@ pub mod vec {
         }
 
         pub fn insert(&mut self, index: usize, element: T) {
-            let elem_sz = crate::mem::size_of::<T>();
-            if elem_sz > 0 && self.__len == self.__cap {
-                self.reserve(1);
-            }
-            if elem_sz > 0 && index < self.__len {
-                unsafe {
-                    let src = ((self.__ptr as usize) + index * elem_sz) as *const u8;
-                    let dst = ((self.__ptr as usize) + (index + 1) * elem_sz) as *mut u8;
-                    crate::alloc::memmove(dst, src, (self.__len - index) * elem_sz);
-                }
-            }
+            let len = self.__len;
+            assert!(index <= len, "insertion index (is {index}) should be <= len (is {len})");
+            self.reserve(1);
             unsafe {
-                let dst = ((self.__ptr as usize) + index * elem_sz) as *mut T;
-                crate::ptr::write(dst, element);
+                let p = self.__ptr.add(index);
+                crate::ptr::copy(p as *const T, p.add(1), len - index);
+                crate::ptr::write(p, element);
             }
-            self.__len += 1;
+            self.__len = len + 1;
         }
 
         pub fn remove(&mut self, index: usize) -> T {
-            let elem_sz = crate::mem::size_of::<T>();
-            let val = unsafe {
-                let src = ((self.__ptr as usize) + index * elem_sz) as *const T;
-                crate::ptr::read(src)
-            };
-            self.__len -= 1;
-            if elem_sz > 0 && index < self.__len {
-                unsafe {
-                    let src = ((self.__ptr as usize) + (index + 1) * elem_sz) as *const u8;
-                    let dst = ((self.__ptr as usize) + index * elem_sz) as *mut u8;
-                    crate::alloc::memmove(dst, src, (self.__len - index) * elem_sz);
-                }
+            let len = self.__len;
+            assert!(index < len, "removal index (is {index}) should be < len (is {len})");
+            unsafe {
+                let p = self.__ptr.add(index);
+                let removed = crate::ptr::read(p as *const T);
+                crate::ptr::copy(p.add(1) as *const T, p, len - index - 1);
+                self.__len = len - 1;
+                removed
             }
-            val
         }
 
         pub fn swap_remove(&mut self, index: usize) -> T {
-            let last = self.__len - 1;
+            let len = self.__len;
+            assert!(index < len, "swap_remove index (is {index}) should be < len (is {len})");
+            let last = len - 1;
             let elem_sz = crate::mem::size_of::<T>();
             let val = unsafe {
                 let src = ((self.__ptr as usize) + index * elem_sz) as *const T;
@@ -1457,83 +1377,6 @@ pub mod vec {
             }
             self.__len = last;
             val
-        }
-
-        pub fn swap(&mut self, a: usize, b: usize) {
-            if a == b {
-                return;
-            }
-            let elem_sz = crate::mem::size_of::<T>();
-            if elem_sz > 0 {
-                unsafe {
-                    let pa = ((self.__ptr as usize) + a * elem_sz) as *mut T;
-                    let pb = ((self.__ptr as usize) + b * elem_sz) as *mut T;
-                    crate::ptr::swap(pa, pb);
-                }
-            }
-        }
-
-        pub fn reverse(&mut self) {
-            let mut i: usize = 0;
-            let mut j = self.__len;
-            while i + 1 < j {
-                j -= 1;
-                self.swap(i, j);
-                i += 1;
-            }
-        }
-
-        #[inline]
-        pub fn first(&self) -> Option<&T> {
-            if self.__len == 0 {
-                Option::None
-            } else {
-                unsafe { Option::Some(&*self.__ptr) }
-            }
-        }
-
-        #[inline]
-        pub fn last(&self) -> Option<&T> {
-            if self.__len == 0 {
-                Option::None
-            } else {
-                let elem_sz = crate::mem::size_of::<T>();
-                unsafe {
-                    let p = ((self.__ptr as usize) + (self.__len - 1) * elem_sz) as *const T;
-                    Option::Some(&*p)
-                }
-            }
-        }
-
-        #[inline]
-        pub fn get(&self, index: usize) -> Option<&T> {
-            if index < self.__len {
-                let elem_sz = crate::mem::size_of::<T>();
-                unsafe {
-                    let p = ((self.__ptr as usize) + index * elem_sz) as *const T;
-                    Option::Some(&*p)
-                }
-            } else {
-                Option::None
-            }
-        }
-
-        #[inline]
-        pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-            if index < self.__len {
-                let elem_sz = crate::mem::size_of::<T>();
-                unsafe {
-                    let p = ((self.__ptr as usize) + index * elem_sz) as *mut T;
-                    Option::Some(&mut *p)
-                }
-            } else {
-                Option::None
-            }
-        }
-
-        #[inline]
-        pub fn iter(&self) -> crate::slice::SliceIter<T> {
-            crate::slice::iter(self.as_slice())
         }
 
         pub fn append(&mut self, other: &mut Vec<T>) {
@@ -1613,12 +1456,8 @@ pub mod vec {
             }
         }
 
-        #[inline]
-        pub fn iter_mut(&mut self) -> crate::slice::SliceIterMut<T> {
-            crate::slice::iter_mut(self.as_mut_slice())
-        }
-
-        pub fn into_boxed_slice(self) -> crate::boxed::Box<[T]> {
+        pub fn into_boxed_slice(mut self) -> crate::boxed::Box<[T]> {
+            self.shrink_to_fit();
             let sl = unsafe { crate::slice::from_raw_parts_mut(self.__ptr, self.__len) };
             let ptr = sl as *mut [T];
             crate::mem::forget(self);
@@ -1684,21 +1523,8 @@ pub mod vec {
             range: R,
             mut filter: F,
         ) -> VecIntoIter<T> {
-            let start = match range.start_bound() {
-                crate::ops::Bound::Included(&s) => s,
-                crate::ops::Bound::Excluded(&s) => s + 1,
-                crate::ops::Bound::Unbounded => 0,
-            };
-            let end = match range.end_bound() {
-                crate::ops::Bound::Included(&e) => e + 1,
-                crate::ops::Bound::Excluded(&e) => e,
-                crate::ops::Bound::Unbounded => self.__len,
-            };
-            let end = if end > self.__len { self.__len } else { end };
+            let crate::ops::Range { start, end } = crate::slice::range(range, ..self.__len);
             let mut extracted: Vec<T> = Vec::new();
-            if start >= end || start >= self.__len {
-                return extracted.into_iter();
-            }
             let elem_sz = crate::mem::size_of::<T>();
             let mut keep: usize = start;
             let mut i: usize = start;
@@ -1733,22 +1559,6 @@ pub mod vec {
             }
             self.__len = keep;
             extracted.into_iter()
-        }
-
-        pub fn sort_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, compare: F) {
-            crate::slice::sort_by(self.as_mut_slice(), compare);
-        }
-
-        pub fn sort(&mut self) where T: crate::cmp::Ord {
-            crate::slice::sort(self.as_mut_slice());
-        }
-
-        pub fn sort_unstable(&mut self) where T: crate::cmp::Ord {
-            crate::slice::sort(self.as_mut_slice());
-        }
-
-        pub fn sort_unstable_by<F: FnMut(&T, &T) -> crate::cmp::Ordering>(&mut self, compare: F) {
-            crate::slice::sort_by(self.as_mut_slice(), compare);
         }
 
         pub fn dedup_by<F: FnMut(&mut T, &mut T) -> bool>(&mut self, mut same_bucket: F) {
@@ -1810,7 +1620,8 @@ pub mod vec {
         }
 
         pub fn split_off(&mut self, at: usize) -> Vec<T> {
-            assert!(at <= self.__len);
+            let len = self.__len;
+            assert!(at <= len, "`at` split index (is {at}) should be <= len (is {len})");
             let other_len = self.__len - at;
             let mut other = Vec::with_capacity(other_len);
             let elem_sz = crate::mem::size_of::<T>();
@@ -1829,17 +1640,7 @@ pub mod vec {
         where
             T: crate::clone::Clone,
         {
-            let start = match src.start_bound() {
-                crate::ops::Bound::Included(s) => *s,
-                crate::ops::Bound::Excluded(s) => *s + 1,
-                crate::ops::Bound::Unbounded => 0,
-            };
-            let end = match src.end_bound() {
-                crate::ops::Bound::Included(e) => *e + 1,
-                crate::ops::Bound::Excluded(e) => *e,
-                crate::ops::Bound::Unbounded => self.__len,
-            };
-            assert!(start <= end && end <= self.__len);
+            let crate::ops::Range { start, end } = crate::slice::range(src, ..self.__len);
             let count = end - start;
             self.reserve(count);
             let mut i = start;
@@ -2330,20 +2131,6 @@ pub mod vec {
         }
     }
 
-    impl<T, const N: usize> crate::convert::TryFrom<crate::boxed::Box<[T]>>
-        for crate::boxed::Box<[T; N]>
-    {
-        type Error = crate::boxed::Box<[T]>;
-        fn try_from(
-            b: crate::boxed::Box<[T]>,
-        ) -> crate::result::Result<crate::boxed::Box<[T; N]>, crate::boxed::Box<[T]>> {
-            if b.len() != N {
-                return crate::result::Result::Err(b);
-            }
-            let raw = crate::boxed::Box::into_raw(b) as *mut [T; N];
-            crate::result::Result::Ok(unsafe { crate::boxed::Box::from_raw(raw) })
-        }
-    }
 
     impl<T: crate::fmt::Debug> crate::fmt::Debug for Vec<T> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {

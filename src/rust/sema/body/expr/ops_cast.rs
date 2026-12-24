@@ -710,6 +710,50 @@ impl<'a> BodyChecker<'a> {
                         ok.then_some(ei)
                     });
                 let exp_inner = exp_inner.or_else(|| {
+                    if let Some(exp_ty) = expected
+                        && let Some(ei) = self.sema.types.deref_inner(exp_ty)
+                        && let TypeKind::DynTrait(dt) = self.sema.types.get(ei).clone()
+                        && dt.trait_id < self.sema.traits.len()
+                    {
+                        let inner_unwrapped = match &inner.kind {
+                            ExprKind::Unary {
+                                op: UnaryOp::Neg,
+                                expr: sub,
+                            } => sub.as_ref(),
+                            _ => inner,
+                        };
+                        let is_float_opt = match &inner_unwrapped.kind {
+                            ExprKind::IntLit { suffix: None, .. } => Some(false),
+                            ExprKind::FloatLit(fl) if fl.suffix.is_none() => Some(true),
+                            _ => None,
+                        };
+                        if let Some(is_float) = is_float_opt {
+                            const INT_TYS: &[TypeId] = &[
+                                TY_I8, TY_I16, TY_I32, TY_I64, TY_I128, TY_ISIZE, TY_U8, TY_U16,
+                                TY_U32, TY_U64, TY_U128, TY_USIZE,
+                            ];
+                            const FLOAT_TYS: &[TypeId] = &[TY_F32, TY_F64];
+                            let tid = crate::rust::sema::TraitId(dt.trait_id as u32);
+                            let prims = if is_float { FLOAT_TYS } else { INT_TYS };
+                            let mut unique: Option<TypeId> = None;
+                            let mut multi = false;
+                            for &pt in prims {
+                                if self
+                                    .sema
+                                    .type_implements_trait_with_args(pt, tid, &dt.type_args)
+                                {
+                                    if unique.is_some() {
+                                        multi = true;
+                                        break;
+                                    }
+                                    unique = Some(pt);
+                                }
+                            }
+                            if !multi && let Some(ut) = unique {
+                                return Some(ut);
+                            }
+                        }
+                    }
                     if !mutable
                         && let Some(exp_ty) = expected
                         && let Some(ei) = self.sema.types.deref_inner(exp_ty)

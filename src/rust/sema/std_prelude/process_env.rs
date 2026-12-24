@@ -1967,11 +1967,6 @@ pub mod any {
         }
     }
 
-    impl crate::fmt::Debug for crate::boxed::Box<dyn Any> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            f.write_str("Any { .. }")
-        }
-    }
 
     pub const fn type_name<T>() -> &str {
         ""

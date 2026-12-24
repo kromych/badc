@@ -377,7 +377,15 @@ impl FuncProcMacroRegistry {
                 .or_else(|| resolve_short_via_deps(owner, last, &self.dep_map, &self.qual))
                 .or_else(|| self.short.get(last).copied())?
         } else {
-            let first = resolve_dep_alias(owner, eff_segs.first()?, &self.dep_map);
+            let raw_first = eff_segs.first()?;
+            let first = if let Some(own) = owner
+                && (own == raw_first.as_str()
+                    || own.split("__v").next() == Some(raw_first.as_str()))
+            {
+                own
+            } else {
+                resolve_dep_alias(owner, raw_first, &self.dep_map)
+            };
             let last = eff_segs.last()?.as_str();
             let mod_hit = if eff_segs.len() >= 3
                 && let Some(prev) = eff_segs.get(eff_segs.len() - 2)
@@ -599,6 +607,10 @@ pub(crate) fn expand_proc_macros(
 
     let (attr_qual, attr_short, derive_qual, derive_short) =
         build_lookup_tables(&entries, files, file_crates, extern_crates, dep_map);
+    let crate_macro_use_attrs =
+        collect_crate_macro_use_imports(files, file_crates, dep_map, &attr_qual);
+    let crate_macro_use_derives =
+        collect_crate_macro_use_imports(files, file_crates, dep_map, &derive_qual);
 
     // Pass 1: expand `#[proc_macro_attribute]` invocations (replaces item).
     // Run multiple rounds so stacked attribute macros on the same item (e.g.
@@ -612,7 +624,13 @@ pub(crate) fn expand_proc_macros(
         let mut attr_calls = Vec::new();
         for fid in 0..files.len() {
             let owner = file_crates[fid].as_deref();
-            let imported = collect_imported_names(&files[fid].ast.items);
+            let imported = collect_file_imported_names(
+                owner,
+                &files[fid].ast.items,
+                dep_map,
+                &attr_qual,
+                crate_macro_use_attrs.get(&file_crates[fid]),
+            );
             let mut ast_path = Vec::new();
             collect_attr_calls(
                 fid,
@@ -703,7 +721,13 @@ pub(crate) fn expand_proc_macros(
         let mut derive_calls = Vec::new();
         for fid in 0..files.len() {
             let owner = file_crates[fid].as_deref();
-            let imported = collect_imported_names(&files[fid].ast.items);
+            let imported = collect_file_imported_names(
+                owner,
+                &files[fid].ast.items,
+                dep_map,
+                &derive_qual,
+                crate_macro_use_derives.get(&file_crates[fid]),
+            );
             let mut ast_path = Vec::new();
             collect_derive_calls(
                 fid,
@@ -779,7 +803,13 @@ pub(crate) fn expand_proc_macros(
                     continue;
                 }
                 let owner = file_crates[fid].as_deref();
-                let imported = collect_imported_names(&files[fid].ast.items);
+                let imported = collect_file_imported_names(
+                    owner,
+                    &files[fid].ast.items,
+                    dep_map,
+                    &dist_qual,
+                    crate_macro_use_attrs.get(&file_crates[fid]),
+                );
                 let mut ast_path = Vec::new();
                 collect_attr_calls(
                     fid,
@@ -1132,6 +1162,82 @@ fn collect_use_reexports(
             }
         }
     }
+}
+
+fn collect_crate_macro_use_imports(
+    files: &[SourceFile],
+    file_crates: &[Option<String>],
+    dep_map: &DepMap,
+    qual: &BTreeMap<(String, String), usize>,
+) -> BTreeMap<Option<String>, BTreeMap<String, (String, String)>> {
+    let mut out: BTreeMap<Option<String>, BTreeMap<String, (String, String)>> = BTreeMap::new();
+    for (fid, sf) in files.iter().enumerate() {
+        let owner_key = file_crates.get(fid).cloned().unwrap_or(None);
+        let owner = owner_key.as_deref();
+        for item in &sf.ast.items {
+            let ItemKind::ExternCrate(ec) = &item.kind else {
+                continue;
+            };
+            let Some(mu_attr) = item
+                .attrs
+                .iter()
+                .find(|a| a.path.last().map(String::as_str) == Some("macro_use"))
+            else {
+                continue;
+            };
+            let filter: BTreeSet<&str> = match &mu_attr.args {
+                AttrArgs::List(metas) => metas
+                    .iter()
+                    .filter_map(|m| match m {
+                        AttrMeta::Word(w) => Some(w.as_str()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => BTreeSet::new(),
+            };
+            let resolved = resolve_dep_alias(owner, &ec.name, dep_map);
+            let entry = out.entry(owner_key.clone()).or_default();
+            for (c, name) in qual.keys() {
+                if c == resolved && (filter.is_empty() || filter.contains(name.as_str())) {
+                    entry.insert(name.clone(), (ec.name.clone(), name.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_file_imported_names(
+    owner: Option<&str>,
+    items: &[Item],
+    dep_map: &DepMap,
+    qual: &BTreeMap<(String, String), usize>,
+    base: Option<&BTreeMap<String, (String, String)>>,
+) -> BTreeMap<String, (String, String)> {
+    let mut map = base.cloned().unwrap_or_default();
+    let mut raw = Vec::new();
+    for item in items {
+        if let ItemKind::Use(tree) = &item.kind {
+            collect_use_reexports(&[], tree, &mut raw);
+        }
+    }
+    for (src_crate, src_item, _) in &raw {
+        if !src_crate.is_empty() && src_item == "*" {
+            let resolved = resolve_dep_alias(owner, src_crate, dep_map);
+            for (c, name) in qual.keys() {
+                if c == resolved {
+                    map.insert(name.clone(), (src_crate.clone(), name.clone()));
+                }
+            }
+        }
+    }
+    for (src_crate, src_item, alias) in raw {
+        if !src_crate.is_empty() && src_item != "*" {
+            let local = alias.unwrap_or_else(|| src_item.clone());
+            map.insert(local, (src_crate, src_item));
+        }
+    }
+    map
 }
 
 fn collect_imported_names(items: &[Item]) -> BTreeMap<String, (String, String)> {

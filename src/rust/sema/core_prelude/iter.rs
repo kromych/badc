@@ -142,6 +142,7 @@ pub mod iter {
 
         #[inline]
         fn step_by(self, step: usize) -> StepBy<Self> {
+            assert!(step != 0);
             StepBy { iter: self, step, first_take: true }
         }
 
@@ -191,6 +192,7 @@ pub mod iter {
         }
 
         #[inline]
+        #[rustc_inherit_overflow_checks]
         fn count(mut self) -> usize {
             let mut n: usize = 0;
             while let Option::Some(_) = self.next() {
@@ -318,6 +320,7 @@ pub mod iter {
         }
 
         #[inline]
+        #[rustc_inherit_overflow_checks]
         fn position<P: FnMut(Self::Item) -> bool>(&mut self, mut predicate: P) -> Option<usize> {
             let mut i: usize = 0;
             while let Option::Some(x) = self.next() {
@@ -817,6 +820,17 @@ pub mod iter {
         }
     }
 
+    impl<I: ExactSizeIterator> ExactSizeIterator for Peekable<I> {
+        fn len(&self) -> usize {
+            let base = ExactSizeIterator::len(&self.iter);
+            match &self.peeked {
+                Option::Some(Option::Some(_)) => base + 1,
+                Option::Some(Option::None) => 0,
+                Option::None => base,
+            }
+        }
+    }
+
     pub struct Intersperse<I: Iterator> {
         pub iter: Peekable<I>,
         pub separator: I::Item,
@@ -986,6 +1000,7 @@ pub mod iter {
         ($($t:ty),*) => {
             $(
                 impl Sum<$t> for $t {
+                    #[rustc_inherit_overflow_checks]
                     fn sum<I: Iterator<Item = $t>>(mut iter: I) -> $t {
                         let mut acc: $t = 0;
                         while let Option::Some(x) = iter.next() {
@@ -995,6 +1010,7 @@ pub mod iter {
                     }
                 }
                 impl Sum<&$t> for $t {
+                    #[rustc_inherit_overflow_checks]
                     fn sum<I: Iterator<Item = &$t>>(mut iter: I) -> $t {
                         let mut acc: $t = 0;
                         while let Option::Some(x) = iter.next() {
@@ -1004,6 +1020,7 @@ pub mod iter {
                     }
                 }
                 impl Product<$t> for $t {
+                    #[rustc_inherit_overflow_checks]
                     fn product<I: Iterator<Item = $t>>(mut iter: I) -> $t {
                         let mut acc: $t = 1;
                         while let Option::Some(x) = iter.next() {
@@ -1013,6 +1030,7 @@ pub mod iter {
                     }
                 }
                 impl Product<&$t> for $t {
+                    #[rustc_inherit_overflow_checks]
                     fn product<I: Iterator<Item = &$t>>(mut iter: I) -> $t {
                         let mut acc: $t = 1;
                         while let Option::Some(x) = iter.next() {
@@ -1451,6 +1469,7 @@ pub mod iter {
     impl<I: Iterator> Iterator for Enumerate<I> {
         type Item = (usize, I::Item);
         #[inline]
+        #[rustc_inherit_overflow_checks]
         fn next(&mut self) -> Option<(usize, I::Item)> {
             match self.iter.next() {
                 Option::Some(x) => {
@@ -2058,15 +2077,7 @@ pub mod iter {
                 self.first_take = false;
                 return self.iter.next();
             }
-            let mut skip = if self.step > 0 { self.step - 1 } else { 0 };
-            while skip > 0 {
-                skip -= 1;
-                match self.iter.next() {
-                    Option::Some(_) => {}
-                    Option::None => return Option::None,
-                }
-            }
-            self.iter.next()
+            self.iter.nth(self.step - 1)
         }
     }
 
@@ -2175,11 +2186,6 @@ pub mod iter {
         }
     }
 
-    impl<T> ExactSizeIterator for Empty<T> {
-        fn len(&self) -> usize {
-            0
-        }
-    }
 
     impl<T> crate::clone::Clone for Empty<T> {
         fn clone(&self) -> Empty<T> {
@@ -2313,8 +2319,30 @@ pub mod iter {
                             (usize::MAX, Option::None)
                         }
                     } else {
-                        (0, Option::Some(0))
+                        (0, Option::None)
                     }
+                }
+                #[inline]
+                fn forward(start: $t, count: usize) -> $t {
+                    if Self::forward_checked(start, count).is_none() {
+                        let _ = <$t>::MAX + 1;
+                    }
+                    start.wrapping_add(count as $t)
+                }
+                #[inline]
+                unsafe fn forward_unchecked(start: $t, count: usize) -> $t {
+                    start.wrapping_add(count as $t)
+                }
+                #[inline]
+                fn backward(start: $t, count: usize) -> $t {
+                    if Self::backward_checked(start, count).is_none() {
+                        let _ = <$t>::MIN - 1;
+                    }
+                    start.wrapping_sub(count as $t)
+                }
+                #[inline]
+                unsafe fn backward_unchecked(start: $t, count: usize) -> $t {
+                    start.wrapping_sub(count as $t)
                 }
                 #[inline]
                 fn forward_checked(start: $t, count: usize) -> Option<$t> {
@@ -2348,8 +2376,30 @@ pub mod iter {
                             (usize::MAX, Option::None)
                         }
                     } else {
-                        (0, Option::Some(0))
+                        (0, Option::None)
                     }
+                }
+                #[inline]
+                fn forward(start: $t, count: usize) -> $t {
+                    if Self::forward_checked(start, count).is_none() {
+                        let _ = <$t>::MAX + 1;
+                    }
+                    start.wrapping_add(count as $t)
+                }
+                #[inline]
+                unsafe fn forward_unchecked(start: $t, count: usize) -> $t {
+                    start.wrapping_add(count as $t)
+                }
+                #[inline]
+                fn backward(start: $t, count: usize) -> $t {
+                    if Self::backward_checked(start, count).is_none() {
+                        let _ = <$t>::MIN - 1;
+                    }
+                    start.wrapping_sub(count as $t)
+                }
+                #[inline]
+                unsafe fn backward_unchecked(start: $t, count: usize) -> $t {
+                    start.wrapping_sub(count as $t)
                 }
                 #[inline]
                 fn forward_checked(start: $t, count: usize) -> Option<$t> {
@@ -2374,6 +2424,38 @@ pub mod iter {
     }
     __impl_step_unsigned!(u8, u16, u32, u64, u128, usize);
     __impl_step_signed!(i8, i16, i32, i64, i128, isize);
+
+    impl Step for char {
+        #[inline]
+        fn steps_between(start: &char, end: &char) -> (usize, Option<usize>) {
+            let (start, end) = (*start as u32, *end as u32);
+            if start > end {
+                return (0, Option::None);
+            }
+            // The surrogates 0xD800..0xE000 are not characters.
+            let gap = if start < 0xD800 && 0xE000 <= end { 0x800 } else { 0 };
+            let steps = (end - start - gap) as usize;
+            (steps, Option::Some(steps))
+        }
+        #[inline]
+        fn forward_checked(start: char, count: usize) -> Option<char> {
+            let start = start as u32;
+            let mut res = u32::forward_checked(start, count)?;
+            if start < 0xD800 && 0xD800 <= res {
+                res = u32::forward_checked(res, 0x800)?;
+            }
+            crate::char::from_u32(res)
+        }
+        #[inline]
+        fn backward_checked(start: char, count: usize) -> Option<char> {
+            let start = start as u32;
+            let mut res = u32::backward_checked(start, count)?;
+            if start >= 0xE000 && 0xE000 > res {
+                res = u32::backward_checked(res, 0x800)?;
+            }
+            crate::char::from_u32(res)
+        }
+    }
 
     pub fn repeat_with<A, F: FnMut() -> A>(repeater: F) -> RepeatWith<F> {
         RepeatWith { repeater }

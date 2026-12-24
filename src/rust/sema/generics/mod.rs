@@ -129,7 +129,7 @@ pub(crate) struct RpitFnSig {
     pub ret: TypeId,
 }
 
-const MAX_MONO_INSTANCES: usize = 1_048_576;
+const MAX_MONO_INSTANCES: usize = 4_194_304;
 const MAX_MONO_DEPTH: usize = 128;
 
 impl Sema {
@@ -164,6 +164,19 @@ impl Sema {
             }
             if self.modules[mod_id].types.contains_key(name) {
                 return None;
+            }
+            let mut anon_cur = mod_id;
+            while self.modules[anon_cur].is_transparent_scope {
+                let Some(parent) = self.modules[anon_cur].parent else {
+                    break;
+                };
+                if let Some(&gid) = self.modules[parent].generic_types.get(name) {
+                    return Some(gid);
+                }
+                if self.modules[parent].types.contains_key(name) {
+                    return None;
+                }
+                anon_cur = parent;
             }
             if let Some(pm) = self.prelude_mod_id
                 && let Some(&gid) = self.modules[pm].generic_types.get(name)
@@ -1589,15 +1602,10 @@ impl Sema {
         }
 
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = decl
-            .abi
-            .as_deref()
-            .is_some_and(|a| matches!(a, "C" | "C-unwind" | "system" | "system-unwind"));
+        let is_c_abi = is_c_abi(decl.abi.as_deref());
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
-        if has_attr(attrs, "track_caller") {
-            self.track_caller_fns.insert(fid);
-        }
+        self.record_fn_attrs(fid, attrs);
         let prefix = if let Some(st) = self_ty {
             self.types.type_name(st)
         } else {
@@ -2006,25 +2014,16 @@ impl Sema {
             return Ok(());
         }
         self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
-        let Some(pf) = self.pending_rpit_fns.remove(&fid) else {
+        let Some(mut pf) = self.pending_rpit_fns.remove(&fid) else {
             return Ok(());
         };
-        let fpath = pf
-            .origin_file
-            .clone()
-            .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
+        // The caller's substitution does not apply in the body.
+        pf.subst.get_or_insert_default();
         let prev_ret = self.fn_sigs[fid.0 as usize].ret;
         let wl_snap = self.mono_worklist.len();
-        let subst = pf.subst.clone().unwrap_or_default();
-        self.push_subst(subst);
-        let res = self.check_fn_body(pf.clone());
-        self.pop_subst();
-        let hf = match res {
+        let hf = match self.check_fn_instance(pf.clone()) {
             Ok(hf) => hf,
-            Err(mut e) => {
-                if e.file.is_none() {
-                    e.file = Some(fpath);
-                }
+            Err(e) => {
                 self.discard_mono_worklist_from(wl_snap);
                 self.fn_sigs[fid.0 as usize].ret = prev_ret;
                 self.fn_sigs[fid.0 as usize].needs_rpit_body = true;

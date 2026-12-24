@@ -376,7 +376,7 @@ impl<'a> BodyChecker<'a> {
                     _ => false,
                 }
             }
-            let is_assert_hint_target = |this: &mut Self, e: &Expr| -> bool {
+            fn is_assert_hint_target(this: &mut BodyChecker<'_>, e: &Expr) -> bool {
                 fn has_from_call(e: &Expr) -> bool {
                     match &e.kind {
                         ExprKind::Call { callee, args } => {
@@ -428,6 +428,7 @@ impl<'a> BodyChecker<'a> {
                         es.is_empty()
                             || super::super::ast_util::expr_has_untyped_num_lit(e)
                             || has_from_call(e)
+                            || es.iter().any(|el| is_assert_hint_target(this, el))
                     }
                     ExprKind::Unary {
                         op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
@@ -437,6 +438,7 @@ impl<'a> BodyChecker<'a> {
                             es.is_empty()
                                 || super::super::ast_util::expr_has_untyped_num_lit(inner)
                                 || has_from_call(inner)
+                                || es.iter().any(|el| is_assert_hint_target(this, el))
                         } else {
                             false
                         }
@@ -450,20 +452,50 @@ impl<'a> BodyChecker<'a> {
                         if !is_vec_lit {
                             return false;
                         }
-                        let has_push = block.stmts.iter().any(|st| {
-                            matches!(
-                                &st.kind,
-                                StmtKind::Expr {
-                                    expr: Expr {
+                        let mut has_push = false;
+                        let mut any_push_needs_hint = false;
+                        for st in &block.stmts {
+                            if let StmtKind::Expr {
+                                expr:
+                                    Expr {
                                         kind: ExprKind::MethodCall(__mc),
                                         ..
                                     },
+                                ..
+                            } = &st.kind
+                                && let MethodCallExpr { method, args, .. } = __mc.as_ref()
+                                && method == "push"
+                            {
+                                has_push = true;
+                                if args.iter().any(|a| {
+                                    super::super::ast_util::expr_has_untyped_num_lit(a)
+                                        || expr_needs_inference_hint(a)
+                                        || has_from_call(a)
+                                }) {
+                                    any_push_needs_hint = true;
+                                }
+                            } else if let StmtKind::Let(__ls) = &st.kind
+                                && let LetStmt {
+                                    pat:
+                                        Pat {
+                                            kind: PatKind::Ident { name, .. },
+                                            ..
+                                        },
+                                    init: Some(vi),
                                     ..
-                                } if { let MethodCallExpr { method, .. } = __mc.as_ref(); method == "push" })
-                        });
-                        !has_push
-                            || super::super::ast_util::expr_has_untyped_num_lit(e)
-                            || has_from_call(e)
+                                } = __ls.as_ref()
+                                && name == "__vec_val"
+                            {
+                                has_push = true;
+                                if super::super::ast_util::expr_has_untyped_num_lit(vi)
+                                    || expr_needs_inference_hint(vi)
+                                    || has_from_call(vi)
+                                {
+                                    any_push_needs_hint = true;
+                                }
+                            }
+                        }
+                        !has_push || any_push_needs_hint
                     }
                     ExprKind::Call { callee, args } => {
                         if let ExprKind::Path { segs, args: __pa } = &callee.kind
@@ -474,6 +506,16 @@ impl<'a> BodyChecker<'a> {
                             if args.is_empty()
                                 && segs.len() >= 2
                                 && matches!(last, Some("new" | "default"))
+                            {
+                                return true;
+                            }
+                            if !args.is_empty()
+                                && segs.len() >= 2
+                                && matches!(last, Some("from_iter" | "from" | "try_from"))
+                                && args.iter().any(|a| {
+                                    super::super::ast_util::expr_has_untyped_num_lit(a)
+                                        || expr_needs_inference_hint(a)
+                                })
                             {
                                 return true;
                             }
@@ -489,6 +531,7 @@ impl<'a> BodyChecker<'a> {
                         }
                         false
                     }
+                    ExprKind::Tuple(ts) => ts.iter().any(|t| is_assert_hint_target(this, t)),
                     ExprKind::MethodCall(__mc) => {
                         let MethodCallExpr {
                             receiver,
@@ -496,19 +539,29 @@ impl<'a> BodyChecker<'a> {
                             ty_args,
                             args,
                         } = __mc.as_ref();
-                        (args.is_empty()
-                            && ((ty_args.is_empty()
+                        let is_collect_infer = args.is_empty()
+                            && method == "collect"
+                            && ty_args.iter().any(
+                                |ga| matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te)),
+                            );
+                        if is_collect_infer {
+                            let mut r = receiver.as_ref();
+                            while let ExprKind::MethodCall(rmc) = &r.kind {
+                                r = &rmc.receiver;
+                            }
+                            (matches!(r.kind, ExprKind::Range { .. } | ExprKind::Array(_))
+                                && super::super::ast_util::expr_has_untyped_num_lit(r))
+                                || this.expr_has_unbound_generic_ret(r)
+                        } else {
+                            (args.is_empty()
+                                && ty_args.is_empty()
                                 && matches!(method.as_str(), "collect" | "into" | "try_into"))
-                                || (method == "collect"
-                                    && ty_args.iter().any(|ga| {
-                                        matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te))
-                                    })
-                                    && super::super::ast_util::expr_has_untyped_num_lit(receiver))))
-                            || this.expr_has_unbound_generic_ret(e)
+                                || this.expr_has_unbound_generic_ret(e)
+                        }
                     }
                     _ => false,
                 }
-            };
+            }
             let l_none = super::super::ast_util::is_bare_none_path(le);
             let r_none = super::super::ast_util::is_bare_none_path(re);
             let l_needs = is_assert_hint_target(self, le);
@@ -1677,6 +1730,7 @@ impl<'a> BodyChecker<'a> {
             scrut_exp = Some(self.sema.types.intern_ref(*op == UnaryOp::AddrOfMut, pty));
         }
         let hs = if scrut_exp.is_none()
+            && deferred_assert_pair.is_none()
             && let ExprKind::Tuple(es) = &scrutinee.kind
             && es.len() == 2
             && let Some((n0, n1, arm_body)) = arms.iter().find_map(|a| {
@@ -2144,6 +2198,27 @@ impl<'a> BodyChecker<'a> {
                     }
                     Err(e) => Err(e),
                 }
+            } else if scrut_exp.is_none()
+                && self
+                    .solved_hint(crate::rust::sema::infer_cx::solve_expr::expr_key(scrutinee))
+                    .is_none()
+                && matches!(
+                    &scrutinee.kind,
+                    ExprKind::Call { .. }
+                        | ExprKind::MethodCall(_)
+                        | ExprKind::Try(_)
+                        | ExprKind::Field { .. }
+                )
+                && let solved =
+                    crate::rust::sema::infer_cx::solve_expr::solve_match_scrutinee_call_hints(
+                        self, scrutinee, arms,
+                    )
+                && !solved.is_empty()
+            {
+                let prev_hints = core::mem::replace(&mut self.solved_call_hints, solved);
+                let r = self.check_expr(scrutinee, None);
+                self.solved_call_hints = prev_hints;
+                r
             } else {
                 self.check_expr(scrutinee, scrut_exp)
             };

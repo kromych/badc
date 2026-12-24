@@ -876,9 +876,21 @@ impl<'a> BodyChecker<'a> {
                 }) {
                     return true;
                 }
+                let recv_is_concrete_call = matches!(
+                    &receiver.kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(
+                            &callee.kind,
+                            ExprKind::Path { segs, .. }
+                                if !matches!(
+                                    segs.last().map(String::as_str),
+                                    Some("Some" | "Ok" | "Err" | "from" | "try_from" | "from_iter" | "new" | "default")
+                                )
+                        )
+                );
                 if method == "collect"
                     && ty_args.len() == 1
-                    && !super::expr_needs_inference_hint(receiver)
+                    && (!super::expr_needs_inference_hint(receiver) || recv_is_concrete_call)
                     && !self.expr_has_unbound_generic_ret(receiver)
                     && matches!(
                         &ty_args[0],
@@ -960,10 +972,13 @@ impl<'a> BodyChecker<'a> {
                 }
                 if args.is_empty()
                     && ty_args.is_empty()
-                    && self.sema.modules[self.mod_id].traits.values().any(|&tid| {
-                        let tr = &self.sema.traits[tid.0 as usize];
-                        !tr.decl.generics.is_empty()
-                            && tr.decl.items.iter().any(|it| {
+                    && self
+                        .sema
+                        .local_scope_traits(self.mod_id)
+                        .into_iter()
+                        .any(|tid| {
+                            let tr = &self.sema.traits[tid.0 as usize];
+                            !tr.decl.generics.is_empty() && tr.decl.items.iter().any(|it| {
                                 matches!(
                                     it,
                                     TraitItem::Fn(f)
@@ -978,7 +993,7 @@ impl<'a> BodyChecker<'a> {
                                             })
                                 )
                             })
-                    })
+                        })
                 {
                     return true;
                 }

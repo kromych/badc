@@ -7,6 +7,7 @@ impl<'a> BodyChecker<'a> {
     pub(super) fn infer_let_binding_fallbacks(
         &mut self,
         name: &str,
+        by_ref_mut: Option<bool>,
         ie: &Expr,
         rem: &[Stmt],
         block: &Block,
@@ -19,6 +20,7 @@ impl<'a> BodyChecker<'a> {
             && let Some(inferred) = crate::rust::sema::infer_cx::solve_expr::solve_local_binding_ty(
                 self,
                 name,
+                by_ref_mut,
                 ie,
                 rem,
                 block.tail.as_deref(),

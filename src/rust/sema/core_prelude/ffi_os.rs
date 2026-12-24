@@ -1,4 +1,16 @@
 pub mod ffi {
+    use crate::borrow::{Borrow, Cow, ToOwned};
+    use crate::boxed::Box;
+    use crate::clone::CloneToUninit;
+    use crate::cmp::Ordering;
+    use crate::fmt;
+    use crate::hash::{Hash, Hasher};
+    use crate::mem::ManuallyDrop;
+    use crate::ops::{Deref, DerefMut, Index, RangeFrom, RangeFull};
+    use crate::str::Utf8Error;
+    use crate::string::String;
+    use crate::vec::Vec;
+
     pub type c_void = u8;
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     pub type c_char = u8;
@@ -23,943 +35,711 @@ pub mod ffi {
     pub type c_float = f32;
     pub type c_double = f64;
 
+    /// The position of the first nul byte.
+    const fn __find_nul(bytes: &[u8]) -> Option<usize> {
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == 0 {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct FromBytesWithNulError;
-    impl crate::fmt::Display for FromBytesWithNulError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "data provided does not contain a nul terminator")
+    pub enum FromBytesWithNulError {
+        InteriorNul { position: usize },
+        NotNulTerminated,
+    }
+    impl fmt::Display for FromBytesWithNulError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                FromBytesWithNulError::InteriorNul { position } => {
+                    write!(f, "data provided contains an interior nul byte at byte position {}", position)
+                }
+                FromBytesWithNulError::NotNulTerminated => {
+                    f.write_str("data provided is not nul terminated")
+                }
+            }
         }
     }
     impl crate::error::Error for FromBytesWithNulError {}
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct FromBytesUntilNulError;
-    impl crate::fmt::Display for FromBytesUntilNulError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "data provided does not contain a nul")
+    pub struct FromBytesUntilNulError(());
+    impl fmt::Display for FromBytesUntilNulError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("data provided does not contain a nul")
         }
     }
     impl crate::error::Error for FromBytesUntilNulError {}
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct NulError {
-        pos: usize,
-    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct NulError(usize, Vec<u8>);
     impl NulError {
-        pub fn nul_position(&self) -> usize { self.pos }
-        pub fn into_vec(self) -> crate::vec::Vec<u8> { crate::vec::Vec::new() }
+        pub fn nul_position(&self) -> usize { self.0 }
+        pub fn into_vec(self) -> Vec<u8> { self.1 }
     }
-    impl crate::fmt::Display for NulError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "nul byte found in provided data")
+    impl fmt::Display for NulError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "nul byte found in provided data at position: {}", self.0)
         }
     }
     impl crate::error::Error for NulError {}
 
     #[derive(Clone, PartialEq, Eq, Debug)]
+    enum FromBytesWithNulErrorKind {
+        InteriorNul(usize),
+        NotNulTerminated,
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct FromVecWithNulError {
-        data: crate::vec::Vec<u8>,
+        error_kind: FromBytesWithNulErrorKind,
+        bytes: Vec<u8>,
     }
     impl FromVecWithNulError {
-        pub fn into_bytes(self) -> crate::vec::Vec<u8> { self.data }
-        pub fn as_bytes(&self) -> &[u8] { self.data.as_slice() }
+        pub fn into_bytes(self) -> Vec<u8> { self.bytes }
+        pub fn as_bytes(&self) -> &[u8] { self.bytes.as_slice() }
     }
-    impl crate::fmt::Display for FromVecWithNulError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "data provided does not contain a trailing nul byte")
+    impl fmt::Display for FromVecWithNulError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.error_kind {
+                FromBytesWithNulErrorKind::InteriorNul(pos) => {
+                    write!(f, "data provided contains an interior nul byte at pos {}", pos)
+                }
+                FromBytesWithNulErrorKind::NotNulTerminated => {
+                    f.write_str("data provided is not nul terminated")
+                }
+            }
         }
     }
     impl crate::error::Error for FromVecWithNulError {}
 
+    /// Bytes up to and including the first nul byte.
     #[repr(transparent)]
     pub struct CStr {
-        pub __first: u8,
+        inner: [c_char],
     }
 
     impl CStr {
-        pub unsafe fn from_ptr(ptr: *const c_char) -> &CStr {
-            unsafe { &*(ptr as *const CStr) }
-        }
-        pub fn from_bytes_with_nul(bytes: &[u8]) -> crate::result::Result<&CStr, FromBytesWithNulError> {
-            if bytes.is_empty() || bytes[bytes.len() - 1] != 0 {
-                return crate::result::Result::Err(FromBytesWithNulError);
-            }
-            let mut i: usize = 0;
-            while i + 1 < bytes.len() {
-                if bytes[i] == 0 {
-                    return crate::result::Result::Err(FromBytesWithNulError);
-                }
-                i += 1;
-            }
-            crate::result::Result::Ok(unsafe { CStr::from_ptr(bytes.as_ptr() as *const c_char) })
-        }
-        pub fn from_bytes_until_nul(bytes: &[u8]) -> crate::result::Result<&CStr, FromBytesUntilNulError> {
-            let mut i: usize = 0;
-            while i < bytes.len() {
-                if bytes[i] == 0 {
-                    return crate::result::Result::Ok(unsafe { CStr::from_ptr(bytes.as_ptr() as *const c_char) });
-                }
-                i += 1;
-            }
-            crate::result::Result::Err(FromBytesUntilNulError)
-        }
-        pub unsafe fn from_bytes_with_nul_unchecked(bytes: &[u8]) -> &CStr {
-            unsafe { CStr::from_ptr(bytes.as_ptr() as *const c_char) }
-        }
-        pub const fn as_ptr(&self) -> *const c_char {
-            (self as *const CStr) as *const c_char
-        }
-        pub fn count_bytes(&self) -> usize {
-            let p = (self as *const CStr) as *const u8;
-            let mut n: usize = 0;
+        pub const unsafe fn from_ptr<'a>(ptr: *const c_char) -> &'a CStr {
             unsafe {
-                while *p.add(n) != 0 {
-                    n += 1;
+                let mut len = 0;
+                while *ptr.add(len) != 0 {
+                    len += 1;
                 }
+                let bytes = crate::slice::from_raw_parts(ptr as *const u8, len + 1);
+                CStr::from_bytes_with_nul_unchecked(bytes)
             }
-            n
         }
-        pub fn is_empty(&self) -> bool {
-            self.count_bytes() == 0
+        pub const fn from_bytes_until_nul(bytes: &[u8]) -> Result<&CStr, FromBytesUntilNulError> {
+            match __find_nul(bytes) {
+                Some(position) => unsafe {
+                    let bytes = crate::slice::from_raw_parts(bytes.as_ptr(), position + 1);
+                    Ok(CStr::from_bytes_with_nul_unchecked(bytes))
+                },
+                None => Err(FromBytesUntilNulError(())),
+            }
         }
-        pub fn to_bytes(&self) -> &[u8] {
-            let len = self.count_bytes();
-            unsafe { crate::slice::from_raw_parts(self.as_ptr() as *const u8, len) }
+        pub const fn from_bytes_with_nul(bytes: &[u8]) -> Result<&CStr, FromBytesWithNulError> {
+            match __find_nul(bytes) {
+                Some(position) if position + 1 == bytes.len() => {
+                    Ok(unsafe { CStr::from_bytes_with_nul_unchecked(bytes) })
+                }
+                Some(position) => Err(FromBytesWithNulError::InteriorNul { position }),
+                None => Err(FromBytesWithNulError::NotNulTerminated),
+            }
         }
-        pub fn to_bytes_with_nul(&self) -> &[u8] {
-            let len = self.count_bytes();
-            unsafe { crate::slice::from_raw_parts(self.as_ptr() as *const u8, len + 1) }
+        #[inline]
+        pub const unsafe fn from_bytes_with_nul_unchecked(bytes: &[u8]) -> &CStr {
+            unsafe { &*(bytes as *const [u8] as *const CStr) }
         }
-        pub fn to_str(&self) -> crate::result::Result<&str, crate::str::Utf8Error> {
+        #[inline]
+        pub const fn as_ptr(&self) -> *const c_char { self.inner.as_ptr() }
+        pub const fn count_bytes(&self) -> usize { self.inner.len() - 1 }
+        pub const fn is_empty(&self) -> bool { self.count_bytes() == 0 }
+        pub const fn to_bytes(&self) -> &[u8] {
+            unsafe { crate::slice::from_raw_parts(self.as_ptr() as *const u8, self.count_bytes()) }
+        }
+        pub const fn to_bytes_with_nul(&self) -> &[u8] {
+            unsafe { &*(self as *const CStr as *const [u8]) }
+        }
+        pub fn bytes(&self) -> crate::iter::Copied<crate::slice::Iter<'_, u8>> {
+            self.to_bytes().iter().copied()
+        }
+        pub const fn to_str(&self) -> Result<&str, Utf8Error> {
             crate::str::from_utf8(self.to_bytes())
         }
-        pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
-            crate::string::String::from_utf8_lossy(self.to_bytes())
-        }
+        pub fn to_string_lossy(&self) -> Cow<'_, str> { String::from_utf8_lossy(self.to_bytes()) }
+        pub fn into_c_string(self: Box<CStr>) -> CString { CString::from(self) }
+        pub const fn as_c_str(&self) -> &CStr { self }
     }
-    impl crate::cmp::PartialEq for CStr {
-        fn eq(&self, other: &CStr) -> bool {
-            self.to_bytes() == other.to_bytes()
-        }
+    impl PartialEq for CStr {
+        fn eq(&self, other: &CStr) -> bool { self.to_bytes() == other.to_bytes() }
     }
-    impl crate::cmp::Eq for CStr {}
-    impl crate::hash::Hash for CStr {
-        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            state.write(self.to_bytes_with_nul());
-        }
+    impl PartialEq<&CStr> for CStr {
+        fn eq(&self, other: &&CStr) -> bool { *self == **other }
     }
-    impl crate::default::Default for &CStr {
-        fn default() -> &CStr {
-            unsafe { CStr::from_bytes_with_nul_unchecked(b"\0") }
-        }
+    impl Eq for CStr {}
+    impl PartialOrd for CStr {
+        fn partial_cmp(&self, other: &CStr) -> Option<Ordering> { Some(self.cmp(other)) }
     }
-    impl crate::fmt::Debug for CStr {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            match self.to_str() {
-                crate::result::Result::Ok(s) => crate::fmt::Debug::fmt(&s, f),
-                crate::result::Result::Err(_) => crate::fmt::Debug::fmt(&self.to_bytes(), f),
+    impl Ord for CStr {
+        fn cmp(&self, other: &CStr) -> Ordering { self.to_bytes().cmp(other.to_bytes()) }
+    }
+    impl Hash for CStr {
+        fn hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+    }
+    impl Default for &CStr {
+        fn default() -> Self { c"" }
+    }
+    impl fmt::Debug for CStr {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("\"")?;
+            for chunk in self.to_bytes().utf8_chunks() {
+                for c in chunk.valid().chars() {
+                    if c.is_ascii() {
+                        write!(f, "{}", (c as u8).escape_ascii())?;
+                    } else {
+                        write!(f, "{}", c.escape_debug())?;
+                    }
+                }
+                write!(f, "{}", chunk.invalid().escape_ascii())?;
             }
+            f.write_str("\"")
         }
     }
-    impl crate::borrow::ToOwned for CStr {
+    impl ToOwned for CStr {
         type Owned = CString;
-        fn to_owned(&self) -> CString {
-            let bs = self.to_bytes_with_nul();
-            let mut v: crate::vec::Vec<u8> = crate::vec::Vec::with_capacity(bs.len());
-            let mut i: usize = 0;
-            while i < bs.len() {
-                v.push(bs[i]);
-                i += 1;
+        fn to_owned(&self) -> CString { CString { inner: Box::from(self.to_bytes_with_nul()) } }
+    }
+    impl AsRef<CStr> for CStr {
+        fn as_ref(&self) -> &CStr { self }
+    }
+    impl Index<RangeFrom<usize>> for CStr {
+        type Output = CStr;
+        fn index(&self, index: RangeFrom<usize>) -> &CStr {
+            let bytes = self.to_bytes_with_nul();
+            if index.start >= bytes.len() {
+                panic!(
+                    "index out of bounds: the len is {} but the index is {}",
+                    bytes.len(),
+                    index.start
+                );
             }
-            CString { inner: v }
+            unsafe { CStr::from_bytes_with_nul_unchecked(&bytes[index.start..]) }
         }
     }
 
+    /// An owned C string: the bytes with the terminating nul byte.
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct CString {
-        inner: crate::vec::Vec<u8>,
-    }
-    impl crate::default::Default for CString {
-        fn default() -> CString {
-            let mut v: crate::vec::Vec<u8> = crate::vec::Vec::with_capacity(1);
-            v.push(0);
-            CString { inner: v }
-        }
-    }
-    impl<'a> crate::convert::From<&'a CStr> for crate::borrow::Cow<'a, CStr> {
-        fn from(s: &'a CStr) -> crate::borrow::Cow<'a, CStr> {
-            crate::borrow::Cow::Borrowed(s)
-        }
-    }
-    impl<'a> crate::convert::From<CString> for crate::borrow::Cow<'a, CStr> {
-        fn from(s: CString) -> crate::borrow::Cow<'a, CStr> {
-            crate::borrow::Cow::Owned(s)
-        }
-    }
-    impl<'a> crate::convert::From<&'a CString> for crate::borrow::Cow<'a, CStr> {
-        fn from(s: &'a CString) -> crate::borrow::Cow<'a, CStr> {
-            crate::borrow::Cow::Borrowed(s.as_c_str())
-        }
+        inner: Box<[u8]>,
     }
     impl CString {
-        pub fn new<T: crate::convert::Into<crate::vec::Vec<u8>>>(t: T) -> crate::result::Result<CString, NulError> {
-            let mut v: crate::vec::Vec<u8> = crate::convert::Into::into(t);
-            let mut i: usize = 0;
-            while i < v.len() {
-                if v[i] == 0 {
-                    return crate::result::Result::Err(NulError { pos: i });
-                }
-                i += 1;
+        pub fn new<T: Into<Vec<u8>>>(t: T) -> Result<CString, NulError> {
+            let bytes: Vec<u8> = t.into();
+            match __find_nul(&bytes) {
+                Some(position) => Err(NulError(position, bytes)),
+                None => Ok(unsafe { CString::from_vec_unchecked(bytes) }),
             }
+        }
+        pub unsafe fn from_vec_unchecked(mut v: Vec<u8>) -> CString {
+            v.reserve_exact(1);
             v.push(0);
-            crate::result::Result::Ok(CString { inner: v })
+            CString { inner: v.into_boxed_slice() }
         }
-        pub unsafe fn from_vec_unchecked(mut v: crate::vec::Vec<u8>) -> CString {
-            v.push(0);
-            CString { inner: v }
-        }
-        pub fn from_vec_with_nul(v: crate::vec::Vec<u8>) -> crate::result::Result<CString, FromVecWithNulError> {
-            if v.is_empty() || v[v.len() - 1] != 0 {
-                return crate::result::Result::Err(FromVecWithNulError { data: v });
-            }
-            let mut i: usize = 0;
-            while i + 1 < v.len() {
-                if v[i] == 0 {
-                    return crate::result::Result::Err(FromVecWithNulError { data: v });
+        pub fn from_vec_with_nul(v: Vec<u8>) -> Result<CString, FromVecWithNulError> {
+            let error_kind = match __find_nul(&v) {
+                Some(position) if position + 1 == v.len() => {
+                    return Ok(unsafe { CString::from_vec_with_nul_unchecked(v) });
                 }
-                i += 1;
-            }
-            crate::result::Result::Ok(CString { inner: v })
+                Some(position) => FromBytesWithNulErrorKind::InteriorNul(position),
+                None => FromBytesWithNulErrorKind::NotNulTerminated,
+            };
+            Err(FromVecWithNulError { error_kind, bytes: v })
         }
-        pub unsafe fn from_vec_with_nul_unchecked(v: crate::vec::Vec<u8>) -> CString {
-            CString { inner: v }
-        }
-        pub fn as_ptr(&self) -> *const c_char {
-            self.inner.as_ptr() as *const c_char
+        pub unsafe fn from_vec_with_nul_unchecked(v: Vec<u8>) -> CString {
+            CString { inner: v.into_boxed_slice() }
         }
         pub fn as_c_str(&self) -> &CStr {
-            unsafe { CStr::from_ptr(self.as_ptr()) }
+            unsafe { CStr::from_bytes_with_nul_unchecked(&self.inner) }
         }
-        pub fn as_bytes(&self) -> &[u8] {
-            let s = self.inner.as_slice();
-            if s.is_empty() { s } else { &s[..s.len() - 1] }
+        pub fn as_bytes(&self) -> &[u8] { self.as_c_str().to_bytes() }
+        pub fn as_bytes_with_nul(&self) -> &[u8] { &self.inner }
+        fn into_inner(self) -> Box<[u8]> {
+            let this = ManuallyDrop::new(self);
+            unsafe { crate::ptr::read(&this.inner) }
         }
-        pub fn as_bytes_with_nul(&self) -> &[u8] {
-            self.inner.as_slice()
+        pub fn into_bytes(self) -> Vec<u8> {
+            let mut bytes = self.into_bytes_with_nul();
+            bytes.pop();
+            bytes
         }
-        pub fn into_bytes(mut self) -> crate::vec::Vec<u8> {
-            let _ = self.inner.pop();
-            self.inner
+        pub fn into_bytes_with_nul(self) -> Vec<u8> { self.into_inner().into_vec() }
+        pub fn into_boxed_c_str(self) -> Box<CStr> {
+            unsafe { Box::from_raw(Box::into_raw(self.into_inner()) as *mut CStr) }
         }
-        pub fn into_bytes_with_nul(self) -> crate::vec::Vec<u8> {
-            self.inner
-        }
-        pub fn into_boxed_c_str(self) -> crate::boxed::Box<CStr> {
-            <crate::boxed::Box<CStr> as crate::convert::From<&CStr>>::from(self.as_c_str())
-        }
-        pub fn into_string(self) -> crate::result::Result<crate::string::String, IntoStringError> {
-            let bytes = self.into_bytes();
-            match crate::string::String::from_utf8(bytes) {
-                crate::result::Result::Ok(s) => crate::result::Result::Ok(s),
-                crate::result::Result::Err(e) => {
-                    let utf8_err = e.utf8_error();
-                    let mut v = e.into_bytes();
-                    v.push(0);
-                    crate::result::Result::Err(IntoStringError {
-                        inner: CString { inner: v },
-                        error: utf8_err,
-                    })
+        pub fn into_string(self) -> Result<String, IntoStringError> {
+            match String::from_utf8(self.into_bytes()) {
+                Ok(s) => Ok(s),
+                Err(e) => {
+                    let error = e.utf8_error();
+                    let inner = unsafe { CString::from_vec_unchecked(e.into_bytes()) };
+                    Err(IntoStringError { inner, error })
                 }
             }
         }
-        pub fn into_raw(self) -> *mut c_char {
-            let len = self.inner.len();
-            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
-            if len > 0 {
-                unsafe { crate::alloc::memcpy(raw, self.inner.as_ptr(), len); }
-            }
-            raw as *mut c_char
-        }
+        pub fn into_raw(self) -> *mut c_char { Box::into_raw(self.into_inner()) as *mut c_char }
         pub unsafe fn from_raw(ptr: *mut c_char) -> CString {
-            let mut v: crate::vec::Vec<u8> = crate::vec::Vec::new();
-            let mut i: usize = 0;
-            loop {
-                let b = unsafe { *((ptr as *const u8).add(i)) };
-                v.push(b);
-                if b == 0 {
-                    break;
-                }
-                i += 1;
+            unsafe {
+                let len = CStr::from_ptr(ptr).to_bytes_with_nul().len();
+                let bytes = crate::ptr::slice_from_raw_parts_mut(ptr as *mut u8, len);
+                CString { inner: Box::from_raw(bytes) }
             }
-            unsafe { crate::alloc::free(ptr as *mut u8); }
-            CString { inner: v }
         }
     }
-    impl crate::convert::From<CString> for crate::vec::Vec<u8> {
-        fn from(s: CString) -> crate::vec::Vec<u8> {
-            s.into_bytes()
+    impl Drop for CString {
+        /// A use of the freed string finds it empty.
+        fn drop(&mut self) {
+            self.inner[0] = 0;
         }
     }
-    impl crate::ops::Deref for CString {
+    impl Default for CString {
+        fn default() -> CString { c"".to_owned() }
+    }
+    impl Deref for CString {
         type Target = CStr;
         fn deref(&self) -> &CStr { self.as_c_str() }
     }
-    impl crate::fmt::Debug for CString {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(self.as_c_str(), f)
+    impl Index<RangeFull> for CString {
+        type Output = CStr;
+        fn index(&self, _index: RangeFull) -> &CStr { self.as_c_str() }
+    }
+    impl AsRef<CStr> for CString {
+        fn as_ref(&self) -> &CStr { self.as_c_str() }
+    }
+    impl Borrow<CStr> for CString {
+        fn borrow(&self) -> &CStr { self.as_c_str() }
+    }
+    impl fmt::Debug for CString {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Debug::fmt(self.as_c_str(), f)
         }
     }
+    impl From<CString> for Vec<u8> {
+        fn from(s: CString) -> Vec<u8> { s.into_bytes() }
+    }
+    impl From<&CStr> for CString {
+        fn from(s: &CStr) -> CString { s.to_owned() }
+    }
+
     #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct IntoStringError {
         inner: CString,
-        error: crate::str::Utf8Error,
+        error: Utf8Error,
     }
     impl IntoStringError {
         pub fn into_cstring(self) -> CString { self.inner }
-        pub fn utf8_error(&self) -> crate::str::Utf8Error { self.error }
+        pub fn utf8_error(&self) -> Utf8Error { self.error }
     }
-    impl crate::fmt::Display for IntoStringError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+    impl fmt::Display for IntoStringError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("C string contained non-utf8 bytes")
         }
     }
-    impl crate::error::Error for IntoStringError {}
-    impl crate::convert::AsRef<CStr> for CStr {
-        fn as_ref(&self) -> &CStr { self }
-    }
-    impl crate::convert::AsRef<CStr> for &CStr {
-        fn as_ref(&self) -> &CStr { *self }
-    }
-    impl crate::convert::AsRef<CStr> for CString {
-        fn as_ref(&self) -> &CStr { self.as_c_str() }
-    }
-    impl crate::borrow::Borrow<CStr> for CString {
-        fn borrow(&self) -> &CStr { self.as_c_str() }
-    }
-    impl crate::convert::From<&CStr> for crate::boxed::Box<CStr> {
-        fn from(s: &CStr) -> crate::boxed::Box<CStr> {
-            let bs = s.to_bytes_with_nul();
-            let len = bs.len();
-            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
-            unsafe {
-                if len > 0 {
-                    crate::alloc::memcpy(raw, bs.as_ptr(), len);
-                } else {
-                    *raw = 0;
-                }
-                crate::boxed::Box { __ptr: raw as *mut CStr }
-            }
-        }
-    }
-    impl crate::convert::From<CString> for crate::boxed::Box<CStr> {
-        fn from(s: CString) -> crate::boxed::Box<CStr> {
-            s.into_boxed_c_str()
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<CStr>> for CString {
-        fn from(s: crate::boxed::Box<CStr>) -> CString {
-            (*s).to_owned()
-        }
-    }
-    impl crate::convert::From<&CStr> for CString {
-        fn from(s: &CStr) -> CString {
-            s.to_owned()
-        }
-    }
-    impl crate::convert::From<&CStr> for crate::sync::Arc<CStr> {
-        fn from(s: &CStr) -> crate::sync::Arc<CStr> {
-            let bs = s.to_bytes_with_nul();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + if len == 0 { 1 } else { len }) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
-                } else {
-                    *(((raw as usize) + hdr) as *mut u8) = 0;
-                }
-                crate::sync::Arc { __arc_ptr: raw as *mut crate::sync::ArcInner<CStr> }
-            }
-        }
-    }
-    impl crate::convert::From<CString> for crate::sync::Arc<CStr> {
-        fn from(s: CString) -> crate::sync::Arc<CStr> {
-            <crate::sync::Arc<CStr> as crate::convert::From<&CStr>>::from(s.as_c_str())
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<CStr>> for crate::sync::Arc<CStr> {
-        fn from(s: crate::boxed::Box<CStr>) -> crate::sync::Arc<CStr> {
-            <crate::sync::Arc<CStr> as crate::convert::From<&CStr>>::from(&*s)
-        }
-    }
-    impl crate::convert::From<&CStr> for crate::rc::Rc<CStr> {
-        fn from(s: &CStr) -> crate::rc::Rc<CStr> {
-            let bs = s.to_bytes_with_nul();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + if len == 0 { 1 } else { len }) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
-                } else {
-                    *(((raw as usize) + hdr) as *mut u8) = 0;
-                }
-                crate::rc::Rc { __rc_ptr: raw as *mut crate::rc::RcInner<CStr> }
-            }
-        }
-    }
-    impl crate::convert::From<CString> for crate::rc::Rc<CStr> {
-        fn from(s: CString) -> crate::rc::Rc<CStr> {
-            <crate::rc::Rc<CStr> as crate::convert::From<&CStr>>::from(s.as_c_str())
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<CStr>> for crate::rc::Rc<CStr> {
-        fn from(s: crate::boxed::Box<CStr>) -> crate::rc::Rc<CStr> {
-            <crate::rc::Rc<CStr> as crate::convert::From<&CStr>>::from(&*s)
-        }
+    impl crate::error::Error for IntoStringError {
+        fn source(&self) -> Option<&(dyn crate::error::Error + 'static)> { Some(&self.error) }
     }
 
+    /// A string of the platform: bytes on Unix, WTF-8 on Windows.
     #[repr(transparent)]
     pub struct OsStr {
         inner: [u8],
     }
 
     pub mod os_str {
-        pub struct Display {
-            pub(crate) inner: &super::OsStr,
+        use crate::fmt;
+
+        pub struct Display<'a> {
+            pub(super) inner: &'a super::OsStr,
         }
-        impl crate::fmt::Display for Display {
-            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                match self.inner.to_string_lossy() {
-                    crate::borrow::Cow::Borrowed(s) => crate::fmt::Write::write_str(f, s),
-                    crate::borrow::Cow::Owned(s) => crate::fmt::Write::write_str(f, s.as_str()),
-                }
+        impl fmt::Display for Display<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.inner.to_string_lossy(), f)
             }
         }
-        impl crate::fmt::Debug for Display {
-            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                match self.inner.to_string_lossy() {
-                    crate::borrow::Cow::Borrowed(s) => crate::fmt::Debug::fmt(&s, f),
-                    crate::borrow::Cow::Owned(s) => crate::fmt::Debug::fmt(&s.as_str(), f),
-                }
+        impl fmt::Debug for Display<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(self.inner, f)
             }
         }
     }
 
     impl OsStr {
-        pub fn new<S: crate::convert::AsRef<OsStr>>(s: &S) -> &OsStr {
-            <S as crate::convert::AsRef<OsStr>>::as_ref(s)
+        pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
+        pub const fn as_encoded_bytes(&self) -> &[u8] { &self.inner }
+        #[inline]
+        pub const unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &OsStr {
+            unsafe { &*(bytes as *const [u8] as *const OsStr) }
         }
-        pub fn from_str(s: &str) -> &OsStr {
-            unsafe { crate::mem::transmute::<&str, &OsStr>(s) }
+        pub fn slice_encoded_bytes<R: crate::ops::RangeBounds<usize>>(&self, range: R) -> &OsStr {
+            let range = crate::slice::range(range, ..self.len());
+            let (before, rest) = self.inner.split_at(range.start);
+            let (slice, after) = rest.split_at(range.end - range.start);
+            // A cut lies next to a character or at the end of a valid part.
+            let ends_valid = |part: &[u8]| part.is_empty() || crate::str::from_utf8(part).is_ok();
+            assert!(
+                (ends_valid(before) || crate::str::from_utf8(rest).is_ok())
+                    && (ends_valid(after) || crate::str::from_utf8(slice).is_ok()),
+                "byte index is not on an `OsStr` boundary"
+            );
+            unsafe { OsStr::from_encoded_bytes_unchecked(slice) }
         }
-        pub fn as_encoded_bytes(&self) -> &[u8] {
-            unsafe { crate::mem::transmute::<&OsStr, &[u8]>(self) }
-        }
-        pub unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &OsStr {
-            unsafe { crate::mem::transmute::<&[u8], &OsStr>(bytes) }
-        }
-        pub fn to_str(&self) -> crate::option::Option<&str> {
-            crate::str::from_utf8(self.as_encoded_bytes()).ok()
-        }
-        pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
-            crate::string::String::from_utf8_lossy(self.as_encoded_bytes())
-        }
-        pub fn display(&self) -> os_str::Display {
-            os_str::Display { inner: self }
-        }
+        pub fn to_str(&self) -> Option<&str> { crate::str::from_utf8(&self.inner).ok() }
+        pub fn to_string_lossy(&self) -> Cow<'_, str> { String::from_utf8_lossy(&self.inner) }
+        pub fn display(&self) -> os_str::Display<'_> { os_str::Display { inner: self } }
         pub fn to_os_string(&self) -> OsString {
-            OsString {
-                inner: unsafe {
-                    crate::string::String::from_utf8_unchecked(self.as_encoded_bytes().to_vec())
-                },
-            }
+            unsafe { OsString::from_encoded_bytes_unchecked(self.inner.to_vec()) }
         }
-        pub fn len(&self) -> usize {
-            self.as_encoded_bytes().len()
+        pub fn into_os_string(self: Box<OsStr>) -> OsString { OsString::from(self) }
+        pub const fn as_os_str(&self) -> &OsStr { self }
+        pub fn len(&self) -> usize { self.inner.len() }
+        pub fn is_empty(&self) -> bool { self.inner.is_empty() }
+        pub fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool {
+            self.inner.eq_ignore_ascii_case(&other.as_ref().inner)
         }
-        pub fn is_empty(&self) -> bool {
-            self.len() == 0
-        }
-        pub fn eq_ignore_ascii_case<S: crate::convert::AsRef<OsStr>>(&self, other: S) -> bool {
-            crate::slice::eq_ignore_ascii_case(
-                self.as_encoded_bytes(),
-                <S as crate::convert::AsRef<OsStr>>::as_ref(&other).as_encoded_bytes(),
-            )
-        }
-        pub fn is_ascii(&self) -> bool {
-            self.as_encoded_bytes().is_ascii()
-        }
+        pub fn is_ascii(&self) -> bool { self.inner.is_ascii() }
         pub fn to_ascii_lowercase(&self) -> OsString {
-            let mut v = self.as_encoded_bytes().to_vec();
-            let mut i: usize = 0;
-            while i < v.len() {
-                if v[i] >= b'A' && v[i] <= b'Z' {
-                    v[i] = v[i] + 32;
-                }
-                i += 1;
-            }
-            OsString {
-                inner: unsafe { crate::string::String::from_utf8_unchecked(v) },
-            }
+            unsafe { OsString::from_encoded_bytes_unchecked(self.inner.to_ascii_lowercase()) }
         }
         pub fn to_ascii_uppercase(&self) -> OsString {
-            let mut v = self.as_encoded_bytes().to_vec();
-            let mut i: usize = 0;
-            while i < v.len() {
-                if v[i] >= b'a' && v[i] <= b'z' {
-                    v[i] = v[i] - 32;
+            unsafe { OsString::from_encoded_bytes_unchecked(self.inner.to_ascii_uppercase()) }
+        }
+        pub fn make_ascii_lowercase(&mut self) { self.inner.make_ascii_lowercase() }
+        pub fn make_ascii_uppercase(&mut self) { self.inner.make_ascii_uppercase() }
+    }
+    impl PartialEq for OsStr {
+        fn eq(&self, other: &OsStr) -> bool { self.inner == other.inner }
+    }
+    impl Eq for OsStr {}
+    impl PartialOrd for OsStr {
+        fn partial_cmp(&self, other: &OsStr) -> Option<Ordering> { Some(self.cmp(other)) }
+    }
+    impl PartialOrd<str> for OsStr {
+        fn partial_cmp(&self, other: &str) -> Option<Ordering> {
+            self.partial_cmp(OsStr::new(other))
+        }
+    }
+    impl Ord for OsStr {
+        fn cmp(&self, other: &OsStr) -> Ordering { self.inner.cmp(&other.inner) }
+    }
+    impl Hash for OsStr {
+        fn hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+    }
+    impl Default for &OsStr {
+        fn default() -> Self { OsStr::new("") }
+    }
+    impl fmt::Debug for OsStr {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("\"")?;
+            for chunk in self.inner.utf8_chunks() {
+                for c in chunk.valid().chars() {
+                    // A single quote is escaped in a character literal only.
+                    if c == '\'' {
+                        f.write_str("'")?;
+                    } else {
+                        write!(f, "{}", c.escape_debug())?;
+                    }
                 }
-                i += 1;
-            }
-            OsString {
-                inner: unsafe { crate::string::String::from_utf8_unchecked(v) },
-            }
-        }
-        pub fn make_ascii_lowercase(&mut self) {
-            let mut i: usize = 0;
-            while i < self.inner.len() {
-                if self.inner[i] >= b'A' && self.inner[i] <= b'Z' {
-                    self.inner[i] = self.inner[i] + 32;
+                for byte in chunk.invalid() {
+                    write!(f, "\\x{:02X}", *byte)?;
                 }
-                i += 1;
             }
-        }
-        pub fn make_ascii_uppercase(&mut self) {
-            let mut i: usize = 0;
-            while i < self.inner.len() {
-                if self.inner[i] >= b'a' && self.inner[i] <= b'z' {
-                    self.inner[i] = self.inner[i] - 32;
-                }
-                i += 1;
-            }
+            f.write_str("\"")
         }
     }
-    impl crate::cmp::PartialEq for OsStr {
-        fn eq(&self, other: &OsStr) -> bool {
-            self.as_encoded_bytes() == other.as_encoded_bytes()
-        }
-    }
-    impl crate::cmp::PartialEq<str> for OsStr {
-        fn eq(&self, other: &str) -> bool {
-            self.as_encoded_bytes() == other.as_bytes()
-        }
-    }
-    impl crate::cmp::PartialEq<&str> for OsStr {
-        fn eq(&self, other: &&str) -> bool {
-            self.as_encoded_bytes() == (*other).as_bytes()
-        }
-    }
-    impl crate::cmp::PartialEq<str> for &OsStr {
-        fn eq(&self, other: &str) -> bool {
-            self.as_encoded_bytes() == other.as_bytes()
-        }
-    }
-    impl crate::cmp::PartialEq<&str> for &OsStr {
-        fn eq(&self, other: &&str) -> bool {
-            self.as_encoded_bytes() == (*other).as_bytes()
-        }
-    }
-    impl crate::hash::Hash for OsStr {
-        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            crate::hash::Hash::hash(self.as_encoded_bytes(), state);
-        }
-    }
-    impl crate::cmp::Eq for OsStr {}
-    impl crate::cmp::PartialOrd for OsStr {
-        fn partial_cmp(&self, other: &OsStr) -> crate::option::Option<crate::cmp::Ordering> {
-            crate::option::Option::Some(crate::cmp::Ord::cmp(self, other))
-        }
-    }
-    impl crate::cmp::Ord for OsStr {
-        fn cmp(&self, other: &OsStr) -> crate::cmp::Ordering {
-            let a = self.as_encoded_bytes();
-            let b = other.as_encoded_bytes();
-            let n = if a.len() < b.len() { a.len() } else { b.len() };
-            let mut i: usize = 0;
-            while i < n {
-                if a[i] < b[i] { return crate::cmp::Ordering::Less; }
-                if a[i] > b[i] { return crate::cmp::Ordering::Greater; }
-                i += 1;
-            }
-            crate::cmp::Ord::cmp(&a.len(), &b.len())
-        }
-    }
-    impl crate::hash::Hash for OsStr {
-        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            state.write(self.as_encoded_bytes());
-            state.write_u8(0xff);
-        }
-    }
-    impl crate::fmt::Debug for OsStr {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            match self.to_str() {
-                crate::option::Option::Some(s) => crate::fmt::Debug::fmt(&s, f),
-                crate::option::Option::None => crate::fmt::Debug::fmt(&self.as_encoded_bytes(), f),
-            }
-        }
-    }
-    impl crate::borrow::ToOwned for OsStr {
+    impl ToOwned for OsStr {
         type Owned = OsString;
         fn to_owned(&self) -> OsString { self.to_os_string() }
     }
-    impl crate::convert::AsRef<OsStr> for OsStr {
+    impl AsRef<OsStr> for OsStr {
         fn as_ref(&self) -> &OsStr { self }
     }
-    impl crate::convert::AsRef<OsStr> for &OsStr {
-        fn as_ref(&self) -> &OsStr { *self }
+    impl AsRef<OsStr> for str {
+        fn as_ref(&self) -> &OsStr {
+            unsafe { OsStr::from_encoded_bytes_unchecked(self.as_bytes()) }
+        }
     }
-    impl crate::convert::AsRef<OsStr> for str {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(self) }
+    impl AsRef<OsStr> for String {
+        fn as_ref(&self) -> &OsStr { OsStr::new(self.as_str()) }
     }
-    impl crate::convert::AsRef<OsStr> for &str {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(*self) }
-    }
-    impl crate::convert::AsRef<OsStr> for &&str {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(**self) }
-    }
-    impl crate::convert::AsRef<OsStr> for crate::string::String {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(self)) }
-    }
-    impl crate::convert::AsRef<OsStr> for &crate::string::String {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(*self)) }
-    }
-    impl crate::convert::AsRef<OsStr> for &&crate::string::String {
-        fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(**self)) }
+    impl<'a> TryFrom<&'a OsStr> for &'a str {
+        type Error = Utf8Error;
+        fn try_from(value: &'a OsStr) -> Result<&'a str, Utf8Error> {
+            crate::str::from_utf8(&value.inner)
+        }
     }
 
+    /// An owned `OsStr`. `inner` need not be UTF-8 and is only used through its bytes.
     #[repr(transparent)]
-    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+    #[derive(Clone, Default)]
     pub struct OsString {
-        pub inner: crate::string::String,
+        pub(crate) inner: String,
     }
-
     impl OsString {
-        pub fn new() -> OsString { OsString { inner: crate::string::String::new() } }
-        pub fn with_capacity(capacity: usize) -> OsString {
-            OsString { inner: crate::string::String::with_capacity(capacity) }
+        pub const fn new() -> OsString { OsString { inner: String::new() } }
+        pub unsafe fn from_encoded_bytes_unchecked(bytes: Vec<u8>) -> OsString {
+            OsString { inner: unsafe { String::from_utf8_unchecked(bytes) } }
         }
         pub fn as_os_str(&self) -> &OsStr {
             unsafe { OsStr::from_encoded_bytes_unchecked(self.inner.as_bytes()) }
         }
-        pub fn into_encoded_bytes(self) -> crate::vec::Vec<u8> {
-            self.inner.into_bytes()
+        pub fn into_encoded_bytes(self) -> Vec<u8> { self.inner.into_bytes() }
+        pub fn into_string(self) -> Result<String, OsString> {
+            if self.to_str().is_some() { Ok(self.inner) } else { Err(self) }
         }
-        pub unsafe fn from_encoded_bytes_unchecked(bytes: crate::vec::Vec<u8>) -> OsString {
-            OsString { inner: unsafe { crate::string::String::from_utf8_unchecked(bytes) } }
+        pub fn push<T: AsRef<OsStr>>(&mut self, s: T) {
+            unsafe { self.inner.as_mut_vec().extend_from_slice(&s.as_ref().inner) }
         }
-        pub fn to_str(&self) -> crate::option::Option<&str> {
-            crate::str::from_utf8(self.inner.as_bytes()).ok()
+        pub fn with_capacity(capacity: usize) -> OsString {
+            OsString { inner: String::with_capacity(capacity) }
         }
-        pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
-            crate::string::String::from_utf8_lossy(self.inner.as_bytes())
-        }
-        pub fn into_string(self) -> crate::result::Result<crate::string::String, OsString> {
-            if crate::str::from_utf8(self.inner.as_bytes()).is_ok() {
-                crate::result::Result::Ok(self.inner)
-            } else {
-                crate::result::Result::Err(self)
-            }
-        }
-        pub fn into_boxed_os_str(self) -> crate::boxed::Box<OsStr> {
-            <crate::boxed::Box<OsStr> as crate::convert::From<OsString>>::from(self)
-        }
-        pub fn push<P: crate::convert::AsRef<OsStr>>(&mut self, s: P) {
-            let bytes = <P as crate::convert::AsRef<OsStr>>::as_ref(&s).as_encoded_bytes();
-            unsafe {
-                self.inner.as_mut_vec().extend_from_slice(bytes);
-            }
-        }
-        pub fn len(&self) -> usize { self.inner.len() }
-        pub fn is_empty(&self) -> bool { self.inner.is_empty() }
-        pub fn clear(&mut self) { self.inner.clear(); }
-        pub unsafe fn from_encoded_bytes_unchecked(bytes: crate::vec::Vec<u8>) -> OsString {
-            OsString { inner: unsafe { crate::string::String::from_utf8_unchecked(bytes) } }
+        pub fn clear(&mut self) { self.inner.clear() }
+        pub fn capacity(&self) -> usize { self.inner.capacity() }
+        pub fn reserve(&mut self, additional: usize) { self.inner.reserve(additional) }
+        pub fn reserve_exact(&mut self, additional: usize) { self.inner.reserve_exact(additional) }
+        pub fn shrink_to_fit(&mut self) { self.inner.shrink_to_fit() }
+        pub fn shrink_to(&mut self, min_capacity: usize) { self.inner.shrink_to(min_capacity) }
+        pub fn into_boxed_os_str(self) -> Box<OsStr> {
+            let bytes = self.into_encoded_bytes().into_boxed_slice();
+            unsafe { Box::from_raw(Box::into_raw(bytes) as *mut OsStr) }
         }
     }
-    impl<P: crate::convert::AsRef<OsStr>> crate::iter::Extend<P> for OsString {
-        fn extend<T: crate::iter::IntoIterator<Item = P>>(&mut self, iter: T) {
-            for s in iter {
-                self.push(s);
-            }
-        }
-    }
-    impl<P: crate::convert::AsRef<OsStr>> crate::iter::FromIterator<P> for OsString {
-        fn from_iter<T: crate::iter::IntoIterator<Item = P>>(iter: T) -> OsString {
-            let mut out = OsString::new();
-            out.extend(iter);
-            out
-        }
-    }
-    impl crate::convert::AsRef<OsStr> for OsString {
-        fn as_ref(&self) -> &OsStr { self.as_os_str() }
-    }
-    impl crate::convert::AsRef<OsStr> for &OsString {
-        fn as_ref(&self) -> &OsStr { self.as_os_str() }
-    }
-    impl crate::convert::AsRef<OsStr> for &&OsString {
-        fn as_ref(&self) -> &OsStr { (*self).as_os_str() }
-    }
-    impl crate::ops::Deref for OsString {
+    impl Deref for OsString {
         type Target = OsStr;
         fn deref(&self) -> &OsStr { self.as_os_str() }
     }
-    impl crate::borrow::Borrow<OsStr> for OsString {
+    impl DerefMut for OsString {
+        fn deref_mut(&mut self) -> &mut OsStr {
+            unsafe { &mut *(self.inner.as_mut_vec().as_mut_slice() as *mut [u8] as *mut OsStr) }
+        }
+    }
+    impl Index<RangeFull> for OsString {
+        type Output = OsStr;
+        fn index(&self, _index: RangeFull) -> &OsStr { self.as_os_str() }
+    }
+    impl PartialEq for OsString {
+        fn eq(&self, other: &OsString) -> bool { **self == **other }
+    }
+    impl Eq for OsString {}
+    impl PartialOrd for OsString {
+        fn partial_cmp(&self, other: &OsString) -> Option<Ordering> { (**self).partial_cmp(&**other) }
+    }
+    impl PartialOrd<str> for OsString {
+        fn partial_cmp(&self, other: &str) -> Option<Ordering> { (**self).partial_cmp(other) }
+    }
+    impl Ord for OsString {
+        fn cmp(&self, other: &OsString) -> Ordering { (**self).cmp(&**other) }
+    }
+    impl Hash for OsString {
+        fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) }
+    }
+    impl fmt::Debug for OsString {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Debug::fmt(&**self, f) }
+    }
+    impl fmt::Write for OsString {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.push(s);
+            Ok(())
+        }
+    }
+    impl AsRef<OsStr> for OsString {
+        fn as_ref(&self) -> &OsStr { self.as_os_str() }
+    }
+    impl Borrow<OsStr> for OsString {
         fn borrow(&self) -> &OsStr { self.as_os_str() }
     }
-    impl crate::cmp::PartialEq<OsStr> for OsString {
-        fn eq(&self, other: &OsStr) -> bool {
-            self.as_os_str() == other
-        }
+    impl From<String> for OsString {
+        fn from(s: String) -> OsString { OsString { inner: s } }
     }
-    impl crate::cmp::PartialEq<&OsStr> for OsString {
-        fn eq(&self, other: &&OsStr) -> bool {
-            self.as_os_str() == *other
-        }
+    impl<T: ?Sized + AsRef<OsStr>> From<&T> for OsString {
+        fn from(s: &T) -> OsString { s.as_ref().to_os_string() }
     }
-    impl crate::cmp::PartialEq<OsString> for OsStr {
-        fn eq(&self, other: &OsString) -> bool {
-            self == other.as_os_str()
-        }
+    impl crate::str::FromStr for OsString {
+        type Err = crate::convert::Infallible;
+        fn from_str(s: &str) -> Result<OsString, crate::convert::Infallible> { Ok(OsString::from(s)) }
     }
-    impl crate::cmp::PartialEq<OsString> for &OsStr {
-        fn eq(&self, other: &OsString) -> bool {
-            *self == other.as_os_str()
-        }
-    }
-    impl crate::cmp::PartialEq<str> for OsString {
-        fn eq(&self, other: &str) -> bool {
-            self.inner.as_str() == other
-        }
-    }
-    impl crate::cmp::PartialEq<&str> for OsString {
-        fn eq(&self, other: &&str) -> bool {
-            self.inner.as_str() == *other
-        }
-    }
-    impl crate::cmp::PartialEq<str> for &OsString {
-        fn eq(&self, other: &str) -> bool {
-            self.inner.as_str() == other
-        }
-    }
-    impl crate::cmp::PartialEq<&str> for &OsString {
-        fn eq(&self, other: &&str) -> bool {
-            self.inner.as_str() == *other
-        }
-    }
-    impl crate::cmp::PartialEq<OsStr> for str {
-        fn eq(&self, other: &OsStr) -> bool {
-            other == self
-        }
-    }
-    impl crate::cmp::PartialEq<&OsStr> for str {
-        fn eq(&self, other: &&OsStr) -> bool {
-            *other == self
-        }
-    }
-    impl crate::cmp::PartialEq<OsStr> for &str {
-        fn eq(&self, other: &OsStr) -> bool {
-            other == *self
-        }
-    }
-    impl crate::cmp::PartialEq<&OsStr> for &str {
-        fn eq(&self, other: &&OsStr) -> bool {
-            *other == *self
-        }
-    }
-    impl crate::cmp::PartialEq<OsString> for str {
-        fn eq(&self, other: &OsString) -> bool {
-            other.inner.as_str() == self
-        }
-    }
-    impl crate::cmp::PartialEq<OsString> for &str {
-        fn eq(&self, other: &OsString) -> bool {
-            other.inner.as_str() == *self
-        }
-    }
-    impl crate::cmp::PartialEq<OsStr> for crate::string::String {
-        fn eq(&self, other: &OsStr) -> bool {
-            other == self.as_str()
-        }
-    }
-    impl crate::cmp::PartialEq<&OsStr> for crate::string::String {
-        fn eq(&self, other: &&OsStr) -> bool {
-            *other == self.as_str()
-        }
-    }
-    impl crate::cmp::PartialEq<OsString> for crate::string::String {
-        fn eq(&self, other: &OsString) -> bool {
-            self.as_str() == other.inner.as_str()
-        }
-    }
-    impl crate::hash::Hash for OsString {
-        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            crate::hash::Hash::hash(self.as_os_str(), state);
-        }
-    }
-    impl crate::default::Default for &OsStr {
-        fn default() -> &'static OsStr { OsStr::new("") }
-    }
-    impl crate::default::Default for crate::borrow::Cow<OsStr> {
-        fn default() -> crate::borrow::Cow<OsStr> { crate::borrow::Cow::Borrowed(OsStr::new("")) }
-    }
-    impl crate::convert::From<crate::string::String> for OsString {
-        fn from(s: crate::string::String) -> OsString { OsString { inner: s } }
-    }
-    impl crate::convert::From<&crate::string::String> for OsString {
-        fn from(s: &crate::string::String) -> OsString { OsString { inner: s.clone() } }
-    }
-    impl crate::convert::From<&str> for OsString {
-        fn from(s: &str) -> OsString { OsString { inner: crate::string::String::from(s) } }
-    }
-    impl crate::convert::From<&OsStr> for OsString {
-        fn from(s: &OsStr) -> OsString { s.to_os_string() }
-    }
-    impl crate::convert::From<&OsString> for OsString {
-        fn from(s: &OsString) -> OsString { s.clone() }
-    }
-    impl crate::convert::From<crate::borrow::Cow<OsStr>> for OsString {
-        fn from(s: crate::borrow::Cow<OsStr>) -> OsString {
-            match s {
-                crate::borrow::Cow::Borrowed(b) => b.to_os_string(),
-                crate::borrow::Cow::Owned(o) => o,
-            }
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<OsStr>> for OsString {
-        fn from(s: crate::boxed::Box<OsStr>) -> OsString { (*s).to_os_string() }
-    }
-    impl crate::convert::From<&OsStr> for crate::boxed::Box<OsStr> {
-        fn from(s: &OsStr) -> crate::boxed::Box<OsStr> {
-            let bs = s.as_encoded_bytes();
-            let len = bs.len();
-            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
-            unsafe {
-                if len > 0 {
-                    crate::alloc::memcpy(raw, bs.as_ptr(), len);
+    macro_rules! __collect_os_strings {
+        ($($item:ty)*) => { $(
+            impl<'a> crate::iter::Extend<$item> for OsString {
+                fn extend<T: IntoIterator<Item = $item>>(&mut self, iter: T) {
+                    for s in iter {
+                        self.push(&*s);
+                    }
                 }
-                let fat = crate::ptr::slice_from_raw_parts_mut(raw, len);
-                crate::boxed::Box { __ptr: crate::mem::transmute::<*mut [u8], *mut OsStr>(fat) }
             }
-        }
-    }
-    impl crate::convert::From<OsString> for crate::boxed::Box<OsStr> {
-        fn from(s: OsString) -> crate::boxed::Box<OsStr> {
-            <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(s.as_os_str())
-        }
-    }
-    impl crate::convert::From<crate::borrow::Cow<OsStr>> for crate::boxed::Box<OsStr> {
-        fn from(s: crate::borrow::Cow<OsStr>) -> crate::boxed::Box<OsStr> {
-            match s {
-                crate::borrow::Cow::Borrowed(b) => <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(b),
-                crate::borrow::Cow::Owned(o) => <crate::boxed::Box<OsStr> as crate::convert::From<OsString>>::from(o),
-            }
-        }
-    }
-    impl crate::convert::From<&str> for crate::boxed::Box<OsStr> {
-        fn from(s: &str) -> crate::boxed::Box<OsStr> {
-            <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(OsStr::new(s))
-        }
-    }
-    impl crate::convert::From<crate::string::String> for crate::boxed::Box<OsStr> {
-        fn from(s: crate::string::String) -> crate::boxed::Box<OsStr> {
-            <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(OsStr::new(s.as_str()))
-        }
-    }
-    impl crate::default::Default for crate::boxed::Box<OsStr> {
-        fn default() -> crate::boxed::Box<OsStr> {
-            <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(OsStr::new(""))
-        }
-    }
-    impl crate::clone::Clone for crate::boxed::Box<OsStr> {
-        fn clone(&self) -> crate::boxed::Box<OsStr> {
-            <crate::boxed::Box<OsStr> as crate::convert::From<&OsStr>>::from(&**self)
-        }
-    }
-    impl crate::convert::From<&OsStr> for crate::sync::Arc<OsStr> {
-        fn from(s: &OsStr) -> crate::sync::Arc<OsStr> {
-            let bs = s.as_encoded_bytes();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + len) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+            impl<'a> crate::iter::FromIterator<$item> for OsString {
+                fn from_iter<T: IntoIterator<Item = $item>>(iter: T) -> OsString {
+                    let mut all = OsString::new();
+                    all.extend(iter);
+                    all
                 }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
-                crate::sync::Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut crate::sync::ArcInner<OsStr>>(fat) }
             }
-        }
+        )* };
     }
-    impl crate::convert::From<OsString> for crate::sync::Arc<OsStr> {
-        fn from(s: OsString) -> crate::sync::Arc<OsStr> {
-            <crate::sync::Arc<OsStr> as crate::convert::From<&OsStr>>::from(s.as_os_str())
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<OsStr>> for crate::sync::Arc<OsStr> {
-        fn from(s: crate::boxed::Box<OsStr>) -> crate::sync::Arc<OsStr> {
-            <crate::sync::Arc<OsStr> as crate::convert::From<&OsStr>>::from(&*s)
-        }
-    }
-    impl crate::convert::From<&OsStr> for crate::rc::Rc<OsStr> {
-        fn from(s: &OsStr) -> crate::rc::Rc<OsStr> {
-            let bs = s.as_encoded_bytes();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + len) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
+    __collect_os_strings!(OsString &'a OsStr Cow<'a, OsStr>);
+
+    /// The impls that `CStr`, `OsStr`, and `Path` have in common.
+    mod __string_impls {
+        use super::{CStr, CString, OsStr, OsString};
+        use crate::borrow::{Cow, ToOwned};
+        use crate::boxed::Box;
+        use crate::clone::CloneToUninit;
+        use crate::cmp::Ordering;
+        use crate::path::{Path, PathBuf};
+        use crate::rc::Rc;
+        use crate::string::String;
+        use crate::sync::Arc;
+
+        /// Clones and conversions among the unsized string `$slice`, its owner, and pointers to it.
+        macro_rules! __owner_conversions {
+            ($slice:ident, $owned:ident) => {
+                unsafe impl CloneToUninit for $slice {
+                    unsafe fn clone_to_uninit(&self, dest: *mut u8) {
+                        let size = crate::mem::size_of_val(self);
+                        let src = self as *const $slice as *const u8;
+                        unsafe { crate::ptr::copy_nonoverlapping(src, dest, size) }
+                    }
                 }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
-                crate::rc::Rc { __rc_ptr: crate::mem::transmute::<*const [u8], *mut crate::rc::RcInner<OsStr>>(fat) }
-            }
+                impl Clone for Box<$slice> {
+                    fn clone(&self) -> Box<$slice> { Box::clone_from_ref(&**self) }
+                }
+                __owner_conversions!(@pointers $slice $owned Box Rc Arc);
+                impl From<Cow<'_, $slice>> for Box<$slice> {
+                    fn from(s: Cow<'_, $slice>) -> Box<$slice> { Box::clone_from_ref(&*s) }
+                }
+                impl From<Box<$slice>> for $owned {
+                    fn from(s: Box<$slice>) -> $owned { (*s).to_owned() }
+                }
+                impl<'a> From<&'a $slice> for Cow<'a, $slice> {
+                    fn from(s: &'a $slice) -> Cow<'a, $slice> { Cow::Borrowed(s) }
+                }
+                impl<'a> From<&'a $owned> for Cow<'a, $slice> {
+                    fn from(s: &'a $owned) -> Cow<'a, $slice> { Cow::Borrowed(&**s) }
+                }
+                impl<'a> From<$owned> for Cow<'a, $slice> {
+                    fn from(s: $owned) -> Cow<'a, $slice> { Cow::Owned(s) }
+                }
+                impl<'a> From<Cow<'a, $slice>> for $owned {
+                    fn from(s: Cow<'a, $slice>) -> $owned { s.into_owned() }
+                }
+            };
+            (@pointers $slice:ident $owned:ident $($Ptr:ident)*) => { $(
+                impl From<&$slice> for $Ptr<$slice> {
+                    fn from(s: &$slice) -> $Ptr<$slice> { $Ptr::clone_from_ref(s) }
+                }
+                impl From<&mut $slice> for $Ptr<$slice> {
+                    fn from(s: &mut $slice) -> $Ptr<$slice> { $Ptr::clone_from_ref(&*s) }
+                }
+                impl From<$owned> for $Ptr<$slice> {
+                    fn from(s: $owned) -> $Ptr<$slice> { $Ptr::clone_from_ref(&*s) }
+                }
+            )* };
         }
-    }
-    impl crate::convert::From<OsString> for crate::rc::Rc<OsStr> {
-        fn from(s: OsString) -> crate::rc::Rc<OsStr> {
-            <crate::rc::Rc<OsStr> as crate::convert::From<&OsStr>>::from(s.as_os_str())
+        __owner_conversions!(CStr, CString);
+        __owner_conversions!(OsStr, OsString);
+        __owner_conversions!(Path, PathBuf);
+
+        /// Compares each pair of types, in both orders, as `$common`.
+        macro_rules! __compare_as {
+            (eq $common:ty: $($a:ty, $b:ty;)*) => { $(
+                __compare_as!(@eq $common, $a, $b);
+                __compare_as!(@eq $common, $b, $a);
+            )* };
+            (ord $common:ty: $($a:ty, $b:ty;)*) => { $(
+                __compare_as!(@eq $common, $a, $b);
+                __compare_as!(@eq $common, $b, $a);
+                __compare_as!(@ord $common, $a, $b);
+                __compare_as!(@ord $common, $b, $a);
+            )* };
+            (@eq $common:ty, $a:ty, $b:ty) => {
+                impl PartialEq<$b> for $a {
+                    fn eq(&self, other: &$b) -> bool {
+                        let (a, b): (&$common, &$common) = (self.as_ref(), other.as_ref());
+                        a == b
+                    }
+                }
+            };
+            (@ord $common:ty, $a:ty, $b:ty) => {
+                impl PartialOrd<$b> for $a {
+                    fn partial_cmp(&self, other: &$b) -> Option<Ordering> {
+                        let (a, b): (&$common, &$common) = (self.as_ref(), other.as_ref());
+                        a.partial_cmp(b)
+                    }
+                }
+            };
         }
-    }
-    impl crate::convert::From<crate::boxed::Box<OsStr>> for crate::rc::Rc<OsStr> {
-        fn from(s: crate::boxed::Box<OsStr>) -> crate::rc::Rc<OsStr> {
-            <crate::rc::Rc<OsStr> as crate::convert::From<&OsStr>>::from(&*s)
+        __compare_as! { eq CStr:
+            CString, CStr;
+            Cow<'_, CStr>, CStr;
+            Cow<'_, CStr>, CString;
         }
-    }
-    impl crate::convert::From<crate::sync::Arc<OsStr>> for OsString {
-        fn from(s: crate::sync::Arc<OsStr>) -> OsString { (*s).to_os_string() }
-    }
-    impl crate::convert::From<&crate::sync::Arc<OsStr>> for OsString {
-        fn from(s: &crate::sync::Arc<OsStr>) -> OsString { (**s).to_os_string() }
-    }
-    impl crate::convert::From<crate::boxed::Box<str>> for OsString {
-        fn from(s: crate::boxed::Box<str>) -> OsString { OsString::from(&*s) }
-    }
-    impl crate::convert::From<crate::borrow::Cow<str>> for OsString {
-        fn from(s: crate::borrow::Cow<str>) -> OsString {
-            match s {
-                crate::borrow::Cow::Borrowed(b) => OsString::from(b),
-                crate::borrow::Cow::Owned(o) => OsString::from(o),
-            }
+        impl PartialEq<&CStr> for CString {
+            fn eq(&self, other: &&CStr) -> bool { **self == **other }
         }
-    }
-    impl<T: crate::convert::AsRef<OsStr> + ?Sized> crate::convert::From<&T> for OsString {
-        fn from(s: &T) -> OsString {
-            <T as crate::convert::AsRef<OsStr>>::as_ref(s).to_os_string()
+        impl PartialEq<&CStr> for Cow<'_, CStr> {
+            fn eq(&self, other: &&CStr) -> bool { **self == **other }
         }
-    }
-    impl crate::fmt::Debug for OsString {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Debug::fmt(&self.inner, f)
+        __compare_as! { eq OsStr:
+            OsStr, str;
+            OsString, str;
+            OsString, &str;
         }
+        __compare_as! { ord OsStr:
+            OsString, OsStr;
+            OsString, &OsStr;
+            Cow<'_, OsStr>, OsStr;
+            Cow<'_, OsStr>, &OsStr;
+            Cow<'_, OsStr>, OsString;
+        }
+        __compare_as! { eq Path:
+            Path, str;
+            Path, String;
+            PathBuf, str;
+            PathBuf, String;
+        }
+        __compare_as! { ord Path:
+            PathBuf, Path;
+            PathBuf, &Path;
+            Cow<'_, Path>, Path;
+            Cow<'_, Path>, &Path;
+            Cow<'_, Path>, PathBuf;
+            PathBuf, OsStr;
+            PathBuf, &OsStr;
+            PathBuf, Cow<'_, OsStr>;
+            PathBuf, OsString;
+            Path, OsStr;
+            Path, &OsStr;
+            Path, Cow<'_, OsStr>;
+            Path, OsString;
+            &Path, OsStr;
+            &Path, Cow<'_, OsStr>;
+            &Path, OsString;
+            Cow<'_, Path>, OsStr;
+            Cow<'_, Path>, &OsStr;
+            Cow<'_, Path>, OsString;
+        }
+
+        macro_rules! __default_empty {
+            ($($Ptr:ident<$slice:ty>)*) => { $(
+                impl Default for $Ptr<$slice> {
+                    fn default() -> $Ptr<$slice> { $Ptr::clone_from_ref(<&$slice>::default()) }
+                }
+            )* };
+        }
+        __default_empty!(Box<CStr> Rc<CStr> Arc<CStr> Box<OsStr>);
     }
 }
 

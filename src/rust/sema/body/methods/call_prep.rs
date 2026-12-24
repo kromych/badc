@@ -164,6 +164,61 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        // Resolve deferred `let mut v = Vec::new();` on `v.extend(iter)` when `iter`'s
+        // `IntoIterator::Item` (or `Iterator::Item`) is concrete (e.g. `Option<Pin<Box<dyn Future>>>`).
+        if method == "extend"
+            && ty_args.is_empty()
+            && args.len() == 1
+            && let ExprKind::Path { segs, args: __pa } = &receiver.kind
+            && segs.len() == 1
+            && __pa.parent_ty_args().is_empty()
+            && __pa.ty_args().is_empty()
+            && let Some((lid, _)) = self.lookup_local(&segs[0])
+            && let Some((cgid, dev_arr_len)) = self
+                .deferred_empty_vecs
+                .get(&lid)
+                .filter(|d| d.resolved_ty.is_none())
+                .map(|d| (d.container_gid, d.array_len))
+        {
+            let iter_ty_opt = self
+                .quick_infer_expr_ty(&args[0])
+                .or_else(|| self.check_expr(&args[0], None).ok().map(|h| h.ty));
+            if let Some(iter_ty) = iter_ty_opt {
+                let elem_ty_opt = self
+                    .sema
+                    .core_trait_id("iter", "IntoIterator")
+                    .and_then(|tid| self.sema.resolve_assoc_type(iter_ty, Some(tid), "Item"))
+                    .or_else(|| {
+                        self.sema.core_trait_id("iter", "Iterator").and_then(|tid| {
+                            self.sema.resolve_assoc_type(iter_ty, Some(tid), "Item")
+                        })
+                    });
+                if let Some(elem_ty) = elem_ty_opt
+                    && !self.sema.types.is_unsized(elem_ty)
+                    && elem_ty != TY_NEVER
+                {
+                    let container_arg = if let Some(alen) = dev_arr_len {
+                        self.sema.types.intern_array(elem_ty, alen)
+                    } else {
+                        elem_ty
+                    };
+                    if let Ok(real_vec_ty) = self.sema.instantiate_generic_type_mono(
+                        cgid,
+                        vec![MonoArg::Type(container_arg)],
+                        span,
+                    ) {
+                        let init_ast = self.deferred_empty_vecs[&lid].init_expr.clone();
+                        if let Ok(real_init) = self.check_expr(&init_ast, Some(real_vec_ty)) {
+                            self.locals[lid.0 as usize].ty = real_vec_ty;
+                            if let Some(d) = self.deferred_empty_vecs.get_mut(&lid) {
+                                d.resolved_ty = Some(real_vec_ty);
+                                d.resolved_init = Some(real_init);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // 0. Built-in `(lo..hi).contains(&x)` / `(lo..=hi).contains(&x)` on primitive ranges.
         if method == "contains"

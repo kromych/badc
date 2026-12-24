@@ -1775,7 +1775,7 @@ impl<'a> RelocWriter<'a> {
                 Some(l) if pe && s.flags.is_empty() => l,
                 _ => &s.flags,
             };
-            let (mut flags, nobits) = asm_section_flags(&s.name, letters, pe)?;
+            let (flags, nobits) = asm_section_flags(&s.name, letters, pe)?;
             if let Some(selection) = s.group.as_ref().and_then(|g| g.selection) {
                 use crate::c5::asm::ComdatSelection::{Associative, Discard};
                 // An ELF group keeps one member of a signature and drops the
@@ -1784,7 +1784,6 @@ impl<'a> RelocWriter<'a> {
                     let what = alloc::format!("the COMDAT selection `{}`", selection.keyword());
                     return Err(asm_section_err(&s.name, &what));
                 }
-                flags |= SHF_GROUP;
             }
             let sh_type = match s.sh_type.as_deref() {
                 None if nobits || is_bss_family(&s.name) => SHT_NOBITS,
@@ -1938,8 +1937,9 @@ impl<'a> RelocWriter<'a> {
         }
         let layout = &mut self.layout;
         let mut group_of: BTreeMap<&str, usize> = BTreeMap::new();
-        for (k, e) in layout.carve.table.entries.iter().enumerate() {
+        for (k, e) in layout.carve.table.entries.iter_mut().enumerate() {
             let Some(g) = &e.group else { continue };
+            e.flags |= SHF_GROUP;
             let at = *group_of.entry(g.name.as_str()).or_insert_with(|| {
                 layout.groups.push(SectionGroup {
                     name: g.name.clone(),

@@ -1754,6 +1754,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && ty_args.is_empty()
                     && args.len() == 1

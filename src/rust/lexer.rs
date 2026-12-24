@@ -2,6 +2,7 @@
 //! unescaped literals, and combined multi-character punctuation.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -16,8 +17,7 @@ use super::token::{FloatSuffix, IntSuffix, Kw, Token, TokenKind};
 /// Lex a Rust source string into a `Vec<Token>` terminated by `TokenKind::Eof`.
 pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
     let mut errors = Vec::new();
-    let mut raw_tokens: Vec<(TokenKind, Span)> = Vec::with_capacity(source.len() / 4 + 8);
-    let mut raw_indices: Vec<usize> = Vec::new();
+    let mut raw_tokens: Vec<Token> = Vec::with_capacity(source.len() / 4 + 8);
 
     let start_offset = ra_ap_rustc_lexer::strip_shebang(source).unwrap_or(0);
     let mut pos = start_offset;
@@ -67,12 +67,15 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                         Some(kw) => TokenKind::Kw(kw),
                         None => TokenKind::Ident(String::from(text)),
                     };
-                    raw_tokens.push((kind, span));
+                    raw_tokens.push(Token::new(kind, span));
                 }
                 RTok::RawIdent => {
                     let name = text.strip_prefix("r#").unwrap_or(text);
-                    raw_indices.push(raw_tokens.len());
-                    raw_tokens.push((TokenKind::Ident(String::from(name)), span));
+                    let kind = TokenKind::Ident(String::from(name));
+                    raw_tokens.push(Token {
+                        is_raw: true,
+                        ..Token::new(kind, span)
+                    });
                 }
                 RTok::Lifetime { starts_with_number } => {
                     if starts_with_number {
@@ -83,13 +86,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                         ));
                     } else {
                         let name = text.strip_prefix('\'').unwrap_or(text);
-                        raw_tokens.push((TokenKind::Lifetime(String::from(name)), span));
+                        raw_tokens.push(Token::new(TokenKind::Lifetime(String::from(name)), span));
                     }
                 }
                 RTok::RawLifetime => {
                     let name = text.strip_prefix("'r#").unwrap_or(text);
-                    raw_indices.push(raw_tokens.len());
-                    raw_tokens.push((TokenKind::Lifetime(String::from(name)), span));
+                    let kind = TokenKind::Lifetime(String::from(name));
+                    raw_tokens.push(Token {
+                        is_raw: true,
+                        ..Token::new(kind, span)
+                    });
                 }
                 RTok::Literal { kind, suffix_start } => {
                     let suffix_idx = (suffix_start as usize).min(text.len());
@@ -105,13 +111,11 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                             ..
                         }
                     ) && suffix.is_empty()
-                        && raw_tokens
-                            .last()
-                            .is_some_and(|(k, _)| matches!(k, TokenKind::Dot))
+                        && raw_tokens.last().is_some_and(|t| t.kind == TokenKind::Dot)
                         && !(raw_tokens.len() >= 2
-                            && matches!(raw_tokens[raw_tokens.len() - 2].0, TokenKind::Dot)
-                            && raw_tokens[raw_tokens.len() - 2].1.end
-                                == raw_tokens[raw_tokens.len() - 1].1.start)
+                            && raw_tokens[raw_tokens.len() - 2].kind == TokenKind::Dot
+                            && raw_tokens[raw_tokens.len() - 2].span.end
+                                == raw_tokens[raw_tokens.len() - 1].span.start)
                         && let Some(dot_idx) = body.find('.')
                         && !body.contains(['e', 'E'])
                     {
@@ -123,15 +127,12 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                             // Handle `self.0.$method` inside macros, where `rustc_lexer` lexes `0.`
                             // as a trailing-dot float literal because `$` is not an ident char.
                             let dot_pos = start + dot_idx;
-                            raw_tokens.push((
-                                TokenKind::IntLit {
-                                    value: lhs,
-                                    suffix: None,
-                                    leading_zeros: 0,
-                                },
-                                Span::new(start, dot_pos),
-                            ));
-                            raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, end)));
+                            let kind = TokenKind::IntLit {
+                                value: lhs,
+                                suffix: None,
+                            };
+                            raw_tokens.push(Token::new(kind, Span::new(start, dot_pos)));
+                            raw_tokens.push(Token::new(TokenKind::Dot, Span::new(dot_pos, end)));
                             continue;
                         }
                         if !rhs_str.is_empty()
@@ -141,66 +142,70 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                             )
                         {
                             let dot_pos = start + dot_idx;
-                            raw_tokens.push((
-                                TokenKind::IntLit {
-                                    value: lhs,
-                                    suffix: None,
-                                    leading_zeros: 0,
-                                },
-                                Span::new(start, dot_pos),
-                            ));
-                            raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, dot_pos + 1)));
-                            raw_tokens.push((
-                                TokenKind::IntLit {
-                                    value: rhs,
-                                    suffix: None,
-                                    leading_zeros: 0,
-                                },
-                                Span::new(dot_pos + 1, end),
-                            ));
+                            let kind = TokenKind::IntLit {
+                                value: lhs,
+                                suffix: None,
+                            };
+                            raw_tokens.push(Token::new(kind, Span::new(start, dot_pos)));
+                            raw_tokens
+                                .push(Token::new(TokenKind::Dot, Span::new(dot_pos, dot_pos + 1)));
+                            let kind = TokenKind::IntLit {
+                                value: rhs,
+                                suffix: None,
+                            };
+                            raw_tokens.push(Token::new(kind, Span::new(dot_pos + 1, end)));
                             continue;
                         }
                     }
 
                     match decode_literal(kind, body, suffix, span) {
-                        Ok(tk) => raw_tokens.push((tk, span)),
+                        Ok(kind) => {
+                            let mut token = Token::new(kind, span);
+                            if token.kind.to_source_string() != text {
+                                token.spelling = Some(Rc::new(String::from(text)));
+                            }
+                            raw_tokens.push(token);
+                        }
                         Err(e) => errors.push(e),
                     }
                 }
-                RTok::Semi => raw_tokens.push((TokenKind::Semi, span)),
-                RTok::Comma => raw_tokens.push((TokenKind::Comma, span)),
-                RTok::Dot => raw_tokens.push((TokenKind::Dot, span)),
-                RTok::OpenParen => raw_tokens.push((TokenKind::LParen, span)),
-                RTok::CloseParen => raw_tokens.push((TokenKind::RParen, span)),
-                RTok::OpenBrace => raw_tokens.push((TokenKind::LBrace, span)),
-                RTok::CloseBrace => raw_tokens.push((TokenKind::RBrace, span)),
-                RTok::OpenBracket => raw_tokens.push((TokenKind::LBracket, span)),
-                RTok::CloseBracket => raw_tokens.push((TokenKind::RBracket, span)),
-                RTok::At => raw_tokens.push((TokenKind::At, span)),
-                RTok::Pound => raw_tokens.push((TokenKind::Pound, span)),
-                RTok::Tilde => raw_tokens.push((TokenKind::Tilde, span)),
-                RTok::Question => raw_tokens.push((TokenKind::Question, span)),
-                RTok::Colon => raw_tokens.push((TokenKind::Colon, span)),
-                RTok::Dollar => raw_tokens.push((TokenKind::Dollar, span)),
-                RTok::Eq => raw_tokens.push((TokenKind::Eq, span)),
-                RTok::Bang => raw_tokens.push((TokenKind::Bang, span)),
-                RTok::Lt => raw_tokens.push((TokenKind::Lt, span)),
-                RTok::Gt => raw_tokens.push((TokenKind::Gt, span)),
-                RTok::Minus => raw_tokens.push((TokenKind::Minus, span)),
-                RTok::And => raw_tokens.push((TokenKind::And, span)),
-                RTok::Or => raw_tokens.push((TokenKind::Or, span)),
-                RTok::Plus => raw_tokens.push((TokenKind::Plus, span)),
-                RTok::Star => raw_tokens.push((TokenKind::Star, span)),
-                RTok::Slash => raw_tokens.push((TokenKind::Slash, span)),
-                RTok::Caret => raw_tokens.push((TokenKind::Caret, span)),
-                RTok::Percent => raw_tokens.push((TokenKind::Percent, span)),
+                RTok::Semi => raw_tokens.push(Token::new(TokenKind::Semi, span)),
+                RTok::Comma => raw_tokens.push(Token::new(TokenKind::Comma, span)),
+                RTok::Dot => raw_tokens.push(Token::new(TokenKind::Dot, span)),
+                RTok::OpenParen => raw_tokens.push(Token::new(TokenKind::LParen, span)),
+                RTok::CloseParen => raw_tokens.push(Token::new(TokenKind::RParen, span)),
+                RTok::OpenBrace => raw_tokens.push(Token::new(TokenKind::LBrace, span)),
+                RTok::CloseBrace => raw_tokens.push(Token::new(TokenKind::RBrace, span)),
+                RTok::OpenBracket => raw_tokens.push(Token::new(TokenKind::LBracket, span)),
+                RTok::CloseBracket => raw_tokens.push(Token::new(TokenKind::RBracket, span)),
+                RTok::At => raw_tokens.push(Token::new(TokenKind::At, span)),
+                RTok::Pound => raw_tokens.push(Token::new(TokenKind::Pound, span)),
+                RTok::Tilde => raw_tokens.push(Token::new(TokenKind::Tilde, span)),
+                RTok::Question => raw_tokens.push(Token::new(TokenKind::Question, span)),
+                RTok::Colon => raw_tokens.push(Token::new(TokenKind::Colon, span)),
+                RTok::Dollar => raw_tokens.push(Token::new(TokenKind::Dollar, span)),
+                RTok::Eq => raw_tokens.push(Token::new(TokenKind::Eq, span)),
+                RTok::Bang => raw_tokens.push(Token::new(TokenKind::Bang, span)),
+                RTok::Lt => raw_tokens.push(Token::new(TokenKind::Lt, span)),
+                RTok::Gt => raw_tokens.push(Token::new(TokenKind::Gt, span)),
+                RTok::Minus => raw_tokens.push(Token::new(TokenKind::Minus, span)),
+                RTok::And => raw_tokens.push(Token::new(TokenKind::And, span)),
+                RTok::Or => raw_tokens.push(Token::new(TokenKind::Or, span)),
+                RTok::Plus => raw_tokens.push(Token::new(TokenKind::Plus, span)),
+                RTok::Star => raw_tokens.push(Token::new(TokenKind::Star, span)),
+                RTok::Slash => raw_tokens.push(Token::new(TokenKind::Slash, span)),
+                RTok::Caret => raw_tokens.push(Token::new(TokenKind::Caret, span)),
+                RTok::Percent => raw_tokens.push(Token::new(TokenKind::Percent, span)),
                 RTok::Eof => break 'lex,
                 RTok::GuardedStrPrefix if text.starts_with('#') => {
                     // In Rust 2015-2021 (e.g. `security-framework-sys` `names! { #"OSX_10_13" ... }`),
                     // `#` immediately before `"` is separate `#` token(s) followed by a string literal.
                     let hashes = text.bytes().take_while(|&b| b == b'#').count();
                     for k in 0..hashes {
-                        raw_tokens.push((TokenKind::Pound, Span::new(start + k, start + k + 1)));
+                        raw_tokens.push(Token::new(
+                            TokenKind::Pound,
+                            Span::new(start + k, start + k + 1),
+                        ));
                     }
                     pos = start + hashes;
                     continue 'lex;
@@ -210,7 +215,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                         Some(kw) => TokenKind::Kw(kw),
                         None => TokenKind::Ident(String::from(text)),
                     };
-                    raw_tokens.push((kind, span));
+                    raw_tokens.push(Token::new(kind, span));
                 }
                 RTok::InvalidIdent
                 | RTok::ForcedKeywordIdent
@@ -233,25 +238,23 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
         return Err(errors);
     }
 
-    let mut out = combine_punct(raw_tokens, &raw_indices);
+    let mut out = combine_punct(raw_tokens);
     let eof_pos = source.len();
     out.push(Token::new(TokenKind::Eof, Span::new(eof_pos, eof_pos)));
     Ok(out)
 }
 
-fn push_doc_attr(raw_tokens: &mut Vec<(TokenKind, Span)>, style: DocStyle, body: &str, span: Span) {
-    raw_tokens.push((TokenKind::Pound, span));
+fn push_doc_attr(raw_tokens: &mut Vec<Token>, style: DocStyle, body: &str, span: Span) {
+    raw_tokens.push(Token::new(TokenKind::Pound, span));
     if matches!(style, DocStyle::Inner) {
-        raw_tokens.push((TokenKind::Bang, span));
+        raw_tokens.push(Token::new(TokenKind::Bang, span));
     }
-    raw_tokens.push((TokenKind::LBracket, span));
-    raw_tokens.push((TokenKind::Ident(String::from("doc")), span));
-    raw_tokens.push((TokenKind::Eq, span));
-    raw_tokens.push((
-        TokenKind::RawStrLit(String::from(body), min_raw_str_hashes(body)),
-        span,
-    ));
-    raw_tokens.push((TokenKind::RBracket, span));
+    raw_tokens.push(Token::new(TokenKind::LBracket, span));
+    raw_tokens.push(Token::new(TokenKind::Ident(String::from("doc")), span));
+    raw_tokens.push(Token::new(TokenKind::Eq, span));
+    let kind = TokenKind::RawStrLit(String::from(body), min_raw_str_hashes(body));
+    raw_tokens.push(Token::new(kind, span));
+    raw_tokens.push(Token::new(TokenKind::RBracket, span));
 }
 
 fn min_raw_str_hashes(s: &str) -> u8 {
@@ -276,16 +279,15 @@ fn min_raw_str_hashes(s: &str) -> u8 {
     n.min(255) as u8
 }
 
-fn combine_punct(mut raw: Vec<(TokenKind, Span)>, raw_indices: &[usize]) -> Vec<Token> {
+fn combine_punct(mut raw: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(raw.len() + 1);
     let mut i = 0;
-    let mut raw_pos = 0;
     while i < raw.len() {
         // Try 3-character punctuation when strictly adjacent.
         if i + 2 < raw.len()
-            && raw[i].1.end == raw[i + 1].1.start
-            && raw[i + 1].1.end == raw[i + 2].1.start
-            && let Some(kind) = match (&raw[i].0, &raw[i + 1].0, &raw[i + 2].0) {
+            && raw[i].span.end == raw[i + 1].span.start
+            && raw[i + 1].span.end == raw[i + 2].span.start
+            && let Some(kind) = match (&raw[i].kind, &raw[i + 1].kind, &raw[i + 2].kind) {
                 (TokenKind::Dot, TokenKind::Dot, TokenKind::Eq) => Some(TokenKind::DotDotEq),
                 (TokenKind::Dot, TokenKind::Dot, TokenKind::Dot) => Some(TokenKind::DotDotDot),
                 (TokenKind::Lt, TokenKind::Lt, TokenKind::Eq) => Some(TokenKind::ShlEq),
@@ -293,15 +295,15 @@ fn combine_punct(mut raw: Vec<(TokenKind, Span)>, raw_indices: &[usize]) -> Vec<
                 _ => None,
             }
         {
-            out.push(Token::new(kind, raw[i].1.merge(raw[i + 2].1)));
+            out.push(Token::new(kind, raw[i].span.merge(raw[i + 2].span)));
             i += 3;
             continue;
         }
 
         // Try 2-character punctuation when strictly adjacent.
         if i + 1 < raw.len()
-            && raw[i].1.end == raw[i + 1].1.start
-            && let Some(kind) = match (&raw[i].0, &raw[i + 1].0) {
+            && raw[i].span.end == raw[i + 1].span.start
+            && let Some(kind) = match (&raw[i].kind, &raw[i + 1].kind) {
                 (TokenKind::Colon, TokenKind::Colon) => Some(TokenKind::ColonColon),
                 (TokenKind::Minus, TokenKind::Gt) => Some(TokenKind::Arrow),
                 (TokenKind::Eq, TokenKind::Gt) => Some(TokenKind::FatArrow),
@@ -325,22 +327,13 @@ fn combine_punct(mut raw: Vec<(TokenKind, Span)>, raw_indices: &[usize]) -> Vec<
                 _ => None,
             }
         {
-            out.push(Token::new(kind, raw[i].1.merge(raw[i + 1].1)));
+            out.push(Token::new(kind, raw[i].span.merge(raw[i + 1].span)));
             i += 2;
             continue;
         }
 
-        let kind = core::mem::replace(&mut raw[i].0, TokenKind::Eof);
-        let span = raw[i].1;
-        let mut tok = Token::new(kind, span);
-        while raw_pos < raw_indices.len() && raw_indices[raw_pos] < i {
-            raw_pos += 1;
-        }
-        if raw_indices.get(raw_pos) == Some(&i) {
-            tok.is_raw = true;
-            raw_pos += 1;
-        }
-        out.push(tok);
+        let eof = Token::new(TokenKind::Eof, Span::DUMMY);
+        out.push(core::mem::replace(&mut raw[i], eof));
         i += 1;
     }
     out
@@ -401,17 +394,9 @@ fn decode_literal(
                     format!("invalid integer literal `{body}`"),
                 )
             })?;
-            let leading_zeros = if base == Base::Decimal {
-                let lz = cleaned.bytes().take_while(|&b| b == b'0').count();
-                let eff = if value == 0 { lz.saturating_sub(1) } else { lz };
-                eff.min(u8::MAX as usize) as u8
-            } else {
-                0
-            };
             Ok(TokenKind::IntLit {
                 value,
                 suffix: int_suffix,
-                leading_zeros,
             })
         }
         RLit::Float {

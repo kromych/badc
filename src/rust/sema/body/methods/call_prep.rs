@@ -487,6 +487,7 @@ impl<'a> BodyChecker<'a> {
                                 method: mm,
                                 ty_args: mta,
                                 args: margs,
+                                ..
                             } = __mc.as_ref()
                         {
                             let hmr = self.check_expr(mr, None)?;
@@ -530,12 +531,14 @@ impl<'a> BodyChecker<'a> {
                     method: m1,
                     ty_args: ta1,
                     args: a1,
+                    ..
                 } = __mc1.as_ref()
                 && let MethodCallExpr {
                     receiver: r0,
                     method: m0,
                     ty_args: ta0,
                     args: a0,
+                    ..
                 } = __mc.as_ref()
                 && m0 == "map"
                 && m1 == "map"
@@ -693,6 +696,7 @@ impl<'a> BodyChecker<'a> {
                                 method: mm,
                                 ty_args: mta,
                                 args: margs,
+                                ..
                             } = __mc.as_ref()
                         {
                             let hmr = self.check_expr(mr, None)?;
@@ -735,12 +739,14 @@ impl<'a> BodyChecker<'a> {
                     method: m1,
                     ty_args: ta1,
                     args: a1,
+                    ..
                 } = __mc3.as_ref()
                 && let MethodCallExpr {
                     receiver: r0,
                     method: m0,
                     ty_args: ta0,
                     args: a0,
+                    ..
                 } = __mc.as_ref()
                 && m0 == "map"
                 && m1 == "map"
@@ -884,6 +890,7 @@ impl<'a> BodyChecker<'a> {
                 method: p_method,
                 ty_args: p_ty_args,
                 args: p_args,
+                ..
             } = __mc.as_ref()
             && p_method == "probe"
             && p_ty_args.is_empty()

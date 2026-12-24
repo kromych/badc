@@ -40,7 +40,7 @@ use super::types::*;
 use const_eval::ConstVal;
 use derive::PendingDerive;
 use generics::*;
-use resolve::{compute_link_name, has_attr, parse_inline_attrs, parse_repr_attrs};
+use resolve::{compute_link_name, has_attr, intrinsic_of, parse_inline_attrs, parse_repr_attrs};
 pub(crate) use resolve::{
     has_derive, has_derive_const, strip_impl_trait_to_infer, type_expr_has_impl_trait,
 };
@@ -438,7 +438,7 @@ pub(crate) struct Sema {
     /// Library functions with `#[rustc_inherit_overflow_checks]`.
     inherit_overflow_fns: BTreeSet<FnId>,
     /// The functions that the compiler expands at the call.
-    intrinsic_fns: BTreeSet<FnId>,
+    intrinsic_fns: BTreeMap<FnId, String>,
     pub(crate) extern_fns: Vec<ExternFnSig>,
     pub(crate) globals: Vec<HirGlobal>,
     pub(crate) inherent_methods: HashMap<(TypeId, String), FnId>,
@@ -586,6 +586,8 @@ pub(crate) struct Sema {
     pending_uses: Vec<PendingUse>,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
+    /// The functions of the library that report the failures of operators.
+    pub(crate) checks: BTreeMap<Check, FnId>,
     pub(crate) global_allocator_static: Option<GlobalId>,
     pub(crate) global_allocator: Option<HirGlobalAllocator>,
     pub(crate) file_asm: Vec<HirGlobalAsm>,
@@ -620,7 +622,7 @@ impl Sema {
             fn_sigs: Vec::new(),
             track_caller_fns: BTreeSet::new(),
             inherit_overflow_fns: BTreeSet::new(),
-            intrinsic_fns: BTreeSet::new(),
+            intrinsic_fns: BTreeMap::new(),
             extern_fns: Vec::new(),
             globals: Vec::new(),
             inherent_methods: HashMap::new(),
@@ -760,6 +762,7 @@ impl Sema {
             pending_uses: Vec::new(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
+            checks: BTreeMap::new(),
             global_allocator_static: None,
             global_allocator: None,
             file_asm: Vec::new(),
@@ -1101,6 +1104,7 @@ impl Sema {
         for pf in pending_fns {
             let is_primary = self.modules[pf.mod_id].crate_root == 0;
             let is_root = is_primary
+                || self.checks.values().any(|&id| id == pf.fn_id)
                 || self.entry_fn == Some(pf.fn_id)
                 || self.panic_handler == Some(pf.fn_id)
                 || self.tests.iter().any(|t| t.fn_id == pf.fn_id)
@@ -1225,7 +1229,13 @@ impl Sema {
             "HirFn IDs must form a dense 0..N sequence"
         );
 
-        self.rewrite_track_caller_calls(&mut hir_fns);
+        let mut tracked = BTreeSet::new();
+        if crate::rust::next() {
+            tracked = core::mem::take(&mut self.track_caller_fns);
+        } else {
+            self.rewrite_track_caller_calls(&mut hir_fns);
+        }
+        let location_ty = self.location_ty();
         self.log_phase("post_track_caller");
 
         let extern_fns: Vec<HirExternFn> = core::mem::take(&mut self.extern_fns)
@@ -1276,8 +1286,23 @@ impl Sema {
             tests: core::mem::take(&mut self.tests),
             debug_sources,
             overflow_checked,
+            checks: core::mem::take(&mut self.checks),
+            location_ty,
+            tracked,
             native_links: core::mem::take(&mut self.native_links),
         })
+    }
+
+    /// Finds the functions of `core::panicking` that report the failures of operators.
+    fn find_checks(&mut self) {
+        let Some(m) = self.core_module("panicking") else {
+            return;
+        };
+        for check in Check::ALL {
+            if let Some(&id) = self.modules[m].fns.get(check.function().0) {
+                self.checks.insert(check, id);
+            }
+        }
     }
 
     /// Collects the items of every crate and resolves everything except function bodies.
@@ -1514,6 +1539,7 @@ impl Sema {
         self.resolve_uses();
         self.log_phase("statics");
         self.declare_entry();
+        self.find_checks();
 
         // Lower module-level `core::arch::global_asm!` items after consts/statics/fns resolve.
         self.lower_global_asms();
@@ -1526,15 +1552,15 @@ impl Sema {
     }
 
     /// Records the attributes of a function that change how its calls or body are compiled.
-    pub(crate) fn record_fn_attrs(&mut self, id: FnId, attrs: &[Attr]) {
+    pub(crate) fn record_fn_attrs(&mut self, id: FnId, name: &str, attrs: &[Attr]) {
         if has_attr(attrs, "track_caller") {
             self.track_caller_fns.insert(id);
         }
         if has_attr(attrs, "rustc_inherit_overflow_checks") {
             self.inherit_overflow_fns.insert(id);
         }
-        if has_attr(attrs, "rustc_intrinsic") {
-            self.intrinsic_fns.insert(id);
+        if let Some(name) = intrinsic_of(attrs, name) {
+            self.intrinsic_fns.insert(id, name);
         }
     }
 
@@ -1629,6 +1655,7 @@ impl Sema {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             });
         }
@@ -1776,7 +1803,7 @@ impl Sema {
         if is_lib {
             return Ok(());
         }
-        let mut extra_roots: Vec<FnId> = Vec::new();
+        let mut extra_roots: Vec<FnId> = self.checks.values().copied().collect();
         if let Some(core_mid) = self.core_mod_id
             && let Some(&panic_mid) = self.modules[core_mid].submodules.get("panic")
         {
@@ -2113,6 +2140,7 @@ impl Sema {
                     | HirExprKind::FloatLit(_)
                     | HirExprKind::BoolLit(_)
                     | HirExprKind::CharLit(_)
+                    | HirExprKind::CallerLocation
                     | HirExprKind::StrLit(_)
                     | HirExprKind::ByteStrLit(_)
                     | HirExprKind::Local(_)
@@ -2524,7 +2552,8 @@ impl Sema {
             ..Default::default()
         });
         self.core_mod_id = Some(core_mod);
-        let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
+        let mut cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
+        cfg.macros = Rc::clone(&library.macros);
         for (name, src) in [("core", &*library.core), ("std", &*library.std)] {
             let path = alloc::format!("<{name}>");
             let mut ast = match crate::rust::parser::parse_with_cfg(src, &path, &cfg) {

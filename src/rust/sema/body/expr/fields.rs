@@ -262,6 +262,7 @@ impl<'a> BodyChecker<'a> {
                         method: m_name,
                         ty_args: m_ta,
                         args: m_args,
+                        ..
                     } = __mc.as_ref()
                     && let Some(raw_rty) = self.quick_infer_expr_ty(m_recv)
                 {
@@ -419,6 +420,7 @@ impl<'a> BodyChecker<'a> {
                 method: m_name,
                 ty_args: m_ta,
                 args: m_args,
+                ..
             } = __mc.as_ref()
             && m_ta.is_empty()
             && let Some(struct_exp) = {
@@ -1486,6 +1488,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                 && method == "collect"
                 && ty_args.is_empty()
@@ -1837,6 +1840,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && method == "collect"
                     && ty_args.is_empty()
@@ -1899,6 +1903,7 @@ impl<'a> BodyChecker<'a> {
                                 method,
                                 ty_args,
                                 args,
+                                ..
                             } = __mc.as_ref()
                                 && method == "into"
                                 && ty_args.is_empty()

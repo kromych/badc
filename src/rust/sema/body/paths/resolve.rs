@@ -500,6 +500,7 @@ impl<'a> BodyChecker<'a> {
                             span,
                         }),
                         method: String::from(mname),
+                        span,
                         ty_args: Vec::new(),
                         args: call_args,
                     })),
@@ -522,7 +523,7 @@ impl<'a> BodyChecker<'a> {
                             is_unsafe: false,
                             is_const: false,
                             abi: None,
-                            params: fn_params,
+                            params: fn_params.into(),
                             is_variadic: false,
                             ret: None,
                             body: Some(alloc::rc::Rc::new(Block {
@@ -1166,6 +1167,7 @@ impl crate::rust::sema::Sema {
                     ty: pt,
                     is_mut: false,
                     is_param: true,
+                    is_super: false,
                     span,
                 });
                 params.push((lid, pt));
@@ -1751,6 +1753,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }),
                     method: String::from(item),
+                    span,
                     ty_args: Vec::new(),
                     args: Vec::new(),
                 })),

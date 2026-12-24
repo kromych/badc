@@ -440,6 +440,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args: margs,
+                        ..
                     } = __mc.as_ref() && method == "collect"
                     && ty_args.is_empty()
                     && margs.is_empty()
@@ -510,6 +511,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args: margs,
+                        ..
                     } = __mc.as_ref() && method == "into"
                     && ty_args.is_empty()
                     && margs.is_empty()

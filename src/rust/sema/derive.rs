@@ -143,6 +143,7 @@ fn method_expr(receiver: Expr, method: &str, args: Vec<Expr>) -> Expr {
         kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
             receiver: Box::new(receiver),
             method: String::from(method),
+            span: D,
             ty_args: Vec::new(),
             args,
         })),
@@ -359,6 +360,12 @@ fn variant_wildcard_pat(v: &VariantDecl) -> Pat {
     }
 }
 
+/// The type of the last field may be unsized, so that a reference to it cannot become
+/// `&dyn Debug`, but a reference to the reference can.
+fn sized(field: Expr, is_last: bool) -> Expr {
+    if is_last { ref_expr(field) } else { field }
+}
+
 fn build_debug_body(decl: &DeriveDecl) -> Block {
     match decl {
         DeriveDecl::Struct(s) => {
@@ -381,7 +388,8 @@ fn build_debug_body(decl: &DeriveDecl) -> Block {
                         }],
                     );
                     for i in 0..tfs.len() {
-                        chain = method_expr(chain, "field", vec![ref_expr(index_field("self", i))]);
+                        let field = sized(ref_expr(index_field("self", i)), i + 1 == tfs.len());
+                        chain = method_expr(chain, "field", vec![field]);
                     }
                     method_expr(chain, "finish", Vec::new())
                 }
@@ -394,18 +402,14 @@ fn build_debug_body(decl: &DeriveDecl) -> Block {
                             span: D,
                         }],
                     );
-                    for f in nfs {
-                        chain = method_expr(
-                            chain,
-                            "field",
-                            vec![
-                                Expr {
-                                    kind: ExprKind::StrLit(f.name.clone()),
-                                    span: D,
-                                },
-                                ref_expr(named_field("self", &f.name)),
-                            ],
-                        );
+                    for (i, f) in nfs.iter().enumerate() {
+                        let name = Expr {
+                            kind: ExprKind::StrLit(f.name.clone()),
+                            span: D,
+                        };
+                        let field = ref_expr(named_field("self", &f.name));
+                        let field = sized(field, i + 1 == nfs.len());
+                        chain = method_expr(chain, "field", vec![name, field]);
                     }
                     method_expr(chain, "finish", Vec::new())
                 }
@@ -1300,7 +1304,7 @@ impl Sema {
                 is_unsafe: false,
                 is_const: has_derive_const(&pd.attrs, name),
                 abi: None,
-                params,
+                params: params.into(),
                 is_variadic: false,
                 ret,
                 body: Some(alloc::rc::Rc::new(body)),

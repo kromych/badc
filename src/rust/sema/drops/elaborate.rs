@@ -217,6 +217,7 @@ impl<'a> DropElaborator<'a> {
             ty,
             is_mut,
             is_param: false,
+            is_super: false,
             span,
         });
         id
@@ -821,6 +822,8 @@ impl<'a> DropElaborator<'a> {
                 None
             }
         });
+        // Where the variables of `super let` live.
+        let super_scope = tail_extend.unwrap_or_else(|| self.current_temp_scope());
         let block_scope_idx = self.scopes.len();
         self.scopes.push(DropScope {
             kind,
@@ -829,7 +832,8 @@ impl<'a> DropElaborator<'a> {
 
         let mut out_stmts = Vec::new();
         for stmt in blk.stmts {
-            self.elaborate_stmt(stmt, block_scope_idx, vec_outer_temp, &mut out_stmts)?;
+            let scopes = (block_scope_idx, super_scope);
+            self.elaborate_stmt(stmt, scopes, vec_outer_temp, &mut out_stmts)?;
         }
 
         let mut out_tail = None;
@@ -891,7 +895,7 @@ impl<'a> DropElaborator<'a> {
     pub(super) fn elaborate_stmt(
         &mut self,
         stmt: HirStmt,
-        block_scope_idx: usize,
+        (block_scope_idx, super_scope): (usize, usize),
         outer_temp_scope: Option<usize>,
         out: &mut Vec<HirStmt>,
     ) -> Result<(), RustError> {
@@ -943,6 +947,15 @@ impl<'a> DropElaborator<'a> {
                 out.push(HirStmt::StorageDead { local, span });
             }
             HirStmt::Let { pat, init, span } => {
+                let is_super = pat.any(&mut |p| {
+                    matches!(p.kind, HirPatKind::Binding { local, .. }
+                        if self.hfn.locals[local.0 as usize].is_super)
+                });
+                let block_scope_idx = if is_super {
+                    super_scope
+                } else {
+                    block_scope_idx
+                };
                 let mut by_val_locals = Vec::new();
                 let mut has_by_ref = false;
                 collect_pat_bindings(&pat, &mut by_val_locals, &mut has_by_ref);
@@ -973,11 +986,16 @@ impl<'a> DropElaborator<'a> {
                         "__for_iter" | "__for_sl" | "__for_arr" | "__for_vec" | "__for_rng"
                     )
                 );
-                let temp_idx = self.scopes.len();
-                self.scopes.push(DropScope {
-                    kind: ScopeKind::Temp,
-                    locals: Vec::new(),
-                });
+                // `super let` opens no scope for temporaries.
+                let temp_idx = if is_super {
+                    self.current_temp_scope()
+                } else {
+                    self.scopes.push(DropScope {
+                        kind: ScopeKind::Temp,
+                        locals: Vec::new(),
+                    });
+                    self.scopes.len() - 1
+                };
 
                 match &pat.kind {
                     HirPatKind::Binding {
@@ -1139,9 +1157,11 @@ impl<'a> DropElaborator<'a> {
                     }
                 }
 
-                let tdrops = self.emit_scope_drops(temp_idx, span);
-                self.scopes.pop();
-                out.extend(tdrops);
+                if !is_super {
+                    let tdrops = self.emit_scope_drops(temp_idx, span);
+                    self.scopes.pop();
+                    out.extend(tdrops);
+                }
             }
         }
         Ok(())

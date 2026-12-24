@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod str {
     use crate::option::Option;
     use crate::result::Result;

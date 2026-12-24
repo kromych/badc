@@ -749,6 +749,7 @@ impl<'a> BodyChecker<'a> {
             ty: env_ptr_ty,
             is_mut: false,
             is_param: true,
+            is_super: false,
             span,
         });
         w_params.push((env_lid, env_ptr_ty));
@@ -761,6 +762,7 @@ impl<'a> BodyChecker<'a> {
                 ty: pty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             });
             w_params.push((lid, pty));
@@ -1304,7 +1306,7 @@ impl<'a> BodyChecker<'a> {
                     if !inf_t.is_empty() || !inf_c.is_empty() {
                         let mut ps = Vec::new();
                         let mut ok = true;
-                        for p in &fdecl.params {
+                        for p in fdecl.params.iter() {
                             let FnParam::Typed { ty: pte, .. } = p else {
                                 continue;
                             };
@@ -1443,6 +1445,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref();
                     if let ExprKind::Path { segs, args: __pa } = &receiver.kind
                         && segs.len() == 1

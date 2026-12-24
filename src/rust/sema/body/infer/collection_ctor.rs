@@ -29,6 +29,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 args,
                 ty_args,
+                ..
             } = __mc.as_ref()
             && args.is_empty()
             && ty_args.is_empty()
@@ -643,7 +644,7 @@ impl<'a> BodyChecker<'a> {
                             matches!(
                                 &e.kind,
                                 ExprKind::MethodCall(__mc)
-                                    if { let MethodCallExpr { receiver, method, args, ty_args } = __mc.as_ref(); method == "into_inner"
+                                    if { let MethodCallExpr { receiver, method, args, ty_args, .. } = __mc.as_ref(); method == "into_inner"
                                         && args.is_empty()
                                         && ty_args.is_empty()
                                         && is_var_path(receiver, name) })
@@ -1224,7 +1225,7 @@ impl<'a> BodyChecker<'a> {
                                 {
                                     let gf = this.sema.generic_fns[gfid.0 as usize].clone();
                                     let mut p_idx = 0usize;
-                                    for p in &gf.decl.params {
+                                    for p in gf.decl.params.iter() {
                                         let FnParam::Typed { ty: pte, .. } = p else {
                                             continue;
                                         };
@@ -2077,7 +2078,7 @@ impl<'a> BodyChecker<'a> {
             matches!(
                 &e.kind,
                 ExprKind::MethodCall(__mc)
-                    if { let MethodCallExpr { receiver, method, args, ty_args } = __mc.as_ref(); method == "into_inner"
+                    if { let MethodCallExpr { receiver, method, args, ty_args, .. } = __mc.as_ref(); method == "into_inner"
                         && args.is_empty()
                         && ty_args.is_empty()
                         && is_var_path(receiver, var) })

@@ -1,0 +1,126 @@
+/// What the standard macros and the failed checks of operators call.
+#[cfg(badc_next)]
+pub mod panicking {
+    use crate::fmt::{self, Debug, Display};
+    use crate::panic::{Location, PanicInfo};
+
+    /// Calls the `#[panic_handler]` of the program, else the one of the standard library.
+    #[rustc_intrinsic]
+    const fn panic_impl(info: &PanicInfo<'_>) -> !;
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub const fn panic_fmt(message: fmt::Arguments<'_>) -> ! {
+        panic_impl(&PanicInfo::__new(&message, Location::caller()))
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub const fn panic(message: &'static str) -> ! {
+        panic_fmt(fmt::Arguments::from_str(message))
+    }
+
+    #[cold]
+    #[track_caller]
+    pub const fn panic_display<T: Display>(value: &T) -> ! {
+        panic_fmt(format_args!("{}", *value))
+    }
+
+    #[cold]
+    #[track_caller]
+    pub const fn panic_str_2015(message: &str) -> ! {
+        panic_display(&message)
+    }
+
+    #[cold]
+    #[track_caller]
+    pub fn unreachable_display<T: Display>(value: &T) -> ! {
+        panic_fmt(format_args!("internal error: entered unreachable code: {}", *value))
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn panic_bounds_check(index: usize, len: usize) -> ! {
+        panic_fmt(format_args!("index out of bounds: the len is {len} but the index is {index}"))
+    }
+
+    macro_rules! checks {
+        ($($name:ident = $message:literal,)*) => {
+            $(
+                #[cold]
+                #[inline(never)]
+                #[track_caller]
+                pub const fn $name() -> ! {
+                    panic($message)
+                }
+            )*
+        };
+    }
+    checks! {
+        panic_const_add_overflow = "attempt to add with overflow",
+        panic_const_sub_overflow = "attempt to subtract with overflow",
+        panic_const_mul_overflow = "attempt to multiply with overflow",
+        panic_const_div_overflow = "attempt to divide with overflow",
+        panic_const_rem_overflow = "attempt to calculate the remainder with overflow",
+        panic_const_neg_overflow = "attempt to negate with overflow",
+        panic_const_shl_overflow = "attempt to shift left with overflow",
+        panic_const_shr_overflow = "attempt to shift right with overflow",
+        panic_const_div_by_zero = "attempt to divide by zero",
+        panic_const_rem_by_zero = "attempt to calculate the remainder with a divisor of zero",
+        panic_const_async_fn_resumed = "`async fn` resumed after completion",
+    }
+
+    pub enum AssertKind {
+        Eq,
+        Ne,
+        Match,
+    }
+
+    #[cold]
+    #[track_caller]
+    pub fn assert_failed<T: Debug + ?Sized, U: Debug + ?Sized>(
+        kind: AssertKind,
+        left: &T,
+        right: &U,
+        message: Option<fmt::Arguments<'_>>,
+    ) -> ! {
+        comparison_failed(kind, &left, &right, message)
+    }
+
+    /// `pattern` is the text of the pattern that `left` does not match.
+    #[cold]
+    #[track_caller]
+    pub fn assert_matches_failed<T: Debug + ?Sized>(
+        left: &T,
+        pattern: &str,
+        message: Option<fmt::Arguments<'_>>,
+    ) -> ! {
+        comparison_failed(AssertKind::Match, &left, &format_args!("{pattern}"), message)
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn comparison_failed(
+        kind: AssertKind,
+        left: &dyn Debug,
+        right: &dyn Debug,
+        message: Option<fmt::Arguments<'_>>,
+    ) -> ! {
+        let op = match kind {
+            AssertKind::Eq => "==",
+            AssertKind::Ne => "!=",
+            AssertKind::Match => "matches",
+        };
+        let (colon, message) = match message {
+            Some(message) => (": ", message),
+            None => ("", fmt::Arguments::from_str("")),
+        };
+        panic_fmt(format_args!(
+            "assertion `left {op} right` failed{colon}{message}\n  left: {left:?}\n right: {right:?}"
+        ))
+    }
+}

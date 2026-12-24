@@ -54,6 +54,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                 {
                     if method == "array_windows" && ty_args.is_empty() && args.is_empty() {
@@ -61,6 +62,7 @@ impl<'a> BodyChecker<'a> {
                             kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                                 receiver: receiver.clone(),
                                 method: method.clone(),
+                                span: e.span,
                                 ty_args: vec![GenericArg::Const(Expr {
                                     kind: ExprKind::IntLit {
                                         value: IntLitVal::new(n),
@@ -82,6 +84,7 @@ impl<'a> BodyChecker<'a> {
                             kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                                 receiver: Box::new(new_recv),
                                 method: method.clone(),
+                                span: e.span,
                                 ty_args: ty_args.clone(),
                                 args: args.clone(),
                             })),
@@ -185,6 +188,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                 && ty_args.is_empty()
                 && args.is_empty()
@@ -934,6 +938,7 @@ impl<'a> BodyChecker<'a> {
                 method: tup_m,
                 ty_args: tup_targs,
                 args: tup_args,
+                ..
             } = __mc.as_ref()
             && matches!(
                 tup_m.as_str(),
@@ -1013,6 +1018,7 @@ impl<'a> BodyChecker<'a> {
                 method: enum_m,
                 ty_args: enum_targs,
                 args: enum_args,
+                ..
             } = __mc.as_ref()
             && enum_m == "enumerate"
             && enum_targs.is_empty()
@@ -1041,6 +1047,7 @@ impl<'a> BodyChecker<'a> {
                         method: mm,
                         ty_args: mta,
                         args: margs,
+                        ..
                     } = __mc.as_ref()
                         && matches!(mm.as_str(), "rev" | "step_by")
                         && mta.is_empty()
@@ -1106,6 +1113,7 @@ impl<'a> BodyChecker<'a> {
                 method: enum_m,
                 ty_args: enum_targs,
                 args: enum_args,
+                ..
             } = __mc.as_ref()
             && enum_m == "enumerate"
             && enum_targs.is_empty()
@@ -1128,6 +1136,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && ty_args.is_empty()
                     && args.is_empty()
@@ -1168,6 +1177,7 @@ impl<'a> BodyChecker<'a> {
                 method: enum_m,
                 ty_args: enum_targs,
                 args: enum_args,
+                ..
             } = __mc.as_ref()
             && enum_m == "enumerate"
             && enum_targs.is_empty()
@@ -1188,6 +1198,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && ty_args.is_empty()
                     && args.is_empty()
@@ -1305,6 +1316,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                 && ty_args.is_empty()
                 && (matches!(method.as_str(), "rev" | "step_by" | "take" | "skip")
@@ -1372,6 +1384,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && method == "zip"
             && ty_args.is_empty()
@@ -1468,6 +1481,7 @@ impl<'a> BodyChecker<'a> {
                 method: zip_m,
                 ty_args: zip_ta,
                 args: zip_args,
+                ..
             } = __mc.as_ref()
             && zip_m == "zip"
             && zip_ta.is_empty()
@@ -1495,6 +1509,7 @@ impl<'a> BodyChecker<'a> {
                     method: arr_m,
                     ty_args: arr_ta,
                     args: arr_args,
+                    ..
                 } = __mc.as_ref()
                 && matches!(arr_m.as_str(), "iter" | "into_iter")
                 && arr_ta.is_empty()
@@ -1712,6 +1727,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && method == "array_windows"
             && ty_args.is_empty()

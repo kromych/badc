@@ -1317,6 +1317,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && method == "into"
                     && ty_args.is_empty()
@@ -1477,6 +1478,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && method == "into"
                     && ty_args.is_empty()
@@ -1631,6 +1633,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && method == "into"
                     && ty_args.is_empty()
@@ -1657,6 +1660,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && method == "into"
                     && ty_args.is_empty()
@@ -2230,6 +2234,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args: m_ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && args.is_empty()
                     && is_var_path(receiver, name)

@@ -2,10 +2,13 @@
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use super::diag::{Phase, RustError};
+use super::lexer;
 use super::span::Span;
 use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
@@ -232,6 +235,56 @@ pub fn parse_macro_rules_body(
         rules: alloc::rc::Rc::new(rules),
         span,
     })
+}
+
+/// The macros of the standard library that are defined by rules.
+#[derive(Debug)]
+pub struct StdMacros {
+    source: Rc<str>,
+    table: OnceCell<Result<BTreeMap<String, MacroDef>, RustError>>,
+}
+
+impl Default for StdMacros {
+    fn default() -> Self {
+        Self::new(super::sema::core_prelude::MACROS.into())
+    }
+}
+
+impl StdMacros {
+    pub fn new(source: Rc<str>) -> Self {
+        let table = OnceCell::new();
+        Self { source, table }
+    }
+
+    pub fn get(&self, name: &str) -> Result<Option<MacroDef>, RustError> {
+        let table = self.table.get_or_init(|| parse_macro_items(&self.source));
+        match table {
+            Ok(table) => Ok(table.get(name).cloned()),
+            Err(e) => Err(e.clone()),
+        }
+    }
+}
+
+/// Parses a text that consists of `macro_rules! name { rules }`.
+fn parse_macro_items(source: &str) -> Result<BTreeMap<String, MacroDef>, RustError> {
+    let in_file = |e: RustError| e.with_file("<macros>");
+    let tokens = lexer::lex(source).map_err(|mut errors| in_file(errors.remove(0)))?;
+    let mut defs = BTreeMap::new();
+    let mut at = 0;
+    while let [_, _, name, open, ..] = &tokens[at..] {
+        // Without the prefix of a raw identifier.
+        let name = name.kind.to_source_string();
+        let Some(delim) = open.kind.is_open_delim() else {
+            let msg = "expected the rules of a macro";
+            return Err(in_file(RustError::new(Phase::Macro, open.span, msg)));
+        };
+        let (rules, next) = slice_balanced(&tokens, at + 3, delim).map_err(in_file)?;
+        let mut def = parse_macro_rules_body(name, rules, open.span).map_err(in_file)?;
+        def.origin_crate = Some(String::from("core"));
+        defs.insert(def.name.clone(), def);
+        at = next;
+    }
+    Ok(defs)
 }
 
 /// Parse a single-arm declarative macro `macro name(matcher) { transcriber }`.
@@ -2535,24 +2588,29 @@ fn transcribe_seq(
                                 TemplateItem::Token(nt) => Some(&nt.kind),
                                 _ => None,
                             });
-                            let blocked_prev = matches!(
-                                prev_tok,
-                                Some(
-                                    TokenKind::Dot
-                                        | TokenKind::ColonColon
-                                        | TokenKind::At
-                                        | TokenKind::Kw(
-                                            Kw::Fn
-                                                | Kw::Struct
-                                                | Kw::Enum
-                                                | Kw::Type
-                                                | Kw::Trait
-                                                | Kw::Mod
-                                                | Kw::Const
-                                                | Kw::Static
-                                        )
-                                )
-                            );
+                            // `&raw const v`
+                            let is_raw_borrow = ti >= 2
+                                && matches!(&template[ti - 2], TemplateItem::Token(t)
+                                    if matches!(&t.kind, TokenKind::Ident(s) if s == "raw"));
+                            let blocked_prev = !is_raw_borrow
+                                && matches!(
+                                    prev_tok,
+                                    Some(
+                                        TokenKind::Dot
+                                            | TokenKind::ColonColon
+                                            | TokenKind::At
+                                            | TokenKind::Kw(
+                                                Kw::Fn
+                                                    | Kw::Struct
+                                                    | Kw::Enum
+                                                    | Kw::Type
+                                                    | Kw::Trait
+                                                    | Kw::Mod
+                                                    | Kw::Const
+                                                    | Kw::Static
+                                            )
+                                    )
+                                );
                             let allow_param_colon = in_fn_params
                                 && matches!(
                                     prev_tok,
@@ -2795,7 +2853,6 @@ fn transcribe_seq(
                                 TokenKind::IntLit {
                                     value: indices[pos] as u128,
                                     suffix: None,
-                                    leading_zeros: 0,
                                 },
                                 call_span,
                             ));
@@ -2815,7 +2872,6 @@ fn transcribe_seq(
                                 TokenKind::IntLit {
                                     value: counts[pos] as u128,
                                     suffix: None,
-                                    leading_zeros: 0,
                                 },
                                 call_span,
                             ));
@@ -2851,7 +2907,6 @@ fn transcribe_seq(
                             TokenKind::IntLit {
                                 value: n as u128,
                                 suffix: None,
-                                leading_zeros: 0,
                             },
                             call_span,
                         ));

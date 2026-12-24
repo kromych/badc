@@ -63,7 +63,7 @@ impl Sema {
         items.iter().position(is_it).map(|i| i as u32)
     }
 
-    fn core_module(&self, name: &str) -> Option<usize> {
+    pub(crate) fn core_module(&self, name: &str) -> Option<usize> {
         self.modules[self.core_mod_id?]
             .submodules
             .get(name)

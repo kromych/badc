@@ -497,7 +497,8 @@ pub struct FnDecl {
     pub is_unsafe: bool,
     pub is_const: bool,
     pub abi: Option<String>,
-    pub params: Vec<FnParam>,
+    /// Shared by the clones of the declaration, as the body is.
+    pub params: alloc::rc::Rc<[FnParam]>,
     pub is_variadic: bool,
     pub ret: Option<TypeExpr>,
     pub body: Option<alloc::rc::Rc<Block>>,
@@ -637,6 +638,8 @@ pub struct TraitDecl {
     /// The where clause, without the bounds of parameters and of `Self`.
     pub where_bounds: WhereBounds,
     pub items: Vec<TraitItem>,
+    /// The attributes of each of `items`.
+    pub item_attrs: Vec<Vec<Attr>>,
     pub is_alias: bool,
     pub is_auto: bool,
     pub span: Span,
@@ -1024,6 +1027,9 @@ pub struct LetStmt {
     pub ty: Option<TypeExpr>,
     pub init: Option<Expr>,
     pub else_blk: Option<Block>,
+    /// `super let`: the variable and the temporaries of `init` live as long as a temporary in
+    /// the place of the block does.
+    pub is_super: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1150,6 +1156,8 @@ pub struct ForExpr {
 pub struct MethodCallExpr {
     pub receiver: Box<Expr>,
     pub method: String,
+    /// From the name of the method to the end of the call.
+    pub span: Span,
     pub ty_args: Vec<GenericArg>,
     pub args: Vec<Expr>,
 }

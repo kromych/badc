@@ -191,6 +191,7 @@ impl<'a> BodyChecker<'a> {
                             ty,
                             init,
                             else_blk,
+                            ..
                         } = __ls.as_ref();
                         let cleaned_ty = ty.as_ref().map(|t| {
                             if crate::rust::sema::type_expr_has_impl_trait(t) {
@@ -460,6 +461,7 @@ impl<'a> BodyChecker<'a> {
                                                 method,
                                                 ty_args,
                                                 args,
+                                                ..
                                             } = __mc.as_ref();
                                             (method == "collect"
                                                 && ty_args.is_empty()
@@ -1628,6 +1630,7 @@ impl<'a> BodyChecker<'a> {
                                     method,
                                     ty_args,
                                     args,
+                                    ..
                                 } = __mc.as_ref()
                                 && method == "collect"
                                 && ty_args.is_empty()

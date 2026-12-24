@@ -1884,6 +1884,10 @@ pub mod vec {
         }
     }
 
+    #[cfg(not(badc_next))]
+    mod __range_index {
+    use super::*;
+
     impl<T> crate::ops::Index<usize> for Vec<T> {
         type Output = T;
         #[inline]
@@ -1999,6 +2003,7 @@ pub mod vec {
         ) -> &mut [T] {
             crate::slice::__index_bounds_mut(self.as_mut_slice(), index)
         }
+    }
     }
 
     impl<T> crate::ops::Drop for VecIntoIter<T> {

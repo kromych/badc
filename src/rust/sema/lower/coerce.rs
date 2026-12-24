@@ -54,6 +54,11 @@ impl Lowerer<'_> {
             },
             (TypeKind::Struct(_), TypeKind::FnPtr(_)) => self.fn_pointer(v, to),
             (TypeKind::Struct(_), TypeKind::Struct(_)) => self.coerce_struct(v, to),
+            // Only a diverging expression before `v` lets the checker expect `!`.
+            (_, TypeKind::Never) => {
+                let end = hir(HirExprKind::Unit, TY_NEVER, v.span);
+                Ok(block(alloc::vec![stmt(v)], end))
+            }
             _ => self.mismatch(from, to, v.span),
         }
     }

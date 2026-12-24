@@ -154,6 +154,16 @@ pub mod convert {
         fn not(self) -> ! { self }
     }
 
+    /// The conversions of floating-point numbers to integers.
+    pub trait FloatToInt<Int> {}
+    macro_rules! __float_to_int {
+        ($($t:ident)*) => {$(
+            impl FloatToInt<$t> for f32 {}
+            impl FloatToInt<$t> for f64 {}
+        )*};
+    }
+    __float_to_int!(u8 u16 u32 u64 usize u128 i8 i16 i32 i64 isize i128);
+
     pub trait From<T> {
         fn from(value: T) -> Self;
     }

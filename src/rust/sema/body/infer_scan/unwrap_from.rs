@@ -128,6 +128,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
                     && ((ty_args.is_empty()
                         && args.is_empty()
@@ -205,6 +206,7 @@ impl<'a> BodyChecker<'a> {
                                 method: m2,
                                 ty_args: ta2,
                                 args: a2,
+                                ..
                             } = __mc.as_ref()
                         {
                             if m2 == "into_inner" && ta2.is_empty() && a2.is_empty() {

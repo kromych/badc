@@ -814,6 +814,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     args,
                     ty_args,
+                    ..
                 } = __mc.as_ref()
                     && args_missing_or_infer(ty_args) =>
             {

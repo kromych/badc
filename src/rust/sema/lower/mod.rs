@@ -78,6 +78,7 @@ impl Locals {
             ty,
             is_mut,
             is_param: false,
+            is_super: false,
             span,
         });
         id
@@ -198,10 +199,13 @@ impl Sema {
                 FnParam::Typed { pat, .. } => Some(pat),
             })
             .collect();
-        let (params, stmts) = l.params(&pats, &params, decl.span)?;
+        let (mut ids, stmts) = l.params(&pats, &params, decl.span)?;
+        for &ty in &params[ids.len()..] {
+            ids.push(l.frame().locals.param("__caller", ty, false, decl.span));
+        }
         let body = l.fn_body(&body, ret, stmts)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
-        Ok(self.hir_fn(pf.fn_id, params, locals, body, (pf.file, decl.span)))
+        Ok(self.hir_fn(pf.fn_id, ids, locals, body, (pf.file, decl.span)))
     }
 
     /// The function `id` with this body. The rest is in its signature.

@@ -27,6 +27,7 @@ impl<'a> BodyChecker<'a> {
                                                 method,
                                                 ty_args,
                                                 args,
+                                                ..
                                             } = __mc.as_ref();
                                             if method != "into" || !ty_args.is_empty() || !args.is_empty() {
                                                 return None;

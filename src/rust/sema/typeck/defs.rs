@@ -98,14 +98,12 @@ pub(crate) struct Sig {
 
 #[derive(Debug)]
 pub(crate) struct DefInfo {
-    pub name: String,
     pub generics: Rc<Generics>,
     pub sig: Sig,
     pub preds: Rc<[Pred]>,
     /// The bounds of each `impl Trait` in the return type.
     pub opaques: Vec<Rc<[Pred]>>,
     pub scope: Rc<Scope>,
-    pub vis: (Vis, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -470,17 +468,15 @@ impl Sema {
         match self.def(id) {
             Def::Fn(fid) => {
                 let sig = self.fn_sigs[fid.0 as usize].clone();
-                let vis = self.inherent_method_vis.get(&fid).copied();
                 if let Some((mod_id, _, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
                     let scope = Scope {
                         mod_id,
                         self_ty: self_ty.map(|t| self.ty_of(t)),
                         ..Scope::default()
                     };
-                    return self.decl_info(id, &decl, &scope, mod_id, vis);
+                    return self.decl_info(id, &decl, &scope, mod_id);
                 }
                 Ok(DefInfo {
-                    name: sig.name,
                     generics: Rc::default(),
                     sig: Sig {
                         params: sig.params.iter().map(|&p| self.ty_of(p)).collect(),
@@ -492,13 +488,11 @@ impl Sema {
                     preds: Rc::new([]),
                     opaques: Vec::new(),
                     scope: Rc::default(),
-                    vis: vis.unwrap_or((Vis::Pub, 0)),
                 })
             }
             Def::Extern(eid) => {
                 let sig = self.extern_fns[eid.0 as usize].clone();
                 Ok(DefInfo {
-                    name: sig.name,
                     generics: Rc::default(),
                     sig: Sig {
                         params: sig.params.iter().map(|&p| self.ty_of(p)).collect(),
@@ -510,23 +504,20 @@ impl Sema {
                     preds: Rc::new([]),
                     opaques: Vec::new(),
                     scope: Rc::default(),
-                    vis: (Vis::Pub, 0),
                 })
             }
             Def::Free(gfid) => {
                 let tpl = self.generic_fns[gfid.0 as usize].clone();
-                self.decl_info(id, &tpl.decl, &Scope::default(), tpl.mod_id, None)
+                self.decl_info(id, &tpl.decl, &Scope::default(), tpl.mod_id)
             }
             Def::Inherent(idx, item) => {
                 let imp = self.inherent_impl(idx).ok_or_else(|| self.bad_impl())?;
                 let tpl = &self.generic_impls[idx];
                 let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
-                let it = &block.items[item as usize];
-                let ItemKind::Fn(decl) = &it.kind else {
+                let ItemKind::Fn(decl) = &block.items[item as usize].kind else {
                     return Err(self.bad_impl());
                 };
-                let vis = Some((it.vis, mod_id));
-                self.decl_info(id, decl, &imp.scope, mod_id, vis)
+                self.decl_info(id, decl, &imp.scope, mod_id)
             }
             Def::ImplMethod(idx, item) => {
                 let imp = self.trait_impl(idx).ok_or_else(|| self.bad_impl())?;
@@ -535,7 +526,7 @@ impl Sema {
                 let ItemKind::Fn(decl) = &block.items[item as usize].kind else {
                     return Err(self.bad_impl());
                 };
-                self.decl_info(id, decl, &imp.scope, mod_id, None)
+                self.decl_info(id, decl, &imp.scope, mod_id)
             }
             Def::Trait(tid, item) => {
                 let tr = self.trait_info(tid)?;
@@ -544,7 +535,7 @@ impl Sema {
                 let TraitItem::Fn(decl) = &decl.items[item as usize] else {
                     return Err(self.bad_impl());
                 };
-                self.decl_info(id, decl, &tr.scope, mod_id, None)
+                self.decl_info(id, decl, &tr.scope, mod_id)
             }
             Def::Builtin(class, item) => {
                 let (decl, mod_id) = (self.builtin_decl(class), self.core_mod_id.unwrap_or(0));
@@ -552,14 +543,13 @@ impl Sema {
                 let TraitItem::Fn(f) = &decl.items[item as usize] else {
                     return Err(self.bad_impl());
                 };
-                self.decl_info(id, f, &scope, mod_id, None)
+                self.decl_info(id, f, &scope, mod_id)
             }
             Def::Ctor(adt, variant) => {
                 let info = self.adt_info(adt)?;
                 let v = &info.variants[variant as usize];
                 let args = info.generics.identity(&mut self.tys);
                 Ok(DefInfo {
-                    name: String::from(self.tys.name(v.name)),
                     generics: Rc::clone(&info.generics),
                     sig: Sig {
                         params: v.fields.iter().map(|f| f.ty).collect(),
@@ -571,7 +561,6 @@ impl Sema {
                     preds: Rc::new([]),
                     opaques: Vec::new(),
                     scope: Rc::default(),
-                    vis: (Vis::Pub, 0),
                 })
             }
         }
@@ -587,13 +576,12 @@ impl Sema {
         decl: &FnDecl,
         outer: &Scope,
         mod_id: usize,
-        vis: Option<(Vis, usize)>,
     ) -> Res<DefInfo> {
         let scope = self.fn_scope(decl, outer, mod_id)?;
         let mut lower = Lower::new(self, &scope);
         let mut params = Vec::with_capacity(decl.params.len());
         let mut has_self = false;
-        for p in &decl.params {
+        for p in decl.params.iter() {
             params.push(match p {
                 FnParam::SelfParam {
                     is_ref,
@@ -624,7 +612,6 @@ impl Sema {
         let opaques = core::mem::take(&mut lower.opaques);
         let preds = self.preds_of(&scope)?;
         Ok(DefInfo {
-            name: decl.name.clone(),
             generics: Rc::clone(&scope.generics),
             sig: Sig {
                 params,
@@ -636,7 +623,6 @@ impl Sema {
             preds,
             opaques,
             scope,
-            vis: vis.unwrap_or((Vis::Pub, 0)),
         })
     }
 

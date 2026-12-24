@@ -207,6 +207,7 @@ impl Sema {
                     method,
                     ty_args: expr_ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 self.eval_const_method_call_expr(
                     expr,
@@ -2079,7 +2080,7 @@ impl Sema {
                         is_unsafe: false,
                         is_const: false,
                         abi: None,
-                        params: fn_params,
+                        params: fn_params.into(),
                         is_variadic: false,
                         ret: None,
                         body: Some(alloc::rc::Rc::new(body_block)),

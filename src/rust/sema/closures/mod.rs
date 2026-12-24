@@ -1422,6 +1422,7 @@ impl<'a> BodyChecker<'a> {
                                         method,
                                         args,
                                         ty_args,
+                                        ..
                                     } = __mc.as_ref()
                                         && method == "into"
                                         && args.is_empty()
@@ -2682,6 +2683,7 @@ impl<'a> BodyChecker<'a> {
                 ty: env_ptr_ty,
                 is_mut: false,
                 is_param: true,
+                is_super: false,
                 span,
             });
             w_params.push((env_lid, env_ptr_ty));
@@ -2694,6 +2696,7 @@ impl<'a> BodyChecker<'a> {
                     ty: pty,
                     is_mut: false,
                     is_param: true,
+                    is_super: false,
                     span,
                 });
                 w_params.push((lid, pty));
@@ -2877,11 +2880,11 @@ impl<'a> BodyChecker<'a> {
                 is_unsafe: false,
                 is_const: false,
                 abi: None,
-                params: vec![FnParam::SelfParam {
+                params: alloc::rc::Rc::new([FnParam::SelfParam {
                     is_ref: true,
                     is_mut: false,
                     span: Span::DUMMY,
-                }],
+                }]),
                 is_variadic: false,
                 ret: Some(TypeExpr {
                     kind: TypeExprKind::Path {

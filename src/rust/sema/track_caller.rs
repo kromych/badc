@@ -185,6 +185,7 @@ impl Sema {
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::CharLit(_)
+            | HirExprKind::CallerLocation
             | HirExprKind::SizeOf(_)
             | HirExprKind::AlignOf(_)
             | HirExprKind::StrLit(_)
@@ -400,6 +401,7 @@ impl Sema {
                             ty: aty,
                             is_mut: false,
                             is_param: false,
+                            is_super: false,
                             span: aspan,
                         });
                         stmts.push(HirStmt::Let {
@@ -446,6 +448,7 @@ impl Sema {
                         ty: ctx.loc_ptr_ty,
                         is_mut: false,
                         is_param: false,
+                        is_super: false,
                         span,
                     });
                     stmts.push(HirStmt::Let {
@@ -512,6 +515,7 @@ impl Sema {
                             ty: ret_ty,
                             is_mut: false,
                             is_param: false,
+                            is_super: false,
                             span,
                         });
                         stmts.push(HirStmt::Let {

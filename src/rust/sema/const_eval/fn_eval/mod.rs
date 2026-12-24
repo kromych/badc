@@ -136,6 +136,26 @@ impl Sema {
         eval_res
     }
 
+    /// The error for a call of a function of `core::panicking`, which ends the evaluation.
+    fn const_panic(
+        &mut self,
+        callee_mod: usize,
+        args: &[Expr],
+        caller: (usize, Option<TypeId>),
+        span: Span,
+    ) -> Result<(), RustError> {
+        if self.core_module("panicking") != Some(callee_mod) {
+            return Ok(());
+        }
+        let mut text = String::from("evaluation panicked");
+        if let Some(arg) = args.first()
+            && let Ok((ConstVal::Str(s), _)) = self.eval_const_expr(arg, None, caller.0, caller.1)
+        {
+            text = alloc::format!("{text}: {s}");
+        }
+        Err(RustError::new(Phase::Sema, span, text))
+    }
+
     pub(super) fn eval_const_fn_call(
         &mut self,
         fid: FnId,
@@ -159,6 +179,7 @@ impl Sema {
                 "function is not `const fn` and cannot be called in constant context",
             )
         })?;
+        self.const_panic(fn_mod, args, (caller_mod, caller_self), span)?;
         let Some(ref body) = decl.body else {
             return Err(RustError::new(
                 Phase::Sema,
@@ -174,7 +195,7 @@ impl Sema {
             )
         } else {
             let mut pts = Vec::with_capacity(decl.params.len());
-            for p in &decl.params {
+            for p in decl.params.iter() {
                 match p {
                     FnParam::SelfParam { is_ref, is_mut, .. } => {
                         let base = fn_self.unwrap_or(TY_UNIT);
@@ -1387,6 +1408,7 @@ impl Sema {
         caller_self: Option<TypeId>,
         span: Span,
     ) -> Result<(ConstVal, TypeId), RustError> {
+        self.const_panic(fn_mod, args, (caller_mod, caller_self), span)?;
         let typed_params: Vec<&TypeExpr> = decl
             .params
             .iter()
@@ -1448,7 +1470,7 @@ impl Sema {
             };
             let mut frame: BTreeMap<String, (ConstVal, TypeId)> = BTreeMap::new();
             let mut arg_idx = 0usize;
-            for p in &decl.params {
+            for p in decl.params.iter() {
                 match p {
                     FnParam::SelfParam { .. } => {
                         let (rv, rty) = if let Some(r) = recv.clone() {
@@ -1534,6 +1556,7 @@ impl Sema {
                         ty,
                         init,
                         else_blk,
+                        ..
                     } = __ls.as_ref();
                     let ann = match ty {
                         Some(t) if !crate::rust::sema::body::ast_util::type_expr_has_infer(t) => {

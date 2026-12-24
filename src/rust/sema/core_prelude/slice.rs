@@ -8,12 +8,55 @@ pub mod slice {
     pub type Iter<T> = SliceIter<T>;
     pub type IterMut<T> = SliceIterMut<T>;
 
-    pub unsafe fn from_raw_parts<T>(_data: *const T, _len: usize) -> &[T] {
+    #[rustc_intrinsic = "slice_from_raw_parts"]
+    pub const unsafe fn from_raw_parts<T>(_data: *const T, _len: usize) -> &[T] {
         panic!("from_raw_parts intrinsic")
     }
 
-    pub unsafe fn from_raw_parts_mut<T>(_data: *mut T, _len: usize) -> &mut [T] {
+    #[rustc_intrinsic = "slice_from_raw_parts"]
+    pub const unsafe fn from_raw_parts_mut<T>(_data: *mut T, _len: usize) -> &mut [T] {
         panic!("from_raw_parts_mut intrinsic")
+    }
+
+    #[cfg(badc_next)]
+    #[rustc_intrinsic = "slice_len"]
+    pub const fn len<T>(s: &[T]) -> usize;
+    #[cfg(badc_next)]
+    #[rustc_intrinsic = "slice_ptr"]
+    pub const fn as_ptr<T>(s: &[T]) -> *const T;
+    #[cfg(badc_next)]
+    #[rustc_intrinsic = "slice_ptr"]
+    pub const fn as_mut_ptr<T>(s: &mut [T]) -> *mut T;
+    #[cfg(badc_next)]
+    pub const fn is_empty<T>(s: &[T]) -> bool {
+        len(s) == 0
+    }
+    #[cfg(badc_next)]
+    #[inline]
+    pub fn get<T, I: SliceIndex<[T]>>(s: &[T], index: I) -> Option<&I::Output> {
+        index.get(s)
+    }
+    #[cfg(badc_next)]
+    #[inline]
+    pub fn get_mut<T, I: SliceIndex<[T]>>(s: &mut [T], index: I) -> Option<&mut I::Output> {
+        index.get_mut(s)
+    }
+    #[cfg(badc_next)]
+    #[inline]
+    pub unsafe fn get_unchecked<T, I: SliceIndex<[T]>>(s: &[T], index: I) -> &I::Output {
+        unsafe { &*index.get_unchecked(s) }
+    }
+    #[cfg(badc_next)]
+    #[inline]
+    pub unsafe fn get_unchecked_mut<T, I: SliceIndex<[T]>>(s: &mut [T], index: I) -> &mut I::Output {
+        unsafe { &mut *index.get_unchecked_mut(s) }
+    }
+    #[cfg(badc_next)]
+    #[track_caller]
+    pub fn swap_with_slice<T>(s: &mut [T], other: &mut [T]) {
+        assert!(s.len() == other.len(), "destination and source slices have different lengths");
+        // SAFETY: the slices are borrowed mutably, so they do not overlap.
+        unsafe { crate::ptr::swap_nonoverlapping(s.as_mut_ptr(), other.as_mut_ptr(), s.len()) }
     }
 
     #[inline]
@@ -48,6 +91,17 @@ pub mod slice {
         pub data: &[T],
         pub idx: usize,
         pub end: usize,
+    }
+
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for SliceIter<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_tuple("Iter").field(&self.as_slice()).finish()
+        }
+    }
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for SliceIterMut<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_tuple("IterMut").field(&self.as_slice()).finish()
+        }
     }
 
     impl<T> crate::clone::Clone for SliceIter<T> {
@@ -202,6 +256,7 @@ pub mod slice {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[inline]
     pub fn get<T>(s: &[T], idx: usize) -> Option<&T> {
         if idx < s.len() {
@@ -570,11 +625,13 @@ pub mod slice {
         SliceIterMut { data: s, idx: 0, end }
     }
 
+    #[cfg(not(badc_next))]
     #[inline]
     pub unsafe fn get_unchecked<T>(s: &[T], index: usize) -> &T {
         unsafe { &*s.as_ptr().add(index) }
     }
 
+    #[cfg(not(badc_next))]
     #[inline]
     pub fn get_mut<T>(s: &mut [T], index: usize) -> Option<&mut T> {
         if index < s.len() {
@@ -584,6 +641,7 @@ pub mod slice {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[inline]
     pub unsafe fn get_unchecked_mut<T>(s: &mut [T], index: usize) -> &mut T {
         unsafe { &mut *s.as_mut_ptr().add(index) }
@@ -1781,6 +1839,7 @@ pub mod slice {
         Windows { v: s, size }
     }
 
+    #[cfg(not(badc_next))]
     pub fn swap_with_slice<T>(s: &mut [T], other: &mut [T]) {
         assert!(s.len() == other.len(), "destination and source slices have different lengths");
         for i in 0..s.len() {
@@ -1910,6 +1969,12 @@ pub mod slice {
         }
         Result::Err(lo)
     }
+
+    #[cfg(not(badc_next))]
+    pub use self::__range_index::{__index_bounds, __index_bounds_mut};
+    #[cfg(not(badc_next))]
+    mod __range_index {
+    use super::*;
 
     impl<T> crate::ops::Index<usize> for [T] {
         type Output = T;
@@ -2152,6 +2217,7 @@ pub mod slice {
         ) -> &mut [T] {
             __index_bounds_mut(self, index)
         }
+    }
     }
 
     pub struct SliceSplit<T, P> {
@@ -2582,6 +2648,14 @@ pub mod slice {
         (prefix, middle, suffix)
     }
 
+    #[cfg(badc_next)]
+    pub use crate::__index::SliceIndex;
+    #[cfg(not(badc_next))]
+    pub use self::__slice_index::SliceIndex;
+    #[cfg(not(badc_next))]
+    mod __slice_index {
+    use super::*;
+
     pub trait SliceIndex<T: ?Sized> {
         type Output: ?Sized;
         fn get(self, slice: &T) -> Option<&Self::Output>;
@@ -2685,27 +2759,33 @@ pub mod slice {
         crate::ops::RangeToInclusive<usize>, r, _len => __inclusive_pair(0..=r.end);
         (crate::ops::Bound<usize>, crate::ops::Bound<usize>), r, len => __bound_pair(r, len);
     }
+    }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub struct Utf8Chunk {
         valid: &str,
         invalid: &[u8],
     }
 
+    #[cfg(not(badc_next))]
     impl Utf8Chunk {
         pub fn valid(&self) -> &str { self.valid }
         pub fn invalid(&self) -> &[u8] { self.invalid }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Clone, Debug)]
     pub struct Utf8Chunks {
         source: &[u8],
     }
 
+    #[cfg(not(badc_next))]
     impl Utf8Chunks {
         pub fn source(&self) -> &[u8] { self.source }
     }
 
+    #[cfg(not(badc_next))]
     impl crate::iter::Iterator for Utf8Chunks {
         type Item = Utf8Chunk;
         fn next(&mut self) -> Option<Utf8Chunk> {
@@ -2733,8 +2813,13 @@ pub mod slice {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub fn utf8_chunks(s: &[u8]) -> Utf8Chunks {
         Utf8Chunks { source: s }
+    }
+    #[cfg(badc_next)]
+    pub fn utf8_chunks(s: &[u8]) -> crate::str::Utf8Chunks<'_> {
+        crate::str::Utf8Chunks::__new(s)
     }
 
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -23,7 +23,11 @@ impl Lowerer<'_> {
         let (span, ty) = (e.span, self.ty_of(e)?);
         let kind = match &e.kind {
             ExprKind::IntLit { value, .. } => HirExprKind::IntLit(value.get() as i128),
-            ExprKind::FloatLit(f) => HirExprKind::FloatLit(f.value),
+            ExprKind::FloatLit(f) => HirExprKind::FloatLit(match f.raw.parse::<f32>() {
+                // Rounded once, from the decimal digits.
+                Ok(v) if ty == TY_F32 => f64::from(v),
+                _ => f.value,
+            }),
             ExprKind::BoolLit(b) => HirExprKind::BoolLit(*b),
             ExprKind::CharLit(c) => HirExprKind::CharLit(u32::from(*c)),
             ExprKind::ByteLit(b) => HirExprKind::IntLit(i128::from(*b)),
@@ -54,7 +58,7 @@ impl Lowerer<'_> {
                 else_expr,
             } => {
                 let cond = Box::new(self.expr_to(cond, TY_BOOL)?);
-                let then_blk = Box::new(self.block(then_blk, ty)?);
+                let then_blk = Box::new(self.branch(then_blk, ty)?);
                 let else_expr = match else_expr {
                     Some(x) => Some(Box::new(self.expr_to(x, ty)?)),
                     None => None,
@@ -85,14 +89,14 @@ impl Lowerer<'_> {
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty)?,
             ExprKind::Loop { label, body } => {
                 let label_id = self.enter(label.as_ref(), true, ty);
-                let body = Box::new(self.block(body, TY_UNIT)?);
+                let body = Box::new(self.branch(body, TY_UNIT)?);
                 self.leave();
                 HirExprKind::Loop { label_id, body }
             }
             ExprKind::While(w) => {
                 let id = self.enter(w.label.as_ref(), true, ty);
                 let cond = Box::new(self.expr_to(&w.cond, TY_BOOL)?);
-                let then_blk = Box::new(self.block(&w.body, TY_UNIT)?);
+                let then_blk = Box::new(self.branch(&w.body, TY_UNIT)?);
                 self.leave();
                 let kind = HirExprKind::If {
                     cond,
@@ -214,10 +218,14 @@ impl Lowerer<'_> {
             ExprKind::InlineAsm(_) | ExprKind::NakedAsm(_) => {
                 return self.err(span, "inline assembly is not lowered yet");
             }
-            ExprKind::FormatPrint(_)
-            | ExprKind::FormatWrite(_)
-            | ExprKind::Panic(_)
-            | ExprKind::AssertEq(_) => {
+            // TODO: the macro expands to a call that formats the message.
+            ExprKind::Panic(p) => {
+                let text = p.fmt.as_deref().unwrap_or("explicit panic");
+                let fmt = Some(text.replace('{', "{{").replace('}', "}}"));
+                let args = Vec::new();
+                HirExprKind::Panic(Box::new(HirPanic { fmt, args }))
+            }
+            ExprKind::FormatPrint(_) | ExprKind::FormatWrite(_) | ExprKind::AssertEq(_) => {
                 return self.err(span, "the macro is not expanded by its rules");
             }
         };
@@ -326,6 +334,21 @@ impl Lowerer<'_> {
         })
     }
 
+    /// The block of a branch or of a loop, with which the variables of a `super let` in it end.
+    fn branch(&mut self, b: &Block, to: TypeId) -> Res<HirBlock> {
+        let is_super = |s: &Stmt| matches!(&s.kind, StmtKind::Let(l) if l.is_super);
+        if !b.stmts.iter().any(is_super) {
+            return self.block(b, to);
+        }
+        let inner = self.block_expr(b, to)?;
+        Ok(HirBlock {
+            ty: inner.ty,
+            span: inner.span,
+            stmts: Vec::new(),
+            tail: Some(Box::new(inner)),
+        })
+    }
+
     pub(super) fn block_expr(&mut self, b: &Block, to: TypeId) -> Res<HirExpr> {
         let block = Box::new(self.block(b, to)?);
         let ty = block.ty;
@@ -359,7 +382,12 @@ impl Lowerer<'_> {
         };
         let s = self.scrutinee(init, &[&l.pat], Some(ty))?;
         let Some(b) = &l.else_blk else {
-            return self.bind(s, &l.pat, span, out);
+            let first = self.frame().locals.0.len();
+            self.bind(s, &l.pat, span, out)?;
+            for local in &mut self.frame().locals.0[first..] {
+                local.is_super = l.is_super;
+            }
+            return Ok(());
         };
         let otherwise = self.block_expr(b, TY_NEVER)?;
         let (pat, lets) = self.arm(&s, &l.pat, false)?;

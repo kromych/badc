@@ -368,6 +368,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref() && ty_args.is_empty()
                 && !self.sema.types.is_unsized(item_ty)
                 && !matches!(&receiver.kind, ExprKind::Array(_))
@@ -522,6 +523,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref() && method == "into_iter"
                 && ty_args.is_empty()
                 && args.is_empty()

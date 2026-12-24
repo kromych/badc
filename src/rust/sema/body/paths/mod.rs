@@ -1602,6 +1602,7 @@ impl<'a> BodyChecker<'a> {
                                 span,
                             }),
                             method: mname.clone(),
+                            span,
                             ty_args: if mname == "try_into" {
                                 parent_ty_args.to_vec()
                             } else {
@@ -1772,6 +1773,7 @@ impl<'a> BodyChecker<'a> {
                             kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                                 receiver: Box::new(recv_e),
                                 method: mname.clone(),
+                                span,
                                 ty_args: ty_args.to_vec(),
                                 args: call_args,
                             })),

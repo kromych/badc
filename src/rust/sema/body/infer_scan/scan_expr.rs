@@ -131,6 +131,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && method == "into"
                     && ty_args.is_empty()
@@ -248,6 +249,7 @@ impl<'a> BodyChecker<'a> {
                         method: cm,
                         ty_args: cta,
                         args: cargs,
+                        ..
                     } = __mc.as_ref()
                     && cm == "collect"
                     && cta.is_empty()
@@ -784,6 +786,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && matches!(method.as_str(), "as_mut_ptr" | "as_ptr")
                     && ty_args.is_empty()
@@ -1930,6 +1933,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && is_var_path(receiver, name)
                     && matches!(method.as_str(), "pop" | "pop_front" | "pop_back")
@@ -2408,6 +2412,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 self.scan_method_call_var_hint(name, expr, receiver, method, ty_args, args)
             }

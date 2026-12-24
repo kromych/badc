@@ -1745,7 +1745,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         let ret_param = rsegs[0].as_str();
                         let mut non_self_idx = 0usize;
-                        for p in &fdecl.params {
+                        for p in fdecl.params.iter() {
                             let FnParam::Typed { pat, ty: pte, .. } = p else {
                                 continue;
                             };
@@ -1837,7 +1837,7 @@ impl<'a> BodyChecker<'a> {
                     let mut fn_inf_t = BTreeMap::new();
                     let mut fn_inf_c = BTreeMap::new();
                     let mut non_self_idx = 0usize;
-                    for p in &fdecl.params {
+                    for p in fdecl.params.iter() {
                         let FnParam::Typed { pat, ty: pte, .. } = p else {
                             continue;
                         };

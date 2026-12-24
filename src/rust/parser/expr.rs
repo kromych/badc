@@ -165,7 +165,7 @@ impl<'a> Parser<'a> {
             }
 
             // `let` binding statement (with optional `else { ... }`).
-            if self.at_kw(Kw::Let) {
+            if self.at_kw(Kw::Let) || self.at_super_let() {
                 let st = self.parse_let_stmt(true);
                 self.skip_macros = prev_skip;
                 let st = st?;
@@ -339,7 +339,12 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn at_super_let(&self) -> bool {
+        self.at_kw(Kw::Super) && self.peek(1).kind == TokenKind::Kw(Kw::Let)
+    }
+
     fn parse_let_stmt(&mut self, require_semi: bool) -> Result<Stmt, RustError> {
+        let is_super = self.eat_kw(Kw::Super);
         let start = self.expect_kw(Kw::Let)?;
         let pat = self.parse_pat()?;
         let ty = if self.eat(&TokenKind::Colon) {
@@ -369,6 +374,7 @@ impl<'a> Parser<'a> {
                 ty,
                 init,
                 else_blk,
+                is_super,
             })),
             span: start.merge(end),
         })
@@ -948,6 +954,7 @@ impl<'a> Parser<'a> {
                         kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                             receiver: Box::new(base),
                             method: name,
+                            span: fspan.merge(end),
                             ty_args,
                             args,
                         })),
@@ -1435,6 +1442,7 @@ impl<'a> Parser<'a> {
                         span: start,
                     }),
                     method: String::from("push"),
+                    span: sp,
                     ty_args: Vec::new(),
                     args: vec![val],
                 })),
@@ -2170,7 +2178,11 @@ impl<'a> Parser<'a> {
                 let mut sub = self.sub_parser_for_proc_macro(expanded);
                 return sub.parse_expr();
             }
-            if let Some(def) = self.lookup_macro_path(&segs) {
+            let def = match self.lookup_macro_path(&segs) {
+                None => self.std_macro(&segs)?,
+                def => def,
+            };
+            if let Some(def) = def {
                 let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
                 if expanded.is_empty() {
                     return Ok(Expr {
@@ -2438,6 +2450,7 @@ impl<'a> Parser<'a> {
                 ty: None,
                 init: Some(init_buf),
                 else_blk: None,
+                is_super: false,
             })),
             span,
         };
@@ -2465,6 +2478,7 @@ impl<'a> Parser<'a> {
                     span,
                 }),
                 method: String::from("into_iter"),
+                span,
                 ty_args: Vec::new(),
                 args: Vec::new(),
             })),

@@ -219,6 +219,9 @@ impl Sema {
         class: BuiltinClass,
         name: &str,
     ) -> Option<(BuiltinClass, u32)> {
+        if crate::rust::next() {
+            return None;
+        }
         let decl = self.builtin_decl(class);
         let is_it = |it: &TraitItem| matches!(it, TraitItem::Fn(f) if f.name == name);
         match decl.items.iter().position(is_it) {

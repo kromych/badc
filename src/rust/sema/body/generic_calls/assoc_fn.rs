@@ -17,7 +17,7 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let mut param_tes: Vec<TypeExpr> = Vec::with_capacity(fdecl.params.len());
-        for p in &fdecl.params {
+        for p in fdecl.params.iter() {
             match p {
                 FnParam::SelfParam {
                     is_ref,
@@ -615,6 +615,7 @@ impl<'a> BodyChecker<'a> {
                         method: bm,
                         ty_args: bta,
                         args: bargs,
+                        ..
                     } = __mc.as_ref()
                     && matches!(bm.as_str(), "borrow" | "borrow_mut")
                     && bta.is_empty()

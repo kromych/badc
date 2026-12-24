@@ -27,7 +27,7 @@ use crate::c5::program::Program;
 pub use diag::{Phase, RustError};
 pub use hir::HirProgram;
 pub use irgen::{LowerOptions, lower_to_program};
-pub use macros::MacroDef;
+pub use macros::{MacroDef, StdMacros};
 pub use parser::{
     CfgContext, ParseEnv, ParseOutput, ProcMacroExpanderFn, parse, parse_with_cfg, parse_with_env,
     prescan_exported_macros, prescan_local_macro_aliases,
@@ -126,6 +126,7 @@ impl CompileOptions {
             test_mode: self.test_mode,
             flags: self.cfg_flags.clone(),
             key_values: self.cfg_kvs.clone(),
+            macros: Rc::clone(&self.library.macros),
         }
     }
 }
@@ -223,6 +224,7 @@ pub fn compile_graph_with_links(
 pub struct LibrarySources {
     pub core: Rc<str>,
     pub std: Rc<str>,
+    pub macros: Rc<StdMacros>,
 }
 
 impl LibrarySources {
@@ -231,15 +233,20 @@ impl LibrarySources {
     pub fn assemble<E>(
         mut replace: impl FnMut(&str) -> Result<Option<String>, E>,
     ) -> Result<LibrarySources, E> {
-        let mut parts = [String::from("\n"), String::from("\n")];
+        let mut parts = [String::from("\n"), String::from("\n"), String::new()];
         for (name, body) in library_files() {
             let text = replace(name)?;
-            parts[usize::from(name.starts_with("std/"))].push_str(text.as_deref().unwrap_or(body));
+            let part = match name {
+                "core/macros.rs" => 2,
+                _ => usize::from(name.starts_with("std/")),
+            };
+            parts[part].push_str(text.as_deref().unwrap_or(body));
         }
-        let [core, std] = parts;
+        let [core, std, macros] = parts;
         Ok(LibrarySources {
             core: core.into(),
             std: std.into(),
+            macros: Rc::new(StdMacros::new(macros.into())),
         })
     }
 

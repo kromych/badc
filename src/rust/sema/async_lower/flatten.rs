@@ -20,6 +20,7 @@ impl<'a> AwaitFlattener<'a> {
             ty,
             is_mut: false,
             is_param: false,
+            is_super: false,
             span,
         });
         id
@@ -35,6 +36,7 @@ impl<'a> AwaitFlattener<'a> {
                 | HirExprKind::IntLit(_)
                 | HirExprKind::FloatLit(_)
                 | HirExprKind::CharLit(_)
+                | HirExprKind::CallerLocation
                 | HirExprKind::SizeOf(_)
                 | HirExprKind::AlignOf(_)
                 | HirExprKind::StrLit(_)
@@ -1267,6 +1269,7 @@ impl<'a> AwaitFlattener<'a> {
             ty,
             is_mut: true,
             is_param: false,
+            is_super: false,
             span,
         });
         out.push(HirStmt::Let {
@@ -1962,6 +1965,7 @@ pub(super) fn compute_async_state_locals(
                     | HirExprKind::FloatLit(_)
                     | HirExprKind::BoolLit(_)
                     | HirExprKind::CharLit(_)
+                    | HirExprKind::CallerLocation
                     | HirExprKind::SizeOf(_)
                     | HirExprKind::AlignOf(_)
                     | HirExprKind::StrLit(_)
@@ -2178,6 +2182,7 @@ pub(super) fn compute_async_state_locals(
                     | HirExprKind::FloatLit(_)
                     | HirExprKind::BoolLit(_)
                     | HirExprKind::CharLit(_)
+                    | HirExprKind::CallerLocation
                     | HirExprKind::SizeOf(_)
                     | HirExprKind::AlignOf(_)
                     | HirExprKind::StrLit(_)

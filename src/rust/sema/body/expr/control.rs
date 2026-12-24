@@ -479,6 +479,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && method == "collect"
                     && ty_args.is_empty()
@@ -604,6 +605,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && method == "collect"
                     && ty_args.is_empty()
@@ -1073,6 +1075,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && method == "collect"
                     && ty_args.is_empty()
@@ -1284,6 +1287,7 @@ impl<'a> BodyChecker<'a> {
                             method,
                             ty_args,
                             args,
+                            ..
                         } = __mc.as_ref()
                         && method == "collect"
                         && ty_args.is_empty()
@@ -1588,6 +1592,7 @@ impl<'a> BodyChecker<'a> {
                     ty: None,
                     init: Some(ie),
                     else_blk: None,
+                    ..
                 } = __ls.as_ref()
                 && name == &segs[0]
                 && let Some((g, v, arg)) = extract_enum2_call(sema, mod_id, ie)
@@ -2704,6 +2709,7 @@ impl<'a> BodyChecker<'a> {
                             method: into_m,
                             ty_args: into_ta,
                             args: into_args,
+                            ..
                         } = __mc.as_ref()
                         && into_m == "into"
                         && into_ta.is_empty()

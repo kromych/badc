@@ -69,6 +69,7 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
         scopes: vec![Vec::new()],
         let_extend_scope: None,
         addr_slot_origin: hashbrown::HashMap::new(),
+        span: Span::DUMMY,
     };
     let res = ir.emit_structural_eq_addrs(la, ra, ty);
     ir.b.return_(res);

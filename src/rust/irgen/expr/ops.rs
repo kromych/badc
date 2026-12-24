@@ -2,27 +2,6 @@
 
 use super::*;
 
-fn overflow_message(op: BinOpKind) -> &'static str {
-    match op {
-        BinOpKind::Add => "attempt to add with overflow",
-        BinOpKind::Sub => "attempt to subtract with overflow",
-        BinOpKind::Mul => "attempt to multiply with overflow",
-        BinOpKind::Div => "attempt to divide with overflow",
-        BinOpKind::Rem => "attempt to calculate the remainder with overflow",
-        BinOpKind::Shl => "attempt to shift left with overflow",
-        BinOpKind::Shr => "attempt to shift right with overflow",
-        _ => unreachable!("not a checked operator"),
-    }
-}
-
-fn zero_divisor_message(op: BinOpKind) -> &'static str {
-    if op == BinOpKind::Div {
-        "attempt to divide by zero"
-    } else {
-        "attempt to calculate the remainder with a divisor of zero"
-    }
-}
-
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn eval_if(
         &mut self,
@@ -666,7 +645,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let hi = self.b.binop_imm(BinOp::Ne, hi, 0);
             bad = self.b.binop(BinOp::Or, bad, hi);
         }
-        self.trap_if(bad, overflow_message(op));
+        self.trap_if(bad, Check::overflow(op), &[]);
         amt
     }
 
@@ -714,13 +693,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let known = self.b.peek_imm(r);
         if known.is_none_or(|k| k == 0) {
             let zero = self.b.binop_imm(BinOp::Eq, r, 0);
-            self.trap_if(zero, zero_divisor_message(op));
+            self.trap_if(zero, Check::zero_divisor(op), &[]);
         }
         if kind.signed() && known.is_none_or(|k| k == -1) {
             let minus_one = self.b.binop_imm(BinOp::Eq, r, -1);
             let min = self.b.binop_imm(BinOp::Eq, l, kind.min_val() as i64);
             let bad = self.b.binop(BinOp::And, minus_one, min);
-            self.trap_if(bad, overflow_message(op));
+            self.trap_if(bad, Check::overflow(op), &[]);
         }
     }
 
@@ -740,7 +719,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             BinOpKind::Sub => cmp128(&mut self.b, BinOpKind::Lt, alo, ahi, blo, bhi, false),
             _ => return,
         };
-        self.trap_if(bad, overflow_message(op));
+        self.trap_if(bad, Check::overflow(op), &[]);
     }
 
     pub(crate) fn eval_binary_values(
@@ -843,7 +822,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if self.m.runtime_checks {
                         let dz = self.b.binop(BinOp::Or, blo, bhi);
                         let is_z = self.b.binop_imm(BinOp::Eq, dz, 0);
-                        self.trap_if(is_z, zero_divisor_message(op));
+                        self.trap_if(is_z, Check::zero_divisor(op), &[]);
                         if signed {
                             let ones = self.b.binop(BinOp::And, blo, bhi);
                             let minus_one = self.b.binop_imm(BinOp::Eq, ones, -1);
@@ -851,7 +830,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             let hi_min = self.b.binop_imm(BinOp::Eq, ahi, i64::MIN);
                             let min = self.b.binop(BinOp::And, lo_zero, hi_min);
                             let bad = self.b.binop(BinOp::And, minus_one, min);
-                            self.trap_if(bad, overflow_message(op));
+                            self.trap_if(bad, Check::overflow(op), &[]);
                         }
                     }
                     let (qlo, qhi, remlo, remhi) = if signed {
@@ -957,7 +936,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && let Some(kind) = kind
                 {
                     let bad = self.overflows(op, (l, r), (wide, res), kind);
-                    self.trap_if(bad, overflow_message(op));
+                    self.trap_if(bad, Check::overflow(op), &[]);
                 }
                 res
             }

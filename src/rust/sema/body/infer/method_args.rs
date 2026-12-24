@@ -213,6 +213,7 @@ impl<'a> BodyChecker<'a> {
                         ty,
                         init,
                         else_blk,
+                        ..
                     } = __ls.as_ref();
                     if let Some(ie) = init
                         && let Some(ts) = self.scan_expr_for_method_args(

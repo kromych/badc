@@ -36,6 +36,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && method == "try_into"
             && ty_args.is_empty()
@@ -86,6 +87,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && method == "collect"
             && ty_args.is_empty()
@@ -97,6 +99,7 @@ impl<'a> BodyChecker<'a> {
                     method: map_m,
                     ty_args: map_ty_args,
                     args: map_args,
+                    ..
                 } = __mc.as_ref()
                 && map_m == "map"
                 && map_ty_args.is_empty()
@@ -518,6 +521,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && method == "into"
             && ty_args.is_empty()
@@ -554,6 +558,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && matches!(method.as_str(), "partition" | "unzip")
             && ty_args.is_empty()
@@ -795,6 +800,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref()
             {
                 let r = (|| -> Result<HirExpr, RustError> {
@@ -1034,6 +1040,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && method == "collect"
             && ty_args.is_empty()

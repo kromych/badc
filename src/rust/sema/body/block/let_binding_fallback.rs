@@ -581,6 +581,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc6.as_ref()
                         && ty_args.is_empty()
                         && ((method == "unwrap" && args.is_empty())
@@ -596,6 +597,7 @@ impl<'a> BodyChecker<'a> {
                     method: dc_m,
                     ty_args: dc_ta,
                     args: dc_args,
+                    ..
                 } = __mc.as_ref()
                 && matches!(dc_m.as_str(), "downcast_ref" | "downcast_mut")
                 && dc_ta.is_empty()
@@ -1401,7 +1403,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let mut fn_params = Vec::with_capacity(tpl.decl.params.len());
                 let mut ok = true;
-                for p in &tpl.decl.params {
+                for p in tpl.decl.params.iter() {
                     if let FnParam::Typed { ty: pte, .. } = p
                         && let Some(pt) =
                             self.try_resolve_under(pte, tpl.mod_id, None, None, &inf_t, &inf_c)

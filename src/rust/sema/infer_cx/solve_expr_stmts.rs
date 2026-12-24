@@ -488,6 +488,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 let rty = self.lower_value_expr(receiver, env);
                 let _ = self.unify_method_call(
@@ -845,6 +846,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         ty,
                         init,
                         else_blk,
+                        ..
                     } = __ls.as_ref();
                     let mut ie_mentions = !prune;
                     let eff_ty = if let Some(ie) = init {

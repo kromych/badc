@@ -868,6 +868,7 @@ impl<'a> BodyChecker<'a> {
             let eff_egid = self.unwrap_generic_type_alias(raw_egid);
             let self_gp = vec![GenericParam::Type(Box::new(TypeGenericParam {
                 name: String::from("Self"),
+                bounds: Vec::new(),
                 trait_bounds: Vec::new(),
                 trait_bound_args: Vec::new(),
                 assoc_bounds: Vec::new(),

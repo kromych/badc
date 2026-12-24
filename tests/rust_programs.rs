@@ -171,4 +171,4 @@ macro_rules! topics {
     )*};
 }
 
-topics!(constants opaque_types);
+topics!(bounds constants declarations opaque_types);

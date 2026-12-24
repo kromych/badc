@@ -68,7 +68,9 @@ impl Sema {
                     self.declare_adt(mod_id, item);
                 }
                 ItemKind::TypeAlias(__ta) => {
-                    let TypeAliasDecl { name, generics, ty } = __ta.as_ref();
+                    let TypeAliasDecl {
+                        name, generics, ty, ..
+                    } = __ta.as_ref();
                     // Resolve TAIT (`pub type Foo<T> = Outer<impl Trait>;`) using any same-module
                     // `#[define_opaque(Foo)]` function's concrete return constructor type args.
                     let is_guessed = !crate::rust::next() && super::type_expr_has_impl_trait(ty);
@@ -1362,9 +1364,11 @@ impl Sema {
                         is_negative: false,
                         is_default: false,
                         generics: Vec::new(),
+                        where_clause: Vec::new(),
                         where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),
                         trait_path: None,
+                        trait_span: Span::DUMMY,
                         target: imp.block.target,
                         items: generic_items,
                         span: imp.block.span,

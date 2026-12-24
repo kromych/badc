@@ -260,6 +260,7 @@ impl Sema {
         let decl = FnDecl {
             name: format!("start_{name}"),
             generics: Vec::new(),
+            where_clause: Vec::new(),
             where_assoc_bounds: Vec::new(),
             where_trait_bounds: Vec::new(),
             is_unsafe: false,

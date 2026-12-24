@@ -15,6 +15,7 @@ mod files;
 mod format_args;
 mod item;
 mod locals;
+mod old_bounds;
 mod pat;
 mod path;
 mod scan;
@@ -45,7 +46,7 @@ pub use cfg::CfgContext;
 use expand::CallSite;
 use files::{Dirs, ModuleFile};
 
-pub(crate) type GenericArgList = (Vec<GenericArg>, Vec<(String, TypeExpr)>);
+pub(crate) type GenericArgList = (Vec<GenericArg>, Vec<AssocConstraint>);
 
 const MAX_NESTING: usize = 256;
 
@@ -222,7 +223,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) nesting: usize,
     /// The blocks with items that were parsed since the start of the current item.
     pub(crate) blocks: Rc<RefCell<Vec<BlockItems>>>,
-    /// The bounds of associated types inside the generics that the next where clause completes.
+    /// The bounds of associated types inside the generics that the next where clause completes,
+    /// for the old type checker.
     pub(crate) implied_bounds: WhereBounds,
     /// The variables of the patterns parsed so far that are not in scope yet.
     pub(crate) bound: Vec<Local>,

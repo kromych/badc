@@ -1473,6 +1473,7 @@ impl<'a> BodyChecker<'a> {
                                 let synth = format!("$hint_it_{}", inf_t.len());
                                 all_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
                                     name: synth.clone(),
+                                    bounds: Vec::new(),
                                     trait_bounds: bounds.clone(),
                                     trait_bound_args: bound_args.clone(),
                                     assoc_bounds: assoc_bounds.clone(),

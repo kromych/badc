@@ -19,11 +19,9 @@ pub mod panic {
         Ok(f())
     }
 
-    // TODO: auto traits, with the impls that the references and cells of the library need.
-    pub trait UnwindSafe {}
-    pub trait RefUnwindSafe {}
-    impl<T: ?Sized> UnwindSafe for T {}
-    impl<T: ?Sized> RefUnwindSafe for T {}
+    // TODO: the impls that the references and cells of the library need.
+    pub auto trait UnwindSafe {}
+    pub auto trait RefUnwindSafe {}
 
     #[derive(Default)]
     pub struct AssertUnwindSafe<T>(pub T);

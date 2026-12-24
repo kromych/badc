@@ -297,3 +297,55 @@ static A: u8 = A + 1;
 fn main() { println!("{A}"); }
 -- error
 1:16 encountered static that tried to access itself during initialization
+== constants in the headers of impls
+use std::ops::Index;
+struct A; const N: usize = pick(&[2, 3]) as usize; const fn pick(s: &[u8]) -> u8 { s[0] }
+const M: usize = { let v = [5u8, 6]; let r: &[u8] = &v; r.len() + V.0[1] as usize };
+struct V2([u8; 2]); const V: V2 = V2([1, 2]);
+impl Index<[u8; N]> for A { type Output = str; fn index(&self, i: [u8; N]) -> &str { ["a", "b"][i[0] as usize] } }
+impl AsRef<[u8; M]> for A { fn as_ref(&self) -> &[u8; M] { &[9; M] } }
+trait T { const K: usize; }
+impl T for [u8; N] { const K: usize = N + 1; }
+impl T for [u8; M] { const K: usize = M; }
+impl From<[u8; <[u8; 2] as T>::K]> for A { fn from(_: [u8; 3]) -> A { A } }
+fn main() {
+    let s = "lifetime"; println!("{} {}", &s[1..], &s[..2]);
+    let b = Some(Box::new(5u8)); println!("{:?} {:?}", b.as_ref().map(Box::as_ref), &A[[1, 0]]);
+    println!("{:?} {}", A.as_ref(), { let _: A = [0u8; 3].into(); 7 });
+}
+-- prints
+ifetime li
+Some(5) "b"
+[9, 9, 9, 9] 7
+== types with lengths that depend on their own layout
+use std::mem::{size_of, MaybeUninit, ManuallyDrop};
+struct A { b: Option<Box<A>>, c: std::rc::Weak<A>, d: Vec<A>, e: fn(A) -> A, f: *const (u8, A), g: std::marker::PhantomData<A>, h: [Box<A>; 0] }
+enum E { L(Box<E>), M(Vec<(u8, E)>), N, O(&'static [E]) }
+struct T<X: ?Sized> { n: u16, p: Option<std::rc::Rc<T<[u8]>>>, x: X }
+struct K { x: [u8; size_of::<Option<Box<K>>>()], n: Option<Box<K>> }
+struct Two<X> { a: X, b: Option<Box<Two<Two2>>> }
+struct Two2(u8, u32);
+fn main() {
+    println!("{} {} {}", size_of::<A>(), size_of::<T<u64>>(), size_of::<&T<[u8]>>());
+    println!("{} {} {}", size_of::<K>(), size_of::<Two<u8>>(), size_of::<Option<(MaybeUninit<Box<A>>, ManuallyDrop<Box<A>>)>>());
+    println!("{:?} {}", std::mem::offset_of!(T<u64>, x), size_of::<E>() <= 32);
+}
+-- prints
+56 32 16
+16 16 16
+24 true
+== a length that needs itself
+struct S { a: [u8; std::mem::size_of::<S>()] }
+fn main() {}
+-- error
+1:20 cycle detected when evaluating type-level constant
+== a length that is not evaluated by any use
+struct S<T> { a: [T; 3 - 4] }
+fn main() {}
+-- error
+1:22 attempt to compute `3_usize - 4_usize`, which would overflow
+== a signature with a constant that fails
+fn f(x: [u8; [1, 2][2]]) {}
+fn main() {}
+-- error
+1:14 index out of bounds: the length is 2 but the index is 2

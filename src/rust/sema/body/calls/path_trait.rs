@@ -512,6 +512,7 @@ impl<'a> BodyChecker<'a> {
                     Vec::with_capacity(1 + trait_decl.generics.len() + tm.generics.len());
                 self_and_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("Self"),
+                    bounds: Vec::new(),
                     default: None,
                     fn_bound: None,
                     trait_bounds: Vec::new(),
@@ -1179,6 +1180,8 @@ impl<'a> BodyChecker<'a> {
                                     | TypeExprKind::ImplTrait(_)
                                     | TypeExprKind::ImplFn(_)
                                     | TypeExprKind::DynTrait(_)
+                                    | TypeExprKind::Impl(_)
+                                    | TypeExprKind::Dyn(_)
                                     | TypeExprKind::Infer => true,
                                     TypeExprKind::Path { segs, args } => {
                                         (segs.first().map(String::as_str) == Some("Self")

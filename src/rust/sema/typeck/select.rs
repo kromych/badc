@@ -9,7 +9,7 @@ use hashbrown::HashMap;
 use super::super::generics::GenericTypeId;
 use super::super::{Sema, TraitId};
 use super::defs::*;
-use super::infer::{Infer, VarKind, is_instance, parts};
+use super::infer::{Infer, VarKind, all_parts, is_instance};
 use super::opaque::Defining;
 use super::ty::*;
 use crate::rust::ast::FnKind;
@@ -38,7 +38,8 @@ pub(crate) struct Lang {
     pub fn_ptr: Option<TraitId>,
     /// `Fn`, `FnMut`, and `FnOnce`.
     callable: [(FnKind, Option<TraitId>); 3],
-    auto: Vec<TraitId>,
+    /// The traits that hold for every type.
+    always: Vec<TraitId>,
     pub boxed: Option<GenericTypeId>,
 }
 
@@ -113,15 +114,7 @@ pub(crate) struct Cx<'a> {
 impl Lang {
     fn new(sema: &Sema) -> Self {
         let get = |m: &str, n: &str| sema.core_trait_id(m, n);
-        let auto = [
-            ("marker", "Send"),
-            ("marker", "Sync"),
-            ("marker", "Unpin"),
-            ("marker", "MetaSized"),
-            ("marker", "PointeeSized"),
-            ("panic", "UnwindSafe"),
-            ("panic", "RefUnwindSafe"),
-        ];
+        let always = [get("marker", "MetaSized"), get("marker", "PointeeSized")];
         Self {
             sized: get("marker", "Sized"),
             copy: get("marker", "Copy"),
@@ -134,7 +127,7 @@ impl Lang {
             coerce_unsized: get("ops", "CoerceUnsized"),
             fn_ptr: get("ops", "FnPtr"),
             callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
-            auto: auto.iter().filter_map(|(m, n)| get(m, n)).collect(),
+            always: always.into_iter().flatten().collect(),
             boxed: sema.core_box_gid(),
         }
     }
@@ -319,13 +312,18 @@ impl<'a> Cx<'a> {
         }
         let mut out = match self.kind(ty) {
             TyKind::Proj(t, _, _) if t == FN_ONCE => Vec::new(),
-            TyKind::Proj(t, n, args) => match self.sema.assoc_bounds(t, n) {
-                Ok(b) => b
-                    .iter()
+            TyKind::Proj(t, n, args) => {
+                let declared = self.sema.assoc_bounds(t, n).unwrap_or_default();
+                let declared = declared.iter();
+                let mut out: Vec<Pred> = declared
                     .map(|p| p.subst(&mut self.sema.tys, &args))
-                    .collect(),
-                Err(_) => Vec::new(),
-            },
+                    .collect();
+                // A bound `Trait<Name: ..>` of the type that has this one.
+                let of = args[0].ty().map(|of| self.bounds_of(of));
+                let of = of.iter().flat_map(|b| b.iter());
+                out.extend(of.filter(|p| p.self_ty(&self.sema.tys) == ty).cloned());
+                out
+            }
             TyKind::Opaque(d, i, args) => match self.sema.def_info(d) {
                 Ok(info) => {
                     let b = Rc::clone(&info.opaques[i as usize]);
@@ -405,7 +403,10 @@ impl<'a> Cx<'a> {
     /// Finds what makes `tr` hold. The variables of `tr` are not bound yet.
     pub fn select(&mut self, tr: &TraitRef, depth: u32) -> Answer<Selection> {
         let self_ty = self.shallow(tr.self_ty());
-        if self.lang.auto.contains(&tr.trait_id) || self.is_error(self_ty) {
+        // TODO: an auto trait does not hold for a type with a part for which it does not hold.
+        let holds = self.sema.traits[tr.trait_id.0 as usize].decl.is_auto
+            || self.lang.always.contains(&tr.trait_id);
+        if holds || self.is_error(self_ty) {
             return Answer::Yes(Selection::Builtin(Vec::new()));
         }
         if self.is_var(self_ty) {
@@ -493,7 +494,7 @@ impl<'a> Cx<'a> {
 
     /// The arguments with which the header of the impl is `tr`.
     pub fn match_impl(&mut self, idx: usize, tr: &TraitRef) -> Option<Vec<Arg>> {
-        let info = self.sema.trait_impl(idx)?;
+        let info = self.sema.trait_impl(idx).ok()?;
         let args = self.fresh_args(&info.generics);
         let header = info.trait_ref.as_ref()?;
         let header = self.sema.tys.subst_args(&header.args, &args);
@@ -511,7 +512,7 @@ impl<'a> Cx<'a> {
 
     /// The bounds of the impl for `args`.
     pub(super) fn impl_bounds(&mut self, idx: usize, args: &[Arg]) -> Vec<Pred> {
-        let Some(info) = self.sema.trait_impl(idx) else {
+        let Ok(info) = self.sema.trait_impl(idx) else {
             return Vec::new();
         };
         let preds = info.preds.iter();
@@ -890,11 +891,7 @@ impl<'a> Cx<'a> {
                 kind => Some(matches!(kind, TyKind::FnPtr(_)).then(Vec::new)),
             };
         }
-        let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
-        if decl.is_auto {
-            return Some(Some(Vec::new()));
-        }
-        if decl.is_alias {
+        if self.sema.traits[tr.trait_id.0 as usize].decl.is_alias {
             let info = self.sema.trait_info(tr.trait_id).ok()?;
             let supers = info.supers.iter();
             let supers = supers.map(|p| p.subst(&mut self.sema.tys, &tr.args));
@@ -953,7 +950,7 @@ impl<'a> Cx<'a> {
                     args: args.into(),
                 })])
             }
-            _ => self.known_impl(tr).then(Vec::new),
+            _ => None,
         }
     }
 
@@ -970,25 +967,6 @@ impl<'a> Cx<'a> {
             is_c_abi: info.sig.is_c_abi,
             is_variadic: info.sig.is_variadic,
         }))))
-    }
-
-    /// Whether the type table knows of an impl for concrete types.
-    fn known_impl(&mut self, tr: &TraitRef) -> bool {
-        let args = self.infer.resolve_args(&mut self.sema.tys, &tr.args);
-        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL | HAS_OPAQUE | HAS_ERROR;
-        if self.sema.tys.args_have(&args, open) {
-            return false;
-        }
-        let types: Vec<Ty> = args.iter().filter_map(Arg::ty).collect();
-        let mut ids = Vec::with_capacity(types.len());
-        for t in types {
-            match self.sema.type_id_of(t) {
-                Ok(id) => ids.push(id),
-                Err(_) => return false,
-            }
-        }
-        self.sema
-            .type_implements_trait_with_args(ids[0], tr.trait_id, &ids[1..])
     }
 
     /// What the projection `proj` stands for.
@@ -1061,26 +1039,20 @@ impl<'a> Cx<'a> {
                         None => Projected::Maybe,
                     }
                 }
-                _ => self.known_projection(&args, trait_id, name),
+                TyKind::FnDef(..) => match self.fn_ptr_of(self_ty) {
+                    Some(ptr) => {
+                        let mut args = args.to_vec();
+                        args[0] = Arg::Ty(ptr);
+                        let proj = TyKind::Proj(trait_id, name, args.into());
+                        let proj = self.sema.tys.mk(proj);
+                        self.project(proj, depth + 1)
+                    }
+                    None => Projected::No,
+                },
+                _ => Projected::No,
             },
             Answer::Maybe => Projected::Maybe,
             Answer::No => Projected::No,
-        }
-    }
-
-    fn known_projection(&mut self, args: &[Arg], trait_id: TraitId, name: Symbol) -> Projected {
-        let args = self.infer.resolve_args(&mut self.sema.tys, args);
-        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL | HAS_OPAQUE;
-        if self.sema.tys.args_have(&args, open) {
-            return Projected::No;
-        }
-        let Some(Ok(id)) = args[0].ty().map(|t| self.sema.type_id_of(t)) else {
-            return Projected::No;
-        };
-        let name = String::from(self.sema.tys.name(name));
-        match self.sema.resolve_assoc_type(id, Some(trait_id), &name) {
-            Some(t) => Projected::Ty(self.sema.ty_of(t)),
-            None => Projected::No,
         }
     }
 
@@ -1123,35 +1095,45 @@ impl<'a> Cx<'a> {
             }
             _ => return ty,
         }
-        match self.project(ty, depth) {
+        let key = self.resolve(ty);
+        if let Some(t) = self.infer.projected(key) {
+            return self.shallow(t);
+        }
+        let to = match self.project(ty, depth) {
             Projected::Ty(t) => t,
-            Projected::Rigid => ty,
+            Projected::Rigid | Projected::No => return ty,
             Projected::Maybe => {
                 let var = self.fresh();
                 self.require(Pred::Proj(ty, var), depth);
                 var
             }
-            Projected::No => ty,
-        }
+        };
+        self.infer.set_projected(key, to);
+        to
     }
 
     fn normalize_parts(&mut self, ty: Ty, depth: u32) -> Ty {
         let kind = self.sema.tys.kind(ty).clone();
-        let mut map = HashMap::new();
-        parts(&kind, &mut |t| {
-            map.entry(t).or_insert(t);
-        });
-        for (from, to) in &mut map {
+        let mut replace = Replace::parts_of(&kind);
+        for (from, to) in &mut replace.types {
             *to = self.normalize_at(*from, depth);
         }
-        self.sema.tys.fold_parts(ty, &mut Replace(map))
+        for (from, to) in &mut replace.consts {
+            *to = self.normalize_const(*from);
+        }
+        self.sema.tys.fold_parts(ty, &mut replace)
+    }
+
+    /// `c` with the value of an expression. [`Sema::check_type_constants`] reports its error.
+    fn normalize_const(&mut self, c: Const) -> Const {
+        self.sema.evaluated(c).unwrap_or(Const::Error)
     }
 
     pub fn normalize_args(&mut self, args: &[Arg]) -> Vec<Arg> {
         args.iter()
             .map(|a| match a {
                 Arg::Ty(t) => Arg::Ty(self.normalize(*t)),
-                Arg::Const(_) => *a,
+                Arg::Const(c) => Arg::Const(self.normalize_const(*c)),
             })
             .collect()
     }
@@ -1250,18 +1232,39 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// Replaces the types in the map.
-pub(super) struct Replace(pub HashMap<Ty, Ty>);
+/// Replaces the types and constants of which a type consists.
+pub(super) struct Replace {
+    pub types: HashMap<Ty, Ty>,
+    pub consts: HashMap<Const, Const>,
+}
+
+impl Replace {
+    /// Each part of `kind`, as its own replacement.
+    pub fn parts_of(kind: &TyKind) -> Self {
+        let mut out = Self {
+            types: HashMap::new(),
+            consts: HashMap::new(),
+        };
+        all_parts(kind, &mut |part| match part {
+            Arg::Ty(t) => _ = out.types.insert(t, t),
+            Arg::Const(c) => _ = out.consts.insert(c, c),
+        });
+        out
+    }
+}
 
 impl Folder for Replace {
     fn ty(&mut self, _: &mut TyTable, _: Ty) -> Option<Ty> {
         None
     }
+    fn konst(&mut self, c: Const) -> Const {
+        self.consts.get(&c).copied().unwrap_or(c)
+    }
     fn flags(&self) -> u8 {
         u8::MAX
     }
     fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
-        &mut self.0
+        &mut self.types
     }
 }
 

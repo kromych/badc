@@ -13,7 +13,10 @@ impl Sema {
         let mut errors = Vec::new();
         for (_, later) in self.overlapping_impls() {
             let span = self.trait_impls[later].block.span;
-            let header = self.trait_impl(later).and_then(|i| i.trait_ref.clone());
+            let header = self
+                .trait_impl(later)
+                .ok()
+                .and_then(|i| i.trait_ref.clone());
             let Some(tr) = header else {
                 continue;
             };

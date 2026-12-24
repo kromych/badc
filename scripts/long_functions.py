@@ -25,11 +25,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 500
 CEILING = 0
 
-FN = re.compile(r"^(\s*)(?:pub(?:\([a-z]+\))? )?(?:const )?(?:unsafe )?(?:extern \"C\" )?fn (\w+)")
-TEST_MOD = re.compile(r"^(\s*)mod \w+ \{")
+VISIBILITY = r"(?:pub(?:\((?:crate|self|super|in [\w:]+)\))? )?"
+FN = re.compile(r"^(\s*)" + VISIBILITY + r"(?:const )?(?:unsafe )?(?:extern \"C\" )?fn (\w+)")
+TEST_MOD = re.compile(r"^(\s*)" + VISIBILITY + r"mod \w+ \{")
 TEST_FILE = re.compile(
     r"^[ \t]*#\[cfg\(test\)\]\n(?:[ \t]*#\[(?!path)[^\n]*\n)*"
-    r"(?:[ \t]*#\[path = \"([^\"]+)\"\]\n)?[ \t]*(?:pub(?:\([a-z]+\))? )?mod (\w+);",
+    r"(?:[ \t]*#\[path = \"([^\"]+)\"\]\n)?[ \t]*" + VISIBILITY + r"mod (\w+);",
     re.M,
 )
 OPAQUE = re.compile(
@@ -123,11 +124,11 @@ def self_test() -> int:
         "        a: usize,",
         "    ) -> usize;",
         "#[cfg(test)]",
-        "mod tests {",
+        "pub(super) mod tests {",
         "    fn in_test() {",
         "    }",
         "}",
-        "    pub fn nested() {",
+        "    pub(in crate::compiler) fn nested() {",
         "        if x {",
         "        }",
         "    }",
@@ -148,7 +149,7 @@ def self_test() -> int:
             "src/a/mod.rs": "#[cfg(test)]\nmod tests;\n" + text,
             "src/a/tests.rs": long,
             "src/a/tests/more.rs": long,
-            "src/b.rs": '#[cfg(test)]\n#[path = "b_checks.rs"]\nmod checks;\n',
+            "src/b.rs": '#[cfg(test)]\n#[path = "b_checks.rs"]\npub(in crate::b) mod checks;\n',
             "src/b_checks.rs": long,
         }.items():
             (root / name).parent.mkdir(parents=True, exist_ok=True)

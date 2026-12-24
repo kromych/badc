@@ -16,14 +16,13 @@ use alloc::vec::Vec;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::const_eval::ConstVal;
-use super::{
-    FnSig, GidNameRef, PendingFn, Sema, TypeNameRef, compute_link_name, has_attr,
-    parse_inline_attrs,
-};
+use super::resolve::fn_head;
+use super::{FnSig, GidNameRef, PendingFn, Sema, TypeNameRef};
 
 pub(crate) type VtableSlot = (Option<TraitId>, String, Option<(FnDecl, usize)>);
 
@@ -159,7 +158,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             if let Some(&gid) = self.modules[mod_id].generic_types.get(name) {
                 return Some(gid);
             }
@@ -210,7 +209,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&ev) = self.modules[m].generic_enum_variants.get(name) {
@@ -265,7 +264,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&tid) = self.modules[m].traits.get(name) {
@@ -294,7 +293,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&gid) = self.modules[m].generic_fns.get(name) {
@@ -1369,41 +1368,21 @@ impl Sema {
                 {
                     subst
                         .trait_bound_args
-                        .entry(String::from("__self_is_ty_param"))
+                        .entry(String::from("$self_is_ty_param"))
                         .or_default();
                 }
             }
         }
 
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = is_c_abi(decl.abi.as_deref());
-        let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
-        let is_cold = has_attr(attrs, "cold");
         self.record_fn_attrs(fid, &decl.name, attrs);
         let prefix = if let Some(st) = self_ty {
             self.types.type_name(st)
         } else {
             self.modules[mod_id].path_prefix.clone()
         };
-        let raw_link = compute_link_name(&prefix, &decl.name, attrs, true);
-        let link_name = format!("{raw_link}__m{}", fid.0);
-
-        self.fn_sigs.push(FnSig {
-            name: decl.name.clone(),
-            link_name,
-            is_exported: false,
-            is_c_abi,
-            is_inline,
-            is_always_inline,
-            is_noinline,
-            is_cold,
-            self_param: None,
-            params: Vec::new(),
-            ret: TY_UNIT,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        let head = fn_head(&prefix, decl, attrs);
+        self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         self.mono_fns.insert(cache_key.clone(), fid);
         // Record associated-type trait bounds on the return type (e.g. `fn inputs(self) -> I::FnInputTys`
         // where `I: Interner` and `type FnInputTys: SliceLike`, or `fn sig_as_fn_ptr_ty(self) -> I::Ty`

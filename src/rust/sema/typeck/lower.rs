@@ -51,7 +51,7 @@ impl Sema {
             Name::Trait(FN_ONCE) => String::from("FnOnce"),
             Name::Trait(t) => self.traits[t.0 as usize].decl.name.clone(),
             Name::Def(d) => match self.def(d) {
-                Def::Fn(f) => self.fn_sigs[f.0 as usize].name.clone(),
+                Def::Fn(f) => self.fn_sigs[f.0 as usize].head.name.clone(),
                 Def::Extern(e) => self.extern_fns[e.0 as usize].name.clone(),
                 Def::Free(g) => self.generic_fns[g.0 as usize].name.clone(),
                 Def::Inherent(i, k) => match &self.generic_impls[i].block.items[k as usize].kind {
@@ -632,7 +632,7 @@ impl<'a> Lower<'a> {
         for (i, (lhs, path, args)) in w.traits.iter().enumerate() {
             let ty = self.ty(lhs)?;
             if let ([name], [GenericArg::Type(te)]) = (&path[..], &args[..])
-                && name == "__fn_bound"
+                && name == "$fn"
                 && let TypeExprKind::ImplFn(fb) = &te.kind
             {
                 self.fn_bound(ty, fb, out)?;

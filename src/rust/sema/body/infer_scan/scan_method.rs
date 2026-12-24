@@ -1470,7 +1470,7 @@ impl<'a> BodyChecker<'a> {
                                 } = __it.as_ref()
                                 && (!bound_args.is_empty() || !assoc_bounds.is_empty())
                             {
-                                let synth = format!("__hint_it_{}", inf_t.len());
+                                let synth = format!("$hint_it_{}", inf_t.len());
                                 all_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
                                     name: synth.clone(),
                                     trait_bounds: bounds.clone(),

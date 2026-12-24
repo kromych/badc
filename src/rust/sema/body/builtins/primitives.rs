@@ -152,7 +152,7 @@ impl<'a> BodyChecker<'a> {
             if matches!(method, "to_le_bytes" | "to_be_bytes" | "to_ne_bytes") && args.is_empty() {
                 let nbytes = self.sema.types.size_of(rty) as usize;
                 let arr_ty = self.sema.types.intern_array(TY_U8, nbytes as u64);
-                let lid = self.alloc_local(String::from("__int_b"), rty, false, false, span);
+                let lid = self.alloc_local(LocalName::temp("int_b"), rty, false, false, span);
                 let is_be = method == "to_be_bytes";
                 let mut elems = Vec::with_capacity(nbytes);
                 for i in 0..nbytes {
@@ -383,7 +383,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if method == "is_nan" && args.is_empty() {
-                let lid = self.alloc_local(String::from("__fnan"), rty, false, false, span);
+                let lid = self.alloc_local(LocalName::temp("fnan"), rty, false, false, span);
                 return Ok(Some(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
@@ -530,7 +530,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
-                let lid = self.alloc_local(String::from("__fsgn"), rty, false, false, span);
+                let lid = self.alloc_local(LocalName::temp("fsgn"), rty, false, false, span);
                 let lref = HirExpr {
                     kind: HirExprKind::Local(lid),
                     ty: rty,
@@ -641,7 +641,7 @@ impl<'a> BodyChecker<'a> {
                 }));
             }
             if method == "fract" && args.is_empty() {
-                let lid = self.alloc_local(String::from("__ffract_x"), rty, false, false, span);
+                let lid = self.alloc_local(LocalName::temp("ffract_x"), rty, false, false, span);
                 let rx = HirExpr {
                     kind: HirExprKind::Local(lid),
                     ty: rty,
@@ -760,7 +760,7 @@ impl<'a> BodyChecker<'a> {
                 && args.len() == nargs
             {
                 return self
-                    .call_core_helper("__fmath", hname, &[], recv.clone(), args, expected, span)
+                    .call_core_helper("$fmath", hname, &[], recv.clone(), args, expected, span)
                     .map(Some);
             }
             if method == "recip" && args.is_empty() {
@@ -1150,7 +1150,7 @@ impl<'a> BodyChecker<'a> {
                     TypeKind::Struct(st) => st.name.clone(),
                     _ => String::new(),
                 });
-            let r_lid = self.alloc_local(String::from("__sg_rng"), rty, false, false, span);
+            let r_lid = self.alloc_local(LocalName::temp("sg_rng"), rty, false, false, span);
             prefix_stmts.push(HirStmt::Let {
                 pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {
@@ -1260,10 +1260,10 @@ impl<'a> BodyChecker<'a> {
             }
             _ => unreachable!(),
         };
-        let sl_lid = self.alloc_local(String::from("__sg_sl"), sl_expr.ty, false, false, span);
-        let len_lid = self.alloc_local(String::from("__sg_len"), TY_USIZE, false, false, span);
-        let st_lid = self.alloc_local(String::from("__sg_s"), TY_USIZE, false, false, span);
-        let en_lid = self.alloc_local(String::from("__sg_e"), TY_USIZE, false, false, span);
+        let sl_lid = self.alloc_local(LocalName::temp("sg_sl"), sl_expr.ty, false, false, span);
+        let len_lid = self.alloc_local(LocalName::temp("sg_len"), TY_USIZE, false, false, span);
+        let st_lid = self.alloc_local(LocalName::temp("sg_s"), TY_USIZE, false, false, span);
+        let en_lid = self.alloc_local(LocalName::temp("sg_e"), TY_USIZE, false, false, span);
         let sl_use = |s: Span| HirExpr {
             kind: HirExprKind::Local(sl_lid),
             ty: sl_expr.ty,
@@ -1504,7 +1504,7 @@ impl<'a> BodyChecker<'a> {
             _ => return Ok(None),
         };
         let sl_ty = sl_expr.ty;
-        let sl_lid = self.alloc_local(String::from("__sti_sl"), sl_ty, false, false, span);
+        let sl_lid = self.alloc_local(LocalName::temp("sti_sl"), sl_ty, false, false, span);
         let sl_use = HirExpr {
             kind: HirExprKind::Local(sl_lid),
             ty: sl_ty,
@@ -1716,9 +1716,9 @@ impl<'a> BodyChecker<'a> {
             };
             let sl_hb = self.coerce_expr(hb, res_ty)?;
             let helper = if is_mut_sl {
-                "__index_bounds_mut"
+                "$index_bounds_mut"
             } else {
-                "__index_bounds"
+                "$index_bounds"
             };
             let cm = self.sema.core_mod_id.ok_or_else(|| {
                 RustError::new(Phase::Sema, span, "built-in `core::slice` is unavailable")
@@ -1748,7 +1748,7 @@ impl<'a> BodyChecker<'a> {
                 span,
             }));
         }
-        let rng_lid = self.alloc_local(String::from("__slice_rng"), hr.ty, false, false, span);
+        let rng_lid = self.alloc_local(LocalName::temp("slice_rng"), hr.ty, false, false, span);
         let rng_expr = HirExpr {
             kind: HirExprKind::Local(rng_lid),
             ty: hr.ty,
@@ -1865,9 +1865,9 @@ impl<'a> BodyChecker<'a> {
             _ => unreachable!(),
         };
 
-        let a_lid = self.alloc_local(String::from("__chk_a"), rty, false, false, span);
-        let b_lid = self.alloc_local(String::from("__chk_b"), rty, false, false, span);
-        let r_lid = self.alloc_local(String::from("__chk_r"), rty, false, false, span);
+        let a_lid = self.alloc_local(LocalName::temp("chk_a"), rty, false, false, span);
+        let b_lid = self.alloc_local(LocalName::temp("chk_b"), rty, false, false, span);
+        let r_lid = self.alloc_local(LocalName::temp("chk_r"), rty, false, false, span);
         let signed = self.sema.types.is_signed_int(rty);
         let a_expr = HirExpr {
             kind: HirExprKind::Local(a_lid),
@@ -2072,7 +2072,7 @@ impl<'a> BodyChecker<'a> {
         let harg = self.check_expr(arg, None)?;
         let val = self.auto_deref_all(harg);
         let vty = val.ty;
-        let vlid = self.alloc_local(String::from("__rng_v"), vty, false, false, span);
+        let vlid = self.alloc_local(LocalName::temp("rng_v"), vty, false, false, span);
         let vref = HirExpr {
             kind: HirExprKind::Local(vlid),
             ty: vty,

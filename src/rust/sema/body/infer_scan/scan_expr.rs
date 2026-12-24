@@ -671,9 +671,9 @@ impl<'a> BodyChecker<'a> {
                         &e.kind,
                         ExprKind::Block { block, .. }
                             if block.tail.as_deref().is_some_and(|t| {
-                                is_var_path(t, "__v")
-                                    || is_var_path(t, "__vec_lit")
-                                    || is_var_path(t, "__vec_buf")
+                                is_var_path(t, "$v")
+                                    || is_var_path(t, "$vec_lit")
+                                    || is_var_path(t, "$vec_buf")
                             })
                     ) && super::super::ast_util::expr_has_untyped_num_lit(e)
                 };

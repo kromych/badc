@@ -32,6 +32,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use super::ast::*;
+use super::cursor::{Cursor, Mark};
 use super::diag::{Phase, RustError};
 use super::hygiene::Contexts;
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
@@ -78,7 +79,7 @@ pub struct ParseEnv<'a> {
     /// The files that the scan has read for a module, in the order of its declarations.
     files: RefCell<BTreeMap<ModId, VecDeque<ModuleFile>>>,
     /// The expansions that the scan has made, by the stream and the position of the invocation.
-    expansions: RefCell<BTreeMap<(u32, usize), Expansion>>,
+    expansions: RefCell<BTreeMap<(u32, Mark), Expansion>>,
     /// The number of token streams so far.
     streams: Cell<u32>,
     recursion_limit: Cell<usize>,
@@ -179,9 +180,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) place: Place,
     /// The number of the token stream, if it was scanned.
     pub(crate) stream: u32,
-    pub(crate) tokens: Cow<'a, [Token]>,
-    pub(crate) eof_tok: Token,
-    pub(crate) pos: usize,
+    cursor: Cursor<'a>,
     /// Whether the parse only looks for the end of a macro fragment.
     pub(crate) skip_macros: bool,
     pub(crate) no_bare_plus_type: bool,
@@ -197,14 +196,11 @@ pub(crate) struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     pub(crate) fn new(env: &'a ParseEnv<'a>, tokens: Cow<'a, [Token]>, place: Place) -> Self {
-        let end = tokens.last().map_or(Span::DUMMY, |t| t.span);
         Self {
             env,
             place,
             stream: 0,
-            tokens,
-            eof_tok: Token::new(TokenKind::Eof, end),
-            pos: 0,
+            cursor: Cursor::new(tokens),
             skip_macros: false,
             no_bare_plus_type: false,
             gen_buf_name: None,
@@ -241,11 +237,16 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn cur(&self) -> &Token {
-        self.tokens.get(self.pos).unwrap_or(&self.eof_tok)
+        self.cursor.cur()
     }
 
     pub(crate) fn peek(&self, offset: usize) -> &Token {
-        self.tokens.get(self.pos + offset).unwrap_or(&self.eof_tok)
+        self.cursor.peek(offset)
+    }
+
+    /// The span of the last token taken.
+    fn prev_span(&self) -> Span {
+        self.cursor.prev_span()
     }
 
     pub(crate) fn at(&self, kind: &TokenKind) -> bool {
@@ -262,10 +263,32 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn bump(&mut self) -> Token {
         let tok = self.cur().clone();
-        if self.pos < self.tokens.len() && self.tokens[self.pos].kind != TokenKind::Eof {
-            self.pos += 1;
-        }
+        self.cursor.skip(1);
         tok
+    }
+
+    /// Whether the current token begins with the character `kind`: `>>` begins with `>`.
+    fn at_first(&self, kind: &TokenKind) -> bool {
+        self.at(kind)
+            || self
+                .cur()
+                .kind
+                .split()
+                .is_some_and(|(first, _)| first == *kind)
+    }
+
+    /// Takes the character `kind`, which can be the first one of an operator.
+    fn eat_first(&mut self, kind: &TokenKind) -> bool {
+        self.cursor.eat_first(kind)
+    }
+
+    fn expect_first(&mut self, kind: &TokenKind) -> Result<Span, RustError> {
+        let span = self.cur().span;
+        if self.eat_first(kind) {
+            Ok(span)
+        } else {
+            self.expect(kind)
+        }
     }
 
     pub(crate) fn eat(&mut self, kind: &TokenKind) -> bool {
@@ -454,8 +477,8 @@ impl<'a> Parser<'a> {
         span: Span,
     ) -> Result<Vec<Token>, RustError> {
         self.check_depth(&def.name, span)?;
-        let prober = |tokens: &[Token], start: usize, frag: FragSpec| -> Option<usize> {
-            let mut sub = self.sub_parser_slice(&tokens[start..]);
+        let prober = |tokens: &[Token], frag: FragSpec| -> Option<Mark> {
+            let mut sub = self.sub_parser_slice(tokens);
             sub.skip_macros = true;
             sub.blocks = Rc::default();
             let is_ok = match frag {
@@ -469,7 +492,8 @@ impl<'a> Parser<'a> {
                 FragSpec::Meta => sub.parse_attr_meta().is_ok(),
                 _ => false,
             };
-            (is_ok && sub.pos > 0).then_some(start + sub.pos)
+            let end = sub.cursor.mark();
+            (is_ok && end > Mark::START).then_some(end)
         };
         let imports = match def.site {
             Some(site) => self.env.names.borrow().named_imports(site),
@@ -514,7 +538,7 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            if self.at(&TokenKind::Lt) {
+            if self.at_generic_args() {
                 let _ = self.parse_type_generic_args()?;
                 if self.at(&TokenKind::ColonColon)
                     && matches!(
@@ -530,7 +554,10 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.at(&TokenKind::ColonColon) {
-                if self.peek(1).kind == TokenKind::Lt || self.peek(1).kind == TokenKind::LParen {
+                if matches!(
+                    self.peek(1).kind,
+                    TokenKind::Lt | TokenKind::Shl | TokenKind::LParen
+                ) {
                     self.bump();
                     continue;
                 }

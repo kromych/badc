@@ -18,11 +18,6 @@ pub(super) enum PathStyle {
 }
 
 impl Parser<'_> {
-    /// The span of the last token taken.
-    pub(super) fn prev_span(&self) -> Span {
-        self.tokens[self.pos.saturating_sub(1)].span
-    }
-
     fn at_item_segment(&self) -> bool {
         self.at(&TokenKind::ColonColon) && matches!(self.peek(1).kind, TokenKind::Ident(_))
     }
@@ -79,7 +74,7 @@ impl Parser<'_> {
                 self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
             }
         }
-        self.expect_closing_angle()?;
+        self.expect_first(&TokenKind::Gt)?;
         self.expect(&TokenKind::ColonColon)?;
         let mut item = self.parse_item_of(self_ty, style)?;
         (item.trait_path, item.trait_args) = (trait_path, trait_args);
@@ -128,9 +123,10 @@ impl Parser<'_> {
         &mut self,
     ) -> Result<Option<Box<QualifiedPathExpr>>, RustError> {
         let start = self.cur().span;
-        if !self.eat_opening_angle() {
+        if !self.at_generic_args() {
             return Ok(None);
         }
+        self.eat_first(&TokenKind::Lt);
         let (q, _) = self.parse_qualified(start, PathStyle::Expr)?;
         Ok(Some(Box::new(QualifiedPathExpr {
             self_ty: q.self_ty,

@@ -569,7 +569,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Struct(st)
                 if st.name.starts_with("Box<")
                     && st.fields.len() == 1
-                    && st.fields[0].name == "__ptr"
+                    && st.fields[0].name == "$ptr"
                     && !self.types().is_fat_ptr(st.fields[0].ty)
                     && !spec.contains('p') =>
             {
@@ -586,7 +586,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             TypeKind::Struct(st)
                 if (st.name.starts_with("Rc<") || st.name.starts_with("Arc<"))
                     && st.fields.len() == 1
-                    && (st.fields[0].name == "__rc_ptr" || st.fields[0].name == "__arc_ptr")
+                    && (st.fields[0].name == "$rc_ptr" || st.fields[0].name == "$arc_ptr")
                     && !spec.contains('p') =>
             {
                 let a = self.materialize_addr(val, ty);

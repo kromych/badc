@@ -337,7 +337,7 @@ impl<'a> BodyChecker<'a> {
                                 };
                                 let ret_ty = self.sema.fn_sigs[fid.0 as usize].ret;
                                 let tmp_lid = self.alloc_local(
-                                    String::from("__fn_ptr_dbg"),
+                                    LocalName::temp("fn_ptr_dbg"),
                                     ptr_u8,
                                     false,
                                     false,

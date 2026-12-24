@@ -1488,7 +1488,7 @@ impl<'a> BodyChecker<'a> {
             let mut in_scope_tids: Vec<TraitId> = Vec::new();
             let mut mcur = Some(self.mod_id);
             while let Some(mid) = mcur {
-                for &tid in self.sema.modules[mid].traits.values() {
+                for tid in self.sema.modules[mid].trait_ids() {
                     if !in_scope_tids.contains(&tid) {
                         in_scope_tids.push(tid);
                     }

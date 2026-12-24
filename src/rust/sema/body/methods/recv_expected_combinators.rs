@@ -2311,7 +2311,7 @@ impl<'a> BodyChecker<'a> {
                 let in_scope = self.traits_in_scope_for_method(method);
                 let self_param_te = TypeExpr {
                     kind: TypeExprKind::Path {
-                        segs: vec![String::from("__RevSelf")],
+                        segs: vec![String::from("$RevSelf")],
                         args: ThinVec::new(),
                     },
                     span,
@@ -2347,7 +2347,7 @@ impl<'a> BodyChecker<'a> {
                     let ret_replaced =
                         super::super::ast_util::replace_self_type_expr(ret_te, &self_param_te);
                     let mut all_gens = vec![GenericParam::Type(Box::new(TypeGenericParam {
-                        name: String::from("__RevSelf"),
+                        name: String::from("$RevSelf"),
                         trait_bounds: Vec::new(),
                         trait_bound_args: Vec::new(),
                         assoc_bounds: Vec::new(),
@@ -2368,7 +2368,7 @@ impl<'a> BodyChecker<'a> {
                         tr_mod,
                         None,
                     );
-                    if let Some(&tty) = inf_t.get("__RevSelf")
+                    if let Some(&tty) = inf_t.get("$RevSelf")
                         && !self.sema.types.is_unsized(tty)
                     {
                         if tr_matched.is_some_and(|prev| prev != tty) {

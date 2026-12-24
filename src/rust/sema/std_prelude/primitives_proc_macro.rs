@@ -514,8 +514,11 @@ pub mod proc_macro {
 
     static __AVAILABLE: crate::sync::atomic::AtomicBool =
         crate::sync::atomic::AtomicBool::new(false);
-    pub fn __set_available(v: bool) {
-        __AVAILABLE.store(v, crate::sync::atomic::Ordering::Relaxed);
+    /// For the program that runs the macros of a crate.
+    pub mod bridge {
+        pub fn enter() {
+            super::__AVAILABLE.store(true, crate::sync::atomic::Ordering::Relaxed);
+        }
     }
     pub fn is_available() -> bool {
         __AVAILABLE.load(crate::sync::atomic::Ordering::Relaxed)

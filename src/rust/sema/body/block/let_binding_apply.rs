@@ -67,9 +67,9 @@ impl<'a> BodyChecker<'a> {
                 fn is_vec_init_expr(e: &Expr) -> bool {
                     match &e.kind {
                         ExprKind::Block { block: vb, .. } => vb.tail.as_deref().is_some_and(|t| {
-                            is_var_path(t, "__v")
-                                || is_var_path(t, "__vec_lit")
-                                || is_var_path(t, "__vec_buf")
+                            is_var_path(t, "$v")
+                                || is_var_path(t, "$vec_lit")
+                                || is_var_path(t, "$vec_buf")
                                 || is_vec_init_expr(t)
                         }),
                         ExprKind::Call { callee, .. } => matches!(

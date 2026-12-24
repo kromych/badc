@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use super::item::{has_attr, path_attr};
 use super::{ParseEnv, Parser, Place};
 use crate::rust::ast::*;
+use crate::rust::cursor::Mark;
 use crate::rust::diag::RustError;
 use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope, Unexpanded};
 use crate::rust::span::Span;
@@ -18,7 +19,7 @@ use crate::rust::token::{Kw, Token, TokenKind};
 /// An invocation in item position.
 struct Call {
     /// The token stream of the invocation, and where in it the invocation starts.
-    at: (u32, usize),
+    at: (u32, Mark),
     segs: Vec<String>,
     args: Vec<Token>,
     span: Span,
@@ -41,11 +42,12 @@ pub(super) fn scan(env: &ParseEnv<'_>, stream: u32, tokens: &[Token], place: Pla
 }
 
 /// Scans the items that start at the tokens `starts` of `p`, those of a block.
-pub(super) fn scan_items(p: &Parser<'_>, starts: &[usize]) {
+pub(super) fn scan_items(p: &Parser<'_>, starts: &[Mark]) {
     let (env, calls) = (p.env, Vec::new());
     let mut scan = Scan { env, calls };
     for &start in starts {
-        let mut item = p.sub_parser_slice(&p.tokens[start..]);
+        let tokens = p.cursor.from(start);
+        let mut item = p.sub_parser_slice(&tokens);
         // The parse reports the error.
         let _ = scan.item(&mut item);
     }
@@ -70,8 +72,8 @@ impl Scan<'_> {
         };
         let is_enabled = self.env.cfg.attrs_enabled(&attrs);
         while is_enabled && !p.at_eof() && !p.at(&TokenKind::RBrace) {
-            let start = p.pos;
-            if self.item(p).is_err() || p.pos == start {
+            let start = p.cursor.mark();
+            if self.item(p).is_err() || p.cursor.mark() == start {
                 break;
             }
         }
@@ -118,7 +120,7 @@ impl Scan<'_> {
         } else if p.at_kw(Kw::Mod) {
             self.module(p, &attrs, is_enabled)?;
         } else if p.at_macro_call() {
-            let at = (p.stream, p.pos);
+            let at = (p.stream, p.cursor.mark());
             let (segs, start) = p.parse_simple_path()?;
             let (args, end) = p.parse_item_macro_args()?;
             if is_enabled {
@@ -138,7 +140,8 @@ impl Scan<'_> {
             }
             for nested in p.skip_item()? {
                 if is_enabled {
-                    let mut sub = p.sub_parser_slice(&p.tokens[nested..]);
+                    let tokens = p.cursor.from(nested);
+                    let mut sub = p.sub_parser_slice(&tokens);
                     sub.place.module = self.env.names.borrow_mut().block(p.place.module);
                     // The parse reports the error.
                     let _ = self.item(&mut sub);
@@ -156,7 +159,7 @@ impl Scan<'_> {
     ) -> Result<(), RustError> {
         let start = p.expect_kw(Kw::Mod)?;
         let (name, end) = p.expect_ident()?;
-        let (open, is_file) = (p.pos, p.eat(&TokenKind::Semi));
+        let (open, is_file) = (p.cursor.mark(), p.eat(&TokenKind::Semi));
         if !is_file {
             p.expect(&TokenKind::LBrace)?;
         }
@@ -186,7 +189,7 @@ impl Scan<'_> {
             (core::mem::replace(&mut p.place, place).text, is_open)
         };
         if !is_file {
-            p.pos = open;
+            p.cursor.reset(open);
             p.skip_delimited_group();
         }
         if is_open || (is_enabled && has_attr(attrs, "macro_use")) {

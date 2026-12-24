@@ -98,7 +98,7 @@ impl<'a> Parser<'a> {
 
     /// A pattern, or `..` with an optional binding.
     pub(super) fn parse_pat_elem(&mut self) -> Result<PatElem, RustError> {
-        let start = self.pos;
+        let start = self.cursor.mark();
         let frag = self.eat(&TokenKind::FragOpen(FragGroup::Pat));
         let by_ref = self.eat_kw(Kw::Ref);
         let is_mut = self.eat_kw(Kw::Mut);
@@ -107,7 +107,7 @@ impl<'a> Parser<'a> {
             && self.peek(1).kind == TokenKind::At
         {
             binding = Some((name.clone(), self.cur().context));
-            self.pos += 2;
+            self.cursor.skip(2);
         }
         let is_binding = by_ref || is_mut || binding.is_some();
         if self.eat(&TokenKind::DotDot)
@@ -121,7 +121,7 @@ impl<'a> Parser<'a> {
             });
             return Ok(PatElem::Rest(binding));
         }
-        self.pos = start;
+        self.cursor.reset(start);
         self.parse_pat().map(PatElem::Pat)
     }
 
@@ -156,17 +156,9 @@ impl<'a> Parser<'a> {
                 self.bump();
                 PatKind::Wildcard
             }
-            TokenKind::And => {
-                self.bump();
+            TokenKind::And | TokenKind::AndAnd => {
+                self.eat_first(&TokenKind::And);
                 self.parse_ref_pat()?
-            }
-            TokenKind::AndAnd => {
-                self.bump();
-                let kind = self.parse_ref_pat()?;
-                let span = start.merge(self.prev_span());
-                let inner = Box::new(Pat { kind, span });
-                let mutable = false;
-                PatKind::Ref { mutable, inner }
             }
             TokenKind::Kw(Kw::Ref | Kw::Mut) => {
                 let by_ref = self.eat_kw(Kw::Ref);

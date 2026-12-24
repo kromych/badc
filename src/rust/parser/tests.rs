@@ -569,10 +569,13 @@ fn procedural_macros_in_every_place() {
 fn order_of_attributes_and_derives() {
     let text = "
         use pm::{Note, note};
+        macro_rules! f { ($($t:tt)*) => { 1 } }
         mod a { use super::*; #[note(x y)] #[derive(Note, Clone)] #[repr(C)] struct S { #[cfg(any())] a: u8, b: u8 } }
         mod b { use super::*; #[derive(Clone, Note)] #[cfg_attr(all(), repr(C), note(z))] struct S; }
         mod c { use super::*; #[derive(Copy)] #[derive(Note)] #[derive(Clone)] #[repr(C)] struct S; }
-        mod d { use super::*; #[derive(Note)] enum E { A = f!(#[$x] #[cfg(any())] 1) } }";
+        mod d { use super::*; #[derive(Note)] enum E { A = f!(#[$x] #[cfg(any())] 1) } }
+        mod e { use super::*; #[derive(Note)] struct S<T: Into<u8>>(Vec<Vec<T>>, &'static &'static u8) where Vec<Vec<T>>: Sized; }
+        mod f { use super::*; #[derive(Note)] struct S<T, #[cfg(any())] U: Into<Vec<u8>>>(T); }";
     let expected = [
         "a::DERIVED = \"# [ repr ( C ) ] struct S { b : u8 }\"",
         "a::NOTE = \"x y | # [ derive ( Note , Clone ) ] # [ repr ( C ) ] struct S { # [ cfg ( any ( ) ) ] a : u8 , b : u8 }\"",
@@ -580,6 +583,8 @@ fn order_of_attributes_and_derives() {
         "b::DERIVED = \"# [ repr ( C ) ] # [ note ( z ) ] struct S ;\"",
         "c::DERIVED = \"# [ derive ( Clone ) ] # [ repr ( C ) ] struct S ;\"",
         "d::DERIVED = \"enum E { A = f ! ( # [ $ x ] # [ cfg ( any ( ) ) ] 1 ) }\"",
+        "e::DERIVED = \"struct S < T : Into < u8 >> ( Vec < Vec < T >>, & 'static & 'static u8 ) where Vec < Vec < T >>: Sized ;\"",
+        "f::DERIVED = \"struct S < T , > ( T ) ;\"",
     ];
     check(&[("main.rs", text)], &expected);
     let text = "#[derive(Missing)] struct S;";

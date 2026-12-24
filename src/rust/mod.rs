@@ -4,6 +4,7 @@
 //! `source -> lexer::lex (ra-ap-rustc_lexer) -> parser::parse (+ macro_rules!) -> sema::analyze (+ exhaustiveness) -> irgen::lower_to_program -> badc::Program`
 
 pub mod ast;
+mod cursor;
 pub mod diag;
 pub mod hir;
 pub mod hygiene;
@@ -198,11 +199,12 @@ pub fn compile_source_with_options(source: &str, opts: &CompileOptions) -> Resul
 }
 
 /// The texts of the bundled library: the macros that are defined by rules, `core` with `alloc`,
-/// and `std`.
+/// the files of `core::arch`, and `std`.
 #[derive(Clone)]
 pub struct LibrarySources {
     pub macros: Rc<str>,
     pub core: Rc<str>,
+    pub arch: Rc<str>,
     pub std: Rc<str>,
 }
 
@@ -212,17 +214,24 @@ impl LibrarySources {
     pub fn assemble<E>(
         mut replace: impl FnMut(&str) -> Result<Option<String>, E>,
     ) -> Result<LibrarySources, E> {
-        let mut parts = [String::new(), String::from("\n"), String::from("\n")];
+        let mut parts = ["", "\n", "\n", "\n"].map(String::from);
         for (name, body) in library_files() {
             let text = replace(name)?;
             let part = match name {
                 "core/macros.rs" => 0,
-                _ => 1 + usize::from(name.starts_with("std/")),
+                _ if name.starts_with("core/arch_") => 2,
+                _ if name.starts_with("std/") => 3,
+                _ => 1,
             };
             parts[part].push_str(text.as_deref().unwrap_or(body));
         }
-        let [macros, core, std] = parts.map(Rc::from);
-        Ok(LibrarySources { macros, core, std })
+        let [macros, core, arch, std] = parts.map(Rc::from);
+        Ok(LibrarySources {
+            macros,
+            core,
+            arch,
+            std,
+        })
     }
 }
 

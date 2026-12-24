@@ -101,3 +101,36 @@ fn run() -> i32 {
 "#;
     run_rust_both(src, 42);
 }
+
+/// `>>`, `>=`, `&&`, and the like are two tokens where the grammar expects their first character.
+#[test]
+fn operators_that_are_two_tokens() {
+    let src = r#"
+trait Id { type T; }
+impl<A> Id for A { type T = A; }
+struct W<T>(T);
+impl<T> W<W<T>> { fn inner(self) -> T { self.0.0 } }
+impl W<<W<u8> as Id>::T> { fn byte(&self) -> u8 { self.0.0 } }
+fn double(x: &&mut i32) -> i32 { **x * 2 }
+macro_rules! inside { ($o:ident < $t:ty >) => { stringify!($o, $t) } }
+macro_rules! var { ($n:ident : $t:ty = $e:expr) => { let $n: $t = $e; } }
+macro_rules! args { ($($t:ty),* > $rest:tt) => { [$(core::mem::size_of::<$t>()),*, $rest] } }
+fn main() {
+    let v: Vec<Vec<u8>>= vec![vec![1]];
+    let add = |_: i32||y: i32| y + 1;
+    let inner = <<W<W<i32>> as Id>::T as Id>::T::inner;
+    let mut n = 4;
+    let refs = &&5;
+    let &&five = refs;
+    var!(o: Option<Option<u8>>= Some(Some(6)));
+    let found = [v[0][0] as i32, add(1)(2), double(&&mut n), inner(W(W(7))), W(W(8u8)).byte() as i32, five, o.unwrap().unwrap() as i32];
+    if found != [1, 3, 8, 7, 8, 5, 6] { std::process::exit(1) }
+    if inside!(Vec<Vec<u8>>) != "Vec, Vec<u8>" { std::process::exit(2) }
+    if args!(u8, Option<Box<u8>>> 3) != [1, 8, 3] { std::process::exit(3) }
+    let none = || || 9;
+    if none()() != 9 || !(true&&!false||false) { std::process::exit(4) }
+    std::process::exit(42)
+}
+"#;
+    run_rust_both(src, 42);
+}

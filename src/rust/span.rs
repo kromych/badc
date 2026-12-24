@@ -80,6 +80,11 @@ pub struct Source {
 }
 
 impl Source {
+    /// Whether an identifier that begins with `__` is private to the library in this text.
+    pub fn hides_names(&self) -> bool {
+        self.origin == Origin::Library && self.name != SourceMap::ARCH
+    }
+
     fn end(&self) -> u32 {
         self.start + self.text.len() as u32
     }
@@ -173,12 +178,15 @@ impl SourceMap {
     /// The names of the texts of the bundled library.
     pub const MACROS: &'static str = "<macros>";
     pub const CORE: &'static str = "<core>";
+    /// The parts of `core::arch` whose names begin with `__` in the interface of the library.
+    pub const ARCH: &'static str = "<arch>";
     pub const STD: &'static str = "<std>";
 
     pub fn add_library(&self, library: &LibrarySources) -> Result<(), RustError> {
         let texts = [
             (Self::MACROS, &library.macros),
             (Self::CORE, &library.core),
+            (Self::ARCH, &library.arch),
             (Self::STD, &library.std),
         ];
         for (name, text) in texts {

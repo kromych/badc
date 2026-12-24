@@ -11,13 +11,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use super::cursor::Mark;
 use super::diag::{Phase, RustError};
 use super::hygiene::{Contexts, MacroId};
 use super::lexer;
 use super::macro_names::ModId;
 use super::span::{Source, Span};
 use super::token::{Delim, FragGroup, Token, TokenKind};
-use matcher::match_seq;
+use matcher::match_args;
 use transcribe::transcribe;
 
 pub const MAX_MACRO_DEPTH: usize = 256;
@@ -159,8 +160,7 @@ impl MacroDef {
     pub fn expand(&self, args: &[Token], site: &Site<'_>) -> Result<Vec<Token>, RustError> {
         for rule in self.rules.iter() {
             let mut bindings = Bindings::new();
-            let end = match_seq(&rule.matcher, args, 0, &mut bindings, site.probe);
-            if end == Some(args.len()) {
+            if match_args(&rule.matcher, args, &mut bindings, site.probe) {
                 return transcribe(self, &rule.template, &bindings, site);
             }
         }
@@ -169,8 +169,8 @@ impl MacroDef {
     }
 }
 
-/// Tells whether a fragment of the given kind starts at the index: the index after it.
-pub type FragmentProber<'a> = &'a dyn Fn(&[Token], usize, FragSpec) -> Option<usize>;
+/// Tells where a fragment of the given kind ends that the tokens start with.
+pub type FragmentProber<'a> = &'a dyn Fn(&[Token], FragSpec) -> Option<Mark>;
 
 /// The surroundings of an invocation.
 pub struct Site<'a> {

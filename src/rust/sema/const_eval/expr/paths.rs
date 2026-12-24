@@ -424,7 +424,7 @@ impl Sema {
             let fp_ty = self.types.intern_fn_ptr(FnPtrType {
                 params: f.params.clone(),
                 ret: f.ret,
-                is_c_abi: f.is_c_abi,
+                is_c_abi: f.head.is_c_abi,
                 is_variadic: false,
             });
             return Ok((ConstVal::FnRef(fid), fp_ty));
@@ -642,7 +642,7 @@ impl Sema {
                 let fp_ty = self.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok((ConstVal::FnRef(fid), fp_ty));
@@ -780,7 +780,7 @@ impl Sema {
                     let fp_ty = self.types.intern_fn_ptr(FnPtrType {
                         params: f.params.clone(),
                         ret: f.ret,
-                        is_c_abi: f.is_c_abi,
+                        is_c_abi: f.head.is_c_abi,
                         is_variadic: false,
                     });
                     return Ok((ConstVal::FnRef(fid), fp_ty));
@@ -908,7 +908,7 @@ impl Sema {
                 let fp_ty = self.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok((ConstVal::FnRef(fid), fp_ty));
@@ -1048,7 +1048,7 @@ impl Sema {
                     let fp_ty = self.types.intern_fn_ptr(FnPtrType {
                         params: f.params.clone(),
                         ret: f.ret,
-                        is_c_abi: f.is_c_abi,
+                        is_c_abi: f.head.is_c_abi,
                         is_variadic: false,
                     });
                     return Ok((ConstVal::FnRef(fid), fp_ty));
@@ -1154,7 +1154,7 @@ impl Sema {
             let fp_ty = self.types.intern_fn_ptr(FnPtrType {
                 params: f.params.clone(),
                 ret: f.ret,
-                is_c_abi: f.is_c_abi,
+                is_c_abi: f.head.is_c_abi,
                 is_variadic: false,
             });
             return Ok((ConstVal::FnRef(fid), fp_ty));

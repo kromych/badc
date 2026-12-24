@@ -2,7 +2,7 @@
 
 use super::super::FnSig;
 use super::super::generics::{GenericTypeId, MonoArg, MonoFnKey, SubstEnv};
-use super::super::resolve::{compute_link_name, has_attr, parse_inline_attrs};
+use super::super::resolve::{fn_head, has_attr};
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::Resolved;
 use super::super::typeck::ty::*;
@@ -10,28 +10,6 @@ use super::*;
 
 /// The length to which the names of types are cut in the names of symbols.
 const MAX_PREFIX: usize = 160;
-
-impl FnSig {
-    /// The signature of a function that only this program calls.
-    pub(crate) fn internal(name: &str, link_name: String) -> Self {
-        Self {
-            name: String::from(name),
-            link_name,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            self_param: None,
-            params: Vec::new(),
-            ret: TY_UNIT,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        }
-    }
-}
 
 impl Sema {
     pub(super) fn core_type(&self, module: &str, name: &str) -> Option<GenericTypeId> {
@@ -108,17 +86,12 @@ impl Sema {
         }
         let attrs = self.attrs_of(declared).to_vec();
         let id = FnId(self.fn_sigs.len() as u32);
-        let link_name = compute_link_name(&prefix, &pf.decl.name, &attrs, true);
-        let link_name = alloc::format!("{link_name}__m{}", id.0);
-        let mut sig = FnSig::internal(&pf.decl.name, link_name);
-        sig.is_c_abi = info.sig.is_c_abi;
-        (sig.is_inline, sig.is_always_inline, sig.is_noinline) = parse_inline_attrs(&attrs);
-        sig.is_cold = has_attr(&attrs, "cold");
-        self.record_fn_attrs(id, &sig.name, &attrs);
+        let head = fn_head(&prefix, &pf.decl, &attrs);
+        self.record_fn_attrs(id, &head.name, &attrs);
         if self.is_tracked_by_trait(declared) {
             self.track_caller_fns.insert(id);
         }
-        self.fn_sigs.push(sig);
+        self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         // Entered before its types, which can need the function itself.
         self.defs.instances.fns.insert(key.clone(), id);
         let (mut params, ret) = self.fn_types(def, args)?;
@@ -291,16 +264,13 @@ impl Sema {
         make: impl FnOnce(&mut Lowerer<'_>, Vec<HirExpr>) -> Res<HirExpr>,
     ) -> Res<FnId> {
         let id = FnId(self.fn_sigs.len() as u32);
-        let mut sig = FnSig::internal(name, alloc::format!("__rs_{name}_{}", id.0));
-        (sig.params, sig.ret) = (params.clone(), ret);
-        sig.is_inline = true;
+        let sig = FnSig::internal(name, params.clone(), ret).inline(Inline::Hint);
         self.fn_sigs.push(sig);
         let mut l = Lowerer::new(self, 0, ret);
         let mut ids = Vec::with_capacity(params.len());
         let mut values = Vec::with_capacity(params.len());
-        for (i, ty) in params.into_iter().enumerate() {
-            let name = alloc::format!("__p{i}");
-            let p = l.frame().locals.param(&name, ty, true, span);
+        for ty in params {
+            let p = l.frame().locals.param(LocalName::temp("p"), ty, true, span);
             ids.push(p);
             values.push(local(p, ty, span));
         }
@@ -313,7 +283,7 @@ impl Sema {
             tail: Some(Box::new(tail)),
             span,
         };
-        let f = self.hir_fn(id, ids, locals, body, span);
+        let f = self.hir_fn(id, ids, locals.0, body, span);
         self.completed_hir_fns.push(f);
         Ok(id)
     }

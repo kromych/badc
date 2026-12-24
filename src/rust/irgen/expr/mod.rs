@@ -99,7 +99,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     if let Some(asm_text) = extract_naked_asm_block(&f.body) {
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
-        b.set_name(f.link_name.clone());
+        b.set_name(f.symbol());
         if !m.debug_info {
             b.disable_src();
         }
@@ -123,7 +123,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
 
     let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
-    b.set_name(f.link_name.clone());
+    b.set_name(f.symbol());
     if !m.debug_info {
         b.disable_src();
     }
@@ -257,11 +257,14 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     if m.debug_info {
         let mut variables = Vec::new();
         for (loc, &slot) in f.locals.iter().zip(&local_slots) {
-            if slot == 0 || !names::is_written(&loc.name) || m.hir.types.is_zero_sized(loc.ty) {
+            let LocalName::Source(name) = &loc.name else {
+                continue;
+            };
+            if slot == 0 || m.hir.types.is_zero_sized(loc.ty) {
                 continue;
             }
             let ot = m.dwarf.object_type(&m.hir.types, loc.ty);
-            let name = names::written(&loc.name);
+            let name = names::written(name);
             let mut v = ot.variable(ent_pc, name, slot, loc.is_param);
             (v.decl_file, v.decl_line) = m.place(loc.span).unwrap_or_default();
             variables.push(v);
@@ -1206,7 +1209,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::Global(gid) => {
                 let i = gid.0 as usize;
                 let g = &self.m.hir.globals[i];
-                if g.is_extern {
+                if g.is_extern() {
                     let sym = self.m.global_sym_indices[i].expect("extern global sym");
                     if g.is_thread_local {
                         (self.b.tls_addr_extern(sym), false)

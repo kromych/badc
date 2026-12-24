@@ -391,7 +391,7 @@ fn tokens(len: usize) -> proc_macro::TokenStream {{
 }}
 
 fn main() {{
-    proc_macro::__set_available(true);
+    proc_macro::bridge::enter();
     let mut head = [0u8; 24];
     while std::io::Read::read_exact(&mut std::io::stdin(), &mut head).is_ok() {{
         let len = |i: usize| u64::from_le_bytes(head[i..i + 8].try_into().unwrap()) as usize;

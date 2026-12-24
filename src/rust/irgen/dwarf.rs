@@ -12,6 +12,7 @@ use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_TAG, in
 use crate::c5::program::TypedefLayout;
 use crate::c5::token::Ty;
 
+use crate::rust::names;
 use crate::rust::types::{FloatKind, IntKind, TY_U8, TY_UNIT, TypeId, TypeKind, TypeTable};
 
 pub(crate) struct DwarfBuilder {
@@ -143,12 +144,19 @@ impl DwarfBuilder {
             TypeKind::Struct(s) => s
                 .fields
                 .iter()
-                .map(|f| self.field(types, f.name.clone(), f.offset as usize, f.ty))
+                .map(|f| {
+                    self.field(
+                        types,
+                        names::spelled(&f.name).into(),
+                        f.offset as usize,
+                        f.ty,
+                    )
+                })
                 .collect(),
             TypeKind::Union(u) => u
                 .fields
                 .iter()
-                .map(|f| self.field(types, f.name.clone(), 0, f.ty))
+                .map(|f| self.field(types, names::spelled(&f.name).into(), 0, f.ty))
                 .collect(),
             TypeKind::Tuple(t) => t
                 .elems

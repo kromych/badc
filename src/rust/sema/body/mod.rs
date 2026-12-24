@@ -268,7 +268,7 @@ impl Sema {
             RustError::new(
                 Phase::Sema,
                 pf.decl.span,
-                format!("function `{}` has no body", sig.name),
+                format!("function `{}` has no body", sig.head.name),
             )
         })?;
 
@@ -404,7 +404,7 @@ impl Sema {
                             .or_else(|| {
                                 imp_where.iter().find_map(|(lhs, tp, ta)| {
                                     if tp.len() == 1
-                                        && tp[0] == "__fn_bound"
+                                        && tp[0] == "$fn"
                                         && matches!(
                                             &lhs.kind,
                                             TypeExprKind::Path { segs: ls, args: la }
@@ -993,7 +993,7 @@ impl Sema {
                         StmtKind::Expr { expr, .. } => expr_calls_fn(expr, target),
                     }) || b.tail.as_deref().is_some_and(|t| expr_calls_fn(t, target))
                 }
-                block_calls_fn(&body_ast, &sig.name)
+                block_calls_fn(&body_ast, &sig.head.name)
             }
             && let Some(iter_tid) = self.core_trait_id("iter", "Iterator")
             && let Some(box_gid) = self.core_box_gid()
@@ -1266,7 +1266,7 @@ impl Sema {
             }
             let self_ty_param_name: Option<String> = if let Some(st) = pf.self_ty
                 && let Some(ref sub) = pf.subst
-                && sub.trait_bound_args.contains_key("__self_is_ty_param")
+                && sub.trait_bound_args.contains_key("$self_is_ty_param")
             {
                 pf.enclosing_generics.iter().find_map(|gp| {
                     if let GenericParam::Type(__tp) = gp
@@ -1943,9 +1943,9 @@ impl Sema {
             let pty = sig.params[i];
             match p {
                 FnParam::SelfParam { is_mut, span, .. } => {
-                    let lid = bc.alloc_local(String::from("self"), pty, *is_mut, true, *span);
+                    let lid = bc.alloc_local(LocalName::of("self"), pty, *is_mut, true, *span);
                     bc.bind_local(String::from("self"), lid);
-                    params.push((lid, pty));
+                    params.push(lid);
                 }
                 FnParam::Typed { pat, span, .. } => match &pat.kind {
                     PatKind::Ident {
@@ -1954,17 +1954,17 @@ impl Sema {
                         subpat: None,
                         ..
                     } => {
-                        let lid = bc.alloc_local(name.clone(), pty, *is_mut, true, *span);
+                        let lid = bc.alloc_local(LocalName::of(name), pty, *is_mut, true, *span);
                         bc.bind_local(name.clone(), lid);
-                        params.push((lid, pty));
+                        params.push(lid);
                     }
                     PatKind::Wildcard => {
-                        let lid = bc.alloc_local(format!("__arg{i}"), pty, false, true, *span);
-                        params.push((lid, pty));
+                        let lid = bc.alloc_local(LocalName::temp("arg"), pty, false, true, *span);
+                        params.push(lid);
                     }
                     _ => {
-                        let lid = bc.alloc_local(format!("__arg{i}"), pty, false, true, *span);
-                        params.push((lid, pty));
+                        let lid = bc.alloc_local(LocalName::temp("arg"), pty, false, true, *span);
+                        params.push(lid);
                         let hpat = bc.check_pat(pat, pty)?;
                         param_destruct_stmts.push(HirStmt::Let {
                             pat: Box::new(hpat),
@@ -2009,7 +2009,10 @@ impl Sema {
                 return Err(RustError::new(
                     Phase::Sema,
                     body_ast.span,
-                    format!("could not infer concrete return type for `{}`", sig.name),
+                    format!(
+                        "could not infer concrete return type for `{}`",
+                        sig.head.name
+                    ),
                 ));
             };
             if let Some((egid, prev_idx, _)) = bc.provisional_either_arm
@@ -2077,7 +2080,7 @@ impl Sema {
                         body_ast.span,
                         format!(
                             "mismatched return type in `{}`: expected `{}`, found `()`",
-                            sig.name,
+                            sig.head.name,
                             bc.sema.types.type_name(sig.ret)
                         ),
                     ));
@@ -2091,22 +2094,10 @@ impl Sema {
         }
 
         let locals = bc.locals;
+        let made = self.hir_fn(pf.fn_id, params, locals, body, pf.decl.span);
         Ok(HirFn {
-            id: pf.fn_id,
-            name: sig.name,
-            link_name: sig.link_name,
-            is_exported: sig.is_exported,
-            is_c_abi: sig.is_c_abi,
-            is_inline: sig.is_inline,
-            is_always_inline: sig.is_always_inline,
-            is_noinline: sig.is_noinline,
-            is_cold: sig.is_cold,
-            params,
             ret: final_ret,
-            locals,
-            body,
-            async_meta: None,
-            span: pf.decl.span,
+            ..made
         })
     }
 }
@@ -2196,7 +2187,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn alloc_local(
         &mut self,
-        name: String,
+        name: LocalName,
         ty: TypeId,
         is_mut: bool,
         is_param: bool,

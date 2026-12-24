@@ -425,9 +425,9 @@ impl<'a> BodyChecker<'a> {
                                             },
                                             ExprKind::Block { block: vb, .. }
                                                 if vb.tail.as_deref().is_some_and(|vt| {
-                                                    is_var_path(vt, "__v")
-                                                        || is_var_path(vt, "__vec_lit")
-                                                        || is_var_path(vt, "__vec_buf")
+                                                    is_var_path(vt, "$v")
+                                                        || is_var_path(vt, "$vec_lit")
+                                                        || is_var_path(vt, "$vec_buf")
                                                 }) =>
                                             {
                                                 self.sema.core_vec_gid()
@@ -869,12 +869,12 @@ impl<'a> BodyChecker<'a> {
                                                             &inner_ie.kind
                                                             && block.tail.as_deref().is_some_and(
                                                                 |t| {
-                                                                    is_var_path(t, "__vec_lit")
+                                                                    is_var_path(t, "$vec_lit")
                                                                         || is_var_path(
                                                                             t,
-                                                                            "__vec_buf",
+                                                                            "$vec_buf",
                                                                         )
-                                                                        || is_var_path(t, "__v")
+                                                                        || is_var_path(t, "$v")
                                                                 },
                                                             )
                                                         {
@@ -1136,9 +1136,9 @@ impl<'a> BodyChecker<'a> {
                                             }
                                         } else if let ExprKind::Block { block: vb, .. } = &ie.kind
                                             && vb.tail.as_deref().is_some_and(|vt| {
-                                                is_var_path(vt, "__v")
-                                                    || is_var_path(vt, "__vec_lit")
-                                                    || is_var_path(vt, "__vec_buf")
+                                                is_var_path(vt, "$v")
+                                                    || is_var_path(vt, "$vec_lit")
+                                                    || is_var_path(vt, "$vec_buf")
                                             })
                                         {
                                             let mut slots: Vec<Option<TypeId>> = Vec::new();

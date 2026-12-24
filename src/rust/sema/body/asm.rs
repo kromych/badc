@@ -90,17 +90,17 @@ impl BodyChecker<'_> {
                 AsmOperandKind::Sym(e) => {
                     let item = self.check_expr(e, None)?.kind;
                     let link_name = match &item {
-                        HirExprKind::FnRef(id) => &self.sema.fn_sigs[id.0 as usize].link_name,
+                        HirExprKind::FnRef(id) => self.sema.fn_sigs[id.0 as usize].head.symbol(*id),
                         HirExprKind::ExternFnRef(id) => {
-                            &self.sema.extern_fns[id.0 as usize].link_name
+                            self.sema.extern_fns[id.0 as usize].link_name.clone()
                         }
-                        HirExprKind::Global(id) => &self.sema.globals[id.0 as usize].link_name,
+                        HirExprKind::Global(id) => self.sema.globals[id.0 as usize].symbol(),
                         _ => {
                             let msg = "a `sym` operand must be a function or a static";
                             return Err(RustError::new(Phase::Sema, o.span, msg));
                         }
                     };
-                    asm.symbol(&o.name, &item, link_name);
+                    asm.symbol(&o.name, &item, &link_name);
                 }
                 AsmOperandKind::Label(b) => {
                     let block = self.check_block(b, Some(TY_UNIT))?;

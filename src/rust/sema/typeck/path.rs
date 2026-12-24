@@ -159,7 +159,7 @@ impl Checker<'_> {
                 let ty = self.out.locals[id.0 as usize].ty;
                 return Ok((Value::Local(id), ty));
             }
-            if let Some(v) = self.const_param(name) {
+            if let Some(v) = self.const_param(names::written(name)) {
                 return Ok(v);
             }
             if name == "Self" {
@@ -170,8 +170,6 @@ impl Checker<'_> {
                 return self.ctor(adt, 0, args.to_vec());
             }
         }
-        let item = names::item_path(segs);
-        let segs = item.as_ref().map_or(segs, |item| item);
         match self.item_path(segs)? {
             Some(Item::Value(v, ty)) => Ok((v, ty)),
             Some(Item::Fn(def)) => {
@@ -190,6 +188,7 @@ impl Checker<'_> {
                     return self.err("an empty path");
                 };
                 if owner.is_empty() {
+                    let name = names::written(name);
                     return self.err(alloc::format!("cannot find value `{name}` in this scope"));
                 }
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
@@ -212,6 +211,7 @@ impl Checker<'_> {
             return Ok(None);
         };
         if owner.is_empty() {
+            let name = names::written(name);
             return Ok(self.sema.lexical(mod_id, |s, m| s.module_value(m, name)));
         }
         if owner.len() == 1 && self.names_type(&owner[0]) {

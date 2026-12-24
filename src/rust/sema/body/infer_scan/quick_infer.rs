@@ -510,7 +510,7 @@ impl<'a> BodyChecker<'a> {
                         return Some(self.sema.types.intern_fn_ptr(FnPtrType {
                             params: sig.params,
                             ret: sig.ret,
-                            is_c_abi: sig.is_c_abi,
+                            is_c_abi: sig.head.is_c_abi,
                             is_variadic: false,
                         }));
                     }
@@ -1637,6 +1637,7 @@ impl<'a> BodyChecker<'a> {
                             } = __ls.as_ref()
                             && name.starts_with('_')
                             && !name.starts_with("__")
+                            && !name.starts_with('$')
                             && let Some(fty_raw) = self.quick_infer_expr_ty(fie)
                         {
                             let fty = self.sema.types.deref_inner(fty_raw).unwrap_or(fty_raw);
@@ -1701,6 +1702,7 @@ impl<'a> BodyChecker<'a> {
                                     } = __ls.as_ref()
                                     && vn.starts_with('_')
                                     && !vn.starts_with("__")
+                                    && !vn.starts_with('$')
                                     && !fut_outs.contains_key(vn)
                                     && let ExprKind::Block { block: vblk, .. } = &vb.kind
                                     && let Some(StmtKind::Let(__ls)) =
@@ -1858,7 +1860,7 @@ impl<'a> BodyChecker<'a> {
                                                     init: Some(ie),
                                                     ..
                                                 } = __ls.as_ref()
-                                                    && name == "__vec_val" =>
+                                                    && name == "$vec_val" =>
                                             {
                                                 Some(ie)
                                             }

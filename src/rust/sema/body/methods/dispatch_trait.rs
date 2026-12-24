@@ -28,7 +28,7 @@ impl<'a> BodyChecker<'a> {
             expected = Some(self.sema.types.intern_ref(false, target_ty));
         }
         let recv_var_name_for_clone: Option<String> = match &hrecv.kind {
-            HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.clone()),
+            HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.syntax().into()),
             HirExprKind::Field { field_idx, .. } => self.captured_env.as_ref().and_then(|ce| {
                 ce.vars
                     .iter()
@@ -196,7 +196,7 @@ impl<'a> BodyChecker<'a> {
             Vec<(TraitId, Vec<TypeId>)>,
         ) = {
             let recv_var_name: Option<String> = match &hrecv.kind {
-                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.clone()),
+                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.syntax().into()),
                 HirExprKind::Field { field_idx, .. } => self.captured_env.as_ref().and_then(|ce| {
                     ce.vars
                         .iter()
@@ -2740,7 +2740,7 @@ impl<'a> BodyChecker<'a> {
                         cur_hir = inner;
                     }
                     let recv_var = if let HirExprKind::Local(lid) = cur_hir.kind {
-                        self.locals.get(lid.0 as usize).map(|l| l.name.as_str())
+                        self.locals.get(lid.0 as usize).map(|l| l.name.syntax())
                     } else {
                         None
                     };

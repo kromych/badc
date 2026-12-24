@@ -155,7 +155,7 @@ impl Lowerer<'_> {
     fn panic_impl(&mut self, args: Vec<HirExpr>, span: Span) -> Res<HirExpr> {
         let handler = match self.sema.panic_handler {
             None if !self.sema.config.freestanding => {
-                let std = self.sema.core_module("__std_panicking");
+                let std = self.sema.core_module("$std_panicking");
                 std.and_then(|m| self.sema.modules[m].fns.get("panic_handler").copied())
             }
             own => own,
@@ -205,7 +205,7 @@ impl Lowerer<'_> {
     /// A variable with the value `init`, which `out` declares.
     fn bound(&mut self, init: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
         let (ty, span) = (init.ty, init.span);
-        let id = self.temp("__word", ty, span);
+        let id = self.temp("word", ty, span);
         out.push(let_local(id, init));
         local(id, ty, span)
     }

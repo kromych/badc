@@ -707,7 +707,7 @@ impl<'a> BodyChecker<'a> {
                         &a.kind,
                         ExprKind::Block { block: vb, .. }
                             if vb.tail.as_deref().is_some_and(|t| {
-                                is_var_path(t, "__vec_buf") || is_var_path(t, "__vec_lit")
+                                is_var_path(t, "$vec_buf") || is_var_path(t, "$vec_lit")
                             })
                     )
                     && let Some(vgid) = self.sema.core_vec_gid()

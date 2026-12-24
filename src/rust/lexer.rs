@@ -11,12 +11,13 @@ use ra_ap_rustc_lexer::{
 };
 
 use super::diag::{Phase, RustError};
+use super::names;
 use super::span::{Source, Span};
 use super::token::{FloatSuffix, IntSuffix, Kw, Token, TokenKind};
 
 /// The tokens of a text, with `TokenKind::Eof` at the end.
 pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
-    match lex_text(&source.text) {
+    match lex_with(&source.text, source.hides_names()) {
         Ok(mut tokens) => {
             for token in &mut tokens {
                 token.span = token.span.shifted(source.start);
@@ -34,6 +35,10 @@ pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
 
 /// The tokens of a text outside of the position space; their spans are offsets.
 pub fn lex_text(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
+    lex_with(source, false)
+}
+
+fn lex_with(source: &str, hides_names: bool) -> Result<Vec<Token>, Vec<RustError>> {
     let mut errors = Vec::new();
     let mut raw_tokens: Vec<Token> = Vec::with_capacity(source.len() / 4 + 8);
 
@@ -81,9 +86,10 @@ pub fn lex_text(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
                     }
                 }
                 RTok::Ident => {
+                    let hidden = || names::hidden(text).filter(|_| hides_names);
                     let kind = match Kw::parse(text) {
                         Some(kw) => TokenKind::Kw(kw),
-                        None => TokenKind::Ident(String::from(text)),
+                        None => TokenKind::Ident(hidden().unwrap_or_else(|| String::from(text))),
                     };
                     raw_tokens.push(Token::new(kind, span));
                 }

@@ -315,7 +315,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     existing
                 } else {
-                    let id = self.alloc_local(name.clone(), local_ty, *is_mut, false, span);
+                    let id = self.alloc_local(LocalName::of(name), local_ty, *is_mut, false, span);
                     self.bind_local(name.clone(), id);
                     {
                         let base_ty = self.sema.types.deref_inner(local_ty).unwrap_or(local_ty);
@@ -843,7 +843,7 @@ impl<'a> BodyChecker<'a> {
                             let sl = self.sema.types.intern_slice(elem);
                             self.sema.types.intern_ref(mode == PatBindMode::RefMut, sl)
                         };
-                        let lid = self.alloc_local(bname.clone(), rty, false, false, span);
+                        let lid = self.alloc_local(LocalName::of(bname), rty, false, false, span);
                         self.bind_local(bname.clone(), lid);
                         Some(lid)
                     } else {
@@ -902,7 +902,7 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             ty
                         };
-                        let lid = self.alloc_local(bname.clone(), rty, false, false, span);
+                        let lid = self.alloc_local(LocalName::of(bname), rty, false, false, span);
                         self.bind_local(bname.clone(), lid);
                         Some(lid)
                     } else {

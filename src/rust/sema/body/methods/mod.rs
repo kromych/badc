@@ -196,10 +196,10 @@ impl<'a> BodyChecker<'a> {
                 let Some(sig) = self.sema.fn_sigs.get(callee.0 as usize) else {
                     return false;
                 };
-                if matches!(sig.name.as_str(), "deref" | "index") {
+                if matches!(sig.head.name.as_str(), "deref" | "index") {
                     return true;
                 }
-                if matches!(sig.name.as_str(), "as_slice" | "as_str")
+                if matches!(sig.head.name.as_str(), "as_slice" | "as_str")
                     && let Some(arg0) = args.first()
                 {
                     return match &arg0.kind {
@@ -1164,7 +1164,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn materialize_copy_clone(&mut self, expr: HirExpr, span: Span) -> HirExpr {
         let ty = expr.ty;
-        let tmp = self.alloc_local(String::from("__clone_tmp"), ty, true, false, span);
+        let tmp = self.alloc_local(LocalName::temp("clone_tmp"), ty, true, false, span);
         HirExpr {
             kind: HirExprKind::Block {
                 label_id: None,

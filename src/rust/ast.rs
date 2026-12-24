@@ -859,7 +859,7 @@ pub struct ImplTraitTypeExpr {
 }
 
 /// The path segment by which the bounds of an `impl Trait` type name that type.
-pub const OPAQUE_SELF: &str = "impl";
+pub const OPAQUE_SELF: &str = "$self";
 
 /// The bounds that a where clause puts on types other than a parameter.
 #[derive(Debug, Clone, Default)]
@@ -890,7 +890,7 @@ impl WhereBounds {
                 kind: TypeExprKind::ImplFn(Box::new(fb)),
                 span: ty.span,
             };
-            let path = alloc::vec![String::from("__fn_bound")];
+            let path = alloc::vec![String::from("$fn")];
             self.traits
                 .push((ty.clone(), path, alloc::vec![GenericArg::Type(sig)]));
         }

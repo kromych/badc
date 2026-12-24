@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
-use crate::rust::names;
 use crate::rust::sema::Sema;
 use crate::rust::sema::generics::*;
 use crate::rust::span::Span;
@@ -39,20 +38,6 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        if let ExprKind::Path {
-            segs,
-            args: path_args,
-        } = &callee.kind
-            && let Some(item) = names::item_path(segs)
-            && self.lookup_local(&segs[0]).is_none()
-        {
-            let kind = ExprKind::Path {
-                segs: item.to_vec(),
-                args: path_args.clone(),
-            };
-            let span = callee.span;
-            return self.check_call_expr(&Expr { kind, span }, args, expected, span);
-        }
         // Qualified path call: `<Self as Trait>::method(args)` or `<T>::method(args)`.
         if let ExprKind::QualifiedPath(__qe) = &callee.kind
             && let QualifiedPathExpr {
@@ -590,7 +575,7 @@ impl<'a> BodyChecker<'a> {
                 span,
                 format!(
                     "function `{}` expects {} arguments, found {}",
-                    sig.name,
+                    sig.head.name,
                     sig.params.len(),
                     args.len()
                 ),
@@ -827,7 +812,7 @@ impl<'a> BodyChecker<'a> {
                                                 if segs.len() == 1
                                                     && matches!(
                                                         segs[0].as_str(),
-                                                        "__vec_buf" | "__vec_lit" | "__v"
+                                                        "$vec_buf" | "$vec_lit" | "$v"
                                                     )
                                         )
                                     }) =>
@@ -1447,7 +1432,7 @@ impl<'a> BodyChecker<'a> {
                                                 if segs.len() == 1
                                                     && matches!(
                                                         segs[0].as_str(),
-                                                        "__vec_buf" | "__vec_lit" | "__v"
+                                                        "$vec_buf" | "$vec_lit" | "$v"
                                                     )
                                         )
                                     }) =>

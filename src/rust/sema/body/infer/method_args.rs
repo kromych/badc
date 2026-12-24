@@ -699,9 +699,9 @@ impl<'a> BodyChecker<'a> {
                                     &te.kind,
                                     ExprKind::Block { block, .. }
                                         if block.tail.as_deref().is_some_and(|t| {
-                                            is_var_path(t, "__v")
-                                                || is_var_path(t, "__vec_lit")
-                                                || is_var_path(t, "__vec_buf")
+                                            is_var_path(t, "$v")
+                                                || is_var_path(t, "$vec_lit")
+                                                || is_var_path(t, "$vec_buf")
                                         })
                                 );
                             let mut pushed_ty = None;
@@ -992,7 +992,7 @@ impl<'a> BodyChecker<'a> {
                                     if segs.len() == 1
                                         && matches!(
                                             segs[0].as_str(),
-                                            "__v" | "__vec_lit" | "__vec_buf"
+                                            "$v" | "$vec_lit" | "$vec_buf"
                                         ) =>
                                 {
                                     segs[0].as_str()
@@ -1236,9 +1236,9 @@ impl<'a> BodyChecker<'a> {
                                     &or_args[0].kind,
                                     ExprKind::Block { block, .. }
                                         if block.tail.as_deref().is_some_and(|t| {
-                                            is_var_path(t, "__v")
-                                                || is_var_path(t, "__vec_lit")
-                                                || is_var_path(t, "__vec_buf")
+                                            is_var_path(t, "$v")
+                                                || is_var_path(t, "$vec_lit")
+                                                || is_var_path(t, "$vec_buf")
                                         })
                                 )))
                         || (or_m == "or_insert_with"

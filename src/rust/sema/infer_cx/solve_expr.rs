@@ -100,7 +100,7 @@ pub(in crate::rust::sema) fn derive_rpit_closure_hint(
                 }
                 for (_, bp, bargs) in &block.where_trait_bounds {
                     if bp.len() == 1
-                        && bp[0] == "__fn_bound"
+                        && bp[0] == "$fn"
                         && let Some(GenericArg::Type(TypeExpr {
                             kind: TypeExprKind::ImplFn(fb),
                             ..
@@ -745,7 +745,7 @@ pub(in crate::rust::sema) fn solve_method_recv_try_ok(
 pub(super) fn vec_macro_buffer(block: &Block) -> Option<&str> {
     match &block.tail.as_deref()?.kind {
         ExprKind::Path { segs, args } if args.is_empty() => match segs.as_slice() {
-            [name] if matches!(name.as_str(), "__vec_lit" | "__vec_buf") => Some(name),
+            [name] if matches!(name.as_str(), "$vec_lit" | "$vec_buf") => Some(name),
             _ => None,
         },
         _ => None,
@@ -1228,7 +1228,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         init: Some(vi),
                         ..
                     } = __ls.as_ref()
-                    && name == "__vec_val"
+                    && name == "$vec_val"
                 {
                     let et = self.lower_value_expr(vi, &Env::default());
                     let _ = self.cx.unify(self.bc.sema, elem_var, et);

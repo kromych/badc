@@ -3,7 +3,7 @@
 use super::super::FnSig;
 use super::super::async_lower::AsyncFutureInfo;
 use super::super::generics::MonoArg;
-use super::super::resolve::{has_attr, parse_inline_attrs};
+use super::super::resolve::{has_attr, inline_of};
 use super::super::typeck::capture::Mode;
 use super::super::typeck::defs::ClosureDef;
 use super::super::typeck::ty::{Arg, TyKind};
@@ -63,10 +63,7 @@ impl Sema {
         }];
         params.extend(own);
         let f = FnId(self.fn_sigs.len() as u32);
-        let name = alloc::format!("__rs_closure_{}", f.0);
-        let mut sig = FnSig::internal(&name, name.clone());
-        (sig.params, sig.ret) = (params, ret);
-        self.fn_sigs.push(sig);
+        self.fn_sigs.push(FnSig::internal("closure", params, ret));
         self.defs.instances.closures.insert(ty, f);
         self.request_owner(id, &args)?;
         Ok(f)
@@ -147,27 +144,26 @@ impl Sema {
         let ret = self.adt_instance(poll, alloc::vec![MonoArg::Type(output)])?;
         let name = self.types.type_name(state);
         let f = FnId(self.fn_sigs.len() as u32);
-        let link_name = alloc::format!("__rs_async_poll_{}", f.0);
-        let mut sig = FnSig::internal(&alloc::format!("{name}::poll"), link_name);
-        (sig.params, sig.ret) = (alloc::vec![pinned, context], ret);
-        self.fn_sigs.push(sig);
+        let poll_name = alloc::format!("{name}::poll");
+        let params = alloc::vec![pinned, context];
+        self.fn_sigs.push(FnSig::internal(&poll_name, params, ret));
         let drop_fn = FnId(self.fn_sigs.len() as u32);
-        let link_name = alloc::format!("__rs_async_drop_{}", drop_fn.0);
-        let mut sig = FnSig::internal(&alloc::format!("{name}::drop"), link_name);
-        sig.self_param = Some((true, true));
-        sig.params = alloc::vec![this];
-        self.fn_sigs.push(sig);
+        let drop_name = alloc::format!("{name}::drop");
+        self.fn_sigs.push(FnSig {
+            self_param: Some((true, true)),
+            ..FnSig::internal(&drop_name, alloc::vec![this], TY_UNIT)
+        });
         self.defs.instances.closures.insert(ty, f);
         self.defs.instances.closures_once.insert(ty, drop_fn);
         let mut locals = Locals::default();
-        let p = locals.param("self", this, false, Span::DUMMY);
+        let p = locals.param(LocalName::of("self"), this, false, Span::DUMMY);
         let body = HirBlock {
             stmts: Vec::new(),
             tail: None,
             ty: TY_UNIT,
             span: Span::DUMMY,
         };
-        let dropped = self.hir_fn(drop_fn, alloc::vec![p], locals, body, Span::DUMMY);
+        let dropped = self.hir_fn(drop_fn, alloc::vec![p], locals.0, body, Span::DUMMY);
         self.completed_hir_fns.push(dropped);
         let info = AsyncFutureInfo {
             output_ty: output,
@@ -250,14 +246,17 @@ impl Lowerer<'_> {
         let args = Rc::clone(&self.args);
         let (tys, ret) = self.sema.closure_types(id, &args)?;
         let sig = &mut self.sema.fn_sigs[f.0 as usize];
-        (sig.is_inline, sig.is_always_inline, sig.is_noinline) = parse_inline_attrs(attrs);
+        Rc::make_mut(&mut sig.head).inline = inline_of(attrs);
         let first = sig.params[0];
         if has_attr(attrs, "rustc_inherit_overflow_checks") {
             self.sema.inherit_overflow_fns.insert(f);
         }
 
         self.frames.push(Frame::new(ret));
-        let env = self.frame().locals.param("__env", first, true, span);
+        let env = self
+            .frame()
+            .locals
+            .param(LocalName::temp("env"), first, true, span);
         let mut place = local(env, first, span);
         if first != env_ty {
             place = self.hir_step(place, Step::Deref)?;
@@ -278,7 +277,7 @@ impl Lowerer<'_> {
         };
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let ids = core::iter::once(env).chain(own).collect();
-        let hf = self.sema.hir_fn(f, ids, locals, body, span);
+        let hf = self.sema.hir_fn(f, ids, locals.0, body, span);
         self.sema.completed_hir_fns.push(hf);
 
         let fields = captures.into_iter().enumerate().collect();
@@ -301,12 +300,12 @@ impl Lowerer<'_> {
 
         self.frames.push(Frame::new(output));
         let locals = &mut self.frame().locals;
-        let this = locals.param("__self_pin", params[0], false, span);
-        let cx = locals.param("__cx", params[1], false, span);
+        let this = locals.param(LocalName::temp("self"), params[0], false, span);
+        let cx = locals.param(LocalName::temp("context"), params[1], false, span);
         // In the transformed body the captures are variables that live in the state.
         let mut fields = Vec::with_capacity(captures.len());
-        for (i, c) in captures.iter().enumerate() {
-            let id = self.temp(&alloc::format!("__capture{i}"), c.ty, span);
+        for c in &captures {
+            let id = self.temp("capture", c.ty, span);
             fields.push(local(id, c.ty, span));
         }
         let capture_locals = (2..).map(LocalId).zip(&captures).map(|(l, c)| (l, c.ty));
@@ -316,7 +315,7 @@ impl Lowerer<'_> {
         body.ty = output;
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let ids = alloc::vec![this, cx];
-        let mut hf = self.sema.hir_fn(f, ids, locals, body, span);
+        let mut hf = self.sema.hir_fn(f, ids, locals.0, body, span);
         hf.async_meta = Some(HirAsyncMeta {
             state_ty: state,
             self_local: this,

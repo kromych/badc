@@ -1815,7 +1815,7 @@ impl Sema {
         }
         for (lhs_te, tpath, targs) in where_trait_bounds {
             if tpath.len() == 1
-                && tpath[0] == "__fn_bound"
+                && tpath[0] == "$fn"
                 && let TypeExprKind::Path { segs, args } = &lhs_te.kind
                 && segs.len() == 1
                 && args.is_empty()
@@ -2030,7 +2030,7 @@ impl Sema {
             }
         }
         for (lhs_te, tpath, targs) in where_trait_bounds {
-            if targs.is_empty() || (tpath.len() == 1 && tpath[0] == "__fn_bound") {
+            if targs.is_empty() || (tpath.len() == 1 && tpath[0] == "$fn") {
                 continue;
             }
             let TypeExprKind::Path { segs, args } = &lhs_te.kind else {

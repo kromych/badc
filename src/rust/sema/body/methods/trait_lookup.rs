@@ -354,7 +354,7 @@ impl<'a> BodyChecker<'a> {
                     if block
                         .tail
                         .as_deref()
-                        .is_some_and(|t| super::super::is_var_path(t, "__vec_buf"))
+                        .is_some_and(|t| super::super::is_var_path(t, "$vec_buf"))
                     {
                         fn block_has_untyped_vec_val(stmts: &[Stmt]) -> bool {
                             stmts.iter().any(|st| match &st.kind {
@@ -370,7 +370,7 @@ impl<'a> BodyChecker<'a> {
                                         ..
                                     } = __ls.as_ref() =>
                                 {
-                                    name == "__vec_val" && is_untyped_int_expr(ie)
+                                    name == "$vec_val" && is_untyped_int_expr(ie)
                                 }
                                 StmtKind::Expr { expr, .. } => match &expr.kind {
                                     ExprKind::If { then_blk, .. } => {
@@ -383,8 +383,8 @@ impl<'a> BodyChecker<'a> {
                         }
                         block_has_untyped_vec_val(&block.stmts)
                     } else if block.tail.as_deref().is_some_and(|t| {
-                        super::super::is_var_path(t, "__vec_lit")
-                            || super::super::is_var_path(t, "__v")
+                        super::super::is_var_path(t, "$vec_lit")
+                            || super::super::is_var_path(t, "$v")
                     }) {
                         block.stmts.iter().all(|st| match &st.kind {
                             StmtKind::Expr {

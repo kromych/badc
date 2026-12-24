@@ -56,12 +56,12 @@ impl<'a> ModuleIrGen<'a> {
             pc
         };
         self.freestanding_alloc_pcs = Some(FreestandingAllocPcs {
-            alloc_aligned: reg("__badc_fs_alloc_aligned"),
-            malloc: reg("__badc_fs_malloc"),
-            calloc: reg("__badc_fs_calloc"),
-            realloc: reg("__badc_fs_realloc"),
-            free: reg("__badc_fs_free"),
-            posix_memalign: reg("__badc_fs_posix_memalign"),
+            alloc_aligned: reg("freestanding.alloc_aligned"),
+            malloc: reg("freestanding.malloc"),
+            calloc: reg("freestanding.calloc"),
+            realloc: reg("freestanding.realloc"),
+            free: reg("freestanding.free"),
+            posix_memalign: reg("freestanding.posix_memalign"),
         });
     }
 
@@ -106,7 +106,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let pc = pcs.alloc_aligned;
         let mut b = SsaBuilder::new(pc, 2, false);
-        b.set_name(String::from("__badc_fs_alloc_aligned"));
+        b.set_name(String::from("freestanding.alloc_aligned"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
         pw.set(1, 8);
@@ -280,7 +280,7 @@ impl<'a> ModuleIrGen<'a> {
 
         let pc = pcs.free;
         let mut b = SsaBuilder::new(pc, 1, false);
-        b.set_name(String::from("__badc_fs_free"));
+        b.set_name(String::from("freestanding.free"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
         b.set_param_widths(pw);
@@ -351,7 +351,7 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_fs_malloc(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.malloc;
         let mut b = SsaBuilder::new(pc, 1, false);
-        b.set_name(String::from("__badc_fs_malloc"));
+        b.set_name(String::from("freestanding.malloc"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
         b.set_param_widths(pw);
@@ -383,7 +383,7 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_fs_calloc(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.calloc;
         let mut b = SsaBuilder::new(pc, 2, false);
-        b.set_name(String::from("__badc_fs_calloc"));
+        b.set_name(String::from("freestanding.calloc"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
         pw.set(1, 8);
@@ -449,7 +449,7 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_fs_realloc(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.realloc;
         let mut b = SsaBuilder::new(pc, 2, false);
-        b.set_name(String::from("__badc_fs_realloc"));
+        b.set_name(String::from("freestanding.realloc"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
         pw.set(1, 8);
@@ -599,7 +599,7 @@ impl<'a> ModuleIrGen<'a> {
     fn emit_fs_posix_memalign(&mut self, pcs: FreestandingAllocPcs) {
         let pc = pcs.posix_memalign;
         let mut b = SsaBuilder::new(pc, 3, false);
-        b.set_name(String::from("__badc_fs_posix_memalign"));
+        b.set_name(String::from("freestanding.posix_memalign"));
         let mut pw = ArgWidths::default();
         pw.set(0, 8);
         pw.set(1, 8);

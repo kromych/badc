@@ -11,6 +11,7 @@ use super::generics::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::IntSuffix;
 use crate::rust::types::*;
@@ -907,7 +908,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = segs[0].as_str();
+            let name = names::written(&segs[0]);
             if name == "Self" {
                 return self_ty;
             }
@@ -1182,7 +1183,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&ev) = self.modules[m].enum_variants.get(name) {
@@ -1241,7 +1242,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             if self.lookup_subst_const(name).is_some() {
                 return None;
             }
@@ -1286,7 +1287,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             if let Some((val, ty)) = self.lookup_subst_const(name) {
                 return Some((ConstVal::Int(val), ty));
             }
@@ -1334,7 +1335,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&(gid, _)) = self.modules[m].statics.get(name) {
@@ -1362,7 +1363,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&fid) = self.modules[m].fns.get(name) {
@@ -1408,7 +1409,7 @@ impl Sema {
             return None;
         }
         if segs.len() == 1 {
-            let name = &segs[0];
+            let name = names::written(&segs[0]);
             let mut cur = Some(mod_id);
             while let Some(m) = cur {
                 if let Some(&eid) = self.modules[m].extern_fns.get(name) {
@@ -1515,7 +1516,7 @@ pub(super) fn intrinsic_of(attrs: &[Attr], name: &str) -> Option<String> {
     let is_it = |a: &&Attr| a.path.len() == 1 && a.path[0] == "rustc_intrinsic";
     Some(match &attrs.iter().find(is_it)?.args {
         AttrArgs::EqStr(s) => s.clone(),
-        _ => String::from(name),
+        _ => names::spelled(name).into_owned(),
     })
 }
 
@@ -1538,32 +1539,28 @@ pub(super) fn attr_str(attrs: &[Attr], name: &str) -> Option<String> {
     None
 }
 
-pub(super) fn has_export_attr(attrs: &[Attr]) -> bool {
-    has_attr(attrs, "no_mangle") || attr_str(attrs, "export_name").is_some()
+/// The name of the item `name` of `path` in the object file.
+pub(super) fn link_name(path: &str, name: &str, attrs: &[Attr]) -> LinkName {
+    if let Some(given) = attr_str(attrs, "export_name") {
+        return LinkName::Exported(given);
+    }
+    if has_attr(attrs, "no_mangle") {
+        return LinkName::Exported(names::spelled(name).into_owned());
+    }
+    let segments = path.split("::").chain([name]).filter(|s| !s.is_empty());
+    let segments =
+        segments.map(|s| s.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_"));
+    LinkName::Internal(segments.collect::<Vec<_>>().join("."))
 }
 
-pub(super) fn compute_link_name(prefix: &str, name: &str, attrs: &[Attr], mangle: bool) -> String {
-    if let Some(exp) = attr_str(attrs, "export_name") {
-        return exp;
-    }
-    if has_attr(attrs, "no_mangle") || !mangle {
-        return String::from(name);
-    }
-    if prefix.is_empty() {
-        format!("__rs_{name}")
-    } else {
-        let clean: String = prefix
-            .replace("::", "__")
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("__rs_{clean}__{name}")
+/// The head of the function `decl` of `path`.
+pub(super) fn fn_head(path: &str, decl: &FnDecl, attrs: &[Attr]) -> FnHead {
+    FnHead {
+        name: decl.name.clone(),
+        link_name: link_name(path, &decl.name, attrs),
+        is_c_abi: is_c_abi(decl.abi.as_deref()),
+        inline: inline_of(attrs),
+        is_cold: has_attr(attrs, "cold"),
     }
 }
 
@@ -1624,33 +1621,19 @@ fn first_int(items: &[AttrMeta]) -> Option<i64> {
     }
 }
 
-pub(super) fn parse_inline_attrs(attrs: &[Attr]) -> (bool, bool, bool) {
-    let mut inline = false;
-    let mut always = false;
-    let mut never = false;
-    for a in attrs {
-        if a.path.len() == 1 && a.path[0] == "inline" {
-            match &a.args {
-                AttrArgs::Empty => inline = true,
-                AttrArgs::List(items) => {
-                    for m in items {
-                        if let AttrMeta::Word(w) = m {
-                            match w.as_str() {
-                                "always" => {
-                                    inline = true;
-                                    always = true;
-                                }
-                                "never" => never = true,
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+/// What the attribute `inline` asks for.
+pub(super) fn inline_of(attrs: &[Attr]) -> Inline {
+    let Some(attr) = attrs.iter().rfind(|a| a.path == ["inline"]) else {
+        return Inline::Auto;
+    };
+    match &attr.args {
+        AttrArgs::List(items) => match &items[..] {
+            [AttrMeta::Word(w)] if w == "always" => Inline::Always,
+            [AttrMeta::Word(w)] if w == "never" => Inline::Never,
+            _ => Inline::Hint,
+        },
+        _ => Inline::Hint,
     }
-    (inline, always, never)
 }
 
 pub(super) fn extract_link_lib_and_kind(attrs: &[Attr]) -> Option<(String, Option<String>)> {

@@ -368,7 +368,7 @@ impl Lowerer<'_> {
                     return Ok(());
                 }
                 // The value moves out of the place, and is dropped.
-                let id = self.temp("__dropped", v.ty, span);
+                let id = self.temp("dropped", v.ty, span);
                 let moved = alloc::vec![let_local(id, v)];
                 out.push(stmt(block(moved, unit(span))));
                 return Ok(());
@@ -429,7 +429,7 @@ impl Lowerer<'_> {
         let into = ("iter", "IntoIterator", "into_iter");
         let iter = self.call_trait(into, &[ty], alloc::vec![v])?;
         let ty = iter.ty;
-        let id = self.temp("__iter", ty, span);
+        let id = self.temp("iter", ty, span);
         let label = self.enter(f.label.as_ref(), true, TY_UNIT);
         let next = self.addr_of(local(id, ty, span), true);
         let next = self.call_trait(("iter", "Iterator", "next"), &[ty], alloc::vec![next])?;
@@ -596,7 +596,7 @@ impl Lowerer<'_> {
     ) -> Res<HirPat> {
         let span = lhs.span;
         if !takes_apart(lhs) {
-            let id = self.temp("__part", ty, span);
+            let id = self.temp("part", ty, span);
             out.push((lhs, local(id, ty, span)));
             return Ok(binding(id, false, ty, span));
         }
@@ -679,7 +679,7 @@ impl Lowerer<'_> {
         }
         // The base is evaluated after the given fields. TODO: what is left of it is to be
         // dropped with the temporaries of the statement.
-        let id = self.temp("__base", ty, span);
+        let id = self.temp("base", ty, span);
         let lhs = Box::new(local(id, ty, span));
         let rhs = Box::new(self.expr_to(base, ty)?);
         let mut first = Some(stmt(hir(HirExprKind::Assign { lhs, rhs }, TY_UNIT, span)));
@@ -775,7 +775,7 @@ impl Lowerer<'_> {
             (v, "Some", ("None", None), none)
         } else if is(self, "result", "Result") {
             let (a, b) = (self.payload(from, "Err")?, self.payload(to, "Err")?);
-            let id = self.temp("__error", a, span);
+            let id = self.temp("error", a, span);
             let mut error = local(id, a, span);
             if a != b {
                 let from = ("convert", "From", "from");
@@ -786,7 +786,7 @@ impl Lowerer<'_> {
         } else {
             let flow = self.call_trait(("ops", "Try", "branch"), &[from], alloc::vec![v])?;
             let residual = self.payload(flow.ty, "Break")?;
-            let id = self.temp("__residual", residual, span);
+            let id = self.temp("residual", residual, span);
             let value = self.call_trait(
                 ("ops", "FromResidual", "from_residual"),
                 &[to, residual],
@@ -795,7 +795,7 @@ impl Lowerer<'_> {
             (flow, "Continue", ("Break", Some((id, residual))), value)
         };
         let ty = self.payload(v.ty, good)?;
-        let id = self.temp("__value", ty, span);
+        let id = self.temp("value", ty, span);
         let part = |(id, ty)| alloc::vec![(0, binding(id, false, ty, span))];
         let good = self.variant_pat(v.ty, good, part((id, ty)), span)?;
         let bad = self.variant_pat(v.ty, bad.0, bad.1.map(part).unwrap_or_default(), span)?;

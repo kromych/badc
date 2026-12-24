@@ -1348,9 +1348,9 @@ impl<'a> BodyChecker<'a> {
             }
             ExprKind::Block { block, .. } => {
                 if let Some(tail) = block.tail.as_deref()
-                    && (is_var_path(tail, "__v")
-                        || is_var_path(tail, "__vec_lit")
-                        || is_var_path(tail, "__vec_buf"))
+                    && (is_var_path(tail, "$v")
+                        || is_var_path(tail, "$vec_lit")
+                        || is_var_path(tail, "$vec_buf"))
                 {
                     let elem = self.sema.vec_elem_ty(expected).unwrap_or(expected);
                     for st in &block.stmts {
@@ -1380,7 +1380,7 @@ impl<'a> BodyChecker<'a> {
                                     init: Some(ie),
                                     ..
                                 } = __ls7.as_ref()
-                                    && lname == "__vec_val" =>
+                                    && lname == "$vec_val" =>
                             {
                                 if let Some(t) = self.unwrap_var_use(ie, name, elem) {
                                     return Some(t);
@@ -1405,7 +1405,7 @@ impl<'a> BodyChecker<'a> {
                                             init: Some(ie),
                                             ..
                                         } = __ls.as_ref()
-                                        && lname == "__vec_val"
+                                        && lname == "$vec_val"
                                         && let Some(t) = self.unwrap_var_use(ie, name, elem)
                                     {
                                         return Some(t);

@@ -1,14 +1,18 @@
 //! Concrete, fully-typed High-Level IR produced by semantic analysis and
 //! consumed by SSA lowering (`irgen`).
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt;
 
 use super::ast::{BinOpKind, UnaryOp};
+use super::names;
 use super::span::{SourceMap, Span};
 use super::types::{TypeId, TypeKind, TypeTable};
 
@@ -61,6 +65,10 @@ pub struct HirProgram {
     pub overflow_checked: BTreeSet<FnId>,
     /// The functions that report the failures that the program tests for.
     pub checks: BTreeMap<Check, FnId>,
+    /// The statics for the parameters of `main`, their number and their address.
+    pub args: Option<[GlobalId; 2]>,
+    /// Ends the current function call as a panic does, if the program catches panics.
+    pub try_unwind: Option<FnId>,
     /// `core::panic::Location`
     pub location_ty: Option<TypeId>,
     /// The functions whose last parameter is the `Location` of their caller.
@@ -175,10 +183,55 @@ pub struct HirTest {
     pub ignored: bool,
 }
 
+/// The name of a local, for debug information and messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalName {
+    /// Of a variable of the program; see [`names::written`].
+    Source(String),
+    /// Of a temporary that the compiler adds.
+    Temp(Cow<'static, str>),
+}
+
+impl LocalName {
+    pub const fn temp(name: &'static str) -> Self {
+        Self::Temp(Cow::Borrowed(name))
+    }
+
+    /// The name of a local of the syntax tree.
+    pub fn of(name: &str) -> Self {
+        if names::is_made(name) {
+            Self::Temp(Cow::Owned(name.into()))
+        } else {
+            Self::Source(name.into())
+        }
+    }
+
+    pub fn is_temp(&self, names: &[&str]) -> bool {
+        matches!(self, Self::Temp(name) if names.contains(&&**name))
+    }
+
+    /// The name in the syntax tree.
+    pub fn syntax(&self) -> &str {
+        match self {
+            Self::Source(name) => name,
+            Self::Temp(name) => name,
+        }
+    }
+}
+
+impl fmt::Display for LocalName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Source(name) => f.write_str(names::written(name)),
+            Self::Temp(name) => write!(f, "<{name}>"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HirLocal {
     pub id: LocalId,
-    pub name: String,
+    pub name: LocalName,
     pub ty: TypeId,
     pub is_mut: bool,
     pub is_param: bool,
@@ -211,23 +264,112 @@ pub struct HirAsyncMeta {
     pub body_drop_flags: Vec<LocalId>,
 }
 
+/// The name of a function or a static in the object file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkName {
+    /// The name that the program gives, for other objects.
+    Exported(String),
+    /// The path of the item. Other objects do not see the symbol.
+    Internal(String),
+}
+
+impl LinkName {
+    pub fn is_exported(&self) -> bool {
+        matches!(self, Self::Exported(_))
+    }
+
+    /// The symbol of an internal item has a number after a dot, so it differs from all others and
+    /// from every identifier.
+    fn symbol(&self, number: fmt::Arguments<'_>) -> String {
+        match self {
+            Self::Exported(name) => name.clone(),
+            Self::Internal(path) => format!("{path}.{number}"),
+        }
+    }
+}
+
+/// When the code generator puts a function into its callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Inline {
+    #[default]
+    Auto,
+    Hint,
+    Always,
+    Never,
+}
+
+/// What a function is for its callers and for the code generator, apart from its types.
+#[derive(Debug, Clone)]
+pub struct FnHead {
+    pub name: String,
+    pub link_name: LinkName,
+    pub is_c_abi: bool,
+    pub inline: Inline,
+    pub is_cold: bool,
+}
+
+impl FnHead {
+    /// A function that only this program calls.
+    pub fn internal(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            link_name: LinkName::Internal(name.into()),
+            is_c_abi: false,
+            inline: Inline::Auto,
+            is_cold: false,
+        }
+    }
+
+    pub fn symbol(&self, id: FnId) -> String {
+        self.link_name.symbol(format_args!("{}", id.0))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HirFn {
     pub id: FnId,
-    pub name: String,
-    pub link_name: String,
-    pub is_exported: bool,
-    pub is_c_abi: bool,
-    pub is_inline: bool,
-    pub is_always_inline: bool,
-    pub is_noinline: bool,
-    pub is_cold: bool,
+    /// Shared with the signature of the function.
+    pub head: Rc<FnHead>,
     pub params: Vec<(LocalId, TypeId)>,
     pub ret: TypeId,
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
     pub async_meta: Option<HirAsyncMeta>,
     pub span: Span,
+}
+
+impl HirFn {
+    pub fn symbol(&self) -> String {
+        self.head.symbol(self.id)
+    }
+
+    pub fn without_body(id: FnId, head: Rc<FnHead>, ret: TypeId, span: Span) -> Self {
+        Self {
+            id,
+            head,
+            params: Vec::new(),
+            ret,
+            locals: Vec::new(),
+            body: HirBlock {
+                stmts: Vec::new(),
+                tail: None,
+                ty: ret,
+                span,
+            },
+            async_meta: None,
+            span,
+        }
+    }
+
+    pub fn has_body(&self) -> bool {
+        !self.locals.is_empty() || !self.body.stmts.is_empty() || self.body.tail.is_some()
+    }
+
+    /// Moves the function out and leaves it without a body.
+    pub fn take(&mut self) -> Self {
+        let left = Self::without_body(self.id, Rc::clone(&self.head), self.ret, self.span);
+        core::mem::replace(self, left)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +415,8 @@ pub enum HirReloc {
 
 #[derive(Debug, Clone)]
 pub enum HirGlobalInit {
+    /// Not evaluated yet, or dropped because nothing refers to the static.
+    Missing,
     Zero,
     Bytes {
         bytes: Vec<u8>,
@@ -280,20 +424,99 @@ pub enum HirGlobalInit {
     },
 }
 
+impl HirGlobalInit {
+    pub fn of(bytes: Vec<u8>, relocs: Vec<HirReloc>) -> Self {
+        if relocs.is_empty() && bytes.iter().all(|&b| b == 0) {
+            Self::Zero
+        } else {
+            Self::Bytes { bytes, relocs }
+        }
+    }
+}
+
+/// Where the memory of a static is.
+#[derive(Debug, Clone)]
+pub enum HirGlobalDef {
+    /// In another object, under this symbol.
+    Extern(String),
+    Here {
+        link_name: LinkName,
+        /// Kept although nothing refers to it.
+        is_used: bool,
+        link_section: Option<String>,
+        init: HirGlobalInit,
+    },
+}
+
 #[derive(Debug, Clone)]
 pub struct HirGlobal {
     pub id: GlobalId,
     pub name: String,
-    pub link_name: String,
     pub ty: TypeId,
     pub is_mut: bool,
-    pub is_extern: bool,
-    pub is_exported: bool,
     pub is_thread_local: bool,
-    pub is_used: bool,
-    pub link_section: Option<String>,
-    pub init: HirGlobalInit,
+    pub def: HirGlobalDef,
     pub span: Span,
+}
+
+impl HirGlobal {
+    /// Constant data that the compiler makes.
+    pub fn constant(id: GlobalId, what: &str, ty: TypeId, init: HirGlobalInit, span: Span) -> Self {
+        Self {
+            id,
+            name: what.into(),
+            ty,
+            is_mut: false,
+            is_thread_local: false,
+            def: HirGlobalDef::Here {
+                link_name: LinkName::Internal(what.into()),
+                is_used: false,
+                link_section: None,
+                init,
+            },
+            span,
+        }
+    }
+
+    pub fn symbol(&self) -> String {
+        match &self.def {
+            HirGlobalDef::Extern(name) => name.clone(),
+            HirGlobalDef::Here { link_name, .. } => {
+                link_name.symbol(format_args!("s{}", self.id.0))
+            }
+        }
+    }
+
+    pub fn is_extern(&self) -> bool {
+        matches!(self.def, HirGlobalDef::Extern(_))
+    }
+
+    pub fn init(&self) -> Option<&HirGlobalInit> {
+        match &self.def {
+            HirGlobalDef::Extern(_) => None,
+            HirGlobalDef::Here { init, .. } => Some(init),
+        }
+    }
+
+    pub fn init_mut(&mut self) -> Option<&mut HirGlobalInit> {
+        match &mut self.def {
+            HirGlobalDef::Extern(_) => None,
+            HirGlobalDef::Here { init, .. } => Some(init),
+        }
+    }
+
+    /// Whether the object has the static although no function of the program refers to it.
+    pub fn is_root(&self) -> bool {
+        match &self.def {
+            HirGlobalDef::Extern(_) => false,
+            HirGlobalDef::Here {
+                link_name,
+                is_used,
+                link_section,
+                ..
+            } => link_name.is_exported() || *is_used || link_section.is_some(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

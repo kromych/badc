@@ -780,7 +780,7 @@ impl<'a> BodyChecker<'a> {
             } else if op == BinOpKind::Add && self.sema.is_string_ty(hl.ty) {
                 let rhs_str = self.coerce_expr(hr, TY_STR_REF)?;
                 let str_ty = hl.ty;
-                let s_lid = self.alloc_local(String::from("__str_add"), str_ty, true, false, span);
+                let s_lid = self.alloc_local(LocalName::temp("str_add"), str_ty, true, false, span);
                 let s_ref_ty = self.sema.types.intern_ref(true, str_ty);
                 let push_fid = self
                     .sema
@@ -1628,7 +1628,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 if let HirExprKind::CallDirect { callee, args } = &inner.kind
                     && let Some(sig) = self.sema.fn_sigs.get(callee.0 as usize)
-                    && matches!(sig.name.as_str(), "deref_mut" | "index_mut")
+                    && matches!(sig.head.name.as_str(), "deref_mut" | "index_mut")
                     && let Some(arg0) = args.first()
                 {
                     if let HirExprKind::Unary {
@@ -1742,7 +1742,10 @@ impl<'a> BodyChecker<'a> {
                 if let HirExprKind::CallDirect { callee, args } = &inner.kind
                     && let Some(arg0) = args.first()
                     && self.sema.fn_sigs.get(callee.0 as usize).is_some_and(|sig| {
-                        matches!(sig.name.as_str(), "deref" | "index" | "as_slice" | "as_str")
+                        matches!(
+                            sig.head.name.as_str(),
+                            "deref" | "index" | "as_slice" | "as_str"
+                        )
                     })
                 {
                     return match &arg0.kind {
@@ -1761,7 +1764,10 @@ impl<'a> BodyChecker<'a> {
             HirExprKind::CallDirect { callee, args } => {
                 if let Some(arg0) = args.first()
                     && self.sema.fn_sigs.get(callee.0 as usize).is_some_and(|sig| {
-                        matches!(sig.name.as_str(), "deref" | "index" | "as_slice" | "as_str")
+                        matches!(
+                            sig.head.name.as_str(),
+                            "deref" | "index" | "as_slice" | "as_str"
+                        )
                     })
                 {
                     return match &arg0.kind {

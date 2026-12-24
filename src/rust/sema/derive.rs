@@ -288,7 +288,7 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
             let mut elems = Vec::with_capacity(tfs.len());
             let mut binds = Vec::with_capacity(tfs.len());
             for i in 0..tfs.len() {
-                let b = format!("__{prefix}{i}");
+                let b = format!("${prefix}{i}");
                 elems.push(ident_pat(&b));
                 binds.push((format!("{i}"), b));
             }
@@ -308,7 +308,7 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
             let mut pfields = Vec::with_capacity(nfs.len());
             let mut binds = Vec::with_capacity(nfs.len());
             for (i, f) in nfs.iter().enumerate() {
-                let b = format!("__{prefix}{i}");
+                let b = format!("${prefix}{i}");
                 pfields.push(FieldPat {
                     name: f.name.clone(),
                     pat: ident_pat(&b),
@@ -881,9 +881,9 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
                         span: D,
                     },
                     MatchArm {
-                        pat: ident_pat("__ord"),
+                        pat: ident_pat("$ord"),
                         guard: None,
-                        body: path_expr(&["__ord"]),
+                        body: path_expr(&["$ord"]),
                         span: D,
                     },
                 ],
@@ -1069,7 +1069,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
         kind: StmtKind::Expr {
             expr: call_expr(
                 path_expr(&["core", "hash", "Hash", "hash"]),
-                vec![e, path_expr(&["__state"])],
+                vec![e, path_expr(&["$state"])],
             ),
             has_semi: true,
         },
@@ -1100,7 +1100,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
                             expr: call_expr(
                                 path_expr(&["core", "hash", "Hasher", "write_usize"]),
                                 vec![
-                                    path_expr(&["__state"]),
+                                    path_expr(&["$state"]),
                                     Expr {
                                         kind: ExprKind::IntLit {
                                             value: IntLitVal::new(idx as u128),
@@ -1176,7 +1176,7 @@ fn signature(name: &str) -> (Vec<FnParam>, Option<TypeExpr>) {
             Some(path_ty(&["core", "fmt", "Result"])),
         ),
         "hash" => (
-            vec![self_ref_param(), mut_ref_param("__state", &["__H"])],
+            vec![self_ref_param(), mut_ref_param("$state", &["$H"])],
             None,
         ),
         "clone" => (vec![self_ref_param()], this()),
@@ -1281,7 +1281,7 @@ impl Sema {
             let mut generics = Vec::new();
             if method == "hash" {
                 generics.push(GenericParam::Type(Box::new(TypeGenericParam {
-                    name: String::from("__H"),
+                    name: String::from("$H"),
                     trait_bounds: vec![path("hash", "Hasher")],
                     trait_bound_args: Vec::new(),
                     assoc_bounds: Vec::new(),

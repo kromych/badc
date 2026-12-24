@@ -48,9 +48,9 @@ impl<'a> BodyChecker<'a> {
                                         &rhs.kind,
                                         ExprKind::Block { block: vb, .. }
                                             if vb.tail.as_deref().is_some_and(|vt| {
-                                                is_var_path(vt, "__v")
-                                                    || is_var_path(vt, "__vec_lit")
-                                                    || is_var_path(vt, "__vec_buf")
+                                                is_var_path(vt, "$v")
+                                                    || is_var_path(vt, "$vec_lit")
+                                                    || is_var_path(vt, "$vec_buf")
                                             })
                                     )
                                     .then(|| this.sema.core_vec_gid())
@@ -222,9 +222,9 @@ impl<'a> BodyChecker<'a> {
             let vec_untyped = match &e.kind {
                 ExprKind::Block { block, .. }
                     if block.tail.as_deref().is_some_and(|t| {
-                        is_var_path(t, "__vec_buf")
-                            || is_var_path(t, "__vec_lit")
-                            || is_var_path(t, "__v")
+                        is_var_path(t, "$vec_buf")
+                            || is_var_path(t, "$vec_lit")
+                            || is_var_path(t, "$v")
                     }) =>
                 {
                     block.stmts.iter().any(|st| match &st.kind {
@@ -232,7 +232,7 @@ impl<'a> BodyChecker<'a> {
                             pat,
                             init: Some(ie),
                             ..
-                        } = __ls.as_ref() && pat_binds_name(pat, "__vec_val") => {
+                        } = __ls.as_ref() && pat_binds_name(pat, "$vec_val") => {
                             is_untyped_int_expr(ie) || is_untyped_float_expr(ie)
                         }
                         StmtKind::Expr { expr, .. } => match &expr.kind {
@@ -245,7 +245,7 @@ impl<'a> BodyChecker<'a> {
                                 matches!(
                                     &ist.kind,
                                     StmtKind::Let(__ls)
-                                        if matches!(__ls.as_ref(), LetStmt { pat, init: Some(ie), .. } if pat_binds_name(pat, "__vec_val")
+                                        if matches!(__ls.as_ref(), LetStmt { pat, init: Some(ie), .. } if pat_binds_name(pat, "$vec_val")
                                             && (is_untyped_int_expr(ie)
                                                 || is_untyped_float_expr(ie))))
                             }),

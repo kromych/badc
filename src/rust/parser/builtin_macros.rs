@@ -47,9 +47,9 @@ impl Parser<'_> {
             let (tokens, is_complete) = if sub.at(&TokenKind::LBrace) {
                 (sub.parse_delim_group()?.1, true)
             } else {
-                let start = sub.pos;
+                let start = sub.cursor.mark();
                 let is_complete = sub.skip_stmt_expr()?;
-                (sub.tokens[start..sub.pos].to_vec(), is_complete)
+                (sub.cursor.since(start).into_owned(), is_complete)
             };
             if is_selected {
                 return Ok(tokens);
@@ -208,7 +208,7 @@ impl Parser<'_> {
 
     /// The closure of `iter!`, whose body gives the values of an iterator by `yield`.
     fn parse_iter_closure(&self, args: Vec<Token>, span: Span) -> Result<ExprKind, RustError> {
-        let buffer = format!("__badc_gen_buf_{}", span.start);
+        let buffer = format!("$gen_buf_{}", span.start);
         let mut sub = self.sub_parser(args);
         sub.gen_buf_name = Some(buffer.clone());
         let mut closure = sub.parse_expr()?.kind;

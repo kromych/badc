@@ -66,7 +66,7 @@ impl Sema {
     /// Whether the module or a block that encloses it declares or imports the trait, or the
     /// prelude has it. A supertrait is not in scope by itself.
     fn is_trait_in_scope(&self, tid: TraitId, mut mod_id: usize) -> bool {
-        let has = |m: usize| self.modules[m].traits.values().any(|&t| t == tid);
+        let has = |m: usize| self.modules[m].trait_ids().any(|t| t == tid);
         while !has(mod_id) {
             let m = &self.modules[mod_id];
             match m.parent {

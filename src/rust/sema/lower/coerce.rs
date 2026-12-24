@@ -224,7 +224,7 @@ impl Sema {
         let id = self.shim("coerce", alloc::vec![from], to, |l, mut values| {
             let v = values.remove(0);
             let span = v.span;
-            let copy = l.temp("__source", kept, span);
+            let copy = l.temp("source", kept, span);
             let init = hir(HirExprKind::Transmute(Box::new(v)), kept, span);
             let mut fields = Vec::with_capacity(s.fields.len());
             for (i, (x, y)) in s.fields.iter().zip(&t.fields).enumerate() {

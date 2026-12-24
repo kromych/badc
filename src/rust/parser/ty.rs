@@ -12,7 +12,7 @@ use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::token::{FragGroup, Kw, Token, TokenKind};
+use crate::rust::token::{FragGroup, Kw, TokenKind};
 
 impl<'a> Parser<'a> {
     /// Parse a Rust type expression.
@@ -52,7 +52,8 @@ impl<'a> Parser<'a> {
         }
 
         // Qualified associated type: `<Self as Trait>::Assoc` or `<<A as B>::C as D>::E`.
-        if self.eat_opening_angle() {
+        if self.at_generic_args() {
+            self.eat_first(&TokenKind::Lt);
             let (q, span) = self.parse_qualified(start, PathStyle::Type)?;
             let kind = TypeExprKind::Qualified(Box::new(q));
             return Ok(TypeExpr { kind, span });
@@ -168,8 +169,8 @@ impl<'a> Parser<'a> {
             });
         }
 
-        // `&['a] [mut] T` or `&&[mut] T`.
-        if self.eat(&TokenKind::And) {
+        // `&['a] [mut] T`
+        if self.eat_first(&TokenKind::And) {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
                 self.bump();
             }
@@ -180,28 +181,6 @@ impl<'a> Parser<'a> {
                 kind: TypeExprKind::Ref {
                     mutable,
                     inner: Box::new(inner),
-                },
-                span,
-            });
-        }
-        if self.eat(&TokenKind::AndAnd) {
-            if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
-            }
-            let mutable = self.eat_kw(Kw::Mut);
-            let inner = self.parse_type()?;
-            let span = start.merge(inner.span);
-            let inner_ref = TypeExpr {
-                kind: TypeExprKind::Ref {
-                    mutable,
-                    inner: Box::new(inner),
-                },
-                span,
-            };
-            return Ok(TypeExpr {
-                kind: TypeExprKind::Ref {
-                    mutable: false,
-                    inner: Box::new(inner_ref),
                 },
                 span,
             });
@@ -334,7 +313,7 @@ impl<'a> Parser<'a> {
 
         // Named path or macro invocation in type position.
         if self.is_path_start() {
-            let save_start = self.pos;
+            let save_start = self.cursor.mark();
             let (segs, mut span) = self.parse_simple_path()?;
             if self.at(&TokenKind::LParen)
                 && segs.last().is_some_and(|s| {
@@ -345,7 +324,7 @@ impl<'a> Parser<'a> {
                 })
             {
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Fn() + Send + Sync`.
-                self.pos = save_start;
+                self.cursor.reset(save_start);
                 return self.parse_dyn_bounds(start);
             }
             if self.at(&TokenKind::Bang) {
@@ -373,7 +352,7 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
             let (mut args, mut assoc_bindings) = (Vec::new(), Vec::new());
-            if self.at_opening_angle() {
+            if self.at_generic_args() {
                 (args, assoc_bindings) = self.parse_path_args_with_assoc()?;
                 span = span.merge(self.prev_span());
             }
@@ -390,7 +369,7 @@ impl<'a> Parser<'a> {
                 )
             {
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Box<Any + 'static>`.
-                self.pos = save_start;
+                self.cursor.reset(save_start);
                 return self.parse_dyn_bounds(start);
             }
             if !assoc_bindings.is_empty() && !self.at(&TokenKind::ColonColon) {
@@ -423,31 +402,9 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    pub(crate) fn at_opening_angle(&self) -> bool {
+    /// Whether generic arguments follow the name of a type.
+    pub(crate) fn at_generic_args(&self) -> bool {
         matches!(self.cur().kind, TokenKind::Lt | TokenKind::Shl)
-    }
-
-    pub(crate) fn eat_opening_angle(&mut self) -> bool {
-        if self.at(&TokenKind::Lt) {
-            self.bump();
-            true
-        } else if self.at(&TokenKind::Shl) {
-            let sp = self.cur().span;
-            self.tokens.to_mut()[self.pos] = Token::new(TokenKind::Lt, sp);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn expect_closing_angle(&mut self) -> Result<Span, RustError> {
-        if self.at(&TokenKind::Shr) {
-            let sp = self.cur().span;
-            self.tokens.to_mut()[self.pos] = Token::new(TokenKind::Gt, sp);
-            Ok(sp)
-        } else {
-            self.expect(&TokenKind::Gt)
-        }
     }
 
     pub(crate) fn parse_generic_params(&mut self) -> Result<Vec<GenericParam>, RustError> {
@@ -455,7 +412,7 @@ impl<'a> Parser<'a> {
             return Ok(Vec::new());
         }
         let mut params = Vec::new();
-        while !self.at(&TokenKind::Gt) && !self.at(&TokenKind::Shr) && !self.at_eof() {
+        while !self.at_first(&TokenKind::Gt) && !self.at_eof() {
             let _ = self.parse_outer_attrs()?;
             let pstart = self.cur().span;
             // Skip lifetime parameters `'a` (and optional `: 'b + 'c` bounds).
@@ -515,7 +472,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.expect_closing_angle()?;
+        self.expect_first(&TokenKind::Gt)?;
         Ok(params)
     }
 
@@ -640,12 +597,10 @@ impl<'a> Parser<'a> {
         subject: &TypeExpr,
         path: &[String],
     ) -> Result<GenericArgList, RustError> {
-        if !self.eat_opening_angle() {
-            self.expect(&TokenKind::Lt)?;
-        }
+        self.expect_first(&TokenKind::Lt)?;
         let mut args = Vec::new();
         let mut assocs = Vec::new();
-        while !self.at(&TokenKind::Gt) && !self.at(&TokenKind::Shr) && !self.at_eof() {
+        while !self.at_first(&TokenKind::Gt) && !self.at_eof() {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
                 self.bump();
             } else if matches!(
@@ -691,7 +646,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.expect_closing_angle()?;
+        self.expect_first(&TokenKind::Gt)?;
         Ok((args, assocs))
     }
 
@@ -706,7 +661,7 @@ impl<'a> Parser<'a> {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
                 self.bump();
             } else if self.eat_kw(Kw::Use) {
-                if self.at_opening_angle() {
+                if self.at_generic_args() {
                     let _ = self.parse_type_generic_args()?;
                 }
             } else if self.eat(&TokenKind::LParen) {
@@ -734,7 +689,7 @@ impl<'a> Parser<'a> {
                     if let Some(bound) = self.parse_fn_bound(&segs)? {
                         out.fn_bound.get_or_insert(bound);
                     } else {
-                        let (args, assocs) = if self.at_opening_angle() {
+                        let (args, assocs) = if self.at_generic_args() {
                             self.parse_trait_args(subject, &segs)?
                         } else {
                             (Vec::new(), Vec::new())

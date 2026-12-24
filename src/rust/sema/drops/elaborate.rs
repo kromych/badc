@@ -2,7 +2,6 @@
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -205,7 +204,7 @@ impl<'a> DropElaborator<'a> {
 
     pub(super) fn alloc_local(
         &mut self,
-        name: String,
+        name: LocalName,
         ty: TypeId,
         is_mut: bool,
         span: Span,
@@ -224,7 +223,7 @@ impl<'a> DropElaborator<'a> {
     }
 
     pub(super) fn alloc_flag(&mut self, init_val: bool, span: Span) -> LocalId {
-        let id = self.alloc_local(String::from("__dflag"), TY_BOOL, true, span);
+        let id = self.alloc_local(LocalName::temp("dflag"), TY_BOOL, true, span);
         self.flag_inits.push((id, init_val));
         id
     }
@@ -400,7 +399,7 @@ impl<'a> DropElaborator<'a> {
         scope_idx: usize,
         span: Span,
     ) -> Result<LocalId, RustError> {
-        let lid = self.alloc_local(String::from("__dtmp"), ty, true, span);
+        let lid = self.alloc_local(LocalName::temp("dtmp"), ty, true, span);
         let empty = BTreeSet::new();
         if per_field && let Some(info) = self.alloc_field_drop_info(ty, false, &empty, span)? {
             self.drop_info.insert(lid, info);
@@ -769,7 +768,7 @@ impl<'a> DropElaborator<'a> {
                 return blk;
             }
             let rty = tail.ty;
-            let rlid = self.alloc_local(String::from("__blk_ret"), rty, false, span);
+            let rlid = self.alloc_local(LocalName::temp("blk_ret"), rty, false, span);
             blk.stmts.push(HirStmt::Let {
                 pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {
@@ -812,10 +811,9 @@ impl<'a> DropElaborator<'a> {
         // the enclosing temporary/extended scope, not just each inner `.push(...)` statement.
         let vec_outer_temp = blk.tail.as_deref().and_then(|t| {
             if let HirExprKind::Local(lid) = t.kind
-                && matches!(
-                    self.hfn.locals[lid.0 as usize].name.as_str(),
-                    "__vec_lit" | "__vec_buf" | "__v"
-                )
+                && self.hfn.locals[lid.0 as usize]
+                    .name
+                    .is_temp(&["$vec_lit", "$vec_buf", "$v"])
             {
                 Some(tail_extend.unwrap_or_else(|| self.current_temp_scope()))
             } else {
@@ -857,7 +855,7 @@ impl<'a> DropElaborator<'a> {
                 out_stmts.extend(temp_drops);
             } else {
                 let rty = etail.ty;
-                let rlid = self.alloc_local(String::from("__tail_res"), rty, false, tspan);
+                let rlid = self.alloc_local(LocalName::temp("tail_res"), rty, false, tspan);
                 out_stmts.push(HirStmt::Let {
                     pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
@@ -981,10 +979,9 @@ impl<'a> DropElaborator<'a> {
                         local,
                         by_ref: false,
                         subpat: None,
-                    } if matches!(
-                        self.hfn.locals[local.0 as usize].name.as_str(),
-                        "__for_iter" | "__for_sl" | "__for_arr" | "__for_vec" | "__for_rng"
-                    )
+                    } if self.hfn.locals[local.0 as usize]
+                        .name
+                        .is_temp(&["for_iter", "for_sl", "for_arr", "for_vec", "for_rng"])
                 );
                 // `super let` opens no scope for temporaries.
                 let temp_idx = if is_super {
@@ -1005,7 +1002,7 @@ impl<'a> DropElaborator<'a> {
                     } => {
                         let lid = *lid;
                         let is_vec_val = outer_temp_scope.is_some()
-                            && self.hfn.locals[lid.0 as usize].name == "__vec_val";
+                            && self.hfn.locals[lid.0 as usize].name.is_temp(&["$vec_val"]);
                         let init_extend = if is_vec_val {
                             outer_temp_scope
                         } else {
@@ -1326,7 +1323,7 @@ impl<'a> DropElaborator<'a> {
             // Move out of a drop-tracked local variable!
             HirExprKind::Local(lid) => {
                 if self.drop_info.contains_key(&lid) {
-                    let mv = self.alloc_local(String::from("__mv"), ty, false, span);
+                    let mv = self.alloc_local(LocalName::temp("mv"), ty, false, span);
                     let mut stmts = vec![HirStmt::Let {
                         pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
@@ -1422,7 +1419,7 @@ impl<'a> DropElaborator<'a> {
                                 && bf.path.iter().zip(bpath.iter()).all(|(s, k)| s.key() == *k)
                         })
                 );
-                let mv = self.alloc_local(String::from("__box_mv"), ty, false, span);
+                let mv = self.alloc_local(LocalName::temp("box_mv"), ty, false, span);
                 let mut stmts = vec![HirStmt::Let {
                     pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
@@ -1526,8 +1523,8 @@ impl<'a> DropElaborator<'a> {
                 let ptr_ty = inner.ty;
                 let ptr_span = inner.span;
                 let ebase = self.elaborate_expr(*base, None)?;
-                let bptr = self.alloc_local(String::from("__box_ptr"), ptr_ty, false, span);
-                let mv = self.alloc_local(String::from("__box_mv"), ty, false, span);
+                let bptr = self.alloc_local(LocalName::temp("box_ptr"), ptr_ty, false, span);
+                let mv = self.alloc_local(LocalName::temp("box_mv"), ty, false, span);
                 let bptr_expr = HirExpr {
                     kind: HirExprKind::Local(bptr),
                     ty: ptr_ty,
@@ -1652,7 +1649,7 @@ impl<'a> DropElaborator<'a> {
                     {
                         let clear_stmts = self.set_field_path_live_stmts(lid, &path, false, span);
                         if !clear_stmts.is_empty() {
-                            let mv = self.alloc_local(String::from("__mv_f"), ty, false, span);
+                            let mv = self.alloc_local(LocalName::temp("mv_f"), ty, false, span);
                             let mut stmts = Vec::with_capacity(1 + clear_stmts.len());
                             stmts.push(HirStmt::Let {
                                 pat: Box::new(HirPat {
@@ -1715,7 +1712,7 @@ impl<'a> DropElaborator<'a> {
                     let field_needs_drop = self.sema.type_needs_drop(ty);
                     let tmp = self.register_temp_local(ebase.ty, field_needs_drop, tscope, span)?;
                     let bty = ebase.ty;
-                    let mv = self.alloc_local(String::from("__fval"), ty, false, span);
+                    let mv = self.alloc_local(LocalName::temp("fval"), ty, false, span);
                     let mut stmts = vec![HirStmt::Let {
                         pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
@@ -2074,7 +2071,7 @@ impl<'a> DropElaborator<'a> {
                         span,
                     })
                 } else {
-                    let clid = self.alloc_local(String::from("__if_cond"), TY_BOOL, false, span);
+                    let clid = self.alloc_local(LocalName::temp("if_cond"), TY_BOOL, false, span);
                     let mut stmts = vec![HirStmt::Let {
                         pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
@@ -2146,7 +2143,7 @@ impl<'a> DropElaborator<'a> {
                         return Ok(ev);
                     }
                     let vty = ev.ty;
-                    let rlid = self.alloc_local(String::from("__ret_val"), vty, false, span);
+                    let rlid = self.alloc_local(LocalName::temp("ret_val"), vty, false, span);
                     stmts.push(HirStmt::Let {
                         pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
@@ -2200,7 +2197,7 @@ impl<'a> DropElaborator<'a> {
                         return Ok(ev);
                     }
                     let vty = ev.ty;
-                    let blid = self.alloc_local(String::from("__brk_val"), vty, false, span);
+                    let blid = self.alloc_local(LocalName::temp("brk_val"), vty, false, span);
                     stmts.push(HirStmt::Let {
                         pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
@@ -2441,7 +2438,7 @@ impl<'a> DropElaborator<'a> {
                     matches!(self.sema.types.get(ty), TypeKind::Ref { .. })
                         && self.sema.fn_sigs.get(callee.0 as usize).is_some_and(|sig| {
                             matches!(
-                                sig.name.as_str(),
+                                sig.head.name.as_str(),
                                 "deref"
                                     | "deref_mut"
                                     | "index"

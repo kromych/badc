@@ -895,7 +895,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 if let Some(cm) = self.sema.core_mod_id
                     && let Some(&fmod) = self.sema.modules[cm].submodules.get("future")
-                    && let Some(&gfid) = self.sema.modules[fmod].generic_fns.get("__await")
+                    && let Some(&gfid) = self.sema.modules[fmod].generic_fns.get("$await")
                 {
                     let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
                     let mut inf_types = BTreeMap::new();
@@ -929,7 +929,7 @@ impl<'a> BodyChecker<'a> {
         // Auto-deref through references `&T` / `&mut T`, `Box<T>`, `Rc<T>`, `Arc<T>`.
         let is_internal_ptr = matches!(
             field,
-            FieldName::Named(n) if n == "__ptr" || n == "__rc_ptr" || n == "__arc_ptr"
+            FieldName::Named(n) if n == "$ptr" || n == "$rc_ptr" || n == "$arc_ptr"
         );
         loop {
             if let TypeKind::Ref { inner, .. } = self.sema.types.get(hb.ty) {
@@ -1723,9 +1723,9 @@ impl<'a> BodyChecker<'a> {
                                                 &ie.kind,
                                                 ExprKind::Block { block: vb, .. }
                                                     if vb.tail.as_deref().is_some_and(|t| {
-                                                        super::super::is_var_path(t, "__v")
-                                                            || super::super::is_var_path(t, "__vec_lit")
-                                                            || super::super::is_var_path(t, "__vec_buf")
+                                                        super::super::is_var_path(t, "$v")
+                                                            || super::super::is_var_path(t, "$vec_lit")
+                                                            || super::super::is_var_path(t, "$vec_buf")
                                                     })
                                             )
                                                 && super::super::ast_util::expr_has_untyped_num_lit(ie);

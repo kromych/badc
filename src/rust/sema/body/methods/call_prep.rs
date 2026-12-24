@@ -1242,7 +1242,7 @@ impl<'a> BodyChecker<'a> {
                                     .or_else(|| {
                                         imp_wtb.iter().find_map(|(lhs, tp, ta)| {
                                             if tp.len() == 1
-                                                && tp[0] == "__fn_bound"
+                                                && tp[0] == "$fn"
                                                 && matches!(
                                                     &lhs.kind,
                                                     TypeExprKind::Path { segs: ls, args: la }
@@ -1378,7 +1378,7 @@ impl<'a> BodyChecker<'a> {
                                     m_imp.block.where_trait_bounds.iter().find_map(
                                         |(lhs, tp, ta)| {
                                             if tp.len() == 1
-                                                && tp[0] == "__fn_bound"
+                                                && tp[0] == "$fn"
                                                 && matches!(
                                                     &lhs.kind,
                                                     TypeExprKind::Path { segs: ls, args: la }

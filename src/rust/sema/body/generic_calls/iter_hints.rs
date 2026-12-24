@@ -30,9 +30,9 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Block { block, .. }
                 if !self.sema.types.is_unsized(item_ty)
                     && block.tail.as_deref().is_some_and(|t| {
-                        super::super::is_var_path(t, "__vec_lit")
-                            || super::super::is_var_path(t, "__vec_buf")
-                            || super::super::is_var_path(t, "__v")
+                        super::super::is_var_path(t, "$vec_lit")
+                            || super::super::is_var_path(t, "$vec_buf")
+                            || super::super::is_var_path(t, "$v")
                     })
                     && {
                         let pushes: Vec<&Expr> = block
@@ -1278,7 +1278,7 @@ impl<'a> BodyChecker<'a> {
                     if block
                         .tail
                         .as_deref()
-                        .is_some_and(|t| super::super::ast_util::is_var_path(t, "__vec_buf")) =>
+                        .is_some_and(|t| super::super::ast_util::is_var_path(t, "$vec_buf")) =>
                 {
                     let stmt_has_untyped_vec_val = |st: &Stmt| {
                         matches!(
@@ -1287,7 +1287,7 @@ impl<'a> BodyChecker<'a> {
                                 pat: Pat { kind: PatKind::Ident { name, .. }, .. },
                                 init: Some(iv),
                                 ..
-                            } if name == "__vec_val"
+                            } if name == "$vec_val"
                                 && (super::super::ast_util::is_untyped_int_expr(iv)
                                     || super::super::ast_util::is_untyped_float_expr(iv))))
                     };

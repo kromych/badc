@@ -2,7 +2,6 @@
 //! operands of `&` that become statics.
 
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -301,21 +300,13 @@ impl Sema {
         let mut relocs = Vec::new();
         cv.encode(&self.types, expr.ty, 0, &mut bytes, &mut relocs);
         let gid = GlobalId(self.globals.len() as u32);
-        let name = format!("__promoted_{}", gid.0);
-        self.globals.push(HirGlobal {
-            id: gid,
-            name: name.clone(),
-            link_name: name,
-            ty: expr.ty,
-            is_mut: false,
-            is_extern: false,
-            is_exported: false,
-            is_thread_local: false,
-            is_used: false,
-            link_section: None,
-            init: HirGlobalInit::Bytes { bytes, relocs },
+        self.globals.push(HirGlobal::constant(
+            gid,
+            "promoted",
+            expr.ty,
+            HirGlobalInit::Bytes { bytes, relocs },
             span,
-        });
+        ));
         Some(gid)
     }
 

@@ -2364,9 +2364,9 @@ impl<'a> BodyChecker<'a> {
                 if !unwrapped_res_or_opt
                     && let ExprKind::Block { block: vb, .. } = &inner_r.kind
                     && vb.tail.as_deref().is_some_and(|t| {
-                        super::super::ast_util::is_var_path(t, "__vec_lit")
-                            || super::super::ast_util::is_var_path(t, "__vec_buf")
-                            || super::super::ast_util::is_var_path(t, "__v")
+                        super::super::ast_util::is_var_path(t, "$vec_lit")
+                            || super::super::ast_util::is_var_path(t, "$vec_buf")
+                            || super::super::ast_util::is_var_path(t, "$v")
                     })
                 {
                     self.sema.core_vec_gid()
@@ -2617,7 +2617,7 @@ impl<'a> BodyChecker<'a> {
                                             fdecl.where_trait_bounds.iter().find_map(
                                                 |(lhs, tp, ta)| {
                                                     if tp.len() == 1
-                                                        && tp[0] == "__fn_bound"
+                                                        && tp[0] == "$fn"
                                                         && matches!(
                                                             &lhs.kind,
                                                             TypeExprKind::Path { segs: ls, args: la }

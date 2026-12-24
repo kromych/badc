@@ -13,8 +13,7 @@ use super::{
 };
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::hir::HirReloc;
-use crate::rust::names;
+use crate::rust::hir::{FnHead, HirReloc};
 use crate::rust::sema::Sema;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -170,8 +169,6 @@ impl Sema {
             ExprKind::Path { segs, args: __pa } => {
                 let parent_ty_args = __pa.parent_ty_args();
                 let ty_args = __pa.ty_args();
-                let item = names::item_path(segs);
-                let segs = item.as_ref().map_or(&segs[..], |item| item);
                 self.eval_const_path_expr(
                     expr,
                     segs,
@@ -1980,31 +1977,15 @@ impl Sema {
                 });
                 if let Some((fn_ty, params, ret, is_c_abi)) = target_fn {
                     let fid = crate::rust::hir::FnId(self.fn_sigs.len() as u32);
-                    let name = format!("__const_closure_{}", fid.0);
-                    let link_name = if self.modules[mod_id].path_prefix.is_empty() {
-                        format!("__rs_{name}")
-                    } else {
-                        format!(
-                            "__rs_{}_{name}",
-                            self.modules[mod_id].path_prefix.replace("::", "_")
-                        )
-                    };
-                    self.fn_sigs.push(crate::rust::sema::FnSig {
-                        name: name.clone(),
-                        link_name,
-                        is_exported: false,
-                        is_c_abi,
-                        is_inline: false,
-                        is_always_inline: false,
-                        is_noinline: false,
-                        is_cold: false,
-                        self_param: None,
+                    let name = String::from("const_closure");
+                    self.fn_sigs.push(crate::rust::sema::FnSig::new(
+                        FnHead {
+                            is_c_abi,
+                            ..FnHead::internal(&name)
+                        },
                         params,
                         ret,
-                        rpit_sig: None,
-                        is_rpit: false,
-                        needs_rpit_body: false,
-                    });
+                    ));
                     let fn_params: Vec<FnParam> = cparams
                         .iter()
                         .map(|cp| FnParam::Typed {

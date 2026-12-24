@@ -820,9 +820,9 @@ impl<'a> BodyChecker<'a> {
                                                     &ej.kind,
                                                     ExprKind::Block { block: vb, .. }
                                                         if vb.tail.as_deref().is_some_and(|t| {
-                                                            is_var_path(t, "__v")
-                                                                || is_var_path(t, "__vec_lit")
-                                                                || is_var_path(t, "__vec_buf")
+                                                            is_var_path(t, "$v")
+                                                                || is_var_path(t, "$vec_lit")
+                                                                || is_var_path(t, "$vec_buf")
                                                         })
                                                 ) && !ast_util::expr_has_untyped_num_lit(ej);
                                                 if !is_untyped_int_expr(ej)

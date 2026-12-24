@@ -2001,9 +2001,9 @@ impl<'a> BodyChecker<'a> {
             let init_tup_es: Option<&[Expr]> = match &ie.kind {
                 ExprKind::Block { block: vb, .. }
                     if vb.tail.as_deref().is_some_and(|vt| {
-                        is_var_path(vt, "__v")
-                            || is_var_path(vt, "__vec_lit")
-                            || is_var_path(vt, "__vec_buf")
+                        is_var_path(vt, "$v")
+                            || is_var_path(vt, "$vec_lit")
+                            || is_var_path(vt, "$vec_buf")
                     }) =>
                 {
                     vb.stmts.iter().find_map(|st| {

@@ -785,9 +785,9 @@ impl<'a> BodyChecker<'a> {
                 &receiver.kind,
                 ExprKind::Block { block, .. }
                     if block.tail.as_deref().is_some_and(|t| {
-                        super::super::ast_util::is_var_path(t, "__v")
-                            || super::super::ast_util::is_var_path(t, "__vec_lit")
-                            || super::super::ast_util::is_var_path(t, "__vec_buf")
+                        super::super::ast_util::is_var_path(t, "$v")
+                            || super::super::ast_util::is_var_path(t, "$vec_lit")
+                            || super::super::ast_util::is_var_path(t, "$vec_buf")
                     })
             )
             && !self.sema.types.is_unsized(item_ty)
@@ -1720,9 +1720,9 @@ impl<'a> BodyChecker<'a> {
                                         &rv.kind,
                                         ExprKind::Block { block: vb, .. }
                                             if vb.tail.as_deref().is_some_and(|vt| {
-                                                super::super::ast_util::is_var_path(vt, "__v")
-                                                    || super::super::ast_util::is_var_path(vt, "__vec_lit")
-                                                    || super::super::ast_util::is_var_path(vt, "__vec_buf")
+                                                super::super::ast_util::is_var_path(vt, "$v")
+                                                    || super::super::ast_util::is_var_path(vt, "$vec_lit")
+                                                    || super::super::ast_util::is_var_path(vt, "$vec_buf")
                                             })
                                     ) || matches!(
                                         &rv.kind,
@@ -1940,7 +1940,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(elem_ty) = self.sema.types.deref_inner(item_ty).or_else(|| {
                     let mut mcur = Some(self.mod_id);
                     while let Some(mid) = mcur {
-                        for &tid in self.sema.modules[mid].traits.values() {
+                        for tid in self.sema.modules[mid].trait_ids() {
                             let has_by_val_iter = self.sema.traits[tid.0 as usize]
                                 .decl
                                 .items

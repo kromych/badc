@@ -690,9 +690,9 @@ impl<'a> BodyChecker<'a> {
                             &args[0].kind,
                             ExprKind::Block { block, .. }
                                 if block.tail.as_deref().is_some_and(|t| {
-                                    is_var_path(t, "__v")
-                                        || is_var_path(t, "__vec_lit")
-                                        || is_var_path(t, "__vec_buf")
+                                    is_var_path(t, "$v")
+                                        || is_var_path(t, "$vec_lit")
+                                        || is_var_path(t, "$vec_buf")
                                 })
                         )
                         || self.extract_unannotated_ctor_gid(&args[0]) == self.sema.core_vec_gid();

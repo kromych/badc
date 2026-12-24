@@ -1959,7 +1959,7 @@ impl<'a> BodyChecker<'a> {
                                     if matches!(__tp.as_ref(), TypeGenericParam { name, fn_bound: Some(fb), .. } if name == &ps[0] && fb_ret_is_ok_param(fb)))
                         }) || decl.where_trait_bounds.iter().any(|(lhs, tp, ta)| {
                             tp.len() == 1
-                                && tp[0] == "__fn_bound"
+                                && tp[0] == "$fn"
                                 && matches!(
                                     &lhs.kind,
                                     TypeExprKind::Path { segs: ls, args: la }

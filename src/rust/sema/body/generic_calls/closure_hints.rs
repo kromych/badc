@@ -434,7 +434,7 @@ impl<'a> BodyChecker<'a> {
                             .or_else(|| {
                                 imp_wtb.iter().find_map(|(lhs, tp, wta)| {
                                     if tp.len() == 1
-                                        && tp[0] == "__fn_bound"
+                                        && tp[0] == "$fn"
                                         && matches!(
                                             &lhs.kind,
                                             TypeExprKind::Path { segs: ls, args: la }
@@ -581,7 +581,7 @@ impl<'a> BodyChecker<'a> {
                 .or_else(|| {
                     where_trait_bounds.iter().find_map(|(lhs, tp, ta)| {
                         if tp.len() == 1
-                            && tp[0] == "__fn_bound"
+                            && tp[0] == "$fn"
                             && matches!(
                                 &lhs.kind,
                                 TypeExprKind::Path { segs: lsegs, args: largs }
@@ -706,57 +706,44 @@ impl<'a> BodyChecker<'a> {
             return existing;
         }
         let sig = self.sema.fn_sigs[fid.0 as usize].clone();
-        let env_name = format!("__fndef_{}", fid.0);
+        let env_name = format!("$fndef_{}", fid.0);
         let types = &mut self.sema.types;
         let env_ty = types.add_struct(env_name.clone(), false, Repr::default(), Vec::new());
         let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
         let cfid = FnId(self.sema.fn_sigs.len() as u32);
-        let clink = format!("__rs_fndef_call_{}", cfid.0);
         let mut call_param_tys = Vec::with_capacity(sig.params.len() + 1);
         call_param_tys.push(env_ptr_ty);
         call_param_tys.extend_from_slice(&sig.params);
-        self.sema.fn_sigs.push(super::super::super::FnSig {
-            name: env_name.clone(),
-            link_name: clink.clone(),
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: true,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            self_param: None,
-            params: call_param_tys,
-            ret: sig.ret,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        self.sema.fn_sigs.push(
+            super::super::super::FnSig::internal(env_name.as_str(), call_param_tys, sig.ret)
+                .inline(Inline::Hint),
+        );
         let mut w_locals = Vec::with_capacity(sig.params.len() + 1);
         let mut w_params = Vec::with_capacity(sig.params.len() + 1);
         let env_lid = LocalId(0);
         w_locals.push(HirLocal {
             id: env_lid,
-            name: String::from("__env"),
+            name: LocalName::temp("env"),
             ty: env_ptr_ty,
             is_mut: false,
             is_param: true,
             is_super: false,
             span,
         });
-        w_params.push((env_lid, env_ptr_ty));
+        w_params.push(env_lid);
         let mut fwd_args = Vec::with_capacity(sig.params.len());
         for (i, &pty) in sig.params.iter().enumerate() {
             let lid = LocalId((i + 1) as u32);
             w_locals.push(HirLocal {
                 id: lid,
-                name: format!("__p{i}"),
+                name: LocalName::temp("p"),
                 ty: pty,
                 is_mut: false,
                 is_param: true,
                 is_super: false,
                 span,
             });
-            w_params.push((lid, pty));
+            w_params.push(lid);
             fwd_args.push(HirExpr {
                 kind: HirExprKind::Local(lid),
                 ty: pty,
@@ -771,28 +758,18 @@ impl<'a> BodyChecker<'a> {
             ty: sig.ret,
             span,
         };
-        self.sema.completed_hir_fns.push(HirFn {
-            id: cfid,
-            name: env_name,
-            link_name: clink,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: true,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: w_params,
-            ret: sig.ret,
-            locals: w_locals,
-            body: HirBlock {
+        self.sema.add_body(
+            cfid,
+            w_params,
+            w_locals,
+            HirBlock {
                 stmts: Vec::new(),
                 tail: Some(Box::new(fwd_call)),
                 ty: sig.ret,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
         self.sema.closures.insert(
             env_ty,
             super::super::super::ClosureInfo {
@@ -1011,7 +988,7 @@ impl<'a> BodyChecker<'a> {
                     .or_else(|| {
                         where_trait_bounds.iter().find_map(|(lhs, tp, ta)| {
                             if tp.len() == 1
-                                && tp[0] == "__fn_bound"
+                                && tp[0] == "$fn"
                                 && matches!(
                                     &lhs.kind,
                                     TypeExprKind::Path { segs: lsegs, args: largs }

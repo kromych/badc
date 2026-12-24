@@ -557,29 +557,7 @@ impl Sema {
                 && hfn_ref.body.tail.is_none();
             let skip = is_pruned_empty || self.drop_glue_fn_ids.contains(&fid);
             if !skip {
-                let placeholder = HirFn {
-                    id: fid,
-                    name: alloc::string::String::new(),
-                    link_name: alloc::string::String::new(),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: false,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    params: alloc::vec::Vec::new(),
-                    ret: crate::rust::types::TY_UNIT,
-                    locals: alloc::vec::Vec::new(),
-                    body: HirBlock {
-                        stmts: alloc::vec::Vec::new(),
-                        tail: None,
-                        ty: crate::rust::types::TY_UNIT,
-                        span: Span::DUMMY,
-                    },
-                    async_meta: None,
-                    span: Span::DUMMY,
-                };
-                let mut hfn = core::mem::replace(&mut self.completed_hir_fns[idx], placeholder);
+                let mut hfn = self.completed_hir_fns[idx].take();
                 Self::flatten_one_async_fn(&self.types, &mut hfn);
                 let res = self.elaborate_fn_drops(&mut hfn);
                 self.completed_hir_fns[idx] = hfn;

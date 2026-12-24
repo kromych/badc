@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
-use crate::rust::names;
 use crate::rust::sema::generics::*;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -51,9 +50,6 @@ impl<'a> BodyChecker<'a> {
             }
             if let Some(access) = self.emit_var_access(name, span) {
                 return Ok(access);
-            }
-            if let Some(item) = names::item_path(segs) {
-                return self.check_path_expr(&item, parent_ty_args, ty_args, expected, span);
             }
         }
         // Associated const or unit variant on explicit generic type:
@@ -662,7 +658,7 @@ impl<'a> BodyChecker<'a> {
             let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                 params: f.params.clone(),
                 ret: f.ret,
-                is_c_abi: f.is_c_abi,
+                is_c_abi: f.head.is_c_abi,
                 is_variadic: false,
             });
             return Ok(HirExpr {
@@ -857,7 +853,7 @@ impl<'a> BodyChecker<'a> {
             let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                 params: f.params.clone(),
                 ret: f.ret,
-                is_c_abi: f.is_c_abi,
+                is_c_abi: f.head.is_c_abi,
                 is_variadic: false,
             });
             return Ok(HirExpr {
@@ -992,7 +988,7 @@ impl<'a> BodyChecker<'a> {
                         let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                             params: f.params.clone(),
                             ret: f.ret,
-                            is_c_abi: f.is_c_abi,
+                            is_c_abi: f.head.is_c_abi,
                             is_variadic: false,
                         });
                         return Ok(HirExpr {
@@ -1033,7 +1029,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(HirExpr {
@@ -1584,7 +1580,7 @@ impl<'a> BodyChecker<'a> {
                     let p_param = ClosureParam {
                         pat: Pat {
                             kind: PatKind::Ident {
-                                name: String::from("__into_v"),
+                                name: String::from("$into_v"),
                                 is_mut: false,
                                 by_ref: false,
                                 subpat: None,
@@ -1598,7 +1594,7 @@ impl<'a> BodyChecker<'a> {
                         kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                             receiver: Box::new(Expr {
                                 kind: ExprKind::Path {
-                                    segs: vec![String::from("__into_v")],
+                                    segs: vec![String::from("$into_v")],
                                     args: PathArgs::EMPTY,
                                 },
                                 span,
@@ -1744,7 +1740,7 @@ impl<'a> BodyChecker<'a> {
                             .map(|pi| ClosureParam {
                                 pat: Pat {
                                     kind: PatKind::Ident {
-                                        name: format!("__dyn_p{pi}"),
+                                        name: format!("$dyn_p{pi}"),
                                         is_mut: false,
                                         by_ref: false,
                                         subpat: None,
@@ -1757,7 +1753,7 @@ impl<'a> BodyChecker<'a> {
                             .collect();
                         let recv_e = Expr {
                             kind: ExprKind::Path {
-                                segs: vec![String::from("__dyn_p0")],
+                                segs: vec![String::from("$dyn_p0")],
                                 args: PathArgs::EMPTY,
                             },
                             span,
@@ -1765,7 +1761,7 @@ impl<'a> BodyChecker<'a> {
                         let call_args: Vec<Expr> = (1..ps.len())
                             .map(|pi| Expr {
                                 kind: ExprKind::Path {
-                                    segs: vec![format!("__dyn_p{pi}")],
+                                    segs: vec![format!("$dyn_p{pi}")],
                                     args: PathArgs::EMPTY,
                                 },
                                 span,
@@ -2125,7 +2121,7 @@ impl<'a> BodyChecker<'a> {
                         let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                             params: f.params.clone(),
                             ret: f.ret,
-                            is_c_abi: f.is_c_abi,
+                            is_c_abi: f.head.is_c_abi,
                             is_variadic: false,
                         });
                         return Ok(HirExpr {

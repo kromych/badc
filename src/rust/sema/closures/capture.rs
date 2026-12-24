@@ -839,6 +839,7 @@ impl<'a> BodyChecker<'a> {
                     path,
                     elems,
                     rest_pos,
+                    ..
                 } = __ts.as_ref();
                 match self.sema.types.get(ty).clone() {
                     TypeKind::Enum(et) => {
@@ -940,7 +941,7 @@ impl<'a> BodyChecker<'a> {
             | PatKind::Wildcard
             | PatKind::Lit(_)
             | PatKind::Range { .. }
-            | PatKind::Path(_)
+            | PatKind::Path(..)
             | PatKind::QualifiedPath(_) => false,
         }
     }
@@ -976,7 +977,7 @@ pub(super) fn pat_moves_value(pat: &Pat) -> bool {
         | PatKind::Wildcard
         | PatKind::Lit(_)
         | PatKind::Range { .. }
-        | PatKind::Path(_)
+        | PatKind::Path(..)
         | PatKind::QualifiedPath(_) => false,
     }
 }
@@ -1063,7 +1064,7 @@ pub(crate) fn collect_pat_bindings(pat: &Pat, out: &mut BTreeSet<String>) {
         PatKind::Wildcard
         | PatKind::Lit(_)
         | PatKind::Range { .. }
-        | PatKind::Path(_)
+        | PatKind::Path(..)
         | PatKind::QualifiedPath(_) => {}
     }
 }

@@ -21,7 +21,7 @@ use crate::rust::types::*;
 
 use super::const_eval::ConstVal;
 use super::{
-    FnSig, GidNameRef, PendingFn, Sema, TypeNameRef, VariantSpec, compute_link_name, has_attr,
+    FnSig, GidNameRef, PendingFn, Sema, TypeNameRef, compute_link_name, has_attr,
     parse_inline_attrs,
 };
 
@@ -81,6 +81,8 @@ pub(crate) enum GenericTypeKind {
 #[derive(Debug, Clone)]
 pub(crate) struct GenericTypeTemplate {
     pub mod_id: usize,
+    pub file: FileId,
+    pub span: Span,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub repr: Repr,
@@ -577,251 +579,20 @@ impl Sema {
                     is_transparent: true,
                     ..Repr::default()
                 };
-                let (fields, size, align) = self.types.layout_fields_with_tail_pin(
-                    &[(String::from("0"), underlying)],
-                    repr,
-                    false,
-                );
-                let ty_id = self.types.push(TypeKind::Struct(Rc::new(StructType {
-                    name: inst_name,
-                    is_tuple: true,
-                    repr,
-                    fields,
-                    size,
-                    align,
-                })));
+                let fields = vec![(String::from("0"), underlying)];
+                let ty_id = self.types.add_struct(inst_name, true, repr, fields);
                 self.mono_types.insert(cache_key, ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
                 self.opaque_alias_underlying.insert(ty_id, underlying);
                 Ok(ty_id)
             }
-            GenericTypeKind::Struct(sd) => {
-                let ty_id = self.types.push(TypeKind::Struct(Rc::new(StructType {
-                    name: inst_name,
-                    is_tuple: matches!(sd.kind, StructKind::Tuple(_)),
-                    repr: tpl.repr,
-                    fields: Vec::new(),
-                    size: 0,
-                    align: 1,
-                })));
-                self.mono_types.insert(cache_key.clone(), ty_id);
-                self.mono_type_origin.insert(ty_id, (gid, mono_args));
-
+            GenericTypeKind::Struct(_) | GenericTypeKind::Union(_) | GenericTypeKind::Enum(_) => {
                 self.push_subst(subst);
-                let mut flist = Vec::new();
-                let res: Result<(), RustError> = (|| {
-                    match &sd.kind {
-                        StructKind::Unit => {}
-                        StructKind::Tuple(tfs) => {
-                            for (i, tf) in tfs.iter().enumerate() {
-                                let ft = self.resolve_type(&tf.ty, tpl.mod_id, Some(ty_id))?;
-                                flist.push((format!("{i}"), ft));
-                            }
-                        }
-                        StructKind::Named(nfs) => {
-                            for nf in nfs {
-                                let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
-                                flist.push((nf.name.clone(), ft));
-                            }
-                        }
-                    }
-                    Ok(())
-                })();
+                let made = self.new_instance(cache_key, inst_name, |sema, id, _, ty| {
+                    sema.resolve_type(ty, tpl.mod_id, Some(id))
+                });
                 self.pop_subst();
-                if let Err(e) = res {
-                    self.mono_types.remove(&cache_key);
-                    self.mono_type_origin.remove(&ty_id);
-                    return Err(e);
-                }
-
-                self.record_field_defaults(ty_id, 0, &sd.kind, tpl.mod_id);
-                let pin_last = flist.len() > 1
-                    && match &sd.kind {
-                        StructKind::Named(nfs) => nfs.last().is_some_and(|f| {
-                            tpl.generics.iter().any(|gp| match gp {
-                                GenericParam::Type(__tp) => {
-                                    let TypeGenericParam { name, .. } = __tp.as_ref();
-                                    crate::rust::sema::body::ast_util::type_expr_mentions_ident(
-                                        &f.ty, name,
-                                    )
-                                }
-                                _ => false,
-                            })
-                        }),
-                        StructKind::Tuple(tfs) => tfs.last().is_some_and(|f| {
-                            tpl.generics.iter().any(|gp| match gp {
-                                GenericParam::Type(__tp) => {
-                                    let TypeGenericParam { name, .. } = __tp.as_ref();
-                                    crate::rust::sema::body::ast_util::type_expr_mentions_ident(
-                                        &f.ty, name,
-                                    )
-                                }
-                                _ => false,
-                            })
-                        }),
-                        StructKind::Unit => false,
-                    };
-                if pin_last {
-                    self.types.mark_pin_last(ty_id);
-                }
-                let (fields, size, align) = self
-                    .types
-                    .layout_fields_with_tail_pin(&flist, tpl.repr, pin_last);
-                if let TypeKind::Struct(st) = self.types.get_mut(ty_id) {
-                    let st = Rc::make_mut(st);
-                    st.fields = fields;
-                    st.size = size;
-                    st.align = align;
-                }
-                if self.types.len() > (ty_id.0 as usize) + 1 {
-                    let mut layout_changed = false;
-                    while self
-                        .types
-                        .recompute_aggregate_layouts_from(ty_id.0 as usize)
-                    {
-                        layout_changed = true;
-                    }
-                    if layout_changed {
-                        self.needs_drop_cache.clear();
-                    }
-                }
-                Ok(ty_id)
-            }
-            GenericTypeKind::Union(ud) => {
-                let ty_id = self.types.push(TypeKind::Union(UnionType {
-                    name: inst_name,
-                    repr: tpl.repr,
-                    fields: Vec::new(),
-                    size: 0,
-                    align: 1,
-                }));
-                self.mono_types.insert(cache_key.clone(), ty_id);
-                self.mono_type_origin.insert(ty_id, (gid, mono_args));
-
-                self.push_subst(subst);
-                let mut flist = Vec::new();
-                let res: Result<(), RustError> = (|| {
-                    for nf in &ud.fields {
-                        let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
-                        flist.push((nf.name.clone(), ft));
-                    }
-                    Ok(())
-                })();
-                self.pop_subst();
-                if let Err(e) = res {
-                    self.mono_types.remove(&cache_key);
-                    self.mono_type_origin.remove(&ty_id);
-                    return Err(e);
-                }
-
-                let (fields, size, align) = self.types.layout_union(&flist, tpl.repr);
-                if let TypeKind::Union(ut) = self.types.get_mut(ty_id) {
-                    ut.fields = fields;
-                    ut.size = size;
-                    ut.align = align;
-                }
-                if self.types.len() > (ty_id.0 as usize) + 1 {
-                    let mut layout_changed = false;
-                    while self
-                        .types
-                        .recompute_aggregate_layouts_from(ty_id.0 as usize)
-                    {
-                        layout_changed = true;
-                    }
-                    if layout_changed {
-                        self.needs_drop_cache.clear();
-                    }
-                }
-                Ok(ty_id)
-            }
-            GenericTypeKind::Enum(ed) => {
-                let ty_id = self.types.push(TypeKind::Enum(Rc::new(EnumType {
-                    name: inst_name,
-                    repr: tpl.repr,
-                    tag_ty: TY_I32,
-                    has_payload: false,
-                    payload_offset: 0,
-                    variants: Vec::new(),
-                    size: 4,
-                    align: 4,
-                    niche: None,
-                    is_stub: true,
-                    tagless_zst: false,
-                })));
-                self.mono_types.insert(cache_key.clone(), ty_id);
-                self.mono_type_origin.insert(ty_id, (gid, mono_args));
-
-                self.push_subst(subst);
-                let mut vlist: Vec<VariantSpec> = Vec::new();
-                let res: Result<(), RustError> = (|| {
-                    let mut next_disc: i128 = 0;
-                    for v in &ed.variants {
-                        let disc = if let Some(dexpr) = &v.discriminant {
-                            let (cv, _) = self.eval_const_expr(
-                                dexpr,
-                                Some(TY_ISIZE),
-                                tpl.mod_id,
-                                Some(ty_id),
-                            )?;
-                            cv.as_i128().unwrap_or(next_disc)
-                        } else {
-                            next_disc
-                        };
-                        next_disc = disc.wrapping_add(1);
-                        let mut vfields = Vec::new();
-                        let is_tuple = matches!(v.kind, StructKind::Tuple(_));
-                        match &v.kind {
-                            StructKind::Unit => {}
-                            StructKind::Tuple(tfs) => {
-                                for (i, tf) in tfs.iter().enumerate() {
-                                    let ft = self.resolve_type(&tf.ty, tpl.mod_id, Some(ty_id))?;
-                                    vfields.push((format!("{i}"), ft));
-                                }
-                            }
-                            StructKind::Named(nfs) => {
-                                for nf in nfs {
-                                    let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
-                                    vfields.push((nf.name.clone(), ft));
-                                }
-                            }
-                        }
-                        vlist.push((v.name.clone(), disc, is_tuple, vfields));
-                    }
-                    Ok(())
-                })();
-                self.pop_subst();
-                if let Err(e) = res {
-                    self.mono_types.remove(&cache_key);
-                    self.mono_type_origin.remove(&ty_id);
-                    return Err(e);
-                }
-
-                let lay = self.layout_enum(tpl.repr, &vlist);
-                if let TypeKind::Enum(et) = self.types.get_mut(ty_id) {
-                    let et = Rc::make_mut(et);
-                    et.tag_ty = lay.tag_ty;
-                    et.has_payload = lay.has_payload;
-                    et.payload_offset = lay.payload_offset;
-                    et.variants = lay.variants;
-                    et.size = lay.size;
-                    et.align = lay.align;
-                    et.niche = lay.niche;
-                    et.is_stub = false;
-                    et.tagless_zst = lay.tagless_zst;
-                }
-                if self.types.len() > (ty_id.0 as usize) + 1 {
-                    let mut layout_changed = false;
-                    while self
-                        .types
-                        .recompute_aggregate_layouts_from(ty_id.0 as usize)
-                    {
-                        layout_changed = true;
-                    }
-                    if layout_changed {
-                        self.needs_drop_cache.clear();
-                    }
-                }
-                Ok(ty_id)
+                made
             }
         }
     }

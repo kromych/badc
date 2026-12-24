@@ -227,6 +227,21 @@ impl PathArgs {
         }
     }
 
+    /// The arguments of the type that a constructor makes: `E::A::<u8>` or `E::<u8>::A`.
+    pub fn adt_args(&self) -> &[GenericArg] {
+        match self.ty_args() {
+            [] => self.parent_ty_args(),
+            own => own,
+        }
+    }
+
+    pub fn into_adt_args(self) -> Vec<GenericArg> {
+        match self.into_parts() {
+            (parent, own) if own.is_empty() => parent,
+            (_, own) => own,
+        }
+    }
+
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
@@ -579,6 +594,42 @@ pub struct TupleFieldDecl {
     pub span: Span,
 }
 
+/// A field as its declaration gives it. That of a tuple struct has its index as name.
+#[derive(Debug)]
+pub struct DeclaredField<'a> {
+    pub name: String,
+    pub ty: &'a TypeExpr,
+    pub vis: Vis,
+    pub default: Option<&'a Expr>,
+}
+
+impl<'a> From<&'a FieldDecl> for DeclaredField<'a> {
+    fn from(f: &'a FieldDecl) -> Self {
+        Self {
+            name: f.name.clone(),
+            ty: &f.ty,
+            vis: f.vis,
+            default: f.default.as_ref(),
+        }
+    }
+}
+
+impl StructKind {
+    pub fn fields<'a>(&'a self) -> Vec<DeclaredField<'a>> {
+        let of_tuple = |(i, f): (usize, &'a TupleFieldDecl)| DeclaredField {
+            name: alloc::format!("{i}"),
+            ty: &f.ty,
+            vis: f.vis,
+            default: None,
+        };
+        match self {
+            StructKind::Unit => Vec::new(),
+            StructKind::Tuple(fields) => fields.iter().enumerate().map(of_tuple).collect(),
+            StructKind::Named(fields) => fields.iter().map(DeclaredField::from).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
@@ -926,23 +977,31 @@ impl Pat {
             PatKind::Wildcard
             | PatKind::Lit(_)
             | PatKind::Range { .. }
-            | PatKind::Path(_)
+            | PatKind::Path(..)
             | PatKind::QualifiedPath(_) => false,
         }
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct QualifiedPathPat {
-    pub self_ty: Box<TypeExpr>,
-    pub trait_path: Option<Vec<String>>,
-    pub trait_args: Vec<GenericArg>,
-    pub item: String,
+impl PatKind {
+    pub fn path(segs: Vec<String>) -> Self {
+        PatKind::Path(segs, ThinVec::default())
+    }
+
+    pub fn tuple_struct(path: Vec<String>, elems: Vec<Pat>, rest_pos: Option<usize>) -> Self {
+        PatKind::TupleStruct(Box::new(TupleStructPat {
+            path,
+            args: PathArgs::EMPTY,
+            elems,
+            rest_pos,
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct TupleStructPat {
     pub path: Vec<String>,
+    pub args: PathArgs,
     pub elems: Vec<Pat>,
     pub rest_pos: Option<usize>,
 }
@@ -979,8 +1038,9 @@ pub enum PatKind {
         hi: Option<Box<Expr>>,
         inclusive: bool,
     },
-    Path(Vec<String>),
-    QualifiedPath(Box<QualifiedPathPat>),
+    /// A constant, unit struct, or unit variant, with the arguments of its last segment.
+    Path(Vec<String>, ThinVec<GenericArg>),
+    QualifiedPath(Box<QualifiedPathExpr>),
     TupleStruct(Box<TupleStructPat>),
     Struct(Box<StructPat>),
     Tuple {
@@ -1011,8 +1071,7 @@ pub enum LitPat {
     },
     Float {
         neg: bool,
-        value: f64,
-        suffix: Option<FloatSuffix>,
+        lit: Box<FloatLitExpr>,
     },
     Bool(bool),
     Char(char),
@@ -1125,6 +1184,16 @@ pub struct FloatLitExpr {
     pub value: f64,
     pub suffix: Option<FloatSuffix>,
     pub raw: String,
+}
+
+impl FloatLitExpr {
+    /// The value in `f32` or `f64`, rounded once from the decimal digits.
+    pub fn rounded(&self, to_f32: bool) -> f64 {
+        match self.raw.parse::<f32>() {
+            Ok(v) if to_f32 => f64::from(v),
+            _ => self.value,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

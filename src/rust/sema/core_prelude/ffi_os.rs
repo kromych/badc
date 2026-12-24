@@ -779,6 +779,7 @@ pub mod os {
 
         #[derive(Copy, Clone)]
         #[repr(transparent)]
+        #[rustc_layout_scalar_valid_range_end(0xFFFF_FFFE)]
         pub struct BorrowedFd<'fd> {
             fd: RawFd,
             _marker: crate::marker::PhantomData<&'fd ()>,
@@ -811,6 +812,7 @@ pub mod os {
         }
 
         #[repr(transparent)]
+        #[rustc_layout_scalar_valid_range_end(0xFFFF_FFFE)]
         pub struct OwnedFd {
             fd: RawFd,
         }

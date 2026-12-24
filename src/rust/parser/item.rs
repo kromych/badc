@@ -546,20 +546,20 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<(ItemKind, Span), RustError> {
         if self.at_kw(Kw::Struct) {
-            let decl = self.parse_struct_decl()?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_struct_decl(start)?;
+            let span = decl.span;
             return Ok((ItemKind::Struct(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Enum) {
-            let decl = self.parse_enum_decl()?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_enum_decl(start)?;
+            let span = decl.span;
             return Ok((ItemKind::Enum(Box::new(decl)), span));
         }
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "union")
             && matches!(self.peek(1).kind, TokenKind::Ident(_))
         {
-            let decl = self.parse_union_decl()?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_union_decl(start)?;
+            let span = decl.span;
             return Ok((ItemKind::Union(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Type) {
@@ -577,8 +577,8 @@ impl<'a> Parser<'a> {
             ));
         }
         if self.at_kw(Kw::Static) {
-            let decl = self.parse_static_decl(false)?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_static_decl(false, start)?;
+            let span = decl.span;
             return Ok((ItemKind::Static(Box::new(decl)), span));
         }
         let is_const_trait = self.at_kw(Kw::Const)
@@ -590,8 +590,8 @@ impl<'a> Parser<'a> {
                 || (self.peek(1).kind == TokenKind::Kw(Kw::Unsafe)
                     && self.peek(2).kind == TokenKind::Kw(Kw::Impl)));
         if self.at_kw(Kw::Const) && !self.is_fn_start() && !is_const_trait && !is_const_impl {
-            let decl = self.parse_const_decl()?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_const_decl(start)?;
+            let span = decl.span;
             return Ok((ItemKind::Const(Box::new(decl)), span));
         }
         let is_trait_start = self.at_kw(Kw::Trait)
@@ -614,9 +614,9 @@ impl<'a> Parser<'a> {
             } else {
                 false
             };
-            let mut decl = self.parse_trait_decl()?;
+            let mut decl = self.parse_trait_decl(start)?;
             decl.is_auto = is_auto;
-            let span = start.merge(decl.span);
+            let span = decl.span;
             return Ok((ItemKind::Trait(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Impl)
@@ -629,8 +629,8 @@ impl<'a> Parser<'a> {
             let c1 = self.eat_kw(Kw::Const);
             let _ = self.eat_kw(Kw::Unsafe);
             let c2 = self.eat_kw(Kw::Const);
-            let decl = self.parse_impl_block(c1 || c2)?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_impl_block(c1 || c2, start)?;
+            let span = decl.span;
             return Ok((ItemKind::Impl(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
@@ -671,13 +671,13 @@ impl<'a> Parser<'a> {
         // `extern ["C"] { ... }` block (including Edition 2024 `unsafe extern "C" { ... }`).
         if self.is_extern_block_start() {
             let block = self.parse_extern_block()?;
-            let span = start.merge(block.span);
+            let span = block.span;
             return Ok((ItemKind::ExternBlock(Box::new(block)), span));
         }
         // Function declaration: `[const] [unsafe] [extern ["C"]] fn ...`
         if self.is_fn_start() {
-            let decl = self.parse_fn_decl(false)?;
-            let span = start.merge(decl.span);
+            let decl = self.parse_fn_decl(false, start)?;
+            let span = decl.span;
             return Ok((ItemKind::Fn(Box::new(decl)), span));
         }
 
@@ -732,16 +732,21 @@ impl<'a> Parser<'a> {
         self.peek(idx).kind == TokenKind::Kw(Kw::Fn)
     }
 
-    pub(super) fn parse_fn_decl(&mut self, is_extern_item: bool) -> Result<FnDecl, RustError> {
-        self.parse_fn_decl_ex(is_extern_item, false)
+    /// Parses a function whose item begins at `start`.
+    pub(super) fn parse_fn_decl(
+        &mut self,
+        is_extern_item: bool,
+        start: Span,
+    ) -> Result<FnDecl, RustError> {
+        self.parse_fn_decl_ex(is_extern_item, false, start)
     }
 
     fn parse_fn_decl_ex(
         &mut self,
         is_extern_item: bool,
         allow_anon_param: bool,
+        start: Span,
     ) -> Result<FnDecl, RustError> {
-        let start = self.cur().span;
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
             self.bump();
         }
@@ -985,7 +990,7 @@ impl<'a> Parser<'a> {
                         body: blk,
                         capture_all_locals: true,
                     })),
-                    span: bsp,
+                    span: start.merge(bsp),
                 };
                 Block {
                     items: None,
@@ -1038,8 +1043,8 @@ impl<'a> Parser<'a> {
             && self.peek(idx + 1).kind == TokenKind::Colon
     }
 
-    fn parse_struct_decl(&mut self) -> Result<StructDecl, RustError> {
-        let start = self.expect_kw(Kw::Struct)?;
+    fn parse_struct_decl(&mut self, start: Span) -> Result<StructDecl, RustError> {
+        self.expect_kw(Kw::Struct)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         let where_bounds;
@@ -1128,8 +1133,8 @@ impl<'a> Parser<'a> {
         Ok((fields, end))
     }
 
-    fn parse_enum_decl(&mut self) -> Result<EnumDecl, RustError> {
-        let start = self.expect_kw(Kw::Enum)?;
+    fn parse_enum_decl(&mut self, start: Span) -> Result<EnumDecl, RustError> {
+        self.expect_kw(Kw::Enum)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         let where_bounds = self.parse_where_clause(&mut generics)?;
@@ -1184,8 +1189,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_union_decl(&mut self) -> Result<UnionDecl, RustError> {
-        let start = self.bump().span; // contextual keyword `union`
+    fn parse_union_decl(&mut self, start: Span) -> Result<UnionDecl, RustError> {
+        self.bump(); // contextual keyword `union`
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         let where_bounds = self.parse_where_clause(&mut generics)?;
@@ -1199,8 +1204,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_const_decl(&mut self) -> Result<ConstDecl, RustError> {
-        let start = self.expect_kw(Kw::Const)?;
+    fn parse_const_decl(&mut self, start: Span) -> Result<ConstDecl, RustError> {
+        self.expect_kw(Kw::Const)?;
         let (name, _) = self.expect_ident()?;
         self.expect(&TokenKind::Colon)?;
         let ty = self.parse_type()?;
@@ -1218,8 +1223,9 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_static_decl(
         &mut self,
         is_extern_item: bool,
+        start: Span,
     ) -> Result<StaticDecl, RustError> {
-        let start = self.expect_kw(Kw::Static)?;
+        self.expect_kw(Kw::Static)?;
         let is_mut = self.eat_kw(Kw::Mut);
         let (name, _) = self.expect_ident()?;
         self.expect(&TokenKind::Colon)?;
@@ -1343,8 +1349,8 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
             if self.at_kw(Kw::Static) {
-                let sdecl = self.parse_static_decl(true)?;
-                let span = istart.merge(sdecl.span);
+                let sdecl = self.parse_static_decl(true, istart)?;
+                let span = sdecl.span;
                 if enabled {
                     items.push(Item {
                         blocks: ThinVec::new(),
@@ -1376,8 +1382,8 @@ impl<'a> Parser<'a> {
                     });
                 }
             } else {
-                let fdecl = self.parse_fn_decl(true)?;
-                let span = istart.merge(fdecl.span);
+                let fdecl = self.parse_fn_decl(true, istart)?;
+                let span = fdecl.span;
                 if enabled {
                     items.push(Item {
                         blocks: ThinVec::new(),
@@ -1393,8 +1399,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_trait_decl(&mut self) -> Result<TraitDecl, RustError> {
-        let start = self.expect_kw(Kw::Trait)?;
+    fn parse_trait_decl(&mut self, start: Span) -> Result<TraitDecl, RustError> {
+        self.expect_kw(Kw::Trait)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         let is_alias = self.eat(&TokenKind::Eq);
@@ -1505,14 +1511,15 @@ impl<'a> Parser<'a> {
                 }
                 self.pos = save;
             }
+            let start = self.cur().span;
             let _vis = self.parse_vis()?;
             if self.at_kw(Kw::Type) {
-                let tstart = self.bump().span;
+                self.bump();
                 let (tname, _) = self.expect_ident()?;
                 let mut generics = self.parse_generic_params()?;
                 let mut bounds = Bounds::default();
                 if self.eat(&TokenKind::Colon) {
-                    bounds = self.parse_bounds(&TypeExpr::ident(&tname, tstart))?;
+                    bounds = self.parse_bounds(&TypeExpr::ident(&tname, start))?;
                 }
                 for path in bounds.traits {
                     if !bounds.trait_args.iter().any(|(p, _)| *p == path) {
@@ -1534,7 +1541,7 @@ impl<'a> Parser<'a> {
                         trait_bound_args: bounds.trait_args,
                         assoc_bounds: bounds.assocs,
                         default,
-                        span: tstart.merge(tend),
+                        span: start.merge(tend),
                     };
                     items.push((attrs, item));
                 }
@@ -1543,7 +1550,7 @@ impl<'a> Parser<'a> {
                 && !(self.peek(1).kind == TokenKind::Kw(Kw::Unsafe)
                     && self.peek(2).kind == TokenKind::Kw(Kw::Fn))
             {
-                let cstart = self.bump().span;
+                self.bump();
                 let (cname, _) = self.expect_ident()?;
                 self.expect(&TokenKind::Colon)?;
                 let cty = self.parse_type()?;
@@ -1558,12 +1565,12 @@ impl<'a> Parser<'a> {
                         name: cname,
                         ty: cty,
                         default,
-                        span: cstart.merge(cend),
+                        span: start.merge(cend),
                     };
                     items.push((attrs, item));
                 }
             } else {
-                let fdecl = self.parse_fn_decl_ex(false, true)?;
+                let fdecl = self.parse_fn_decl_ex(false, true, start)?;
                 if enabled {
                     items.push((attrs, TraitItem::Fn(fdecl)));
                 }
@@ -1582,8 +1589,12 @@ impl<'a> Parser<'a> {
         desugar_arg_impl_trait(ty, generics, counter, &mut self.implied_bounds)
     }
 
-    fn parse_impl_block(&mut self, mut is_const_impl: bool) -> Result<ImplBlock, RustError> {
-        let start = self.expect_kw(Kw::Impl)?;
+    fn parse_impl_block(
+        &mut self,
+        mut is_const_impl: bool,
+        start: Span,
+    ) -> Result<ImplBlock, RustError> {
+        self.expect_kw(Kw::Impl)?;
         let mut generics = self.parse_generic_params()?;
         // `#![feature(const_trait_impl)]`: optional `const` / `[const]` trait impl qualifier.
         if self.at_kw(Kw::Const) {

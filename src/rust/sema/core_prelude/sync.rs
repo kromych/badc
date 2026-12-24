@@ -18,6 +18,7 @@ macro_rules! __shared_pointer {
         }
 
         #[repr(transparent)]
+        #[rustc_layout_scalar_valid_range_start(1)]
         pub struct $Rc<T: ?Sized> {
             $ptr: *mut $Inner<T>,
         }

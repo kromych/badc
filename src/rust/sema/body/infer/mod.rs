@@ -2000,6 +2000,7 @@ impl<'a> BodyChecker<'a> {
                     path,
                     elems: ps,
                     rest_pos: None,
+                    ..
                 } = __ts.as_ref()
                     && !ps.is_empty() =>
             {

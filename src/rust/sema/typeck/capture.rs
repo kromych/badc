@@ -462,7 +462,7 @@ impl Uses<'_, '_> {
                 }
             }
             PatKind::Lit(_) | PatKind::Range { .. } => self.record(Some(place), Mode::Ref),
-            PatKind::Path(_)
+            PatKind::Path(..)
             | PatKind::QualifiedPath(_)
             | PatKind::TupleStruct(_)
             | PatKind::Struct(_) => {

@@ -10,14 +10,12 @@ use alloc::vec::Vec;
 use super::generics::*;
 use super::resolve::{
     attr_str, compute_link_name, extract_link_attrs, extract_link_lib_and_kind, has_attr,
-    has_derive, has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
-    parse_inline_attrs, parse_repr_attrs, type_expr_has_impl_trait,
+    has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
+    parse_inline_attrs, type_expr_has_impl_trait,
 };
-use super::typeck::ty::AdtId;
 use super::{
-    ExternFnSig, FieldList, FnSig, ModuleScope, PendingConst, PendingExternFn, PendingFn,
-    PendingGlobalAsm, PendingImpl, PendingStatic, PendingType, PendingTypeAlias, PendingUse, Sema,
-    VariantSpec,
+    ExternFnSig, FnSig, ModuleScope, PendingConst, PendingExternFn, PendingFn, PendingGlobalAsm,
+    PendingImpl, PendingStatic, PendingTypeAlias, PendingUse, Sema,
 };
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -65,18 +63,6 @@ impl Sema {
         }
     }
 
-    /// Records what the attributes of `item` say about the type `id` that it declares.
-    fn declared_type(&mut self, mod_id: usize, file: FileId, item: &Item, id: AdtId) {
-        if has_attr(&item.attrs, "non_exhaustive") {
-            self.non_exhaustive.insert(id);
-        }
-        let target = match id {
-            AdtId::Plain(ty) => Some(ty),
-            AdtId::Generic(_) => None,
-        };
-        self.queue_derives(mod_id, file, item, target);
-    }
-
     fn collect_module_items_with_prefix(
         &mut self,
         mod_id: usize,
@@ -87,143 +73,8 @@ impl Sema {
         for item in items {
             self.collect_blocks(mod_id, file, &item.blocks, inline_prefix);
             match &item.kind {
-                ItemKind::Struct(s) => {
-                    let repr = parse_repr_attrs(&item.attrs);
-                    let decl = alloc::rc::Rc::new(GenericTypeTemplate {
-                        mod_id,
-                        name: s.name.clone(),
-                        generics: s.generics.clone(),
-                        repr,
-                        kind: GenericTypeKind::Struct(s.as_ref().clone()),
-                    });
-                    if !s.generics.is_empty() {
-                        let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types.push(decl);
-                        self.modules[mod_id]
-                            .generic_types
-                            .insert(s.name.clone(), gid);
-                        self.declared_type(mod_id, file, item, AdtId::Generic(gid));
-                    } else {
-                        let ty_id =
-                            self.types
-                                .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
-                                    name: s.name.clone(),
-                                    is_tuple: matches!(s.kind, StructKind::Tuple(_)),
-                                    repr,
-                                    fields: Vec::new(),
-                                    size: 0,
-                                    align: 1,
-                                })));
-                        self.modules[mod_id].types.insert(s.name.clone(), ty_id);
-                        if matches!(item.vis, Vis::Private) {
-                            self.modules[mod_id].private_types.insert(s.name.clone());
-                        } else {
-                            self.modules[mod_id].private_types.remove(&s.name);
-                        }
-                        if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
-                            self.derived_partial_eq.insert(ty_id);
-                        }
-                        self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
-                        if matches!(s.kind, StructKind::Unit) {
-                            self.unit_struct_tys.insert(ty_id);
-                        }
-                        self.plain_types.insert(ty_id, alloc::rc::Rc::clone(&decl));
-                        self.pending_structs.push(PendingType {
-                            mod_id,
-                            ty_id,
-                            decl,
-                            repr,
-                        });
-                    }
-                }
-                ItemKind::Union(u) => {
-                    let repr = parse_repr_attrs(&item.attrs);
-                    let decl = alloc::rc::Rc::new(GenericTypeTemplate {
-                        mod_id,
-                        name: u.name.clone(),
-                        generics: u.generics.clone(),
-                        repr,
-                        kind: GenericTypeKind::Union(u.as_ref().clone()),
-                    });
-                    if !u.generics.is_empty() {
-                        let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types.push(decl);
-                        self.modules[mod_id]
-                            .generic_types
-                            .insert(u.name.clone(), gid);
-                        self.declared_type(mod_id, file, item, AdtId::Generic(gid));
-                    } else {
-                        let ty_id = self.types.push(TypeKind::Union(UnionType {
-                            name: u.name.clone(),
-                            repr,
-                            fields: Vec::new(),
-                            size: 0,
-                            align: 1,
-                        }));
-                        self.modules[mod_id].types.insert(u.name.clone(), ty_id);
-                        if matches!(item.vis, Vis::Private) {
-                            self.modules[mod_id].private_types.insert(u.name.clone());
-                        } else {
-                            self.modules[mod_id].private_types.remove(&u.name);
-                        }
-                        self.plain_types.insert(ty_id, alloc::rc::Rc::clone(&decl));
-                        self.pending_unions.push(PendingType {
-                            mod_id,
-                            ty_id,
-                            decl,
-                            repr,
-                        });
-                        self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
-                    }
-                }
-                ItemKind::Enum(e) => {
-                    let repr = parse_repr_attrs(&item.attrs);
-                    let decl = alloc::rc::Rc::new(GenericTypeTemplate {
-                        mod_id,
-                        name: e.name.clone(),
-                        generics: e.generics.clone(),
-                        repr,
-                        kind: GenericTypeKind::Enum(e.as_ref().clone()),
-                    });
-                    if !e.generics.is_empty() {
-                        let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types.push(decl);
-                        self.modules[mod_id]
-                            .generic_types
-                            .insert(e.name.clone(), gid);
-                        self.declared_type(mod_id, file, item, AdtId::Generic(gid));
-                    } else {
-                        let ty_id = self.types.push(TypeKind::Enum(alloc::rc::Rc::new(EnumType {
-                            name: e.name.clone(),
-                            repr,
-                            tag_ty: TY_I32,
-                            has_payload: false,
-                            payload_offset: 0,
-                            variants: Vec::new(),
-                            size: 4,
-                            align: 4,
-                            niche: None,
-                            is_stub: true,
-                            tagless_zst: false,
-                        })));
-                        self.modules[mod_id].types.insert(e.name.clone(), ty_id);
-                        if matches!(item.vis, Vis::Private) {
-                            self.modules[mod_id].private_types.insert(e.name.clone());
-                        } else {
-                            self.modules[mod_id].private_types.remove(&e.name);
-                        }
-                        if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
-                            self.derived_partial_eq.insert(ty_id);
-                        }
-                        self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
-                        self.plain_types.insert(ty_id, alloc::rc::Rc::clone(&decl));
-                        self.pending_enums.push(PendingType {
-                            mod_id,
-                            ty_id,
-                            decl,
-                            repr,
-                        });
-                    }
+                ItemKind::Struct(_) | ItemKind::Union(_) | ItemKind::Enum(_) => {
+                    self.declare_adt(mod_id, file, item);
                 }
                 ItemKind::TypeAlias(__ta) => {
                     let TypeAliasDecl { name, generics, ty } = __ta.as_ref();
@@ -346,6 +197,8 @@ impl Sema {
                         self.generic_types
                             .push(alloc::rc::Rc::new(GenericTypeTemplate {
                                 mod_id,
+                                file,
+                                span: item.span,
                                 name: name.clone(),
                                 generics: generics.clone(),
                                 repr: Repr::default(),
@@ -526,16 +379,8 @@ impl Sema {
                                 });
                             }
                             ItemKind::Struct(s) => {
-                                let ty_id = self.types.push(TypeKind::Struct(alloc::rc::Rc::new(
-                                    StructType {
-                                        name: s.name.clone(),
-                                        is_tuple: false,
-                                        repr: Repr::default(),
-                                        fields: Vec::new(),
-                                        size: 0,
-                                        align: 1,
-                                    },
-                                )));
+                                let (name, repr) = (s.name.clone(), Repr::default());
+                                let ty_id = self.types.add_struct(name, false, repr, Vec::new());
                                 self.modules[mod_id].types.insert(s.name.clone(), ty_id);
                                 if matches!(eitem.vis, Vis::Private) {
                                     self.modules[mod_id].private_types.insert(s.name.clone());
@@ -1498,447 +1343,6 @@ impl Sema {
         }
     }
 
-    /// Records the default values that the fields of a struct or a variant declare.
-    pub(super) fn record_field_defaults(
-        &mut self,
-        ty: TypeId,
-        variant: usize,
-        kind: &StructKind,
-        mod_id: usize,
-    ) {
-        let StructKind::Named(fields) = kind else {
-            return;
-        };
-        for f in fields {
-            if let Some(e) = &f.default {
-                let key = (ty, variant, f.name.clone());
-                self.field_defaults.insert(key, (e.clone(), mod_id));
-            }
-        }
-    }
-
-    pub(super) fn resolve_type_layouts(&mut self) {
-        self.sync_generic_impl_index();
-        // Compute struct/union/enum fields and layouts iteratively so structs/enums
-        // referencing `size_of::<EarlierType>()` in array lengths or discriminants
-        // resolve after earlier types have been laid out.
-        let mut rem_structs = core::mem::take(&mut self.pending_structs);
-        let mut rem_unions = core::mem::take(&mut self.pending_unions);
-        let mut rem_enums = core::mem::take(&mut self.pending_enums);
-
-        let mut struct_field_lists: Vec<(TypeId, Repr, FieldList)> = Vec::new();
-        let mut union_field_lists: Vec<(TypeId, Repr, FieldList)> = Vec::new();
-        let mut enum_variant_lists: Vec<(TypeId, Repr, Vec<VariantSpec>)> = Vec::new();
-
-        for _round in 0..8 {
-            let mut progress = false;
-            let mut next_structs = Vec::new();
-            for ps in rem_structs {
-                let GenericTypeKind::Struct(decl) = &ps.decl.kind else {
-                    continue;
-                };
-                let mut flist = Vec::new();
-                let mut ok = true;
-                match &decl.kind {
-                    StructKind::Unit => {}
-                    StructKind::Tuple(tfs) => {
-                        for (i, tf) in tfs.iter().enumerate() {
-                            if let Ok(ft) = self.resolve_type(&tf.ty, ps.mod_id, Some(ps.ty_id)) {
-                                flist.push((format!("{i}"), ft));
-                            } else {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    StructKind::Named(nfs) => {
-                        for nf in nfs {
-                            if let Ok(ft) = self.resolve_type(&nf.ty, ps.mod_id, Some(ps.ty_id)) {
-                                flist.push((nf.name.clone(), ft));
-                            } else {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if ok {
-                    self.record_field_defaults(ps.ty_id, 0, &decl.kind, ps.mod_id);
-                    let (fields, size, align) = self.types.layout_fields(&flist, ps.repr);
-                    if let TypeKind::Struct(st) = self.types.get_mut(ps.ty_id) {
-                        let st = alloc::rc::Rc::make_mut(st);
-                        st.fields = fields;
-                        st.size = size;
-                        st.align = align;
-                    }
-                    self.resolved_layouts.insert(ps.ty_id);
-                    struct_field_lists.push((ps.ty_id, ps.repr, flist));
-                    progress = true;
-                } else {
-                    next_structs.push(ps);
-                }
-            }
-            rem_structs = next_structs;
-
-            let mut next_unions = Vec::new();
-            for pu in rem_unions {
-                let GenericTypeKind::Union(decl) = &pu.decl.kind else {
-                    continue;
-                };
-                let mut flist = Vec::new();
-                let mut ok = true;
-                for nf in &decl.fields {
-                    if let Ok(ft) = self.resolve_type(&nf.ty, pu.mod_id, Some(pu.ty_id)) {
-                        flist.push((nf.name.clone(), ft));
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    let (fields, size, align) = self.types.layout_union(&flist, pu.repr);
-                    if let TypeKind::Union(ut) = self.types.get_mut(pu.ty_id) {
-                        ut.fields = fields;
-                        ut.size = size;
-                        ut.align = align;
-                    }
-                    self.resolved_layouts.insert(pu.ty_id);
-                    union_field_lists.push((pu.ty_id, pu.repr, flist));
-                    progress = true;
-                } else {
-                    next_unions.push(pu);
-                }
-            }
-            rem_unions = next_unions;
-
-            let mut next_enums = Vec::new();
-            for pe in rem_enums {
-                let GenericTypeKind::Enum(decl) = &pe.decl.kind else {
-                    continue;
-                };
-                let mut vlist = Vec::new();
-                let mut next_disc: i128 = 0;
-                let disc_ty = pe
-                    .repr
-                    .int_tag
-                    .map(|k| self.types.int_type(k))
-                    .unwrap_or(TY_ISIZE);
-                let mut ok = true;
-                if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
-                    let et = alloc::rc::Rc::make_mut(et);
-                    et.tag_ty = disc_ty;
-                    et.variants.clear();
-                }
-                for (i, v) in decl.variants.iter().enumerate() {
-                    self.record_field_defaults(pe.ty_id, i, &v.kind, pe.mod_id);
-                    let disc = if let Some(dexpr) = &v.discriminant {
-                        if let Ok((cv, _)) =
-                            self.eval_const_expr(dexpr, Some(disc_ty), pe.mod_id, Some(pe.ty_id))
-                        {
-                            cv.as_i128().unwrap_or(next_disc)
-                        } else {
-                            ok = false;
-                            break;
-                        }
-                    } else {
-                        next_disc
-                    };
-                    next_disc = disc.wrapping_add(1);
-                    let mut vfields = Vec::new();
-                    let is_tuple = matches!(v.kind, StructKind::Tuple(_));
-                    match &v.kind {
-                        StructKind::Unit => {}
-                        StructKind::Tuple(tfs) => {
-                            for (i, tf) in tfs.iter().enumerate() {
-                                if let Ok(ft) = self.resolve_type(&tf.ty, pe.mod_id, Some(pe.ty_id))
-                                {
-                                    vfields.push((format!("{i}"), ft));
-                                } else {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                        StructKind::Named(nfs) => {
-                            for nf in nfs {
-                                if let Ok(ft) = self.resolve_type(&nf.ty, pe.mod_id, Some(pe.ty_id))
-                                {
-                                    vfields.push((nf.name.clone(), ft));
-                                } else {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if !ok {
-                        break;
-                    }
-                    if matches!(v.kind, StructKind::Unit)
-                        && let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id)
-                    {
-                        alloc::rc::Rc::make_mut(et).variants.push(
-                            crate::rust::types::EnumVariantInfo {
-                                name: v.name.clone(),
-                                discriminant: disc,
-                                is_tuple: false,
-                                fields: Vec::new(),
-                                payload_size: 0,
-                                payload_align: 1,
-                            },
-                        );
-                    }
-                    vlist.push((v.name.clone(), disc, is_tuple, vfields));
-                }
-                if !ok && let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
-                    alloc::rc::Rc::make_mut(et).variants.clear();
-                }
-                if ok {
-                    let lay = self.layout_enum(pe.repr, &vlist);
-                    if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
-                        let et = alloc::rc::Rc::make_mut(et);
-                        et.tag_ty = lay.tag_ty;
-                        et.has_payload = lay.has_payload;
-                        et.payload_offset = lay.payload_offset;
-                        et.variants = lay.variants;
-                        et.size = lay.size;
-                        et.align = lay.align;
-                        et.niche = lay.niche;
-                        et.is_stub = false;
-                        et.tagless_zst = lay.tagless_zst;
-                    }
-                    self.resolved_layouts.insert(pe.ty_id);
-                    enum_variant_lists.push((pe.ty_id, pe.repr, vlist));
-                    progress = true;
-                } else {
-                    next_enums.push(pe);
-                }
-            }
-            rem_enums = next_enums;
-            if progress {
-                self.assoc_type_cache.1.retain(|_, v| v.is_some());
-            }
-
-            // Refresh newly resolved layouts to a fixed point so nested struct sizes
-            // are consistent before `size_of::<T>()` or struct-typed consts evaluate.
-            while self.types.recompute_all_aggregate_layouts() {}
-            let has_pending_types = !rem_structs.is_empty()
-                || !rem_unions.is_empty()
-                || !rem_enums.is_empty()
-                || !self.pending_aliases.is_empty();
-            if has_pending_types
-                && (!self.pending_aliases.is_empty() || !self.pending_consts.is_empty())
-            {
-                let prev_consts = self.pending_consts.len();
-                let prev_inh = self.inherent_consts.len();
-                self.resolve_impl_consts_prelim();
-                self.resolve_consts_prelim();
-                if self.pending_consts.len() < prev_consts {
-                    self.resolve_uses();
-                }
-                let alias_prog = self.resolve_type_aliases_prelim();
-                if alias_prog
-                    || self.pending_consts.len() < prev_consts
-                    || self.inherent_consts.len() > prev_inh
-                {
-                    progress = true;
-                }
-            }
-
-            if (rem_structs.is_empty()
-                && rem_unions.is_empty()
-                && rem_enums.is_empty()
-                && self.pending_aliases.is_empty())
-                || !progress
-            {
-                break;
-            }
-        }
-        self.resolve_type_aliases_finalize();
-
-        // Emit diagnostics for any structs/unions/enums that still failed to resolve.
-        for ps in &rem_structs {
-            let GenericTypeKind::Struct(decl) = &ps.decl.kind else {
-                continue;
-            };
-            let mut flist = Vec::new();
-            match &decl.kind {
-                StructKind::Unit => {}
-                StructKind::Tuple(tfs) => {
-                    for (i, tf) in tfs.iter().enumerate() {
-                        match self.resolve_type(&tf.ty, ps.mod_id, Some(ps.ty_id)) {
-                            Ok(ft) => flist.push((format!("{i}"), ft)),
-                            Err(e) => self.errors.push(e),
-                        }
-                    }
-                }
-                StructKind::Named(nfs) => {
-                    for nf in nfs {
-                        match self.resolve_type(&nf.ty, ps.mod_id, Some(ps.ty_id)) {
-                            Ok(ft) => flist.push((nf.name.clone(), ft)),
-                            Err(e) => self.errors.push(e),
-                        }
-                    }
-                }
-            }
-            struct_field_lists.push((ps.ty_id, ps.repr, flist));
-        }
-
-        for pu in &rem_unions {
-            let GenericTypeKind::Union(decl) = &pu.decl.kind else {
-                continue;
-            };
-            let mut flist = Vec::new();
-            for nf in &decl.fields {
-                match self.resolve_type(&nf.ty, pu.mod_id, Some(pu.ty_id)) {
-                    Ok(ft) => flist.push((nf.name.clone(), ft)),
-                    Err(e) => self.errors.push(e),
-                }
-            }
-            union_field_lists.push((pu.ty_id, pu.repr, flist));
-        }
-
-        for pe in &rem_enums {
-            let GenericTypeKind::Enum(decl) = &pe.decl.kind else {
-                continue;
-            };
-            let mut vlist = Vec::new();
-            let mut next_disc: i128 = 0;
-            let disc_ty = pe
-                .repr
-                .int_tag
-                .map(|k| self.types.int_type(k))
-                .unwrap_or(TY_ISIZE);
-            if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
-                let et = alloc::rc::Rc::make_mut(et);
-                et.tag_ty = disc_ty;
-                et.variants.clear();
-            }
-            for v in &decl.variants {
-                let disc = if let Some(dexpr) = &v.discriminant {
-                    match self.eval_const_expr(dexpr, Some(disc_ty), pe.mod_id, Some(pe.ty_id)) {
-                        Ok((cv, _)) => cv.as_i128().unwrap_or(next_disc),
-                        Err(e) => {
-                            self.errors.push(e);
-                            next_disc
-                        }
-                    }
-                } else {
-                    next_disc
-                };
-                next_disc = disc.wrapping_add(1);
-                if matches!(v.kind, StructKind::Unit)
-                    && let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id)
-                {
-                    alloc::rc::Rc::make_mut(et).variants.push(
-                        crate::rust::types::EnumVariantInfo {
-                            name: v.name.clone(),
-                            discriminant: disc,
-                            is_tuple: false,
-                            fields: Vec::new(),
-                            payload_size: 0,
-                            payload_align: 1,
-                        },
-                    );
-                }
-                let mut vfields = Vec::new();
-                let is_tuple = matches!(v.kind, StructKind::Tuple(_));
-                match &v.kind {
-                    StructKind::Unit => {}
-                    StructKind::Tuple(tfs) => {
-                        for (i, tf) in tfs.iter().enumerate() {
-                            match self.resolve_type(&tf.ty, pe.mod_id, Some(pe.ty_id)) {
-                                Ok(ft) => vfields.push((format!("{i}"), ft)),
-                                Err(e) => self.errors.push(e),
-                            }
-                        }
-                    }
-                    StructKind::Named(nfs) => {
-                        for nf in nfs {
-                            match self.resolve_type(&nf.ty, pe.mod_id, Some(pe.ty_id)) {
-                                Ok(ft) => vfields.push((nf.name.clone(), ft)),
-                                Err(e) => self.errors.push(e),
-                            }
-                        }
-                    }
-                }
-                vlist.push((v.name.clone(), disc, is_tuple, vfields));
-            }
-            if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
-                alloc::rc::Rc::make_mut(et).variants = vlist
-                    .iter()
-                    .map(|(vname, disc, is_tuple, _)| EnumVariantInfo {
-                        name: vname.clone(),
-                        discriminant: *disc,
-                        is_tuple: *is_tuple,
-                        fields: Vec::new(),
-                        payload_size: 0,
-                        payload_align: 1,
-                    })
-                    .collect();
-            }
-            enum_variant_lists.push((pe.ty_id, pe.repr, vlist));
-        }
-
-        // Fixed-point layout computation across structs, unions, and enums.
-        for _ in 0..12 {
-            let mut changed = false;
-            for (tid, repr, flist) in &struct_field_lists {
-                let (fields, size, align) = self.types.layout_fields(flist, *repr);
-                if let TypeKind::Struct(st) = self.types.get_mut(*tid) {
-                    let st = alloc::rc::Rc::make_mut(st);
-                    if st.size != size || st.align != align || st.fields.len() != fields.len() {
-                        changed = true;
-                    }
-                    st.fields = fields;
-                    st.size = size;
-                    st.align = align;
-                }
-            }
-            for (tid, repr, flist) in &union_field_lists {
-                let (fields, size, align) = self.types.layout_union(flist, *repr);
-                if let TypeKind::Union(ut) = self.types.get_mut(*tid) {
-                    if ut.size != size || ut.align != align || ut.fields.len() != fields.len() {
-                        changed = true;
-                    }
-                    ut.fields = fields;
-                    ut.size = size;
-                    ut.align = align;
-                }
-            }
-            for (tid, repr, vlist) in &enum_variant_lists {
-                let lay = self.layout_enum(*repr, vlist);
-                if let TypeKind::Enum(et) = self.types.get_mut(*tid) {
-                    let et = alloc::rc::Rc::make_mut(et);
-                    if et.size != lay.size
-                        || et.align != lay.align
-                        || et.variants.len() != lay.variants.len()
-                        || et.payload_offset != lay.payload_offset
-                        || et.niche != lay.niche
-                        || et.tagless_zst != lay.tagless_zst
-                    {
-                        changed = true;
-                    }
-                    et.tag_ty = lay.tag_ty;
-                    et.has_payload = lay.has_payload;
-                    et.payload_offset = lay.payload_offset;
-                    et.variants = lay.variants;
-                    et.size = lay.size;
-                    et.align = lay.align;
-                    et.niche = lay.niche;
-                    et.is_stub = false;
-                    et.tagless_zst = lay.tagless_zst;
-                }
-            }
-            if self.types.recompute_all_aggregate_layouts() {
-                changed = true;
-            }
-            if !changed {
-                break;
-            }
-        }
-    }
-
     pub(super) fn register_trait_impls(&mut self) {
         let mut remaining = Vec::new();
         let impls = core::mem::take(&mut self.pending_impls);
@@ -2213,7 +1617,7 @@ impl Sema {
                     next.push((mod_id, target_ty, decl));
                     continue;
                 };
-                if !self.is_const_layout_known(ty) {
+                if !self.types.lay_out(ty) {
                     next.push((mod_id, target_ty, decl));
                     continue;
                 }
@@ -2246,7 +1650,7 @@ impl Sema {
                     next.push(pc);
                     continue;
                 };
-                if !self.is_const_layout_known(ty) {
+                if !self.types.lay_out(ty) {
                     next.push(pc);
                     continue;
                 }

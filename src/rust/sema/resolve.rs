@@ -5,9 +5,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::Sema;
 use super::const_eval::ConstVal;
 use super::generics::*;
-use super::{Sema, VariantSpec};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
@@ -1505,142 +1505,6 @@ pub(super) fn builtin_type_const(
     }
 }
 
-pub(super) struct EnumLayout {
-    pub tag_ty: TypeId,
-    pub has_payload: bool,
-    pub payload_offset: u64,
-    pub variants: Vec<EnumVariantInfo>,
-    pub size: u64,
-    pub align: u64,
-    pub niche: Option<EnumNiche>,
-    pub tagless_zst: bool,
-}
-
-impl Sema {
-    pub(super) fn layout_enum(&self, repr: Repr, vlist: &[VariantSpec]) -> EnumLayout {
-        let has_payload = vlist.iter().any(|(_, _, _, fs)| !fs.is_empty());
-        let tag_ty = if (repr.is_transparent || (!repr.is_c && repr.int_tag.is_none()))
-            && vlist.len() == 1
-        {
-            TY_UNIT
-        } else {
-            let tag_kind =
-                choose_enum_tag_kind(repr, vlist, has_payload, self.config.target.is_windows());
-            self.types.int_type(tag_kind)
-        };
-        let tag_size = self.types.size_of(tag_ty);
-        let tag_align = self.types.align_of(tag_ty);
-
-        if vlist.is_empty() {
-            return EnumLayout {
-                tag_ty,
-                has_payload: false,
-                payload_offset: 0,
-                variants: Vec::new(),
-                size: 0,
-                align: 1,
-                niche: None,
-                tagless_zst: false,
-            };
-        }
-
-        let seed_variants: Vec<EnumVariantInfo> = vlist
-            .iter()
-            .map(|(vname, disc, is_tuple, flist)| EnumVariantInfo {
-                name: vname.clone(),
-                discriminant: *disc,
-                is_tuple: *is_tuple,
-                fields: flist
-                    .iter()
-                    .map(|(fname, fty)| StructFieldInfo {
-                        name: fname.clone(),
-                        ty: *fty,
-                        offset: 0,
-                    })
-                    .collect(),
-                payload_size: 0,
-                payload_align: 1,
-            })
-            .collect();
-
-        if !has_payload {
-            let al = repr
-                .align
-                .map_or(tag_align, |a| tag_align.max(u64::from(a)));
-            return EnumLayout {
-                tag_ty,
-                has_payload: false,
-                payload_offset: 0,
-                variants: seed_variants,
-                size: align_up(tag_size, al),
-                align: al,
-                niche: None,
-                tagless_zst: false,
-            };
-        }
-
-        let (payload_offset, variants, size, align, niche, tagless_zst) = self
-            .types
-            .layout_enum_variants(repr, tag_ty, &seed_variants);
-
-        EnumLayout {
-            tag_ty,
-            has_payload: true,
-            payload_offset,
-            variants,
-            size,
-            align,
-            niche,
-            tagless_zst,
-        }
-    }
-}
-
-pub(super) fn choose_enum_tag_kind(
-    repr: Repr,
-    variants: &[VariantSpec],
-    has_payload: bool,
-    is_windows: bool,
-) -> IntKind {
-    if let Some(k) = repr.int_tag {
-        return k;
-    }
-    let min_d = variants.iter().map(|v| v.1).min().unwrap_or(0);
-    let max_d = variants.iter().map(|v| v.1).max().unwrap_or(0);
-    if repr.is_c {
-        if is_windows || (min_d >= i128::from(i32::MIN) && max_d <= i128::from(i32::MAX)) {
-            return IntKind::I32;
-        }
-        if min_d >= 0 && max_d <= i128::from(u32::MAX) {
-            return IntKind::U32;
-        }
-        if min_d < 0 {
-            return IntKind::I64;
-        }
-        return IntKind::U64;
-    }
-    if min_d < 0 {
-        if min_d >= i128::from(i8::MIN) && max_d <= i128::from(i8::MAX) {
-            IntKind::I8
-        } else if min_d >= i128::from(i16::MIN) && max_d <= i128::from(i16::MAX) {
-            IntKind::I16
-        } else if min_d >= i128::from(i32::MIN) && max_d <= i128::from(i32::MAX) {
-            IntKind::I32
-        } else {
-            IntKind::I64
-        }
-    } else if max_d <= i128::from(u8::MAX) {
-        IntKind::U8
-    } else if max_d <= i128::from(u16::MAX) {
-        IntKind::U16
-    } else if max_d <= i128::from(u32::MAX) {
-        IntKind::U32
-    } else {
-        let _ = has_payload;
-        IntKind::U64
-    }
-}
-
 pub(super) fn has_attr(attrs: &[Attr], name: &str) -> bool {
     attrs.iter().any(|a| a.path.len() == 1 && a.path[0] == name)
 }
@@ -1703,50 +1567,61 @@ pub(super) fn compute_link_name(prefix: &str, name: &str, attrs: &[Attr], mangle
     }
 }
 
+/// What the attributes of a type say about its layout.
 pub(super) fn parse_repr_attrs(attrs: &[Attr]) -> Repr {
     let mut repr = Repr::default();
     for a in attrs {
-        if a.path.len() == 1
-            && a.path[0] == "repr"
-            && let AttrArgs::List(items) = &a.args
-        {
-            for m in items {
-                match m {
-                    AttrMeta::Word(w) => match w.as_str() {
-                        "C" => repr.is_c = true,
-                        "transparent" => repr.is_transparent = true,
-                        "packed" => {
-                            repr.packed = Some(repr.packed.map_or(1, |prev| prev.min(1)));
-                        }
-                        other => {
-                            if let Some(ik) = IntKind::from_repr_name(other) {
-                                repr.int_tag = Some(ik);
-                            }
-                        }
-                    },
-                    AttrMeta::List { name, items } => {
-                        if name == "packed" {
-                            let p = items
-                                .first()
-                                .and_then(|x| match x {
-                                    AttrMeta::Int(n) => Some(*n as u32),
-                                    _ => None,
-                                })
-                                .unwrap_or(1);
-                            repr.packed = Some(repr.packed.map_or(p, |prev| prev.min(p)));
-                        } else if name == "align"
-                            && let Some(AttrMeta::Int(n)) = items.first()
-                        {
-                            let a = *n as u32;
-                            repr.align = Some(repr.align.map_or(a, |prev| prev.max(a)));
-                        }
-                    }
-                    _ => {}
+        let [name] = &a.path[..] else {
+            continue;
+        };
+        match (name.as_str(), &a.args) {
+            ("repr", AttrArgs::List(items)) => {
+                for item in items {
+                    read_repr(item, &mut repr);
                 }
             }
+            ("lang", AttrArgs::EqStr(item)) => {
+                repr.is_cell |= item == "unsafe_cell";
+                repr.hides_niches |= item == "unsafe_cell" || item == "maybe_uninit";
+            }
+            // The value next to the first or the last one that the scalar can have.
+            ("rustc_layout_scalar_valid_range_start", AttrArgs::List(items)) => {
+                repr.hole = first_int(items).map(|n| (n as u64).wrapping_sub(1));
+            }
+            ("rustc_layout_scalar_valid_range_end", AttrArgs::List(items)) => {
+                repr.hole = first_int(items).map(|n| (n as u64).wrapping_add(1));
+            }
+            _ => {}
         }
     }
     repr
+}
+
+fn read_repr(item: &AttrMeta, repr: &mut Repr) {
+    let mut pack = |to: u32| repr.packed = Some(repr.packed.map_or(to, |p| p.min(to)));
+    match item {
+        AttrMeta::Word(w) => match w.as_str() {
+            "C" => repr.is_c = true,
+            "transparent" => repr.is_transparent = true,
+            "packed" => pack(1),
+            other => repr.int_tag = IntKind::from_repr_name(other).or(repr.int_tag),
+        },
+        AttrMeta::List { name, items } if name == "packed" => {
+            pack(first_int(items).map_or(1, |n| n as u32));
+        }
+        AttrMeta::List { name, items } if name == "align" => {
+            let align = first_int(items).map(|n| n as u32);
+            repr.align = repr.align.max(align);
+        }
+        _ => {}
+    }
+}
+
+fn first_int(items: &[AttrMeta]) -> Option<i64> {
+    match items.first() {
+        Some(AttrMeta::Int(n)) => Some(*n),
+        _ => None,
+    }
 }
 
 pub(super) fn parse_inline_attrs(attrs: &[Attr]) -> (bool, bool, bool) {

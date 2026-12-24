@@ -2188,7 +2188,7 @@ impl<'a> BodyChecker<'a> {
                             } = &a.pat.kind
                                 && (matches!(
                                     &sp.kind,
-                                    PatKind::Path(p) if p.last().map(String::as_str) == Some("None")
+                                    PatKind::Path(p, _) if p.last().map(String::as_str) == Some("None")
                                 ) || matches!(
                                     &sp.kind,
                                     PatKind::Ident { name: sn, subpat: None, .. } if sn == "None"

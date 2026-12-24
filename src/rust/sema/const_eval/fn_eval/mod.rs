@@ -301,7 +301,20 @@ impl Sema {
         }
     }
 
-    pub(super) fn deref_const_val(&self, cv: &ConstVal, ref_ty: TypeId) -> ConstVal {
+    /// The value that the reference `cv` of the type `ref_ty` points to.
+    pub(super) fn deref_const_val(
+        &mut self,
+        cv: &ConstVal,
+        ref_ty: TypeId,
+        span: Span,
+    ) -> Result<ConstVal, RustError> {
+        if let Some(pointee) = self.types.deref_inner(ref_ty) {
+            self.demand_layout(pointee, span)?;
+        }
+        Ok(self.read_through(cv, ref_ty))
+    }
+
+    fn read_through(&self, cv: &ConstVal, ref_ty: TypeId) -> ConstVal {
         if let ConstVal::GlobalRef(gid) = cv
             && let Some(sv) = self.static_vals.get(gid)
         {

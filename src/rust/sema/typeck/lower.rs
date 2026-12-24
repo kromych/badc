@@ -13,7 +13,7 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::types::{TY_USIZE, TypeId};
+use crate::rust::types::{TY_USIZE, TypeId, int_type};
 
 pub(crate) struct Lower<'a> {
     pub sema: &'a mut Sema,
@@ -45,7 +45,7 @@ impl Sema {
 
     pub(super) fn name_of(&self, name: Name) -> String {
         match name {
-            Name::Int(k) => self.types.type_name(self.types.int_type(k)),
+            Name::Int(k) => self.types.type_name(int_type(k)),
             Name::Adt(AdtId::Plain(id)) => self.types.type_name(id),
             Name::Adt(AdtId::Generic(g)) => self.generic_types[g.0 as usize].name.clone(),
             Name::Trait(FN_ONCE) => String::from("FnOnce"),

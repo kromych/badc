@@ -1458,7 +1458,7 @@ impl<'a> BodyChecker<'a> {
                     && let ExprKind::Match { arms: earms, .. } = &ebody.kind
                 {
                     let src_err_ty = earms.iter().find_map(|arm| match &arm.pat.kind {
-                        PatKind::Path(segs) if segs.len() >= 2 => self
+                        PatKind::Path(segs, _) if segs.len() >= 2 => self
                             .sema
                             .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
                             .map(|(et, _)| et),

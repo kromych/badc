@@ -209,13 +209,11 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             LitPat::Int {
                 suffix: Some(s), ..
             } => self.cx.concrete(self.bc.sema.int_suffix_to_type(*s)),
-            LitPat::Float { suffix: None, .. } => self.cx.fresh_float_var(),
-            LitPat::Float {
-                suffix: Some(s), ..
-            } => self.cx.concrete(match s {
-                FloatSuffix::F32 => TY_F32,
-                FloatSuffix::F64 => TY_F64,
-            }),
+            LitPat::Float { lit, .. } => match lit.suffix {
+                None => self.cx.fresh_float_var(),
+                Some(FloatSuffix::F32) => self.cx.concrete(TY_F32),
+                Some(FloatSuffix::F64) => self.cx.concrete(TY_F64),
+            },
             LitPat::Bool(_) => self.cx.concrete(TY_BOOL),
             LitPat::Char(_) => self.cx.concrete(TY_CHAR),
             LitPat::Byte(_) => self.cx.concrete(TY_U8),
@@ -349,7 +347,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     self.bind_pat_with_mode(sp, ty, default_mode, env);
                 }
             }
-            PatKind::Path(path) => {
+            PatKind::Path(path, _) => {
                 self.constrain_path_pat(path, ty);
             }
             PatKind::Tuple { elems, rest_pos } => {
@@ -953,7 +951,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     inner: inner_ty,
                 }))
             }
-            PatKind::Path(segs) => self
+            PatKind::Path(segs, _) => self
                 .bc
                 .sema
                 .resolve_type_path(segs, self.bc.mod_id, self.bc.self_ty)

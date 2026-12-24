@@ -17,7 +17,7 @@ impl<'a> BodyChecker<'a> {
             pat: &Pat,
         ) -> Option<TypeId> {
             match &pat.kind {
-                PatKind::Path(p) => sema
+                PatKind::Path(p, _) => sema
                     .resolve_enum_variant_path(p, mod_id, self_ty)
                     .map(|(et, _)| et)
                     .or_else(|| sema.resolve_type_path(p, mod_id, self_ty))
@@ -748,7 +748,7 @@ impl<'a> BodyChecker<'a> {
                 if let Some(path) = match &arm.pat.kind {
                     PatKind::TupleStruct(ts) => Some(&ts.path),
                     PatKind::Struct(sp) => Some(&sp.path),
-                    PatKind::Path(path) => Some(path),
+                    PatKind::Path(path, _) => Some(path),
                     _ => None,
                 } && let Some((enum_ty, _)) =
                     self.sema
@@ -756,7 +756,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     return Some(enum_ty);
                 }
-                if let PatKind::Path(path) = &arm.pat.kind
+                if let PatKind::Path(path, _) = &arm.pat.kind
                     && let Some((_, cty)) =
                         self.sema
                             .resolve_const_path(path, self.mod_id, self.self_ty)
@@ -779,7 +779,7 @@ impl<'a> BodyChecker<'a> {
                 if let PatKind::Or(subs) = &arm.pat.kind {
                     for sp in subs {
                         match &sp.kind {
-                            PatKind::Path(path) => {
+                            PatKind::Path(path, _) => {
                                 if let Some((enum_ty, _)) = self.sema.resolve_enum_variant_path(
                                     path,
                                     self.mod_id,

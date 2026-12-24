@@ -945,7 +945,7 @@ impl<'a> BodyChecker<'a> {
         {
             fn infer_pat_concrete_ty(this: &mut BodyChecker<'_>, p: &Pat) -> Option<TypeId> {
                 match &p.kind {
-                    PatKind::Path(ip) => this
+                    PatKind::Path(ip, _) => this
                         .sema
                         .resolve_enum_variant_path(ip, this.mod_id, this.self_ty)
                         .map(|(et, _)| et)
@@ -1036,7 +1036,7 @@ impl<'a> BodyChecker<'a> {
                 if has_some_ident_arm {
                     let sibling_ty = arms.iter().find_map(|a| {
                         let is_unit_or_wild =
-                            matches!(&a.pat.kind, PatKind::Wildcard | PatKind::Path(_))
+                            matches!(&a.pat.kind, PatKind::Wildcard | PatKind::Path(..))
                                 || matches!(
                                     &a.pat.kind,
                                     PatKind::Ident {
@@ -1261,7 +1261,7 @@ impl<'a> BodyChecker<'a> {
                     && elems.len() == 2
                 {
                     let t0_opt = match &elems[0].kind {
-                        PatKind::Path(ip) => self
+                        PatKind::Path(ip, _) => self
                             .sema
                             .resolve_enum_variant_path(ip, self.mod_id, self.self_ty)
                             .map(|(et, _)| et)
@@ -1661,7 +1661,7 @@ impl<'a> BodyChecker<'a> {
         {
             fn infer_direct_pat_ty(bc: &mut BodyChecker<'_>, pat: &Pat) -> Option<TypeId> {
                 match &pat.kind {
-                    PatKind::Path(segs) => bc
+                    PatKind::Path(segs, _) => bc
                         .sema
                         .resolve_enum_variant_path(segs, bc.mod_id, bc.self_ty)
                         .map(|(et, _)| et)
@@ -1701,14 +1701,10 @@ impl<'a> BodyChecker<'a> {
                         LitPat::Int {
                             suffix: Some(suf), ..
                         } => Some(bc.sema.int_suffix_to_type(*suf)),
-                        LitPat::Float {
-                            suffix: Some(FloatSuffix::F32),
-                            ..
-                        } => Some(TY_F32),
-                        LitPat::Float {
-                            suffix: Some(FloatSuffix::F64),
-                            ..
-                        } => Some(TY_F64),
+                        LitPat::Float { lit, .. } => lit.suffix.map(|s| match s {
+                            FloatSuffix::F32 => TY_F32,
+                            FloatSuffix::F64 => TY_F64,
+                        }),
                         _ => None,
                     },
                     PatKind::Or(alts) => alts.iter().find_map(|p| infer_direct_pat_ty(bc, p)),

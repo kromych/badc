@@ -1,6 +1,7 @@
 //! Multi-pass semantic analysis, name/module resolution, layout computation,
 //! constant evaluation, type checking, and match exhaustiveness checking.
 
+mod adt;
 mod asm;
 mod async_lower;
 mod body;
@@ -156,14 +157,6 @@ impl ModuleScope {
             + self.submodules.len()
             + self.traits.len()
     }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct PendingType {
-    mod_id: usize,
-    ty_id: TypeId,
-    decl: alloc::rc::Rc<GenericTypeTemplate>,
-    repr: Repr,
 }
 
 #[derive(Debug, Clone)]
@@ -494,7 +487,6 @@ pub(crate) struct Sema {
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) tait_types: HashSet<TypeId>,
     /// The default values of fields by the variant that declares them, and their modules.
-    pub(crate) field_defaults: HashMap<(TypeId, usize, String), (Expr, usize)>,
     pub(crate) allow_tait: bool,
     pub(crate) pending_derives: Vec<PendingDerive>,
 
@@ -547,13 +539,10 @@ pub(crate) struct Sema {
     pub(crate) bitwise_clone_cache: HashMap<TypeId, bool>,
     pub(crate) drop_glue_cache: HashMap<TypeId, FnId>,
     pub(crate) drop_glue_fn_ids: HashSet<FnId>,
-    pub(crate) resolved_layouts: HashSet<TypeId>,
-    pub(crate) unit_struct_tys: HashSet<TypeId>,
     pub(crate) layouts_resolved: bool,
 
-    pending_structs: Vec<PendingType>,
-    pending_unions: Vec<PendingType>,
-    pending_enums: Vec<PendingType>,
+    /// The structs, unions, and enums without parameters whose fields are not known yet.
+    pending_types: Vec<TypeId>,
     pending_aliases: Vec<PendingTypeAlias>,
     pub(super) pending_alias_names: BTreeSet<(usize, String)>,
     pub(super) pending_use_names: BTreeSet<(usize, String)>,
@@ -580,9 +569,6 @@ pub(crate) struct Sema {
     next_label_id: u32,
 }
 
-type FieldList = Vec<(String, TypeId)>;
-type VariantSpec = (String, i128, bool, FieldList);
-
 struct SemaReachResult {
     visited_fns: Vec<bool>,
     visited_tys: Vec<bool>,
@@ -594,7 +580,11 @@ struct SemaReachResult {
 
 pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
     let mut sema = Sema::new(files, config);
-    sema.run()
+    sema.run().map_err(|mut errors| {
+        let mut seen = HashSet::new();
+        errors.retain(|e| seen.insert((e.file.clone(), e.span, e.message.clone())));
+        errors
+    })
 }
 
 impl Sema {
@@ -678,7 +668,6 @@ impl Sema {
             block_mods: HashMap::new(),
             derived_partial_eq: BTreeSet::new(),
             tait_types: HashSet::new(),
-            field_defaults: HashMap::new(),
             allow_tait: false,
             pending_derives: Vec::new(),
             generic_types: Vec::new(),
@@ -725,12 +714,8 @@ impl Sema {
             bitwise_clone_cache: HashMap::new(),
             drop_glue_cache: HashMap::new(),
             drop_glue_fn_ids: HashSet::new(),
-            resolved_layouts: HashSet::new(),
-            unit_struct_tys: HashSet::new(),
             layouts_resolved: false,
-            pending_structs: Vec::new(),
-            pending_unions: Vec::new(),
-            pending_enums: Vec::new(),
+            pending_types: Vec::new(),
             pending_aliases: Vec::new(),
             pending_alias_names: BTreeSet::new(),
             pending_use_names: BTreeSet::new(),
@@ -754,10 +739,6 @@ impl Sema {
             file_asm: Vec::new(),
             next_label_id: 1,
         }
-    }
-
-    pub(super) fn is_pending_unit_struct(&self, tid: TypeId) -> bool {
-        self.unit_struct_tys.contains(&tid)
     }
 
     pub(crate) fn fresh_label_id(&mut self) -> u32 {
@@ -1259,6 +1240,11 @@ impl Sema {
         maybe_trim_heap();
         self.log_phase("done");
 
+        if let Some(ty) = self.types.take_asked_early() {
+            let name = self.types.type_name(ty);
+            let msg = format!("internal error: the size of `{name}` was used before it was known");
+            return Err(vec![RustError::new(Phase::Sema, Span::DUMMY, msg)]);
+        }
         Ok(HirProgram {
             types: core::mem::take(&mut self.types),
             fns: hir_fns,
@@ -1450,44 +1436,18 @@ impl Sema {
 
         // Pass 3: resolve struct, union, and enum layouts (iterative to support
         // structs/enums containing other value structs/enums in any declaration order).
-        self.resolve_type_layouts();
+        self.resolve_declared_types();
         self.log_phase("layouts");
         self.layouts_resolved = true;
-        self.needs_drop_cache.clear();
-        self.assoc_type_cache.1.clear();
-        // Refresh any nominal generic TAIT (`OpaqueAlias`) instantiated before layouts
-        // stabilized (e.g. `Erased<Option<&OsStr>>` whose `size_of::<Option<&OsStr>>()`
-        // requires `OsStr`'s unsized tail layout to be finalized first).
-        let opaque_ids: Vec<TypeId> = self.opaque_alias_underlying.keys().copied().collect();
-        for ty_id in opaque_ids {
-            if let Some((gid, mono_args)) = self.mono_type_origin.get(&ty_id).cloned()
-                && let tpl = self.generic_types[gid.0 as usize].clone()
-                && let generics::GenericTypeKind::OpaqueAlias(target_ty) = &tpl.kind
-                && let Ok(subst) = self.build_subst_env(&tpl.generics, &mono_args, tpl.mod_id)
-            {
-                self.push_subst(subst);
-                let resolved = self.resolve_type(target_ty, tpl.mod_id, None);
-                self.pop_subst();
-                if let Ok(new_underlying) = resolved {
-                    self.opaque_alias_underlying.insert(ty_id, new_underlying);
-                    let repr = Repr {
-                        is_transparent: true,
-                        ..Repr::default()
-                    };
-                    let (fields, size, align) = self.types.layout_fields_with_tail_pin(
-                        &[(String::from("0"), new_underlying)],
-                        repr,
-                        false,
-                    );
-                    if let TypeKind::Struct(st) = self.types.get_mut(ty_id) {
-                        let st = Rc::make_mut(st);
-                        st.fields = fields;
-                        st.size = size;
-                        st.align = align;
-                    }
-                }
-            }
+        let mut endless = self.check_recursive_types();
+        if endless.is_empty() {
+            endless.extend(self.check_circles().err());
         }
+        if !endless.is_empty() {
+            self.errors.extend(endless);
+            return Err(core::mem::take(&mut self.errors));
+        }
+        self.assoc_type_cache.1.clear();
 
         // Re-run `use` imports now that enum variants are populated (for `use Color::*;`).
         self.resolve_uses();
@@ -2633,7 +2593,6 @@ impl Sema {
         self.async_cancel_drops = BTreeMap::new();
         self.const_fns = BTreeMap::new();
         self.const_fn_substs = BTreeMap::new();
-        self.field_defaults = HashMap::new();
         self.vtable_cache = HashMap::new();
         self.local_trait_impl_methods = HashMap::new();
         self.needs_drop_cache = HashMap::new();
@@ -2659,14 +2618,10 @@ impl Sema {
         self.static_vals = BTreeMap::new();
         self.derived_partial_eq = BTreeSet::new();
         self.tait_types = HashSet::new();
-        self.resolved_layouts = HashSet::new();
-        self.unit_struct_tys = HashSet::new();
         self.deferred_async_consts = Vec::new();
         self.deferred_async_const_cache = BTreeMap::new();
         self.pending_derives = Vec::new();
-        self.pending_structs = Vec::new();
-        self.pending_unions = Vec::new();
-        self.pending_enums = Vec::new();
+        self.pending_types = Vec::new();
         self.pending_aliases = Vec::new();
         self.pending_alias_names = BTreeSet::new();
         self.pending_use_names = BTreeSet::new();

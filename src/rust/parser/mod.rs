@@ -6,6 +6,7 @@ mod expr;
 mod format_args;
 mod item;
 mod pat;
+mod path;
 mod stringify;
 mod ty;
 
@@ -905,7 +906,6 @@ pub(crate) struct Parser<'a> {
     pub(crate) proc_macro_depth: usize,
     pub(crate) macro_recursion_limit: usize,
     pub(crate) skip_macros: bool,
-    pub(crate) in_cast_type: bool,
     pub(crate) no_bare_plus_type: bool,
     pub(crate) gen_buf_name: Option<String>,
     pub(crate) errors: Vec<RustError>,
@@ -980,7 +980,6 @@ impl<'a> Parser<'a> {
                 .macro_recursion_limit
                 .map_or(MAX_MACRO_DEPTH, |n| n.clamp(MAX_MACRO_DEPTH, 4096)),
             skip_macros: false,
-            in_cast_type: false,
             no_bare_plus_type: false,
             gen_buf_name: None,
             errors: Vec::new(),
@@ -1116,7 +1115,6 @@ impl<'a> Parser<'a> {
             proc_macro_depth: self.proc_macro_depth,
             macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
-            in_cast_type: false,
             no_bare_plus_type: false,
             gen_buf_name: self.gen_buf_name.clone(),
             errors: Vec::new(),
@@ -1157,7 +1155,6 @@ impl<'a> Parser<'a> {
             proc_macro_depth: self.proc_macro_depth,
             macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
-            in_cast_type: false,
             no_bare_plus_type: false,
             gen_buf_name: self.gen_buf_name.clone(),
             errors: Vec::new(),
@@ -1961,6 +1958,7 @@ impl<'a> Parser<'a> {
                         sub.pos = 0;
                         (|| -> Result<(), RustError> {
                             let _ = sub.parse_outer_attrs()?;
+                            let start = sub.cur().span;
                             let _ = sub.parse_vis()?;
                             if matches!(&sub.cur().kind, TokenKind::Ident(s) if s == "safe")
                                 || sub.at_kw(Kw::Unsafe)
@@ -1968,9 +1966,9 @@ impl<'a> Parser<'a> {
                                 sub.bump();
                             }
                             if sub.at_kw(Kw::Static) {
-                                sub.parse_static_decl(true)?;
+                                sub.parse_static_decl(true, start)?;
                             } else {
-                                sub.parse_fn_decl(true)?;
+                                sub.parse_fn_decl(true, start)?;
                             }
                             Ok(())
                         })()
@@ -2225,6 +2223,8 @@ impl<'a> Parser<'a> {
                         | "inline"
                         | "macro_export"
                         | "proc_macro_derive"
+                        | "rustc_layout_scalar_valid_range_start"
+                        | "rustc_layout_scalar_valid_range_end"
                 ))
                 || matches!(
                     path.last().map(String::as_str),

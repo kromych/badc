@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 use super::body::*;
 use super::defs::*;
 use super::infer::VarKind;
-use super::path::Item;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -124,24 +123,17 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
-            PatKind::Path(segs) => {
-                let p = self.pat_path(segs)?;
+            PatKind::Path(segs, args) => {
+                let p = self.pat_path(segs, args)?;
                 self.path_pat(key, p, ty, mode)
             }
             PatKind::QualifiedPath(q) => {
-                let q = QualifiedPathExpr {
-                    self_ty: q.self_ty.clone(),
-                    trait_path: q.trait_path.clone(),
-                    trait_args: q.trait_args.clone(),
-                    item: q.item.clone(),
-                    ty_args: Vec::new(),
-                };
-                let (value, t) = self.qualified_path(&q, pat.span)?;
-                let p = self.value_pat(value, t);
+                let (value, t) = self.qualified_path(q, pat.span)?;
+                let p = self.value_pat(value, t)?;
                 self.path_pat(key, p, ty, mode)
             }
             PatKind::TupleStruct(p) => {
-                let (variant, args) = self.variant_path(&p.path, &[], pat.span)?;
+                let (variant, args) = self.tuple_path(&p.path, &p.args, pat.span)?;
                 let (_, mode) = self.peel_to(key, ty, mode, &variant, &args)?;
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(key, variant);
@@ -340,48 +332,36 @@ impl Checker<'_> {
 
     /// The constant, unit struct, or unit variant that an identifier pattern names.
     fn pat_name(&mut self, name: &str) -> Res<Option<PatPath>> {
-        let mod_id = self.mod_id();
-        let segs = [String::from(name)];
         // Most identifiers name nothing; the lookup needs no result type then.
-        if !self.cx.sema.names_value(mod_id, name) {
+        if !self.cx.sema.names_value(self.mod_id(), name) {
             return Ok(None);
         }
-        Ok(match self.item_path(&segs)? {
-            Some(Item::Value(v @ Value::Const(..), ty)) => Some(PatPath::Const(v, ty)),
-            Some(Item::Ctor(adt, index)) => {
-                let info = self.sema.adt_info(adt)?;
-                match info.variants.get(index as usize) {
-                    Some(v) if v.ctor == CtorKind::Unit => {
-                        let args = self.fresh_args(&info.generics);
-                        Some(PatPath::Variant(Variant { adt, index }, args))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
-    }
-
-    fn pat_path(&mut self, segs: &[String]) -> Res<PatPath> {
-        if let Some(Item::Ctor(adt, index)) = self.item_path(segs)? {
-            let args = self.adt_args(adt, &[])?;
-            return Ok(PatPath::Variant(Variant { adt, index }, args));
+        match self.value_of_name(name)? {
+            Some((value, ty)) => self.value_pat(value, ty).map(Some),
+            None => Ok(None),
         }
-        let span = self.span;
-        let (value, ty) = self.value_path(segs, &PathArgs::EMPTY, span)?;
-        Ok(self.value_pat(value, ty))
     }
 
-    fn value_pat(&mut self, value: Value, ty: Ty) -> PatPath {
+    fn pat_path(&mut self, segs: &[String], args: &[GenericArg]) -> Res<PatPath> {
+        let args = PathArgs::new(Vec::new(), args.to_vec());
+        let (value, ty) = self.value_path(segs, &args, self.cx.span)?;
+        self.value_pat(value, ty)
+    }
+
+    fn value_pat(&mut self, value: Value, ty: Ty) -> Res<PatPath> {
         match (&value, self.kind(ty)) {
-            (Value::Unit(adt, index), TyKind::Adt(_, args)) => {
-                let variant = Variant {
-                    adt: *adt,
-                    index: *index,
-                };
-                PatPath::Variant(variant, args.to_vec())
+            (&Value::Unit(adt, index), TyKind::Adt(_, args)) => {
+                Ok(PatPath::Variant(Variant { adt, index }, args.to_vec()))
             }
-            _ => PatPath::Const(value, ty),
+            (Value::Const(..) | Value::TraitConst(..) | Value::ImplConst(..), _) => {
+                Ok(PatPath::Const(value, ty))
+            }
+            _ => {
+                let found = self.kind_of_value(&value)?;
+                self.err(alloc::format!(
+                    "expected unit struct, unit variant or constant, found {found}"
+                ))
+            }
         }
     }
 
@@ -444,7 +424,7 @@ impl Checker<'_> {
                 }
                 None => self.var(VarKind::Int),
             },
-            LitPat::Float { suffix, .. } => self.float_ty(suffix.as_ref()),
+            LitPat::Float { lit, .. } => self.float_ty(lit.suffix.as_ref()),
             LitPat::Bool(_) => self.sema.tys.bool,
             LitPat::Char(_) => self.sema.tys.char,
             LitPat::Byte(_) => u8_ty,

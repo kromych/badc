@@ -415,7 +415,7 @@ impl<'a> BodyChecker<'a> {
                                     self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
                                 })
                                 .or_else(|| match &p0.pat.kind {
-                                    PatKind::Path(segs) => self
+                                    PatKind::Path(segs, _) => self
                                         .sema
                                         .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
                                         .map(|(ety, _)| ety)

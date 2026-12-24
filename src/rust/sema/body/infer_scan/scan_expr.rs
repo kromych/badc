@@ -1707,7 +1707,7 @@ impl<'a> BodyChecker<'a> {
                                         )
                                     })
                             }
-                            PatKind::Path(ipath) => self
+                            PatKind::Path(ipath, _) => self
                                 .sema
                                 .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
                                 .map(|(ety, _)| ety),
@@ -1834,7 +1834,7 @@ impl<'a> BodyChecker<'a> {
                                 return Some(ty);
                             }
                         }
-                        PatKind::Path(path) if path.len() >= 2 => {
+                        PatKind::Path(path, _) if path.len() >= 2 => {
                             if let Some(ty) = self.sema.resolve_type_path(
                                 &path[..path.len() - 1],
                                 self.mod_id,

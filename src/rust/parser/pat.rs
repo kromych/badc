@@ -29,6 +29,24 @@ pub(super) struct RestBinding {
 /// The number of patterns before `..`, and its binding.
 type Rest = (usize, Option<RestBinding>);
 
+/// What a pattern, or an end of a range in it, begins with.
+enum Head {
+    Lit(LitPat),
+    Path(Vec<String>, PathArgs),
+    Qualified(Box<QualifiedPathExpr>),
+}
+
+impl Head {
+    fn into_expr(self, span: Span) -> Expr {
+        let kind = match self {
+            Head::Lit(lit) => return lit.into_expr(span),
+            Head::Path(segs, args) => ExprKind::Path { segs, args },
+            Head::Qualified(q) => ExprKind::QualifiedPath(q),
+        };
+        Expr { kind, span }
+    }
+}
+
 impl<'a> Parser<'a> {
     /// Parse a top-level pattern, allowing a leading `|` and `p1 | p2` OR-patterns.
     pub(crate) fn parse_pat(&mut self) -> Result<Pat, RustError> {
@@ -95,7 +113,7 @@ impl<'a> Parser<'a> {
         }
         let is_binding = by_ref || is_mut || binding.is_some();
         if self.eat(&TokenKind::DotDot)
-            && !self.is_pat_range_bound_start()
+            && !self.at_pat_head()
             && is_binding == binding.is_some()
             && (!frag || self.eat(&TokenKind::FragClose(FragGroup::Pat)))
         {
@@ -125,583 +143,340 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn parse_pat_no_or(&mut self) -> Result<Pat, RustError> {
         let start = self.cur().span;
-        if self.eat(&TokenKind::FragOpen(FragGroup::Pat)) {
-            let p = self.parse_pat()?;
-            self.expect(&TokenKind::FragClose(FragGroup::Pat))?;
-            return Ok(p);
-        }
-        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
-            let p = self.parse_pat_no_or()?;
-            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
-            if let Some(lo_expr) = match &p.kind {
-                PatKind::Lit(lp) => Some(lit_pat_to_expr(lp, p.span)),
-                PatKind::Path(segs) => Some(Expr {
-                    kind: ExprKind::Path {
-                        segs: segs.clone(),
-                        args: PathArgs::EMPTY,
-                    },
-                    span: p.span,
-                }),
-                _ => None,
-            } {
-                if self.eat(&TokenKind::DotDotEq) || self.eat(&TokenKind::DotDotDot) {
-                    let hi = self.parse_pat_range_bound()?;
-                    let span = start.merge(hi.span);
-                    return Ok(Pat {
-                        kind: PatKind::Range {
-                            lo: Some(Box::new(lo_expr)),
-                            hi: Some(Box::new(hi)),
-                            inclusive: true,
-                        },
-                        span,
-                    });
-                }
-                if self.eat(&TokenKind::DotDot) {
-                    let (hi, end) = if self.is_pat_range_bound_start() {
-                        let h = self.parse_pat_range_bound()?;
-                        let sp = h.span;
-                        (Some(Box::new(h)), sp)
-                    } else {
-                        (None, self.tokens[self.pos.saturating_sub(1)].span)
-                    };
-                    return Ok(Pat {
-                        kind: PatKind::Range {
-                            lo: Some(Box::new(lo_expr)),
-                            hi,
-                            inclusive: false,
-                        },
-                        span: start.merge(end),
-                    });
+        let kind = match &self.cur().kind {
+            TokenKind::FragOpen(FragGroup::Pat) => {
+                self.bump();
+                let p = self.parse_pat()?;
+                self.expect(&TokenKind::FragClose(FragGroup::Pat))?;
+                return Ok(p);
+            }
+            TokenKind::Ident(name) if name == "_" => {
+                self.bump();
+                PatKind::Wildcard
+            }
+            TokenKind::And => {
+                self.bump();
+                self.parse_ref_pat()?
+            }
+            TokenKind::AndAnd => {
+                self.bump();
+                let kind = self.parse_ref_pat()?;
+                let span = start.merge(self.prev_span());
+                let inner = Box::new(Pat { kind, span });
+                let mutable = false;
+                PatKind::Ref { mutable, inner }
+            }
+            TokenKind::Kw(Kw::Ref | Kw::Mut) => {
+                let by_ref = self.eat_kw(Kw::Ref);
+                let is_mut = self.eat_kw(Kw::Mut);
+                let (name, _) = self.expect_ident()?;
+                self.parse_binding(by_ref, is_mut, name)?
+            }
+            TokenKind::LParen => self.parse_tuple_pat(start)?,
+            TokenKind::LBracket => self.parse_slice_pat()?,
+            _ if self.at_range_op() => self.parse_range_pat(None)?,
+            _ => {
+                let head = self.parse_pat_head()?;
+                if self.at_range_op() {
+                    let lo = head.into_expr(start.merge(self.prev_span()));
+                    self.parse_range_pat(Some(lo))?
+                } else {
+                    match head {
+                        Head::Lit(lit) => PatKind::Lit(Box::new(lit)),
+                        Head::Qualified(_)
+                            if self.at(&TokenKind::LParen) || self.at(&TokenKind::LBrace) =>
+                        {
+                            return Err(RustError::new(
+                                Phase::Parse,
+                                start.merge(self.prev_span()),
+                                "a qualified path cannot be followed by fields in a pattern",
+                            ));
+                        }
+                        Head::Qualified(q) => PatKind::QualifiedPath(q),
+                        Head::Path(segs, _) if self.at(&TokenKind::Bang) => {
+                            return self.parse_pat_macro(&segs, start);
+                        }
+                        Head::Path(segs, args) => self.parse_path_pat(segs, args, start)?,
+                    }
                 }
             }
-            return Ok(p);
-        }
+        };
+        let span = start.merge(self.prev_span());
+        Ok(Pat { kind, span })
+    }
 
-        // Open-start range patterns: `..=hi` or `..hi`.
-        if self.eat(&TokenKind::DotDotEq) || self.eat(&TokenKind::DotDotDot) {
-            let hi = self.parse_pat_range_bound()?;
-            let span = start.merge(hi.span);
-            return Ok(Pat {
-                kind: PatKind::Range {
-                    lo: None,
-                    hi: Some(Box::new(hi)),
-                    inclusive: true,
-                },
-                span,
-            });
+    /// What follows `&` in a reference pattern.
+    fn parse_ref_pat(&mut self) -> Result<PatKind, RustError> {
+        let mutable = self.eat_kw(Kw::Mut);
+        let inner = Box::new(self.parse_pat_no_or()?);
+        Ok(PatKind::Ref { mutable, inner })
+    }
+
+    /// The binding `name` with an optional `@ subpattern`.
+    fn parse_binding(
+        &mut self,
+        by_ref: bool,
+        is_mut: bool,
+        name: String,
+    ) -> Result<PatKind, RustError> {
+        let subpat = match self.eat(&TokenKind::At) {
+            true => Some(Box::new(self.parse_pat_no_or()?)),
+            false => None,
+        };
+        Ok(PatKind::Ident {
+            is_mut,
+            by_ref,
+            name,
+            subpat,
+        })
+    }
+
+    /// Tuple pattern `(a, .., z)` or a pattern in parentheses.
+    fn parse_tuple_pat(&mut self, start: Span) -> Result<PatKind, RustError> {
+        self.expect(&TokenKind::LParen)?;
+        let (mut elems, rest, has_comma) = self.parse_pat_list(&TokenKind::RParen)?;
+        let end = self.expect(&TokenKind::RParen)?;
+        let rest_pos = self.unnamed_rest(rest, start.merge(end))?.map(|r| r as u32);
+        if elems.len() == 1 && !has_comma && rest_pos.is_none() {
+            return Ok(elems.remove(0).kind);
         }
-        if self.eat(&TokenKind::DotDot) {
-            if self.is_pat_range_bound_start() {
-                let hi = self.parse_pat_range_bound()?;
-                let span = start.merge(hi.span);
-                return Ok(Pat {
-                    kind: PatKind::Range {
-                        lo: None,
-                        hi: Some(Box::new(hi)),
-                        inclusive: false,
-                    },
-                    span,
-                });
-            }
+        Ok(PatKind::Tuple { elems, rest_pos })
+    }
+
+    /// Slice pattern `[a, rest @ .., b]`.
+    fn parse_slice_pat(&mut self) -> Result<PatKind, RustError> {
+        self.expect(&TokenKind::LBracket)?;
+        let (mut prefix, rest, _) = self.parse_pat_list(&TokenKind::RBracket)?;
+        self.expect(&TokenKind::RBracket)?;
+        let (suffix, rest, rest_ref) = match rest {
+            Some((at, Some(b))) => (prefix.split_off(at), Some(Some(b.name)), b.by_ref),
+            Some((at, None)) => (prefix.split_off(at), Some(None), None),
+            None => (Vec::new(), None, None),
+        };
+        Ok(PatKind::Slice(Box::new(SlicePat {
+            prefix,
+            rest,
+            rest_ref,
+            suffix,
+        })))
+    }
+
+    fn at_range_op(&self) -> bool {
+        use TokenKind::{DotDot, DotDotDot, DotDotEq};
+        matches!(self.cur().kind, DotDot | DotDotEq | DotDotDot)
+    }
+
+    /// The range pattern whose operator comes next.
+    fn parse_range_pat(&mut self, lo: Option<Expr>) -> Result<PatKind, RustError> {
+        let op = self.bump();
+        let inclusive = op.kind != TokenKind::DotDot;
+        let hi = if self.at_pat_head() {
+            let start = self.cur().span;
+            let head = self.parse_pat_head()?;
+            Some(Box::new(head.into_expr(start.merge(self.prev_span()))))
+        } else if inclusive {
+            let msg = "inclusive range with no end";
+            return Err(RustError::new(Phase::Parse, op.span, msg));
+        } else if lo.is_none() {
             let msg = "`..` patterns are not allowed here";
+            return Err(RustError::new(Phase::Parse, op.span, msg));
+        } else {
+            None
+        };
+        Ok(PatKind::Range {
+            lo: lo.map(Box::new),
+            hi,
+            inclusive,
+        })
+    }
+
+    /// Whether a literal or a path starts here.
+    fn at_pat_head(&self) -> bool {
+        match &self.cur().kind {
+            TokenKind::Ident(name) => name != "_",
+            TokenKind::IntLit { .. }
+            | TokenKind::FloatLit { .. }
+            | TokenKind::CharLit(_)
+            | TokenKind::ByteLit(_)
+            | TokenKind::StrLit(_)
+            | TokenKind::RawStrLit(..)
+            | TokenKind::ByteStrLit(_)
+            | TokenKind::Minus
+            | TokenKind::Kw(Kw::True | Kw::False)
+            | TokenKind::Lt
+            | TokenKind::Shl
+            | TokenKind::FragOpen(FragGroup::Expr) => true,
+            _ => self.is_path_start(),
+        }
+    }
+
+    fn parse_pat_head(&mut self) -> Result<Head, RustError> {
+        if self.at(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let start = self.bump().span;
+            let head = self.parse_pat_head();
+            if let Ok(Head::Lit(lit)) = head
+                && self.eat(&TokenKind::FragClose(FragGroup::Expr))
+            {
+                return Ok(Head::Lit(lit));
+            }
+            let msg = "arbitrary expressions aren't allowed in patterns";
             return Err(RustError::new(Phase::Parse, start, msg));
         }
-
-        // Wildcard `_`.
-        if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "_") {
-            let sp = self.bump().span;
-            return Ok(Pat {
-                kind: PatKind::Wildcard,
-                span: sp,
-            });
+        if self.at(&TokenKind::FragOpen(FragGroup::Ty)) {
+            return Err(self.misplaced_type("pattern"));
         }
-
-        // Qualified path pattern: `<T as Trait>::ASSOC` or `<T>::ASSOC`.
-        if self.eat_opening_angle() {
-            let self_ty = self.parse_type()?;
-            let mut trait_args = Vec::new();
-            let trait_path = if self.eat_kw(Kw::As) {
-                let wrapped_ty = self.eat(&TokenKind::FragOpen(FragGroup::Ty));
-                let (segs, _) = self.parse_simple_path()?;
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    self.bump();
-                }
-                if self.at_opening_angle() {
-                    trait_args = self.parse_type_generic_args()?;
-                }
-                if wrapped_ty {
-                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-                }
-                Some(segs)
-            } else {
-                None
-            };
-            self.expect_closing_angle()?;
-            self.expect(&TokenKind::ColonColon)?;
-            let (mut item, mut end) = self.expect_ident()?;
-            let mut cur_self_ty = self_ty;
-            let mut cur_trait_path = trait_path;
-            let mut cur_trait_args = trait_args;
-            while self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Ident(_))
-            {
-                self.bump();
-                let (next_item, nend) = self.expect_ident()?;
-                let prev_as_ty = TypeExpr {
-                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                        is_implied: false,
-                        self_ty: Box::new(cur_self_ty),
-                        trait_path: cur_trait_path,
-                        trait_args: cur_trait_args,
-                        assoc: item,
-                        args: Vec::new(),
-                    })),
-                    span: start.merge(end),
-                };
-                cur_self_ty = prev_as_ty;
-                cur_trait_path = None;
-                cur_trait_args = Vec::new();
-                item = next_item;
-                end = nend;
-            }
-            let qspan = start.merge(end);
-            if self.at(&TokenKind::DotDotEq)
-                || self.at(&TokenKind::DotDotDot)
-                || self.at(&TokenKind::DotDot)
-            {
-                let inclusive = self.at(&TokenKind::DotDotEq) || self.at(&TokenKind::DotDotDot);
-                self.bump();
-                let lo = Expr {
-                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                        self_ty: Box::new(cur_self_ty),
-                        trait_path: cur_trait_path,
-                        trait_args: cur_trait_args,
-                        item,
-                        ty_args: Vec::new(),
-                    })),
-                    span: qspan,
-                };
-                let (hi, rend) = if self.is_pat_range_bound_start() {
-                    let h = self.parse_pat_range_bound()?;
-                    let sp = h.span;
-                    (Some(Box::new(h)), sp)
-                } else {
-                    (None, self.tokens[self.pos.saturating_sub(1)].span)
-                };
-                return Ok(Pat {
-                    kind: PatKind::Range {
-                        lo: Some(Box::new(lo)),
-                        hi,
-                        inclusive,
-                    },
-                    span: qspan.merge(rend),
-                });
-            }
-            return Ok(Pat {
-                kind: PatKind::QualifiedPath(Box::new(QualifiedPathPat {
-                    self_ty: Box::new(cur_self_ty),
-                    trait_path: cur_trait_path,
-                    trait_args: cur_trait_args,
-                    item,
-                })),
-                span: qspan,
-            });
+        if let Some(lit) = self.try_parse_lit_pat()? {
+            return Ok(Head::Lit(lit));
         }
-
-        // Reference patterns: `&pat`, `&mut pat`, `&&pat`.
-        if self.eat(&TokenKind::And) {
-            let mutable = self.eat_kw(Kw::Mut);
-            let inner = self.parse_pat_no_or()?;
-            let span = start.merge(inner.span);
-            return Ok(Pat {
-                kind: PatKind::Ref {
-                    mutable,
-                    inner: Box::new(inner),
-                },
-                span,
-            });
+        if let Some(q) = self.parse_qualified_expr()? {
+            return Ok(Head::Qualified(q));
         }
-        if self.eat(&TokenKind::AndAnd) {
-            let mutable = self.eat_kw(Kw::Mut);
-            let inner = self.parse_pat_no_or()?;
-            let span = start.merge(inner.span);
-            let inner_ref = Pat {
-                kind: PatKind::Ref {
-                    mutable,
-                    inner: Box::new(inner),
-                },
-                span,
-            };
-            return Ok(Pat {
-                kind: PatKind::Ref {
-                    mutable: false,
-                    inner: Box::new(inner_ref),
-                },
-                span,
-            });
+        if self.is_path_start() {
+            let (mut segs, _) = self.parse_simple_path()?;
+            let args = self.parse_path_args(&mut segs)?;
+            return Ok(Head::Path(segs, args));
         }
-
-        // Binding modifiers: `ref [mut] ident [@ pat]` or `mut ident [@ pat]`.
-        if self.at_kw(Kw::Ref) || self.at_kw(Kw::Mut) {
-            let by_ref = self.eat_kw(Kw::Ref);
-            let is_mut = self.eat_kw(Kw::Mut);
-            let (name, mut end) = self.expect_ident()?;
-            let subpat = if self.eat(&TokenKind::At) {
-                let sub = self.parse_pat_no_or()?;
-                end = sub.span;
-                Some(Box::new(sub))
-            } else {
-                None
-            };
-            return Ok(Pat {
-                kind: PatKind::Ident {
-                    is_mut,
-                    by_ref,
-                    name,
-                    subpat,
-                },
-                span: start.merge(end),
-            });
-        }
-
-        // Tuple pattern `(a, b)` or grouped `(a | b)` or `(a, .., z)`.
-        if self.eat(&TokenKind::LParen) {
-            let (mut elems, rest, has_comma) = self.parse_pat_list(&TokenKind::RParen)?;
-            let end = self.expect(&TokenKind::RParen)?;
-            let span = start.merge(end);
-            let rest_pos = self.unnamed_rest(rest, span)?.map(|r| r as u32);
-            if elems.len() == 1 && !has_comma && rest_pos.is_none() {
-                let kind = elems.remove(0).kind;
-                return Ok(Pat { kind, span });
-            }
-            let kind = PatKind::Tuple { elems, rest_pos };
-            return Ok(Pat { kind, span });
-        }
-
-        // Slice / array pattern `[a, rest @ .., b]`.
-        if self.eat(&TokenKind::LBracket) {
-            let (mut prefix, rest, _) = self.parse_pat_list(&TokenKind::RBracket)?;
-            let end = self.expect(&TokenKind::RBracket)?;
-            let (suffix, rest, rest_ref) = match rest {
-                Some((at, Some(b))) => (prefix.split_off(at), Some(Some(b.name)), b.by_ref),
-                Some((at, None)) => (prefix.split_off(at), Some(None), None),
-                None => (Vec::new(), None, None),
-            };
-            return Ok(Pat {
-                kind: PatKind::Slice(Box::new(SlicePat {
-                    prefix,
-                    rest,
-                    rest_ref,
-                    suffix,
-                })),
-                span: start.merge(end),
-            });
-        }
-
-        // Literals and literal range patterns: `1`, `-5`, `'a'..='z'`, `0..10`, `true`, `"hi"`.
-        if let Some(lit_pat) = self.try_parse_lit_pat()? {
-            if self.at(&TokenKind::DotDotEq)
-                || self.at(&TokenKind::DotDotDot)
-                || self.at(&TokenKind::DotDot)
-            {
-                let inclusive = self.at(&TokenKind::DotDotEq) || self.at(&TokenKind::DotDotDot);
-                self.bump();
-                let lo = lit_pat_to_expr(&lit_pat, start);
-                let (hi, end) = if self.is_pat_range_bound_start() {
-                    let h = self.parse_pat_range_bound()?;
-                    let sp = h.span;
-                    (Some(Box::new(h)), sp)
-                } else {
-                    (None, self.tokens[self.pos.saturating_sub(1)].span)
-                };
-                return Ok(Pat {
-                    kind: PatKind::Range {
-                        lo: Some(Box::new(lo)),
-                        hi,
-                        inclusive,
-                    },
-                    span: start.merge(end),
-                });
-            }
-            let end = self.tokens[self.pos.saturating_sub(1)].span;
-            return Ok(Pat {
-                kind: PatKind::Lit(Box::new(lit_pat)),
-                span: start.merge(end),
-            });
-        }
-
-        // Path, tuple struct, struct, range-from-const, macro call, or bare ident binding
-        // (including `macro_rules!` `$t:ty` fragments like `$t::Variant(...)` or `$t { ... }`).
-        if self.is_path_start() || self.at(&TokenKind::FragOpen(FragGroup::Ty)) {
-            let (mut segs, mut pspan, mut pat_ty_args) =
-                if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
-                    let ty = self.parse_type()?;
-                    let close_sp = self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-                    let TypeExprKind::Path { mut segs, args } = ty.kind else {
-                        return Err(RustError::new(
-                            Phase::Parse,
-                            start.merge(close_sp),
-                            "expected path type fragment in pattern",
-                        ));
-                    };
-                    let mut pspan = start.merge(close_sp);
-                    let mut pat_ty_args = args.into_vec();
-                    while self.at(&TokenKind::ColonColon) && self.peek(1).kind != TokenKind::Lt {
-                        self.bump();
-                        let (seg, ssp) = self.expect_path_seg()?;
-                        segs.push(seg);
-                        pspan = pspan.merge(ssp);
-                        pat_ty_args.clear();
-                    }
-                    (segs, pspan, pat_ty_args)
-                } else {
-                    let (segs, pspan) = self.parse_simple_path()?;
-                    (segs, pspan, Vec::new())
-                };
-            // Optional turbofish inside patterns: `Option::<i32>::Some(x)`,
-            // `Pair::<i32> { .. }`, or `Tagged::<()>::NAME`.
-            let mut parent_ty_args: Vec<GenericArg> = Vec::new();
-            while self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::Lt {
-                self.bump(); // `::`
-                let gargs = self.parse_type_generic_args()?;
-                let end = self.tokens[self.pos.saturating_sub(1)].span;
-                pspan = pspan.merge(end);
-                let mut had_more = false;
-                while self.at(&TokenKind::ColonColon) && self.peek(1).kind != TokenKind::Lt {
-                    self.bump();
-                    let (seg, ssp) = self.expect_path_seg()?;
-                    segs.push(seg);
-                    pspan = pspan.merge(ssp);
-                    had_more = true;
-                }
-                if !had_more {
-                    pat_ty_args = gargs;
-                } else {
-                    parent_ty_args = gargs;
-                }
-            }
-
-            // Pattern macro invocation `my_pat!(...)` or `path::my_pat!(...)`.
-            if self.at(&TokenKind::Bang) {
-                self.bump();
-                let (_delim, arg_toks, grp_span) = self.parse_delim_group()?;
-                let full_span = pspan.merge(grp_span);
-                if self.skip_macros {
-                    return Ok(Pat {
-                        kind: PatKind::Wildcard,
-                        span: full_span,
-                    });
-                }
-                if let Some(def) = self.lookup_macro_path(&segs) {
-                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                    let mut sub = self.sub_parser_for_macro(expanded, &def);
-                    return sub.parse_pat();
-                }
-                let mname = segs.last().map(String::as_str).unwrap_or("");
-                if let Some(expr) =
-                    self.eval_builtin_macro_expr(mname, arg_toks.clone(), full_span)?
-                {
-                    let lit = match expr.kind {
-                        ExprKind::StrLit(s) => Some(LitPat::Str(s)),
-                        ExprKind::ByteStrLit(b) => Some(LitPat::ByteStr(b)),
-                        ExprKind::BoolLit(b) => Some(LitPat::Bool(b)),
-                        ExprKind::CharLit(c) => Some(LitPat::Char(c)),
-                        ExprKind::ByteLit(b) => Some(LitPat::Byte(b)),
-                        ExprKind::IntLit { value, suffix } => Some(LitPat::Int {
-                            neg: false,
-                            value: value.get(),
-                            suffix,
-                        }),
-                        _ => None,
-                    };
-                    if let Some(lp) = lit {
-                        return Ok(Pat {
-                            kind: PatKind::Lit(Box::new(lp)),
-                            span: full_span,
-                        });
-                    }
-                }
-                if let Some(expanded) =
-                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
-                {
-                    let mut sub = self.sub_parser_for_proc_macro(expanded);
-                    return sub.parse_pat();
-                }
-                return Err(RustError::new(
-                    Phase::Macro,
-                    full_span,
-                    format!("unknown macro `{}!` in pattern position", segs.join("::")),
-                ));
-            }
-
-            // Range pattern starting with a constant path: `MIN..=MAX`.
-            if self.at(&TokenKind::DotDotEq)
-                || self.at(&TokenKind::DotDotDot)
-                || self.at(&TokenKind::DotDot)
-            {
-                let inclusive = self.at(&TokenKind::DotDotEq) || self.at(&TokenKind::DotDotDot);
-                self.bump();
-                let lo = Expr {
-                    kind: ExprKind::Path {
-                        segs,
-                        args: PathArgs::EMPTY,
-                    },
-                    span: pspan,
-                };
-                let (hi, end) = if self.is_pat_range_bound_start() {
-                    let h = self.parse_pat_range_bound()?;
-                    let sp = h.span;
-                    (Some(Box::new(h)), sp)
-                } else {
-                    (None, self.tokens[self.pos.saturating_sub(1)].span)
-                };
-                return Ok(Pat {
-                    kind: PatKind::Range {
-                        lo: Some(Box::new(lo)),
-                        hi,
-                        inclusive,
-                    },
-                    span: pspan.merge(end),
-                });
-            }
-
-            // Tuple struct / tuple variant pattern: `Some(x)`, `Pair(a, .., z)`.
-            if self.eat(&TokenKind::LParen) {
-                let (elems, rest, _) = self.parse_pat_list(&TokenKind::RParen)?;
-                let end = self.expect(&TokenKind::RParen)?;
-                let rest_pos = self.unnamed_rest(rest, pspan.merge(end))?;
-                return Ok(Pat {
-                    kind: PatKind::TupleStruct(Box::new(TupleStructPat {
-                        path: segs,
-                        elems,
-                        rest_pos,
-                    })),
-                    span: pspan.merge(end),
-                });
-            }
-
-            // Struct / struct-variant pattern: `Point { x, y: 0, .. }`.
-            if self.eat(&TokenKind::LBrace) {
-                let mut fields = Vec::new();
-                let mut rest = false;
-                while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                    let fattrs = self.parse_outer_attrs()?;
-                    if self.eat(&TokenKind::DotDot) {
-                        rest = true;
-                        let _ = self.eat(&TokenKind::Comma);
-                        break;
-                    }
-                    let fstart = self.cur().span;
-                    let by_ref = self.eat_kw(Kw::Ref);
-                    let is_mut = self.eat_kw(Kw::Mut);
-                    let (fname, fspan) = if !by_ref
-                        && !is_mut
-                        && let TokenKind::IntLit {
-                            value,
-                            suffix: None,
-                            ..
-                        } = self.cur().kind
-                    {
-                        let sp = self.cur().span;
-                        self.pos += 1;
-                        (alloc::format!("{value}"), sp)
-                    } else {
-                        self.expect_ident()?
-                    };
-                    let pat = if !by_ref && !is_mut && self.eat(&TokenKind::Colon) {
-                        self.parse_pat()?
-                    } else {
-                        Pat {
-                            kind: PatKind::Ident {
-                                is_mut,
-                                by_ref,
-                                name: fname.clone(),
-                                subpat: None,
-                            },
-                            span: fstart.merge(fspan),
-                        }
-                    };
-                    let fend = pat.span;
-                    if self.cfg.attrs_enabled(&fattrs) {
-                        fields.push(FieldPat {
-                            name: fname,
-                            pat,
-                            span: fstart.merge(fend),
-                        });
-                    }
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
-                    }
-                }
-                let end = self.expect(&TokenKind::RBrace)?;
-                return Ok(Pat {
-                    kind: PatKind::Struct(Box::new(StructPat {
-                        path: segs,
-                        ty_args: pat_ty_args,
-                        fields,
-                        rest,
-                    })),
-                    span: pspan.merge(end),
-                });
-            }
-
-            // Single identifier with optional `@ subpat`.
-            if segs.len() == 1 {
-                let name = segs.into_iter().next().unwrap();
-                let (subpat, end) = if self.eat(&TokenKind::At) {
-                    let sub = self.parse_pat_no_or()?;
-                    let sp = sub.span;
-                    (Some(Box::new(sub)), sp)
-                } else {
-                    (None, pspan)
-                };
-                return Ok(Pat {
-                    kind: PatKind::Ident {
-                        is_mut: false,
-                        by_ref: false,
-                        name,
-                        subpat,
-                    },
-                    span: pspan.merge(end),
-                });
-            }
-
-            if !parent_ty_args.is_empty() && segs.len() >= 2 {
-                let mut parent_segs = segs;
-                let item = parent_segs.pop().unwrap();
-                return Ok(Pat {
-                    kind: PatKind::QualifiedPath(Box::new(QualifiedPathPat {
-                        self_ty: Box::new(TypeExpr {
-                            kind: TypeExprKind::Path {
-                                segs: parent_segs,
-                                args: parent_ty_args.into(),
-                            },
-                            span: pspan,
-                        }),
-                        trait_path: None,
-                        trait_args: Vec::new(),
-                        item,
-                    })),
-                    span: pspan,
-                });
-            }
-
-            return Ok(Pat {
-                kind: PatKind::Path(segs),
-                span: pspan,
-            });
-        }
-
+        let found = self.cur().kind.to_source_string();
         Err(RustError::new(
             Phase::Parse,
             self.cur().span,
-            format!(
-                "expected pattern, found `{}`",
-                self.cur().kind.to_source_string()
-            ),
+            format!("expected pattern, found `{found}`"),
         ))
+    }
+
+    /// A pattern that begins with a path: a tuple struct, struct, binding, or constant.
+    fn parse_path_pat(
+        &mut self,
+        mut segs: Vec<String>,
+        args: PathArgs,
+        start: Span,
+    ) -> Result<PatKind, RustError> {
+        if self.eat(&TokenKind::LParen) {
+            let (elems, rest, _) = self.parse_pat_list(&TokenKind::RParen)?;
+            let end = self.expect(&TokenKind::RParen)?;
+            let rest_pos = self.unnamed_rest(rest, start.merge(end))?;
+            return Ok(PatKind::TupleStruct(Box::new(TupleStructPat {
+                path: segs,
+                args,
+                elems,
+                rest_pos,
+            })));
+        }
+        if self.at(&TokenKind::LBrace) {
+            return self.parse_struct_pat(segs, args);
+        }
+        let (parent, own) = args.into_parts();
+        if !own.is_empty() || parent.is_empty() && segs.len() > 1 {
+            return Ok(PatKind::Path(segs, own.into()));
+        }
+        let name = segs.pop().unwrap_or_default();
+        if parent.is_empty() {
+            return self.parse_binding(false, false, name);
+        }
+        let kind = TypeExprKind::Path {
+            segs,
+            args: parent.into(),
+        };
+        let span = start.merge(self.prev_span());
+        Ok(PatKind::QualifiedPath(Box::new(QualifiedPathExpr {
+            self_ty: Box::new(TypeExpr { kind, span }),
+            trait_path: None,
+            trait_args: Vec::new(),
+            item: name,
+            ty_args: Vec::new(),
+        })))
+    }
+
+    /// The fields in `Point { x, y: 0, .. }`.
+    fn parse_struct_pat(
+        &mut self,
+        path: Vec<String>,
+        args: PathArgs,
+    ) -> Result<PatKind, RustError> {
+        self.expect(&TokenKind::LBrace)?;
+        let (mut fields, mut rest) = (Vec::new(), false);
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let attrs = self.parse_outer_attrs()?;
+            rest = self.eat(&TokenKind::DotDot);
+            if rest {
+                break;
+            }
+            let start = self.cur().span;
+            let field = self.parse_field_pat(start)?;
+            if self.cfg.attrs_enabled(&attrs) {
+                fields.push(field);
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace)?;
+        Ok(PatKind::Struct(Box::new(StructPat {
+            path,
+            ty_args: args.into_adt_args(),
+            fields,
+            rest,
+        })))
+    }
+
+    /// `name: pattern`, `0: pattern`, or the binding `[ref] [mut] name`.
+    fn parse_field_pat(&mut self, start: Span) -> Result<FieldPat, RustError> {
+        let by_ref = self.eat_kw(Kw::Ref);
+        let is_mut = self.eat_kw(Kw::Mut);
+        let index = match self.cur().kind {
+            TokenKind::IntLit { value, .. } if !by_ref && !is_mut => Some(value),
+            _ => None,
+        };
+        let name = match index {
+            Some(value) => {
+                self.bump();
+                format!("{value}")
+            }
+            None => self.expect_ident()?.0,
+        };
+        let pat = if !by_ref && !is_mut && (index.is_some() || self.at(&TokenKind::Colon)) {
+            self.expect(&TokenKind::Colon)?;
+            self.parse_pat()?
+        } else {
+            let span = start.merge(self.prev_span());
+            let kind = PatKind::Ident {
+                is_mut,
+                by_ref,
+                name: name.clone(),
+                subpat: None,
+            };
+            Pat { kind, span }
+        };
+        let span = start.merge(pat.span);
+        Ok(FieldPat { name, pat, span })
+    }
+
+    /// The expansion of `path!(..)`, of which the path has been taken.
+    fn parse_pat_macro(&mut self, segs: &[String], start: Span) -> Result<Pat, RustError> {
+        self.expect(&TokenKind::Bang)?;
+        let (_, args, end) = self.parse_delim_group()?;
+        let span = start.merge(end);
+        if self.skip_macros {
+            let kind = PatKind::Wildcard;
+            return Ok(Pat { kind, span });
+        }
+        if let Some(def) = self.lookup_macro_path(segs) {
+            let expanded = self.expand_user_macro(&def, &args, span)?;
+            return self.sub_parser_for_macro(expanded, &def).parse_pat();
+        }
+        let name = segs.last().map_or("", String::as_str);
+        if let Some(e) = self.eval_builtin_macro_expr(name, args.clone(), span)?
+            && let Some(lit) = LitPat::from_expr(e.kind)
+        {
+            let kind = PatKind::Lit(Box::new(lit));
+            return Ok(Pat { kind, span });
+        }
+        if let Some(expanded) = self.try_expand_func_proc_macro(segs, &args, span)? {
+            return self.sub_parser_for_proc_macro(expanded).parse_pat();
+        }
+        let name = segs.join("::");
+        let msg = format!("unknown macro `{name}!` in pattern position");
+        Err(RustError::new(Phase::Macro, span, msg))
     }
 
     fn try_parse_lit_pat(&mut self) -> Result<Option<LitPat>, RustError> {
@@ -720,9 +495,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 LitPat::Int { neg, value, suffix }
             }
-            TokenKind::FloatLit { value, suffix, .. } => {
+            TokenKind::FloatLit { value, suffix, raw } => {
                 self.bump();
-                LitPat::Float { neg, value, suffix }
+                let lit = Box::new(FloatLitExpr { value, suffix, raw });
+                LitPat::Float { neg, lit }
             }
             TokenKind::Kw(Kw::True) if !neg => {
                 self.bump();
@@ -752,113 +528,44 @@ impl<'a> Parser<'a> {
         };
         Ok(Some(pat))
     }
-
-    fn is_pat_range_bound_start(&self) -> bool {
-        matches!(
-            self.cur().kind,
-            TokenKind::IntLit { .. }
-                | TokenKind::FloatLit { .. }
-                | TokenKind::CharLit(_)
-                | TokenKind::ByteLit(_)
-                | TokenKind::Minus
-                | TokenKind::Ident(_)
-                | TokenKind::ColonColon
-                | TokenKind::Kw(Kw::Super | Kw::Crate | Kw::SelfLower | Kw::SelfUpper)
-                | TokenKind::FragOpen(FragGroup::Expr)
-        )
-    }
-
-    fn parse_pat_range_bound(&mut self) -> Result<Expr, RustError> {
-        let start = self.cur().span;
-        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
-            let e = self.parse_pat_range_bound()?;
-            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
-            return Ok(e);
-        }
-        if let Some(lp) = self.try_parse_lit_pat()? {
-            let end = self.tokens[self.pos.saturating_sub(1)].span;
-            return Ok(lit_pat_to_expr(&lp, start.merge(end)));
-        }
-        if self.is_path_start() {
-            let (segs, span) = self.parse_simple_path()?;
-            return Ok(Expr {
-                kind: ExprKind::Path {
-                    segs,
-                    args: PathArgs::EMPTY,
-                },
-                span,
-            });
-        }
-        Err(RustError::new(
-            Phase::Parse,
-            self.cur().span,
-            "expected range pattern bound",
-        ))
-    }
 }
 
-fn lit_pat_to_expr(lp: &LitPat, span: Span) -> Expr {
-    match lp {
-        LitPat::Int { neg, value, suffix } => {
-            let lit = Expr {
-                kind: ExprKind::IntLit {
-                    value: IntLitVal::new(*value),
-                    suffix: *suffix,
-                },
-                span,
-            };
-            if *neg {
-                Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Neg,
-                        expr: Box::new(lit),
-                    },
-                    span,
-                }
-            } else {
-                lit
+impl LitPat {
+    fn into_expr(self, span: Span) -> Expr {
+        let (is_neg, kind) = match self {
+            LitPat::Int { neg, value, suffix } => {
+                let value = IntLitVal::new(value);
+                (neg, ExprKind::IntLit { value, suffix })
             }
+            LitPat::Float { neg, lit } => (neg, ExprKind::FloatLit(lit)),
+            LitPat::Bool(b) => (false, ExprKind::BoolLit(b)),
+            LitPat::Char(c) => (false, ExprKind::CharLit(c)),
+            LitPat::Byte(b) => (false, ExprKind::ByteLit(b)),
+            LitPat::Str(s) => (false, ExprKind::StrLit(s)),
+            LitPat::ByteStr(b) => (false, ExprKind::ByteStrLit(b)),
+        };
+        let lit = Expr { kind, span };
+        if !is_neg {
+            return lit;
         }
-        LitPat::Float { neg, value, suffix } => {
-            let lit = Expr {
-                kind: ExprKind::FloatLit(Box::new(FloatLitExpr {
-                    value: *value,
-                    suffix: *suffix,
-                    raw: String::new(),
-                })),
-                span,
-            };
-            if *neg {
-                Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Neg,
-                        expr: Box::new(lit),
-                    },
-                    span,
-                }
-            } else {
-                lit
-            }
-        }
-        LitPat::Bool(b) => Expr {
-            kind: ExprKind::BoolLit(*b),
-            span,
-        },
-        LitPat::Char(c) => Expr {
-            kind: ExprKind::CharLit(*c),
-            span,
-        },
-        LitPat::Byte(b) => Expr {
-            kind: ExprKind::ByteLit(*b),
-            span,
-        },
-        LitPat::Str(s) => Expr {
-            kind: ExprKind::StrLit(s.clone()),
-            span,
-        },
-        LitPat::ByteStr(b) => Expr {
-            kind: ExprKind::ByteStrLit(b.clone()),
-            span,
-        },
+        let (op, expr) = (UnaryOp::Neg, Box::new(lit));
+        let kind = ExprKind::Unary { op, expr };
+        Expr { kind, span }
+    }
+
+    fn from_expr(kind: ExprKind) -> Option<LitPat> {
+        Some(match kind {
+            ExprKind::StrLit(s) => LitPat::Str(s),
+            ExprKind::ByteStrLit(b) => LitPat::ByteStr(b),
+            ExprKind::BoolLit(b) => LitPat::Bool(b),
+            ExprKind::CharLit(c) => LitPat::Char(c),
+            ExprKind::ByteLit(b) => LitPat::Byte(b),
+            ExprKind::IntLit { value, suffix } => LitPat::Int {
+                neg: false,
+                value: value.get(),
+                suffix,
+            },
+            _ => return None,
+        })
     }
 }

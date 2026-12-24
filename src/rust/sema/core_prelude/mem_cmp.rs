@@ -660,6 +660,7 @@ pub mod mem {
     impl<T: crate::cmp::Eq> crate::cmp::Eq for ManuallyDrop<T> {}
 
     #[repr(transparent)]
+    #[lang = "maybe_uninit"]
     pub struct MaybeUninit<T> {
         value: T,
     }
@@ -938,6 +939,7 @@ pub mod ptr {
     }
 
     #[repr(transparent)]
+    #[rustc_layout_scalar_valid_range_start(1)]
     pub struct NonNull<T: ?Sized> {
         pointer: *const T,
     }
@@ -1183,6 +1185,7 @@ pub mod cell {
     impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<RefMut<'b, U>> for RefMut<'b, T> {}
 
     #[repr(transparent)]
+    #[lang = "unsafe_cell"]
     pub struct UnsafeCell<T: ?Sized> {
         value: T,
     }

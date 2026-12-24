@@ -4,6 +4,7 @@ mod arithmetic;
 mod core_lang;
 mod drops_alloc_std;
 mod generics_closures;
+mod layout;
 mod reference;
 mod regressions;
 mod traits_const_dyn;

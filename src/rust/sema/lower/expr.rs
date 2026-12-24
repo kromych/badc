@@ -24,11 +24,7 @@ impl Lowerer<'_> {
         let (span, ty) = (e.span, self.ty_of(e)?);
         let kind = match &e.kind {
             ExprKind::IntLit { value, .. } => HirExprKind::IntLit(value.get() as i128),
-            ExprKind::FloatLit(f) => HirExprKind::FloatLit(match f.raw.parse::<f32>() {
-                // Rounded once, from the decimal digits.
-                Ok(v) if ty == TY_F32 => f64::from(v),
-                _ => f.value,
-            }),
+            ExprKind::FloatLit(f) => HirExprKind::FloatLit(f.rounded(ty == TY_F32)),
             ExprKind::BoolLit(b) => HirExprKind::BoolLit(*b),
             ExprKind::CharLit(c) => HirExprKind::CharLit(u32::from(*c)),
             ExprKind::ByteLit(b) => HirExprKind::IntLit(i128::from(*b)),
@@ -704,9 +700,9 @@ impl Lowerer<'_> {
     /// The default value of the field `i` of the struct or variant.
     fn default_field(&mut self, ty: TypeId, variant: usize, i: usize, span: Span) -> Res<HirExpr> {
         let field = &self.sema.struct_fields(ty, variant)[i];
-        let (field_ty, key) = (field.ty, (ty, variant, field.name.clone()));
-        let Some((value, mod_id)) = self.sema.field_defaults.get(&key).cloned() else {
-            return self.err(span, alloc::format!("missing the field `{}`", key.2));
+        let field_ty = field.ty;
+        let Some((value, mod_id)) = self.sema.field_default(ty, variant, &field.name) else {
+            return self.err(span, alloc::format!("missing the field `{}`", field.name));
         };
         let sema = &mut self.sema;
         let (cv, _) = sema.eval_const_expr(&value, Some(field_ty), mod_id, Some(ty))?;

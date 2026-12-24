@@ -805,18 +805,8 @@ impl<'a> BodyChecker<'a> {
             });
         }
 
-        let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, Repr::default());
-        let env_ty = self
-            .sema
-            .types
-            .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
-                name: env_name.clone(),
-                is_tuple: false,
-                repr: Repr::default(),
-                fields: sfields.clone(),
-                size: ssize,
-                align: salign,
-            })));
+        let types = &mut self.sema.types;
+        let env_ty = types.add_struct(env_name.clone(), false, Repr::default(), field_specs);
         let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
 
         // 5. Build the closure body's `BodyChecker` and type-check the body.
@@ -826,7 +816,7 @@ impl<'a> BodyChecker<'a> {
         for (idx, cap) in capture_entries.iter().enumerate() {
             let cv = CapturedVar {
                 field_idx: idx,
-                field_offset: sfields[idx].offset,
+                field_offset: self.sema.struct_fields(env_ty, 0)[idx].offset,
                 inner_ty: cap.inner_ty,
                 by_ref: cap.by_ref,
                 ref_mut: cap.ref_mut,
@@ -3190,7 +3180,7 @@ impl<'a> BodyChecker<'a> {
                 let it = self.infer_closure_param_pat_concrete_ty(inner, body)?;
                 Some(self.sema.types.intern_ref(*mutable, it))
             }
-            PatKind::Path(segs) => self.sema.resolve_type_path(segs, self.mod_id, self.self_ty),
+            PatKind::Path(segs, _) => self.sema.resolve_type_path(segs, self.mod_id, self.self_ty),
             PatKind::Struct(sp) => {
                 if !sp.ty_args.is_empty() {
                     let te = TypeExpr {

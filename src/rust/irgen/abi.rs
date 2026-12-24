@@ -252,9 +252,14 @@ fn flatten_type_fields(
             single_fp_vector: false,
         }),
         TypeKind::Struct(s) => {
-            let packed = s.repr.packed.is_some();
-            if packed {
+            if s.repr.packed.is_some() {
                 push_int_chunks(base_off, s.size as u32, 1, out);
+                return;
+            }
+            // The fields are not all that the state of a coroutine holds.
+            if types.frame(ty).is_some() {
+                let al = s.align.clamp(1, 8) as u32;
+                push_int_chunks(base_off, s.size as u32, bound(al), out);
                 return;
             }
             for f in &s.fields {

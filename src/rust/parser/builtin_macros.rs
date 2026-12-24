@@ -238,14 +238,14 @@ impl<'a> Parser<'a> {
                 let _ = sub.eat(&TokenKind::Comma);
                 let t_name = String::from("__ready_val");
                 let ready_pat = Pat {
-                    kind: PatKind::TupleStruct(Box::new(TupleStructPat {
-                        path: vec![
+                    kind: PatKind::tuple_struct(
+                        vec![
                             String::from("core"),
                             String::from("task"),
                             String::from("Poll"),
                             String::from("Ready"),
                         ],
-                        elems: vec![Pat {
+                        vec![Pat {
                             kind: PatKind::Ident {
                                 by_ref: false,
                                 is_mut: false,
@@ -254,12 +254,12 @@ impl<'a> Parser<'a> {
                             },
                             span,
                         }],
-                        rest_pos: None,
-                    })),
+                        None,
+                    ),
                     span,
                 };
                 let pending_pat = Pat {
-                    kind: PatKind::Path(vec![
+                    kind: PatKind::path(vec![
                         String::from("core"),
                         String::from("task"),
                         String::from("Poll"),

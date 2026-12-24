@@ -154,7 +154,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 PatKind::Ident { subpat: None, .. } => true,
-                PatKind::Path(segs) => {
+                PatKind::Path(segs, _) => {
                     if let Some((_, cty)) = self.resolve_pat_const_path(segs) {
                         ty_ref_depth <= ref_depth_of(&self.sema.types, cty)
                     } else {
@@ -162,20 +162,8 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 PatKind::QualifiedPath(__qp) => {
-                    let QualifiedPathPat {
-                        self_ty: qself,
-                        trait_path,
-                        trait_args,
-                        item,
-                    } = __qp.as_ref();
                     let qexpr = Expr {
-                        kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                            self_ty: qself.clone(),
-                            trait_path: trait_path.clone(),
-                            trait_args: trait_args.clone(),
-                            item: item.clone(),
-                            ty_args: Vec::new(),
-                        })),
+                        kind: ExprKind::QualifiedPath(__qp.clone()),
                         span,
                     };
                     if let Ok((_, cty)) =
@@ -211,7 +199,7 @@ impl<'a> BodyChecker<'a> {
                     | PatKind::Slice(_)
                     | PatKind::Lit(_)
                     | PatKind::Range { .. }
-                    | PatKind::Path(_)
+                    | PatKind::Path(..)
             )
             && !matches!(
                 &pat.kind,
@@ -370,8 +358,9 @@ impl<'a> BodyChecker<'a> {
                         span,
                     })
                 }
-                LitPat::Float { neg, value, .. } => {
-                    let v = if *neg { -*value } else { *value };
+                LitPat::Float { neg, lit } => {
+                    let v = lit.rounded(ty == TY_F32);
+                    let v = if *neg { -v } else { v };
                     Ok(HirPat {
                         kind: HirPatKind::FloatLit(v),
                         ty,
@@ -514,7 +503,7 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            PatKind::Path(segs) => {
+            PatKind::Path(segs, _) => {
                 if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(segs, ty) {
                     if enum_ty != ty {
                         return Err(RustError::new(
@@ -561,20 +550,8 @@ impl<'a> BodyChecker<'a> {
                 ))
             }
             PatKind::QualifiedPath(__qp) => {
-                let QualifiedPathPat {
-                    self_ty: qself,
-                    trait_path,
-                    trait_args,
-                    item,
-                } = __qp.as_ref();
                 let qexpr = Expr {
-                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                        self_ty: qself.clone(),
-                        trait_path: trait_path.clone(),
-                        trait_args: trait_args.clone(),
-                        item: item.clone(),
-                        ty_args: Vec::new(),
-                    })),
+                    kind: ExprKind::QualifiedPath(__qp.clone()),
                     span,
                 };
                 if let Ok((cv, _)) =
@@ -584,11 +561,13 @@ impl<'a> BodyChecker<'a> {
                     return self.sema.const_val_to_pat(&cv, ty, span);
                 }
                 // Enum variant via qualified type path `<T as Trait>::Assoc::Variant` or `<EnumTy>::Variant`.
-                if trait_path.is_none()
-                    && let Ok(enum_ty) = self.sema.resolve_type(qself, self.mod_id, self.self_ty)
+                if __qp.trait_path.is_none()
+                    && let Ok(enum_ty) =
+                        self.sema
+                            .resolve_type(&__qp.self_ty, self.mod_id, self.self_ty)
                     && enum_ty == ty
                     && let TypeKind::Enum(e) = self.sema.types.get(enum_ty)
-                    && let Some(v_idx) = e.variants.iter().position(|v| v.name == *item)
+                    && let Some(v_idx) = e.variants.iter().position(|v| v.name == __qp.item)
                 {
                     let disc = e.variants[v_idx].discriminant;
                     return Ok(HirPat {
@@ -604,7 +583,7 @@ impl<'a> BodyChecker<'a> {
                 Err(RustError::new(
                     Phase::Sema,
                     span,
-                    format!("unresolved qualified pattern path `::{item}`"),
+                    format!("unresolved qualified pattern path `::{}`", __qp.item),
                 ))
             }
             PatKind::TupleStruct(__ts) => {
@@ -612,6 +591,7 @@ impl<'a> BodyChecker<'a> {
                     path,
                     elems,
                     rest_pos,
+                    ..
                 } = __ts.as_ref();
                 if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty)
                     && (enum_ty == ty || self.resolve_pat_struct(path, ty) != Some(ty))

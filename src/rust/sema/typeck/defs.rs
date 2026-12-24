@@ -323,7 +323,7 @@ impl Sema {
             TyKind::Never => TY_NEVER,
             TyKind::Bool => TY_BOOL,
             TyKind::Char => TY_CHAR,
-            TyKind::Int(k) => self.types.int_type(k),
+            TyKind::Int(k) => int_type(k),
             TyKind::Float(FloatKind::F32) => TY_F32,
             TyKind::Float(FloatKind::F64) => TY_F64,
             TyKind::Str => TY_STR,
@@ -1070,7 +1070,7 @@ impl Sema {
         Ok(preds)
     }
 
-    fn adt_decl(&self, id: AdtId) -> Res<Rc<GenericTypeTemplate>> {
+    pub(super) fn adt_decl(&self, id: AdtId) -> Res<Rc<GenericTypeTemplate>> {
         let decl = match id {
             AdtId::Generic(gid) => Some(&self.generic_types[gid.0 as usize]),
             AdtId::Plain(tid) => self.plain_types.get(&tid),
@@ -1079,70 +1079,37 @@ impl Sema {
     }
 
     pub(crate) fn is_packed_adt(&self, id: AdtId) -> bool {
-        let repr = match id {
-            AdtId::Generic(gid) => &self.generic_types[gid.0 as usize].repr,
-            AdtId::Plain(tid) => match self.types.get(tid) {
-                TypeKind::Struct(s) => &s.repr,
-                TypeKind::Union(u) => &u.repr,
-                _ => return false,
-            },
-        };
-        repr.packed.is_some()
+        self.adt_decl(id).is_ok_and(|d| d.repr.packed.is_some())
     }
 
     fn declared_adt(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<AdtInfo> {
         let scope = self.decl_scope(id, decl)?;
-        let variant = |s: &mut Self, name: &str, kind: &StructKind, is_enum: bool| {
-            let (ctor, fields) = match kind {
-                StructKind::Unit => (CtorKind::Unit, Vec::new()),
-                StructKind::Tuple(fs) => {
-                    let fs = fs.iter().enumerate();
-                    let fs = fs.map(|(i, f)| (alloc::format!("{i}"), &f.ty, f.vis, false));
-                    (CtorKind::Tuple, fs.collect::<Vec<_>>())
-                }
-                StructKind::Named(fs) => {
-                    let fs = fs
-                        .iter()
-                        .map(|f| (f.name.clone(), &f.ty, f.vis, f.default.is_some()));
-                    (CtorKind::Named, fs.collect())
-                }
-            };
-            let mut infos = Vec::with_capacity(fields.len());
-            for (name, te, vis, has_default) in fields {
-                infos.push(FieldInfo {
-                    ty: Lower::new(s, &scope).ty(te)?,
-                    name: s.tys.symbol(&name),
-                    vis: if is_enum { Vis::Pub } else { vis },
-                    has_default,
-                });
-            }
-            Ok(VariantInfo {
-                name: s.tys.symbol(name),
-                ctor,
-                fields: infos,
-            })
-        };
-        let (kind, variants) = match &decl.kind {
-            GenericTypeKind::Struct(d) => {
-                let v = variant(self, &d.name, &d.kind, false)?;
-                (AdtKind::Struct, alloc::vec![v])
-            }
-            GenericTypeKind::Union(d) => {
-                let fields = StructKind::Named(d.fields.clone());
-                (
-                    AdtKind::Union,
-                    alloc::vec![variant(self, &d.name, &fields, false)?],
-                )
-            }
-            GenericTypeKind::Enum(d) => {
-                let mut vs = Vec::with_capacity(d.variants.len());
-                for v in &d.variants {
-                    vs.push(variant(self, &v.name, &v.kind, true)?);
-                }
-                (AdtKind::Enum, vs)
-            }
+        let kind = match &decl.kind {
+            GenericTypeKind::Struct(_) => AdtKind::Struct,
+            GenericTypeKind::Union(_) => AdtKind::Union,
+            GenericTypeKind::Enum(_) => AdtKind::Enum,
             _ => return Err(self.bad_impl()),
         };
+        let mut variants = Vec::new();
+        for v in decl.variants() {
+            let mut fields = Vec::with_capacity(v.fields.len());
+            for f in v.fields {
+                fields.push(FieldInfo {
+                    ty: Lower::new(self, &scope).ty(f.ty)?,
+                    name: self.tys.symbol(&f.name),
+                    vis: match kind {
+                        AdtKind::Enum => Vis::Pub,
+                        _ => f.vis,
+                    },
+                    has_default: f.default.is_some(),
+                });
+            }
+            variants.push(VariantInfo {
+                name: self.tys.symbol(v.name),
+                ctor: v.ctor,
+                fields,
+            });
+        }
         Ok(AdtInfo {
             kind,
             mod_id: decl.mod_id,

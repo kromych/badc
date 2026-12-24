@@ -15,50 +15,54 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::HirReloc;
 use crate::rust::sema::Sema;
+use crate::rust::span::Span;
 use crate::rust::types::*;
 
 mod calls;
 mod paths;
 
 impl Sema {
-    pub(crate) fn is_const_layout_known(&self, tid: TypeId) -> bool {
-        self.is_const_layout_known_depth(tid, 0)
+    /// Makes sure that the layout of `ty` is known, which it is not as long as it depends on a
+    /// constant without a value.
+    pub(super) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Result<(), RustError> {
+        match self.types.lay_out(ty) {
+            true => Ok(()),
+            false => Err(self.unknown_size(ty, span)),
+        }
     }
 
-    fn is_const_layout_known_depth(&self, tid: TypeId, depth: usize) -> bool {
-        if self.layouts_resolved || depth > 16 {
-            return true;
+    fn unknown_size(&self, ty: TypeId, span: Span) -> RustError {
+        let name = self.types.type_name(ty);
+        let msg = format!("the size of `{name}` depends on this expression");
+        RustError::new(Phase::Sema, span, msg)
+    }
+
+    /// The enum `ty` with its layout.
+    fn enum_layout(&mut self, ty: TypeId, span: Span) -> Result<Rc<EnumType>, RustError> {
+        self.demand_layout(ty, span)?;
+        match self.types.get(ty) {
+            TypeKind::Enum(e) => Ok(Rc::clone(e)),
+            _ => unreachable!("the type is no enum"),
         }
-        match self.types.get(tid) {
-            TypeKind::Struct(s) => {
-                (self.resolved_layouts.contains(&tid) || self.mono_type_origin.contains_key(&tid))
-                    && s.fields
-                        .iter()
-                        .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
-            }
-            TypeKind::Union(u) => {
-                (self.resolved_layouts.contains(&tid) || self.mono_type_origin.contains_key(&tid))
-                    && u.fields
-                        .iter()
-                        .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
-            }
-            TypeKind::Enum(e) => {
-                (self.resolved_layouts.contains(&tid) || self.mono_type_origin.contains_key(&tid))
-                    && e.variants.iter().all(|v| {
-                        v.fields
-                            .iter()
-                            .all(|f| self.is_const_layout_known_depth(f.ty, depth + 1))
-                    })
-            }
-            TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => {
-                self.is_const_layout_known_depth(*elem, depth + 1)
-            }
-            TypeKind::Tuple(t) => t
-                .elems
-                .iter()
-                .all(|&e| self.is_const_layout_known_depth(e, depth + 1)),
-            _ => true,
+    }
+
+    /// The value of the variant `idx`, which has no fields, of the enum `ty`.
+    fn unit_variant(
+        &mut self,
+        ty: TypeId,
+        idx: usize,
+        span: Span,
+    ) -> Result<(ConstVal, TypeId), RustError> {
+        if let TypeKind::Enum(e) = self.types.get(ty)
+            && !e.has_payload
+        {
+            return Ok((ConstVal::Int(e.variants[idx].discriminant), ty));
         }
+        let e = self.enum_layout(ty, span)?;
+        let mut bytes = vec![0u8; e.size as usize];
+        let mut relocs = Vec::new();
+        encode_enum_tag_or_niche(&self.types, &e, idx, 0, &mut bytes, &mut relocs);
+        Ok((ConstVal::Aggregate { bytes, relocs }, ty))
     }
 
     fn is_untyped_int_const_expr(&self, expr: &Expr) -> bool {
@@ -90,10 +94,16 @@ impl Sema {
         mod_id: usize,
         self_ty: Option<TypeId>,
     ) -> Result<(ConstVal, TypeId), RustError> {
+        debug_assert!(self.types.take_asked_early().is_none());
         self.const_eval_depth += 1;
         let res = self.eval_const_expr_inner(expr, expected_ty, mod_id, self_ty);
         self.const_eval_depth -= 1;
-        res
+        if let Some(ty) = self.types.take_asked_early() {
+            return Err(self.unknown_size(ty, expr.span));
+        }
+        let (value, ty) = res?;
+        self.demand_layout(ty, expr.span)?;
+        Ok((value, ty))
     }
 
     fn eval_const_expr_inner(
@@ -496,7 +506,7 @@ impl Sema {
                             self.types.get(bty),
                             TypeKind::Ref { .. } | TypeKind::Ptr { .. }
                         ) {
-                            self.deref_const_val(&bv, bty)
+                            self.deref_const_val(&bv, bty, expr.span)?
                         } else {
                             bv.clone()
                         };
@@ -554,7 +564,7 @@ impl Sema {
                         }
                         break;
                     }
-                    bv = self.deref_const_val(&bv, bty);
+                    bv = self.deref_const_val(&bv, bty, expr.span)?;
                     bty = inner;
                 }
                 let target_ty = bty;
@@ -939,14 +949,7 @@ impl Sema {
                 if *op == UnaryOp::Deref {
                     let (cv, ty) = self.eval_const_expr(inner, None, mod_id, self_ty)?;
                     if let Some(pointee) = self.types.deref_inner(ty) {
-                        if !self.is_const_layout_known(pointee) {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "type layout not yet resolved",
-                            ));
-                        }
-                        return Ok((self.deref_const_val(&cv, ty), pointee));
+                        return Ok((self.deref_const_val(&cv, ty, expr.span)?, pointee));
                     }
                     // `&self` / `&mut self` and match-ergonomics ref bindings in `const fn`
                     // are stored by value in the const-eval frame.
@@ -1159,7 +1162,13 @@ impl Sema {
                     matches!(self.types.get(t), TypeKind::FnPtr(_))
                         && matches!(inner.kind, ExprKind::Closure { .. } | ExprKind::Path { .. })
                 });
-                let (cv, src_ty) = self.eval_const_expr(inner, inner_exp, mod_id, self_ty)?;
+                // The layout of an enum may depend on the discriminant of one of its variants.
+                let (cv, src_ty) = match &inner.kind {
+                    ExprKind::Path { .. } => {
+                        self.eval_const_expr_inner(inner, inner_exp, mod_id, self_ty)?
+                    }
+                    _ => self.eval_const_expr(inner, inner_exp, mod_id, self_ty)?,
+                };
                 let target_ty = if let Some(pt) = pre_target_ty {
                     pt
                 } else {
@@ -1397,17 +1406,7 @@ impl Sema {
                             && self.modules[mod_id].enum_variants.contains_key(&path[0])
                             && !self.modules[mod_id].types.contains_key(&path[0])))
                 {
-                    if !self.is_const_layout_known(enum_ty) {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
-                    let e = match self.types.get(enum_ty).clone() {
-                        TypeKind::Enum(e) => e,
-                        _ => unreachable!(),
-                    };
+                    let e = self.enum_layout(enum_ty, expr.span)?;
                     let vfields = e.variants[v_idx].fields.clone();
                     let payload_off = e.payload_offset;
                     let mut bytes = vec![0u8; e.size as usize];
@@ -1458,8 +1457,12 @@ impl Sema {
                     None
                 });
                 if let Some(union_ty) = resolved_ty
-                    && let TypeKind::Union(u) = self.types.get(union_ty).clone()
+                    && matches!(self.types.get(union_ty), TypeKind::Union(_))
                 {
+                    self.demand_layout(union_ty, expr.span)?;
+                    let TypeKind::Union(u) = self.types.get(union_ty).clone() else {
+                        unreachable!("the type is no union");
+                    };
                     let mut bytes = vec![0u8; u.size as usize];
                     let mut relocs = Vec::new();
                     for (fname, fexpr) in fields {
@@ -1477,15 +1480,12 @@ impl Sema {
                     return Ok((ConstVal::Aggregate { bytes, relocs }, union_ty));
                 }
                 if let Some(struct_ty) = resolved_ty
-                    && let TypeKind::Struct(s) = self.types.get(struct_ty).clone()
+                    && matches!(self.types.get(struct_ty), TypeKind::Struct(_))
                 {
-                    if !self.layouts_resolved && !self.resolved_layouts.contains(&struct_ty) {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
+                    self.demand_layout(struct_ty, expr.span)?;
+                    let TypeKind::Struct(s) = self.types.get(struct_ty).clone() else {
+                        unreachable!("the type is no struct");
+                    };
                     let mut bytes = vec![0u8; s.size as usize];
                     let mut relocs = Vec::new();
                     if let Some(rest_expr) = base {
@@ -1506,13 +1506,6 @@ impl Sema {
                         let (cv, _) = self.coerce_const_unsized(cv, cv_ty, fi.ty, fexpr.span)?;
                         let off = fi.offset as usize;
                         let fsz = self.types.size_of(fi.ty) as usize;
-                        if off + fsz > bytes.len() {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                fexpr.span,
-                                "type layout not yet resolved",
-                            ));
-                        }
                         if base.is_some() {
                             relocs.retain(|r| {
                                 let roff = match r {
@@ -1539,11 +1532,8 @@ impl Sema {
                             if fields.iter().any(|(fn_, _)| fn_ == &fi.name) {
                                 continue;
                             }
-                            if let Some((def_expr, def_mod)) = self
-                                .field_defaults
-                                .get(&(struct_ty, 0, fi.name.clone()))
-                                .cloned()
-                            {
+                            let default = self.field_default(struct_ty, 0, &fi.name);
+                            if let Some((def_expr, def_mod)) = default {
                                 let (cv, cv_ty) = self.eval_const_expr(
                                     &def_expr,
                                     Some(fi.ty),
@@ -1751,17 +1741,7 @@ impl Sema {
                         Some((ety, v_idx))
                     });
                 if let Some((enum_ty, v_idx)) = enum_variant_match {
-                    if !self.is_const_layout_known(enum_ty) {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
-                    let e = match self.types.get(enum_ty).clone() {
-                        TypeKind::Enum(e) => e,
-                        _ => unreachable!(),
-                    };
+                    let e = self.enum_layout(enum_ty, expr.span)?;
                     let vfields = e.variants[v_idx].fields.clone();
                     let payload_off = e.payload_offset;
                     let mut bytes = vec![0u8; e.size as usize];
@@ -2112,7 +2092,7 @@ impl Sema {
         cv: ConstVal,
         src_ty: TypeId,
         dst_ty: TypeId,
-        span: crate::rust::span::Span,
+        span: Span,
     ) -> Result<(ConstVal, TypeId), RustError> {
         if src_ty == dst_ty {
             return Ok((cv, src_ty));

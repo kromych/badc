@@ -143,8 +143,73 @@ impl Sema {
         self.completed_hir_fns = fns;
     }
 
-    /// Finalize every async `State` struct's full layout (fixed-point over nested
-    /// futures), refresh vtables, and synthesize cancellation/unpolled `Drop` bodies.
+    /// Gives the states of the coroutines with the indices `fns` room for the locals in `kept`
+    /// and for the futures that they wait for.
+    fn lay_out_states(&mut self, fns: &[usize], kept: &[Vec<bool>]) -> Result<(), RustError> {
+        let mut frames = Vec::with_capacity(fns.len());
+        for (&f, kept) in fns.iter().zip(kept) {
+            let hfn = &self.completed_hir_fns[f];
+            let Some(meta) = &hfn.async_meta else {
+                continue;
+            };
+            let has_place = |id: LocalId| {
+                let captures = &mut meta.capture_locals.iter();
+                id == meta.self_local || id == meta.cx_local || captures.any(|c| c.0 == id)
+            };
+            let stays = |l: &&HirLocal| {
+                kept.get(l.id.0 as usize).copied().unwrap_or(true)
+                    && !has_place(l.id)
+                    && !self.types.is_zero_sized(l.ty)
+            };
+            let locals: Vec<_> = hfn.locals.iter().filter(stays).collect();
+            let ids: Vec<LocalId> = locals.iter().map(|l| l.id).collect();
+            let tys = locals.iter().map(|l| l.ty).collect();
+            let awaited = meta.await_points.iter().map(|a| a.fut_ty);
+            let awaited = awaited.filter(|&ty| !self.types.is_zero_sized(ty));
+            let awaited = awaited.collect();
+            self.types.set_frame(meta.state_ty, tys, awaited);
+            frames.push((f, ids));
+        }
+        self.types.lay_out_again();
+        let endless = self.types.take_endless().concat();
+        let is_endless = |hfn: &&HirFn| {
+            let state = hfn.async_meta.as_ref().map(|meta| meta.state_ty);
+            state.is_some_and(|ty| endless.contains(&ty))
+        };
+        let circle = frames.iter().map(|&(f, _)| &self.completed_hir_fns[f]);
+        let first = circle
+            .filter(is_endless)
+            .min_by_key(|hfn| (hfn.file.0, hfn.span.start));
+        if let Some(hfn) = first {
+            let path = &self.files[hfn.file.0 as usize].path;
+            let msg = "recursion in an async fn requires boxing";
+            return Err(RustError::new(Phase::Sema, hfn.span, msg).with_file(path.clone()));
+        }
+        for (f, ids) in frames {
+            let hfn = &mut self.completed_hir_fns[f];
+            let Some(meta) = &mut hfn.async_meta else {
+                continue;
+            };
+            let mut offsets = vec![None; hfn.locals.len()];
+            if let TypeKind::Struct(s) = self.types.get(meta.state_ty) {
+                for (&(id, ty), field) in meta.capture_locals.iter().zip(&s.fields[1..]) {
+                    let has_size = !self.types.is_zero_sized(ty);
+                    offsets[id.0 as usize] = has_size.then_some(field.offset);
+                }
+            }
+            if let Some(frame) = self.types.frame(meta.state_ty) {
+                for (id, &offset) in ids.iter().zip(&frame.offsets) {
+                    offsets[id.0 as usize] = Some(offset);
+                }
+                meta.await_storage_offset = frame.awaited_offset;
+            }
+            meta.local_offsets = offsets;
+        }
+        Ok(())
+    }
+
+    /// Finalize every async `State` struct's full layout, refresh vtables, and synthesize
+    /// cancellation/unpolled `Drop` bodies.
     pub(crate) fn finalize_all_async_fns(&mut self) -> Result<(), RustError> {
         if self.async_futures.is_empty() {
             return Ok(());
@@ -170,8 +235,7 @@ impl Sema {
             }
         }
 
-        // 2. Iteratively lay out every async State struct until sizes converge
-        //    (handles outer async fns awaiting inner async fns to arbitrary depth).
+        // 2. Lay out the states again, now that it is known what they keep.
         let async_fn_indices: Vec<usize> = self
             .completed_hir_fns
             .iter()
@@ -192,134 +256,7 @@ impl Sema {
             })
             .collect();
 
-        for _iter in 0..16 {
-            let mut changed = false;
-            for (ai_idx, &fi) in async_fn_indices.iter().enumerate() {
-                let keep_in_state = &state_locals_by_fn[ai_idx];
-                let (state_ty, self_lid, cx_lid, cap_locals, locals_snap, await_tys) = {
-                    let hfn = &self.completed_hir_fns[fi];
-                    let meta = hfn.async_meta.as_ref().unwrap();
-                    (
-                        meta.state_ty,
-                        meta.self_local,
-                        meta.cx_local,
-                        meta.capture_locals.clone(),
-                        hfn.locals.clone(),
-                        meta.await_points
-                            .iter()
-                            .map(|a| a.fut_ty)
-                            .collect::<Vec<_>>(),
-                    )
-                };
-                let (old_sz, old_al, old_name) = match self.types.get(state_ty) {
-                    TypeKind::Struct(st) => (st.size, st.align, st.name.clone()),
-                    _ => continue,
-                };
-
-                // Build fixed Repr::C layout:
-                //   field 0: __state: u32
-                //   fields 1..=M: captured vars (exact prefix preserved!)
-                //   remaining: body locals + drop flags
-                //   tail: __await_storage byte union
-                let mut fields: Vec<StructFieldInfo> = Vec::new();
-                let mut max_align: u64 = 4;
-
-                fields.push(StructFieldInfo {
-                    name: String::from("__state"),
-                    ty: TY_U32,
-                    offset: 0,
-                });
-                let mut offset: u64 = 4;
-
-                let mut local_offsets: Vec<Option<u64>> = vec![None; locals_snap.len()];
-                let mut cap_set: BTreeSet<LocalId> = BTreeSet::new();
-                for (ci, &(lid, cty)) in cap_locals.iter().enumerate() {
-                    cap_set.insert(lid);
-                    let fsz = self.types.size_of(cty);
-                    let fal = self.types.align_of(cty).max(1);
-                    offset = offset.next_multiple_of(fal);
-                    max_align = max_align.max(fal);
-                    fields.push(StructFieldInfo {
-                        name: format!("__cap_{ci}"),
-                        ty: cty,
-                        offset,
-                    });
-                    if !self.types.is_zero_sized(cty) {
-                        local_offsets[lid.0 as usize] = Some(offset);
-                    }
-                    offset += fsz;
-                }
-                let cap_end_offset = offset;
-
-                for l in &locals_snap {
-                    if l.id == self_lid || l.id == cx_lid || cap_set.contains(&l.id) {
-                        continue;
-                    }
-                    if !keep_in_state.get(l.id.0 as usize).copied().unwrap_or(true) {
-                        continue;
-                    }
-                    if self.types.is_zero_sized(l.ty) {
-                        continue;
-                    }
-                    let fsz = self.types.size_of(l.ty);
-                    let fal = self.types.align_of(l.ty).max(1);
-                    offset = offset.next_multiple_of(fal);
-                    max_align = max_align.max(fal);
-                    local_offsets[l.id.0 as usize] = Some(offset);
-                    offset += fsz;
-                }
-
-                let mut await_max_sz: u64 = 0;
-                let mut await_max_al: u64 = 1;
-                for fty in await_tys {
-                    if !self.types.is_zero_sized(fty) {
-                        await_max_sz = await_max_sz.max(self.types.size_of(fty));
-                        await_max_al = await_max_al.max(self.types.align_of(fty).max(1));
-                    }
-                }
-                let await_storage_offset = offset.next_multiple_of(await_max_al);
-                max_align = max_align.max(await_max_al);
-                offset = await_storage_offset + await_max_sz;
-                let total_size = offset.next_multiple_of(max_align);
-                if total_size > cap_end_offset {
-                    let frame_ty = self.types.intern_array(TY_U8, total_size - cap_end_offset);
-                    fields.push(StructFieldInfo {
-                        name: String::from("__frame"),
-                        ty: frame_ty,
-                        offset: cap_end_offset,
-                    });
-                }
-
-                if total_size != old_sz || max_align != old_al {
-                    changed = true;
-                }
-
-                *self.types.get_mut(state_ty) = TypeKind::Struct(alloc::rc::Rc::new(StructType {
-                    name: old_name,
-                    is_tuple: false,
-                    repr: Repr {
-                        is_c: true,
-                        align: Some(max_align as u32),
-                        ..Repr::default()
-                    },
-                    fields,
-                    size: total_size,
-                    align: max_align,
-                }));
-
-                if let Some(meta) = &mut self.completed_hir_fns[fi].async_meta {
-                    meta.local_offsets = local_offsets;
-                    meta.await_storage_offset = await_storage_offset;
-                }
-            }
-
-            if self.types.recompute_all_aggregate_layouts() {
-                changed = true;
-            }
-            if !changed {
-                break;
-            }
-        }
+        self.lay_out_states(&async_fn_indices, &state_locals_by_fn)?;
 
         // Re-evaluate any `const` items/blocks that queried `size_of`/`align_of`/`offset_of`
         // on an async future before its State layout converged.
@@ -1244,18 +1181,8 @@ impl<'a> BodyChecker<'a> {
             is_c: true,
             ..Repr::default()
         };
-        let (sfields, ssize, salign) = self.sema.types.layout_fields(&field_specs, state_repr);
-        let state_ty = self
-            .sema
-            .types
-            .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
-                name: state_name.clone(),
-                is_tuple: false,
-                repr: state_repr,
-                fields: sfields,
-                size: ssize,
-                align: salign,
-            })));
+        let types = &mut self.sema.types;
+        let state_ty = types.add_struct(state_name.clone(), false, state_repr, field_specs);
 
         // Determine explicit output type if annotated or implied by expected `Future<Output = T>`
         // or an enclosing `fn ... -> impl Future<Output = T>` RPIT return signature.

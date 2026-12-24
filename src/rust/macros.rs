@@ -1105,14 +1105,11 @@ fn match_fragment(
             _ => None,
         };
     }
-    // If the input starts with a matching invisible fragment wrapper, consume it whole.
+    // A substituted type is a whole type. A pattern may go on with `|`, an expression with an
+    // operator.
     if let TokenKind::FragOpen(fg) = tokens[pos].kind {
         let end = find_frag_close(tokens, pos)?;
-        let matches = matches!(
-            (fg, frag),
-            (FragGroup::Ty, FragSpec::Ty) | (FragGroup::Pat, FragSpec::Pat | FragSpec::PatParam)
-        );
-        if matches || frag == FragSpec::Tt {
+        if frag == FragSpec::Tt || (fg == FragGroup::Ty && frag == FragSpec::Ty) {
             return Some(end);
         }
         if fg == FragGroup::Ty {

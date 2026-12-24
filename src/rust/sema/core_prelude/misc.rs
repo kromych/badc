@@ -1,3 +1,4 @@
+#[cfg(not(badc_next))]
 pub mod hash {
     pub trait Hasher {
         fn finish(&self) -> u64;

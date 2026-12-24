@@ -142,13 +142,7 @@ impl Sema {
         {
             let ty_args = __pa.ty_args();
             let tid = self.eval_generic_type_arg(&ty_args[0], mod_id, self_ty, expr.span)?;
-            if !self.is_const_layout_known(tid) {
-                return Err(RustError::new(
-                    Phase::Sema,
-                    expr.span,
-                    "type layout not yet resolved in preliminary const evaluation",
-                ));
-            }
+            self.demand_layout(tid, expr.span)?;
             if last == "needs_drop" {
                 return Ok((ConstVal::Bool(self.type_needs_drop(tid)), TY_BOOL));
             }
@@ -186,13 +180,7 @@ impl Sema {
                     TypeKind::Str => 1,
                     TypeKind::Slice(elem) => self.types.align_of(*elem).max(1),
                     _ => {
-                        if !self.is_const_layout_known(pointee) {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "type layout not yet resolved in preliminary const evaluation",
-                            ));
-                        }
+                        self.demand_layout(pointee, expr.span)?;
                         self.types.align_of(pointee)
                     }
                 }
@@ -217,13 +205,7 @@ impl Sema {
                         }
                     }
                     _ => {
-                        if !self.is_const_layout_known(pointee) {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "type layout not yet resolved in preliminary const evaluation",
-                            ));
-                        }
+                        self.demand_layout(pointee, expr.span)?;
                         self.types.size_of(pointee)
                     }
                 }
@@ -424,6 +406,7 @@ impl Sema {
             if let Some(dst) = dst_ty {
                 let (cv, src_ty) = self.eval_const_expr(&args[0], src_hint, mod_id, self_ty)?;
                 let cv = self.materialize_const_val(cv, src_ty);
+                self.demand_layout(dst, expr.span)?;
                 let sz = self.types.size_of(src_ty).max(self.types.size_of(dst)) as usize;
                 if sz == 0 {
                     return Ok((ConstVal::Unit, dst));
@@ -450,6 +433,7 @@ impl Sema {
             } else {
                 TY_UNIT
             };
+            self.demand_layout(tid, expr.span)?;
             let sz = self.types.size_of(tid) as usize;
             let bytes = vec![0u8; sz];
             let out = decode_const_val(&self.types, tid, 0, &bytes, &[]);
@@ -640,7 +624,7 @@ impl Sema {
                             ],
                             expr.span,
                         )
-                        && self.is_const_layout_known(res_ty)
+                        && self.types.lay_out(res_ty)
                         && let TypeKind::Enum(e) = self.types.get(res_ty).clone()
                     {
                         let (v_idx, payload_cv, payload_ty) = match core::str::from_utf8(&bytes) {
@@ -763,17 +747,7 @@ impl Sema {
                     None
                 });
             if let Some((enum_ty, v_idx)) = resolved_enum_var {
-                if !self.is_const_layout_known(enum_ty) {
-                    return Err(RustError::new(
-                        Phase::Sema,
-                        expr.span,
-                        "type layout not yet resolved",
-                    ));
-                }
-                let e = match self.types.get(enum_ty).clone() {
-                    TypeKind::Enum(e) => e,
-                    _ => unreachable!(),
-                };
+                let e = self.enum_layout(enum_ty, expr.span)?;
                 let fields = e.variants[v_idx].fields.clone();
                 let payload_off = e.payload_offset;
                 if args.len() != fields.len() {
@@ -795,13 +769,6 @@ impl Sema {
                     let (av, _) = self.coerce_const_unsized(av, av_ty, fi.ty, arg.span)?;
                     let off = (payload_off + fi.offset) as usize;
                     let fsz = self.types.size_of(fi.ty) as usize;
-                    if off + fsz > bytes.len() {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
                     av.encode(
                         &self.types,
                         fi.ty,
@@ -832,13 +799,7 @@ impl Sema {
                         .iter()
                         .position(|v| v.name == "Some" && v.fields.len() == 1)
                 {
-                    if !self.is_const_layout_known(opt_ty) {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
+                    let e = self.enum_layout(opt_ty, expr.span)?;
                     let mut bytes = vec![0u8; e.size as usize];
                     let mut relocs = Vec::new();
                     encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
@@ -883,8 +844,12 @@ impl Sema {
                 None
             });
             if let Some(struct_ty) = resolved_struct_ty
-                && let TypeKind::Struct(s) = self.types.get(struct_ty).clone()
+                && matches!(self.types.get(struct_ty), TypeKind::Struct(_))
             {
+                self.demand_layout(struct_ty, expr.span)?;
+                let TypeKind::Struct(s) = self.types.get(struct_ty).clone() else {
+                    unreachable!("the type is no struct");
+                };
                 if args.len() != s.fields.len() {
                     return Err(RustError::new(
                         Phase::Sema,
@@ -903,13 +868,6 @@ impl Sema {
                     let (av, _) = self.coerce_const_unsized(av, av_ty, fi.ty, arg.span)?;
                     let off = fi.offset as usize;
                     let fsz = self.types.size_of(fi.ty) as usize;
-                    if off + fsz > bytes.len() {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
                     av.encode(
                         &self.types,
                         fi.ty,
@@ -997,15 +955,9 @@ impl Sema {
                 if ok
                     && let Ok(enum_ty) =
                         self.instantiate_generic_type_mono(gid, mono_args, expr.span)
-                    && let TypeKind::Enum(e) = self.types.get(enum_ty).clone()
+                    && matches!(self.types.get(enum_ty), TypeKind::Enum(_))
                 {
-                    if !self.is_const_layout_known(enum_ty) {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
+                    let e = self.enum_layout(enum_ty, expr.span)?;
                     let mut bytes = vec![0u8; e.size as usize];
                     let mut relocs = Vec::new();
                     encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
@@ -1015,13 +967,6 @@ impl Sema {
                         let (av, _) = self.coerce_const_unsized(av, av_ty, fi.ty, expr.span)?;
                         let off = (payload_off + fi.offset) as usize;
                         let fsz = self.types.size_of(fi.ty) as usize;
-                        if off + fsz > bytes.len() {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "type layout not yet resolved",
-                            ));
-                        }
                         av.encode(
                             &self.types,
                             fi.ty,
@@ -1083,8 +1028,12 @@ impl Sema {
                 if ok
                     && let Ok(struct_ty) =
                         self.instantiate_generic_type_mono(gid, mono_args, expr.span)
-                    && let TypeKind::Struct(s) = self.types.get(struct_ty).clone()
+                    && matches!(self.types.get(struct_ty), TypeKind::Struct(_))
                 {
+                    self.demand_layout(struct_ty, expr.span)?;
+                    let TypeKind::Struct(s) = self.types.get(struct_ty).clone() else {
+                        unreachable!("the type is no struct");
+                    };
                     let mut bytes = vec![0u8; s.size as usize];
                     let mut relocs = Vec::new();
                     for ((av, _), fi) in eval_args.iter().zip(s.fields.iter()) {
@@ -1609,7 +1558,7 @@ impl Sema {
             let s_val = if rty == TY_STR_REF {
                 rv.clone()
             } else {
-                self.deref_const_val(&rv, rty)
+                self.deref_const_val(&rv, rty, expr.span)?
             };
             if let ConstVal::Str(s) = s_val {
                 if method == "is_empty" && args.is_empty() {
@@ -2515,8 +2464,8 @@ impl Sema {
         }
         // Builtin float primitive const methods (including auto-deref `&f64`).
         let (flt_rv, flt_rty) = match self.types.get(rty) {
-            TypeKind::Ref { inner, .. } if self.types.is_float(*inner) => {
-                (self.deref_const_val(&rv, rty), *inner)
+            &TypeKind::Ref { inner, .. } if self.types.is_float(inner) => {
+                (self.deref_const_val(&rv, rty, expr.span)?, inner)
             }
             _ => (rv.clone(), rty),
         };
@@ -2605,8 +2554,8 @@ impl Sema {
         }
         // Builtin integer primitive const methods (including auto-deref `&u8`).
         let (int_rv, int_rty) = match self.types.get(rty) {
-            TypeKind::Ref { inner, .. } if self.types.is_int(*inner) => {
-                (self.deref_const_val(&rv, rty), *inner)
+            &TypeKind::Ref { inner, .. } if self.types.is_int(inner) => {
+                (self.deref_const_val(&rv, rty, expr.span)?, inner)
             }
             _ => (rv.clone(), rty),
         };
@@ -2621,77 +2570,78 @@ impl Sema {
             TypeKind::Ref { inner, .. } => *inner,
             _ => rty,
         };
-        let prepare_recv = |sema: &mut Self,
-                            self_param: Option<&FnParam>,
-                            rv: ConstVal,
-                            rty: TypeId|
-         -> (ConstVal, TypeId, Option<(usize, String)>) {
-            match self_param {
-                Some(FnParam::SelfParam {
-                    is_ref: true,
-                    is_mut: true,
-                    ..
-                }) => {
-                    if matches!(rv, ConstVal::LocalRef { .. }) {
-                        (rv, rty, None)
-                    } else {
-                        let recv_e = receiver;
-                        if let ExprKind::Path { segs, .. } = &recv_e.kind
-                            && segs.len() == 1
-                            && let Some((fidx, ety)) = sema
-                                .const_env
-                                .iter()
-                                .enumerate()
-                                .rev()
-                                .find_map(|(fi, f)| f.get(&segs[0]).map(|(_, t)| (fi, *t)))
-                            && !matches!(sema.types.get(ety), TypeKind::Ref { .. })
-                        {
-                            let ref_ty = sema.types.intern_ref(true, ety);
-                            (
-                                ConstVal::LocalRef {
-                                    frame: fidx,
-                                    name: segs[0].clone(),
-                                    mutable: true,
-                                },
-                                ref_ty,
-                                None,
-                            )
-                        } else if !sema.const_env.is_empty() {
-                            let top_idx = sema.const_env.len() - 1;
-                            let scratch = format!("__const_mut_recv_{top_idx}");
-                            let val = if matches!(sema.types.get(rty), TypeKind::Ref { .. }) {
-                                sema.deref_const_val(&rv, rty)
+        let prepare_recv =
+            |sema: &mut Self,
+             self_param: Option<&FnParam>,
+             rv: ConstVal,
+             rty: TypeId|
+             -> Result<(ConstVal, TypeId, Option<(usize, String)>), RustError> {
+                Ok(match self_param {
+                    Some(FnParam::SelfParam {
+                        is_ref: true,
+                        is_mut: true,
+                        ..
+                    }) => {
+                        if matches!(rv, ConstVal::LocalRef { .. }) {
+                            (rv, rty, None)
+                        } else {
+                            let recv_e = receiver;
+                            if let ExprKind::Path { segs, .. } = &recv_e.kind
+                                && segs.len() == 1
+                                && let Some((fidx, ety)) = sema
+                                    .const_env
+                                    .iter()
+                                    .enumerate()
+                                    .rev()
+                                    .find_map(|(fi, f)| f.get(&segs[0]).map(|(_, t)| (fi, *t)))
+                                && !matches!(sema.types.get(ety), TypeKind::Ref { .. })
+                            {
+                                let ref_ty = sema.types.intern_ref(true, ety);
+                                (
+                                    ConstVal::LocalRef {
+                                        frame: fidx,
+                                        name: segs[0].clone(),
+                                        mutable: true,
+                                    },
+                                    ref_ty,
+                                    None,
+                                )
+                            } else if !sema.const_env.is_empty() {
+                                let top_idx = sema.const_env.len() - 1;
+                                let scratch = format!("__const_mut_recv_{top_idx}");
+                                let val = if matches!(sema.types.get(rty), TypeKind::Ref { .. }) {
+                                    sema.deref_const_val(&rv, rty, expr.span)?
+                                } else {
+                                    rv
+                                };
+                                sema.const_env[top_idx].insert(scratch.clone(), (val, base_ty));
+                                let ref_ty = sema.types.intern_ref(true, base_ty);
+                                (
+                                    ConstVal::LocalRef {
+                                        frame: top_idx,
+                                        name: scratch.clone(),
+                                        mutable: true,
+                                    },
+                                    ref_ty,
+                                    Some((top_idx, scratch)),
+                                )
                             } else {
-                                rv
-                            };
-                            sema.const_env[top_idx].insert(scratch.clone(), (val, base_ty));
-                            let ref_ty = sema.types.intern_ref(true, base_ty);
-                            (
-                                ConstVal::LocalRef {
-                                    frame: top_idx,
-                                    name: scratch.clone(),
-                                    mutable: true,
-                                },
-                                ref_ty,
-                                Some((top_idx, scratch)),
-                            )
+                                (rv, rty, None)
+                            }
+                        }
+                    }
+                    Some(FnParam::SelfParam { is_ref: false, .. }) => {
+                        if matches!(rv, ConstVal::LocalRef { .. })
+                            || matches!(sema.types.get(rty), TypeKind::Ref { .. })
+                        {
+                            (sema.deref_const_val(&rv, rty, expr.span)?, base_ty, None)
                         } else {
                             (rv, rty, None)
                         }
                     }
-                }
-                Some(FnParam::SelfParam { is_ref: false, .. }) => {
-                    if matches!(rv, ConstVal::LocalRef { .. })
-                        || matches!(sema.types.get(rty), TypeKind::Ref { .. })
-                    {
-                        (sema.deref_const_val(&rv, rty), base_ty, None)
-                    } else {
-                        (rv, rty, None)
-                    }
-                }
-                _ => (rv, rty, None),
-            }
-        };
+                    _ => (rv, rty, None),
+                })
+            };
         let finish_recv = |sema: &mut Self,
                            wb: Option<(usize, String)>,
                            res: Result<(ConstVal, TypeId), RustError>|
@@ -2717,7 +2667,7 @@ impl Sema {
                 .get(&fid)
                 .and_then(|(_, _, d)| d.params.first())
                 .cloned();
-            let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty);
+            let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty)?;
             let res =
                 self.eval_const_fn_call(fid, Some((pr, prty)), args, mod_id, self_ty, expr.span);
             return finish_recv(self, wb, res);
@@ -2766,7 +2716,7 @@ impl Sema {
                 }
             }
             let sp = fdecl.params.first().cloned();
-            let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty);
+            let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty)?;
             let res = self.eval_const_fn_decl(
                 imp_mod,
                 Some(base_ty),
@@ -2811,7 +2761,7 @@ impl Sema {
         }
         if let Some((imp_mod, fdecl)) = pending_match {
             let sp = fdecl.params.first().cloned();
-            let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty);
+            let (pr, prty, wb) = prepare_recv(self, sp.as_ref(), rv, rty)?;
             let res = self.eval_const_fn_decl(
                 imp_mod,
                 Some(base_ty),

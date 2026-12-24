@@ -167,7 +167,7 @@ impl<'a> BodyChecker<'a> {
             PatKind::Or(pats) => pats
                 .iter()
                 .find_map(|p| self.infer_uninit_pat_ty(p, rem, tail, expected)),
-            PatKind::Path(segs) => self
+            PatKind::Path(segs, _) => self
                 .sema
                 .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
                 .map(|(et, _)| et)
@@ -1212,7 +1212,7 @@ impl<'a> BodyChecker<'a> {
                             .resolve_type_path(ipath, self.mod_id, self.self_ty)
                     })?
             }
-            PatKind::Path(ipath) => self
+            PatKind::Path(ipath, _) => self
                 .sema
                 .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
                 .map(|(ety, _)| ety)
@@ -1242,7 +1242,7 @@ impl<'a> BodyChecker<'a> {
                                         self.sema.resolve_type_path(segs, self.mod_id, self.self_ty)
                                     })
                             })?,
-                        PatKind::Path(ipath) => self
+                        PatKind::Path(ipath, _) => self
                             .sema
                             .resolve_enum_variant_path(ipath, self.mod_id, self.self_ty)
                             .map(|(ety, _)| ety)

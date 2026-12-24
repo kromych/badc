@@ -29,6 +29,11 @@ const TYPES: &str = "types must be comptime-known";
 /// qualifiers of a pointer to it.
 type SlotPlace = (u32, Vec<ComptimePathStep>, TypeId, PlaceAttrs);
 
+fn in_bounds(idx: usize, len: u64, sentinel: Option<Sentinel>) -> bool {
+    let idx = idx as u64;
+    idx < len || (idx == len && sentinel.is_some())
+}
+
 /// The allocation a comptime pointer points into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ComptimeAlloc {
@@ -2581,6 +2586,10 @@ impl Sema {
                     }
                     match self.types.get(bty).clone() {
                         TypeKind::Array(a) => {
+                            // Let the index evaluator diagnose a bad subscript even under '&'.
+                            if self.typeof_operand && !in_bounds(idx_val, a.len, a.sentinel) {
+                                return None;
+                            }
                             // An element of a range is an element of the array holding it.
                             let idx = match path.last() {
                                 Some(&ComptimePathStep::Range { start, .. }) => {
@@ -2623,6 +2632,7 @@ impl Sema {
                 }
                 if consts
                     && let TypeKind::Array(a) = self.types.get(base_v.ty).clone()
+                    && (!self.typeof_operand || in_bounds(idx_val, a.len, a.sentinel))
                     && let Some(slot) = self.value_slot(file, frame, base, &base_v)
                 {
                     let attrs = self.slot_attrs(slot);
@@ -3916,6 +3926,44 @@ impl Sema {
             );
             return EvalFlow::Err;
         }
+        // Under @TypeOf an element's type and alignment need no read of
+        // the underlying storage. Still check any bounds the type gives.
+        if self.typeof_operand {
+            let bounds = match self.types.get(base.ty) {
+                TypeKind::Array(a) => Some((a.len, a.sentinel)),
+                TypeKind::Pointer(p) => match p.size {
+                    PtrSize::One => match self.types.get(p.child) {
+                        TypeKind::Array(a) => Some((a.len, a.sentinel)),
+                        _ => return EvalFlow::Err,
+                    },
+                    PtrSize::Slice => match base.val {
+                        ComptimeVal::Slice { len, .. } => Some((len as u64, p.sentinel)),
+                        _ => None,
+                    },
+                    PtrSize::Many | PtrSize::C if matches!(base.val, ComptimeVal::Undef) => {
+                        self.err(
+                            file,
+                            span,
+                            "use of undefined value here causes illegal behavior",
+                        );
+                        return EvalFlow::Err;
+                    }
+                    _ => None,
+                },
+                _ => return EvalFlow::Err,
+            };
+            if let Some((len, sentinel)) = bounds
+                && !in_bounds(idx, len, sentinel)
+            {
+                self.err(
+                    file,
+                    span,
+                    format!("index {idx} outside array of length {len}"),
+                );
+                return EvalFlow::Err;
+            }
+            return EvalFlow::Value(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
+        }
         EvalFlow::Err
     }
 
@@ -4121,7 +4169,7 @@ impl Sema {
                 .container_id_of(self.types.decl_literal_scope(tt))
             && let Some(key) = self
                 .resolve_container_decl(tcid, mname)
-                .and_then(|b| b.fn_template().cloned())
+                .and_then(|b| b.fn_template(&self.types).cloned())
         {
             let vals = match self.eval_call_args(file, cid, frame, Some(&key), vec![], arg_exprs) {
                 Ok(vals) => vals,
@@ -4146,7 +4194,7 @@ impl Sema {
                 if let Some(tcid) = self.types.container_id_of(target_t)
                     && let Some(key) = self
                         .resolve_container_decl(tcid, &name)
-                        .and_then(|b| b.fn_template().cloned())
+                        .and_then(|b| b.fn_template(&self.types).cloned())
                 {
                     let vals = match self.eval_call_args(
                         file,
@@ -4172,10 +4220,10 @@ impl Sema {
                 };
                 if let Some(tcid) = self.types.container_id_of(recv_struct_ty)
                     && let Some(binding) = self.resolve_container_decl(tcid, &name)
-                    && (binding.fn_template().is_some()
+                    && (binding.fn_template(&self.types).is_some()
                         || self.typeof_operand && binding.extern_fn().is_some())
                 {
-                    let key = binding.fn_template();
+                    let key = binding.fn_template(&self.types);
                     let sig = binding
                         .extern_fn()
                         .and_then(|(_, ty)| match self.types.get(ty) {
@@ -4267,10 +4315,7 @@ impl Sema {
             EvalFlow::Value(v) => v,
             other => return other,
         };
-        let key = match callee_val.val {
-            ComptimeVal::FnTemplate(ref key) => Some(key.clone()),
-            _ => None,
-        };
+        let key = callee_val.fn_template(&self.types);
         if self.typeof_operand && key.is_none() {
             let ty = match self.types.get(callee_val.ty) {
                 TypeKind::Pointer(p) if p.size == PtrSize::One => p.child,
@@ -4282,15 +4327,17 @@ impl Sema {
                 return self.eval_call_type(file, cid, frame, span, &sig, arg_exprs);
             }
         }
-        let vals = match self.eval_call_args(file, cid, frame, key.as_ref(), vec![], arg_exprs) {
+        let vals = match self.eval_call_args(file, cid, frame, key, vec![], arg_exprs) {
             Ok(vals) => vals,
             Err(flow) => return flow,
         };
-        match callee_val.val {
-            ComptimeVal::FnTemplate(key) => match self.call_comptime_fn(&key, &vals, call) {
+        if let Some(key) = key {
+            return match self.call_comptime_fn(key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
-            },
+            };
+        }
+        match callee_val.val {
             ComptimeVal::FnConcrete(fid) | ComptimeVal::Ptr(ComptimePtr::Fn(fid))
                 if let Some((key, bound)) = self.fn_origins.get(&fid).cloned() =>
             {

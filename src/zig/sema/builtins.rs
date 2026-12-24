@@ -1633,6 +1633,10 @@ impl Sema {
                 } else if let Some(derefed) = self.read_comptime_ptr(&cur_val, p.child) {
                     cur_ty = p.child;
                     cur_val = derefed;
+                } else if self.typeof_operand {
+                    // A field's type does not require reading the pointer's storage.
+                    cur_ty = p.child;
+                    cur_val = ComptimeVal::RuntimeValue;
                 }
                 // `.len` and `.ptr` through a `*[]T` are the slice's.
                 if matches!(self.types.get(cur_ty), TypeKind::Pointer(q) if q.size == PtrSize::Slice)

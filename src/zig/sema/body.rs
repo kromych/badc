@@ -6322,7 +6322,7 @@ impl<'a> FnAnalyzer<'a> {
         target_ty: Option<TypeId>,
     ) -> Option<FnTemplateKey> {
         self.decl_literal_binding(callee_expr, target_ty)?
-            .fn_template()
+            .fn_template(&self.sema.types)
             .cloned()
     }
 
@@ -6360,7 +6360,10 @@ impl<'a> FnAnalyzer<'a> {
 
         // 1. Decl literal call: `.init(args...)` inferred from `target_ty`
         let decl = self.decl_literal_binding(callee_expr, target_ty);
-        if let Some(key) = decl.as_ref().and_then(|b| b.fn_template().cloned()) {
+        if let Some(key) = decl
+            .as_ref()
+            .and_then(|b| b.fn_template(&self.sema.types).cloned())
+        {
             return self.call_fn_template(&key, None, arg_exprs, target_ty, pos);
         }
         if let Some((id, ty)) = decl.as_ref().and_then(DeclBinding::extern_fn) {
@@ -6381,22 +6384,7 @@ impl<'a> FnAnalyzer<'a> {
                 && let Some(tcid) = self.sema.types.container_id_of(target_t)
                 && let Some(binding) = self.sema.resolve_container_decl(tcid, &name)
             {
-                return match binding {
-                    DeclBinding::FnTemplate(key)
-                    | DeclBinding::Comptime(TypedComptime {
-                        val: ComptimeVal::FnTemplate(key),
-                        ..
-                    }) => self.call_fn_template(&key, None, arg_exprs, target_ty, pos),
-                    DeclBinding::ExternFn { id, ty }
-                    | DeclBinding::Comptime(TypedComptime {
-                        val: ComptimeVal::ExternFn(id),
-                        ty,
-                    }) => self.call_extern_fn(id, ty, None, arg_exprs, pos),
-                    _ => {
-                        let cal = self.binding_to_hir(binding, None, span);
-                        self.call_indirect(cal, arg_exprs, pos)
-                    }
-                };
+                return self.call_binding(binding, arg_exprs, target_ty, pos);
             }
 
             // Runtime receiver method call: `recv.method(args...)`
@@ -6408,7 +6396,10 @@ impl<'a> FnAnalyzer<'a> {
             };
             let method = (self.sema.types.container_id_of(recv_struct_ty))
                 .and_then(|tcid| self.sema.resolve_container_decl(tcid, &name));
-            if let Some(key) = method.as_ref().and_then(|b| b.fn_template().cloned()) {
+            if let Some(key) = method
+                .as_ref()
+                .and_then(|b| b.fn_template(&self.sema.types).cloned())
+            {
                 return self.call_fn_template(
                     &key,
                     Some((recv_hir, recv_ct)),
@@ -6432,30 +6423,10 @@ impl<'a> FnAnalyzer<'a> {
         if let ExprKind::Ident(ref name) = ce.kind {
             if self.lookup_local(name).is_none() {
                 if let Some(binding) = self.sema.lookup_lexical(self.cid, name) {
-                    return match binding {
-                        DeclBinding::FnTemplate(key)
-                        | DeclBinding::Comptime(TypedComptime {
-                            val: ComptimeVal::FnTemplate(key),
-                            ..
-                        }) => self.call_fn_template(&key, None, arg_exprs, target_ty, pos),
-                        DeclBinding::ExternFn { id, ty }
-                        | DeclBinding::Comptime(TypedComptime {
-                            val: ComptimeVal::ExternFn(id),
-                            ty,
-                        }) => self.call_extern_fn(id, ty, None, arg_exprs, pos),
-                        _ => {
-                            let cal = self.binding_to_hir(binding, None, span);
-                            self.call_indirect(cal, arg_exprs, pos)
-                        }
-                    };
+                    return self.call_binding(binding, arg_exprs, target_ty, pos);
                 }
             } else if let Some(LocalEntry::Comptime(cv)) = self.lookup_local(name) {
-                if let ComptimeVal::FnTemplate(key) = cv.val {
-                    return self.call_fn_template(&key, None, arg_exprs, target_ty, pos);
-                }
-                if let ComptimeVal::ExternFn(id) = cv.val {
-                    return self.call_extern_fn(id, cv.ty, None, arg_exprs, pos);
-                }
+                return self.call_binding(DeclBinding::Comptime(cv), arg_exprs, target_ty, pos);
             }
         }
 
@@ -6469,6 +6440,23 @@ impl<'a> FnAnalyzer<'a> {
         self.call_indirect(cal, arg_exprs, pos)
     }
 
+    fn call_binding(
+        &mut self,
+        binding: DeclBinding,
+        arg_exprs: &[ExprId],
+        target_ty: Option<TypeId>,
+        pos: CallPos,
+    ) -> HirExpr {
+        if let Some(key) = binding.fn_template(&self.sema.types) {
+            return self.call_fn_template(key, None, arg_exprs, target_ty, pos);
+        }
+        if let Some((id, ty)) = binding.extern_fn() {
+            return self.call_extern_fn(id, ty, None, arg_exprs, pos);
+        }
+        let callee = self.binding_to_hir(binding, None, pos.span);
+        self.call_indirect(callee, arg_exprs, pos)
+    }
+
     /// A callee that is a comptime-known function body, such as a field of a
     /// comptime-known struct, is called directly, generic or not.
     fn call_known_fn(
@@ -6479,10 +6467,10 @@ impl<'a> FnAnalyzer<'a> {
         pos: CallPos,
     ) -> Option<HirExpr> {
         let cv = self.try_eval_comptime(callee_expr, None)?;
+        if let Some(key) = cv.fn_template(&self.sema.types) {
+            return Some(self.call_fn_template(key, None, arg_exprs, target_ty, pos));
+        }
         match cv.val {
-            ComptimeVal::FnTemplate(key) => {
-                Some(self.call_fn_template(&key, None, arg_exprs, target_ty, pos))
-            }
             ComptimeVal::ExternFn(id) => Some(self.call_extern_fn(id, cv.ty, None, arg_exprs, pos)),
             _ => None,
         }
@@ -7043,6 +7031,16 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         let (param_tys, ret_ty, is_varargs) = match self.sema.types.get(fn_ty).clone() {
+            TypeKind::Fn(fi) if fi.is_generic(&self.sema.types) => {
+                let note = "generic function being called must be comptime-known";
+                self.sema.err_with_notes(
+                    self.file,
+                    callee.span,
+                    "unable to resolve comptime value",
+                    vec![(callee.span, note.into())],
+                );
+                return self.void_expr(span);
+            }
             TypeKind::Fn(fi) => (fi.params, fi.ret, fi.is_varargs),
             _ => (Vec::new(), TypeId::VOID, false),
         };
@@ -11562,7 +11560,7 @@ impl<'a> FnAnalyzer<'a> {
         let env = self.current_comptime_env();
         // Purely comptime builtins:
         match name {
-            _ if (name != "TypeOf" && super::reify::is_reflection_builtin(name))
+            _ if super::reify::is_reflection_builtin(name)
                 || (matches!(
                     name,
                     "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak"
@@ -11636,19 +11634,6 @@ impl<'a> FnAnalyzer<'a> {
                 HirExpr {
                     kind: HirExprKind::Builtin { op, args },
                     ty,
-                    span,
-                }
-            }
-            "TypeOf" => {
-                // The type is the comptime evaluation's; one that failed
-                // leaves the operands' peer type to be reported here.
-                let peers: Vec<Peer> = (args.iter())
-                    .map(|&a| (self.check_expr(a, None).ty, Some(self.expr_span(a))))
-                    .collect();
-                self.sema.peer_types_at(self.file, span, &peers);
-                HirExpr {
-                    kind: HirExprKind::Void,
-                    ty: TypeId::TYPE,
                     span,
                 }
             }

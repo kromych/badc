@@ -294,6 +294,69 @@ pub enum HirPatKind {
     Or(Vec<HirPat>),
 }
 
+impl HirPat {
+    /// Calls `f` for the patterns that this one consists of.
+    pub fn each_part<'a>(&'a self, f: &mut dyn FnMut(&'a HirPat)) {
+        match &self.kind {
+            HirPatKind::Binding { subpat, .. } => subpat.iter().for_each(|p| f(p)),
+            HirPatKind::EnumVariant(v) => v.fields.iter().for_each(|(_, p)| f(p)),
+            HirPatKind::Struct { fields: ps }
+            | HirPatKind::Tuple { elems: ps }
+            | HirPatKind::Array { elems: ps } => ps.iter().for_each(|(_, p)| f(p)),
+            HirPatKind::Slice(s) => s.prefix.iter().chain(&s.suffix).for_each(f),
+            HirPatKind::Deref(p) => f(p),
+            HirPatKind::Or(ps) => ps.iter().for_each(f),
+            HirPatKind::Wildcard
+            | HirPatKind::IntLit(_)
+            | HirPatKind::FloatLit(_)
+            | HirPatKind::BoolLit(_)
+            | HirPatKind::StrLit(_)
+            | HirPatKind::ByteStrLit(_)
+            | HirPatKind::IntRange(_)
+            | HirPatKind::FloatRange { .. } => {}
+        }
+    }
+
+    pub fn each_part_mut(&mut self, f: &mut dyn FnMut(&mut HirPat)) {
+        match &mut self.kind {
+            HirPatKind::Binding { subpat, .. } => subpat.iter_mut().for_each(|p| f(p)),
+            HirPatKind::EnumVariant(v) => v.fields.iter_mut().for_each(|(_, p)| f(p)),
+            HirPatKind::Struct { fields: ps }
+            | HirPatKind::Tuple { elems: ps }
+            | HirPatKind::Array { elems: ps } => ps.iter_mut().for_each(|(_, p)| f(p)),
+            HirPatKind::Slice(s) => s.prefix.iter_mut().chain(&mut s.suffix).for_each(f),
+            HirPatKind::Deref(p) => f(p),
+            HirPatKind::Or(ps) => ps.iter_mut().for_each(f),
+            HirPatKind::Wildcard
+            | HirPatKind::IntLit(_)
+            | HirPatKind::FloatLit(_)
+            | HirPatKind::BoolLit(_)
+            | HirPatKind::StrLit(_)
+            | HirPatKind::ByteStrLit(_)
+            | HirPatKind::IntRange(_)
+            | HirPatKind::FloatRange { .. } => {}
+        }
+    }
+
+    /// Calls `f` for the pattern and all patterns inside it.
+    pub fn walk<'a>(&'a self, f: &mut dyn FnMut(&'a HirPat)) {
+        f(self);
+        self.each_part(&mut |p| p.walk(f));
+    }
+
+    pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut HirPat)) {
+        f(self);
+        self.each_part_mut(&mut |p| p.walk_mut(f));
+    }
+
+    /// Whether `f` holds for the pattern or for one inside it.
+    pub fn any(&self, f: &mut dyn FnMut(&HirPat) -> bool) -> bool {
+        let mut found = false;
+        self.walk(&mut |p| found = found || f(p));
+        found
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinIntOp {
     WrappingAdd,

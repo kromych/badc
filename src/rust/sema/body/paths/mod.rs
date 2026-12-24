@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
-use crate::rust::sema::const_eval::ConstVal;
 use crate::rust::sema::generics::*;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -124,7 +123,7 @@ impl<'a> BodyChecker<'a> {
                 self.sema
                     .resolve_trait_assoc_const_in_mod(tid, last, expected, self.mod_id)
             {
-                return Ok(self.const_val_to_hir(&cv, ty, span));
+                return Ok(self.sema.const_val_to_hir(&cv, ty, span));
             }
             if let TypeKind::Enum(e) = self.sema.types.get(tid).clone()
                 && let Some(v_idx) = e.variants.iter().position(|v| v.name == *last)
@@ -164,7 +163,7 @@ impl<'a> BodyChecker<'a> {
             .sema
             .resolve_const_path(segs, self.mod_id, self.self_ty)
         {
-            return Ok(self.const_val_to_hir(&cv, ty, span));
+            return Ok(self.sema.const_val_to_hir(&cv, ty, span));
         }
         // Associated const on a concrete, `Self`, or associated type (inherent, generic impl, or trait impl).
         if segs.len() >= 2
@@ -193,7 +192,7 @@ impl<'a> BodyChecker<'a> {
                             expected,
                         )
                     {
-                        return Ok(self.const_val_to_hir(&cv, cty, span));
+                        return Ok(self.sema.const_val_to_hir(&cv, cty, span));
                     }
                 }
             }
@@ -208,7 +207,7 @@ impl<'a> BodyChecker<'a> {
                             expected,
                         )
                     {
-                        return Ok(self.const_val_to_hir(&cv, cty, span));
+                        return Ok(self.sema.const_val_to_hir(&cv, cty, span));
                     }
                 }
             }
@@ -216,7 +215,7 @@ impl<'a> BodyChecker<'a> {
                 self.sema
                     .resolve_trait_assoc_const_in_mod(ty, cname, expected, self.mod_id)
             {
-                return Ok(self.const_val_to_hir(&cv, cty, span));
+                return Ok(self.sema.const_val_to_hir(&cv, cty, span));
             }
         }
         // Associated const on an uninstantiated generic type (e.g. `ri16::MIN_SELF`
@@ -256,7 +255,7 @@ impl<'a> BodyChecker<'a> {
                     self.mod_id,
                 )
             {
-                return Ok(self.const_val_to_hir(&cv, cty, span));
+                return Ok(self.sema.const_val_to_hir(&cv, cty, span));
             }
             // Type-parameter-independent associated const on an uninstantiated generic type
             // (e.g. `CoroutineArgs::RESERVED_VARIANTS` where `impl<I> CoroutineArgs<I> { const RESERVED_VARIANTS: usize = 3; }`).
@@ -302,7 +301,7 @@ impl<'a> BodyChecker<'a> {
                     });
                 self.sema.subst_stack = saved;
                 if let Ok((cv, cty)) = res {
-                    return Ok(self.const_val_to_hir(&cv, cty, span));
+                    return Ok(self.sema.const_val_to_hir(&cv, cty, span));
                 }
             }
             // Associated const from a concrete trait impl targeting a specific instantiation of
@@ -341,7 +340,7 @@ impl<'a> BodyChecker<'a> {
                         self.sema
                             .resolve_trait_assoc_const_in_mod(rt, cname, expected, self.mod_id)
                 {
-                    return Ok(self.const_val_to_hir(&cv, cty, span));
+                    return Ok(self.sema.const_val_to_hir(&cv, cty, span));
                 }
             }
         }
@@ -362,7 +361,7 @@ impl<'a> BodyChecker<'a> {
                     cname,
                     expected,
                 ) {
-                    return Ok(self.const_val_to_hir(&cv, cty, span));
+                    return Ok(self.sema.const_val_to_hir(&cv, cty, span));
                 }
             }
         }
@@ -2203,7 +2202,7 @@ impl<'a> BodyChecker<'a> {
                 if let Ok(owner_ty) = resolved
                     && let Some((cv, cty)) = self.sema.resolve_generic_impl_const(owner_ty, last)
                 {
-                    return Ok(self.const_val_to_hir(&cv, cty, span));
+                    return Ok(self.sema.const_val_to_hir(&cv, cty, span));
                 }
             }
         }

@@ -5,6 +5,8 @@
 mod traits;
 mod unify;
 
+pub(crate) use traits::is_dyn_dispatchable_method;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
@@ -129,7 +131,7 @@ pub(crate) struct RpitFnSig {
     pub ret: TypeId,
 }
 
-const MAX_MONO_INSTANCES: usize = 4_194_304;
+pub(super) const MAX_MONO_INSTANCES: usize = 4_194_304;
 const MAX_MONO_DEPTH: usize = 128;
 
 impl Sema {
@@ -536,6 +538,13 @@ impl Sema {
         if let Some(&existing) = self.mono_types.get(&cache_key) {
             return Ok(existing);
         }
+        let is_alias = matches!(
+            self.generic_types[gid.0 as usize].kind,
+            GenericTypeKind::Alias(_) | GenericTypeKind::OpaqueAlias(_)
+        );
+        if crate::rust::next() && !is_alias {
+            return self.adt_instance(gid, mono_args);
+        }
         if self.mono_types.len() >= MAX_MONO_INSTANCES || self.subst_stack.len() >= MAX_MONO_DEPTH {
             return Err(RustError::new(
                 Phase::Sema,
@@ -611,12 +620,6 @@ impl Sema {
                             for nf in nfs {
                                 let ft = self.resolve_type(&nf.ty, tpl.mod_id, Some(ty_id))?;
                                 flist.push((nf.name.clone(), ft));
-                                if let Some(def) = &nf.default {
-                                    self.struct_field_defaults.insert(
-                                        (ty_id, nf.name.clone()),
-                                        (def.clone(), tpl.mod_id),
-                                    );
-                                }
                             }
                         }
                     }
@@ -629,6 +632,7 @@ impl Sema {
                     return Err(e);
                 }
 
+                self.record_field_defaults(ty_id, 0, &sd.kind, tpl.mod_id);
                 let pin_last = flist.len() > 1
                     && match &sd.kind {
                         StructKind::Named(nfs) => nfs.last().is_some_and(|f| {
@@ -1334,6 +1338,9 @@ impl Sema {
         mut subst: SubstEnv,
         span: Span,
     ) -> Result<FnId, RustError> {
+        if crate::rust::next() {
+            return self.keyed_instance(&key, &mono_args, self_ty);
+        }
         let mut key_args = mono_args;
         if matches!(key, MonoFnKey::TraitMethod { .. })
             && let Some(st) = self_ty
@@ -1998,6 +2005,7 @@ impl Sema {
             decl: decl.clone(),
             subst: Some(subst),
             enclosing_generics,
+            instance: None,
         };
         if is_rpit {
             self.pending_rpit_fns.insert(fid, pf);

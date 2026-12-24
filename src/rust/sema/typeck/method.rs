@@ -53,7 +53,7 @@ enum Mode {
 
 impl Sema {
     /// The function or constant `name` of the trait itself.
-    pub(super) fn trait_item(&self, tid: TraitId, name: &str) -> Option<u32> {
+    pub(crate) fn trait_item(&self, tid: TraitId, name: &str) -> Option<u32> {
         let items = &self.traits[tid.0 as usize].decl.items;
         let is_it = |it: &TraitItem| match it {
             TraitItem::Fn(f) => f.name == name,

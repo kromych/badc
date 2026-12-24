@@ -3,6 +3,7 @@
 
 mod async_lower;
 mod body;
+mod builtin_methods;
 mod closures;
 mod collect;
 mod const_eval;
@@ -52,6 +53,9 @@ pub struct SemaConfig {
     pub target: Target,
     pub test_mode: bool,
     pub freestanding: bool,
+    /// Integer arithmetic panics on overflow.
+    pub overflow_checks: bool,
+    pub library: super::LibrarySources,
     pub child_files: BTreeMap<(FileId, String), FileId>,
     pub extern_crates: BTreeMap<String, FileId>,
     pub extern_crate_deps: BTreeMap<(Option<String>, String), String>,
@@ -63,6 +67,8 @@ impl Default for SemaConfig {
             target: Target::host(),
             test_mode: false,
             freestanding: false,
+            overflow_checks: true,
+            library: super::LibrarySources::default(),
             child_files: BTreeMap::new(),
             extern_crates: BTreeMap::new(),
             extern_crate_deps: BTreeMap::new(),
@@ -419,9 +425,12 @@ pub(crate) struct Sema {
     pub(crate) modules: Vec<ModuleScope>,
     pub(crate) fn_sigs: Vec<FnSig>,
     pub(crate) track_caller_fns: BTreeSet<FnId>,
+    /// Library functions with `#[rustc_inherit_overflow_checks]`.
+    inherit_overflow_fns: BTreeSet<FnId>,
     pub(crate) extern_fns: Vec<ExternFnSig>,
     pub(crate) globals: Vec<HirGlobal>,
     pub(crate) inherent_methods: HashMap<(TypeId, String), FnId>,
+    pub(crate) inherent_method_vis: HashMap<FnId, (Vis, usize)>,
     pub(crate) inherent_methods_by_name: HashMap<String, Vec<(TypeId, FnId)>>,
     pub(crate) inherent_consts: HashMap<(TypeId, String), (ConstVal, TypeId)>,
     pub(crate) inherent_consts_by_gid: HashMap<(GenericTypeId, String), Option<TypeId>>,
@@ -429,8 +438,11 @@ pub(crate) struct Sema {
     pub(crate) tests: Vec<HirTest>,
     pub(crate) native_links: Vec<(String, Option<String>)>,
     pub(crate) errors: Vec<RustError>,
+    #[cfg(feature = "std")]
+    stats_start: Option<std::time::Instant>,
 
     pub(crate) core_mod_id: Option<usize>,
+    builtin_method_decls: Option<Rc<Vec<TraitDecl>>>,
     pub(crate) prelude_mod_id: Option<usize>,
     pub(crate) core_ids: CoreIds,
     pub(crate) extern_crates: HashMap<String, usize>,
@@ -453,6 +465,8 @@ pub(crate) struct Sema {
     pub(crate) trait_impl_assoc_by_head: HashMap<(String, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_impls_by_trait: HashMap<TraitId, Vec<usize>>,
     pub(crate) trait_impls_by_trait_head: HashMap<(TraitId, ImplTargetHead), Vec<usize>>,
+    /// The impls for concrete types, by the head of the type without its arguments.
+    pub(crate) trait_concrete_impls_by_shape: HashMap<(TraitId, ImplTargetHead), Vec<usize>>,
     pub(crate) trait_fn_bound_blanket_impls: HashMap<TraitId, Vec<usize>>,
     pub(crate) trait_fn_bound_blanket_by_method: HashMap<String, Vec<usize>>,
     pub(crate) trait_impl_index_len: usize,
@@ -587,9 +601,11 @@ impl Sema {
             modules: Vec::new(),
             fn_sigs: Vec::new(),
             track_caller_fns: BTreeSet::new(),
+            inherit_overflow_fns: BTreeSet::new(),
             extern_fns: Vec::new(),
             globals: Vec::new(),
             inherent_methods: HashMap::new(),
+            inherent_method_vis: HashMap::new(),
             inherent_methods_by_name: HashMap::new(),
             inherent_consts: HashMap::new(),
             inherent_consts_by_gid: HashMap::new(),
@@ -597,7 +613,12 @@ impl Sema {
             tests: Vec::new(),
             native_links: Vec::new(),
             errors: Vec::new(),
+            #[cfg(feature = "std")]
+            stats_start: std::env::var_os("BADC_RUST_STATS")
+                .is_some()
+                .then(std::time::Instant::now),
             core_mod_id: None,
+            builtin_method_decls: None,
             prelude_mod_id: None,
             core_ids: CoreIds::default(),
             extern_crates: HashMap::new(),
@@ -620,6 +641,7 @@ impl Sema {
             trait_impl_assoc_by_head: HashMap::new(),
             trait_impls_by_trait: HashMap::new(),
             trait_impls_by_trait_head: HashMap::new(),
+            trait_concrete_impls_by_shape: HashMap::new(),
             trait_fn_bound_blanket_impls: HashMap::new(),
             trait_fn_bound_blanket_by_method: HashMap::new(),
             trait_impl_index_len: 0,
@@ -791,6 +813,28 @@ impl Sema {
         }
     }
 
+    /// Returns all traits directly visible in `mod_id`, walking outward through
+    /// transparent lexical block modules to the enclosing real module.
+    pub(crate) fn local_scope_traits(&self, mod_id: usize) -> Vec<TraitId> {
+        let mut out = Vec::new();
+        let mut cur = mod_id;
+        loop {
+            for &tid in self.modules[cur].traits.values() {
+                if !out.contains(&tid) {
+                    out.push(tid);
+                }
+            }
+            if !self.modules[cur].is_transparent_scope {
+                break;
+            }
+            match self.modules[cur].parent {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        out
+    }
+
     pub(crate) fn mod_in_scope_traits(&mut self, mod_id: usize) -> alloc::rc::Rc<HashSet<TraitId>> {
         let mut base = mod_id;
         let mut extra_tids: Vec<TraitId> = Vec::new();
@@ -904,6 +948,51 @@ impl Sema {
         self.inherent_consts.get(&TypeNameRef(cty, name)).cloned()
     }
 
+    pub(crate) fn enclosing_non_transparent_mod(&self, mut mod_id: usize) -> usize {
+        while mod_id < self.modules.len() && self.modules[mod_id].is_transparent_scope {
+            match self.modules[mod_id].parent {
+                Some(p) => mod_id = p,
+                None => break,
+            }
+        }
+        mod_id
+    }
+
+    pub(crate) fn is_vis_accessible(&self, vis: &Vis, def_mod: usize, use_mod: usize) -> bool {
+        let def_real = self.enclosing_non_transparent_mod(def_mod);
+        let use_real = self.enclosing_non_transparent_mod(use_mod);
+        let is_descendant = |ancestor: usize, mut cur: usize| -> bool {
+            loop {
+                if cur == ancestor {
+                    return true;
+                }
+                match self.modules[cur].parent {
+                    Some(p) => cur = p,
+                    None => return false,
+                }
+            }
+        };
+        match vis {
+            Vis::Pub => true,
+            Vis::PubCrate => self.modules[use_real].crate_root == self.modules[def_real].crate_root,
+            Vis::PubSuper => {
+                let target = self.modules[def_real]
+                    .parent
+                    .map(|p| self.enclosing_non_transparent_mod(p))
+                    .unwrap_or(def_real);
+                is_descendant(target, use_real)
+            }
+            Vis::Private => is_descendant(def_real, use_real),
+        }
+    }
+
+    pub(crate) fn is_inherent_method_visible(&self, fid: FnId, use_mod: usize) -> bool {
+        match self.inherent_method_vis.get(&fid) {
+            Some((vis, def_mod)) => self.is_vis_accessible(vis, *def_mod, use_mod),
+            None => true,
+        }
+    }
+
     pub(crate) fn insert_inherent_method(&mut self, ty: TypeId, name: String, fid: FnId) {
         let prev = self.inherent_methods.insert((ty, name.clone()), fid);
         let list = self.inherent_methods_by_name.entry(name).or_default();
@@ -977,7 +1066,232 @@ impl Sema {
         gid
     }
 
+    /// Reports the time and the table sizes after a phase when `BADC_RUST_STATS` is set.
+    #[cfg(feature = "std")]
+    fn log_phase(&self, name: &str) {
+        if let Some(t0) = self.stats_start {
+            let rss_mib = current_rss_mib();
+            std::eprintln!(
+                "rust-sema-phase: {name} t={:.1}ms rss={rss_mib}MiB mods={} types={} traits={} timpls={} gimpls={} gfns={} pfns={} mono_fns={} hir_fns={} caches={}/{}/{}/{}/{}",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                self.modules.len(),
+                self.types.len(),
+                self.traits.len(),
+                self.trait_impls.len(),
+                self.generic_impls.len(),
+                self.generic_fns.len(),
+                self.pending_fns.len(),
+                self.mono_fns.len(),
+                self.completed_hir_fns.len(),
+                self.trait_impl_method_cache.1.len(),
+                self.generic_impl_method_cache.1.len(),
+                self.type_impls_trait_cache_noargs.1.len(),
+                self.type_impls_trait_cache.1.len(),
+                self.assoc_type_cache.1.len(),
+            );
+        }
+    }
+
+    #[cfg(not(feature = "std"))]
+    fn log_phase(&self, _name: &str) {}
+
     fn run(&mut self) -> Result<HirProgram, Vec<RustError>> {
+        self.declare_items()?;
+
+        // Pass 8: type-check primary-crate and root concrete bodies eagerly; defer
+        // non-exported `<core>`/`<std>`/`--extern` concrete bodies to demand-driven
+        // resurrection so unused dependency code is never type-checked or monomorphized.
+        let pending_fns = core::mem::take(&mut self.pending_fns);
+        let mut eager_pending = Vec::new();
+        for pf in pending_fns {
+            let is_primary = self.modules[pf.mod_id].crate_root == 0;
+            let is_root = is_primary
+                || self.entry_fn == Some(pf.fn_id)
+                || self.panic_handler == Some(pf.fn_id)
+                || self.tests.iter().any(|t| t.fn_id == pf.fn_id)
+                || self
+                    .global_allocator
+                    .is_some_and(|ga| ga.alloc_fn == pf.fn_id || ga.dealloc_fn == pf.fn_id)
+                || self
+                    .file_asm
+                    .iter()
+                    .any(|ga| ga.sym_fns.contains(&pf.fn_id))
+                || self.fn_sigs[pf.fn_id.0 as usize].is_exported
+                || pf
+                    .decl
+                    .body
+                    .as_deref()
+                    .is_some_and(block_has_used_or_link_section_static);
+            if is_root {
+                eager_pending.push(pf);
+            } else {
+                self.discarded_pending_fns.insert(pf.fn_id, pf);
+            }
+        }
+        for pf in eager_pending {
+            self.check_pending_fn(pf);
+        }
+        self.log_phase("pending_fns");
+        loop {
+            self.drain_mono_and_rpit();
+            if !self.resurrect_all_reachable_discarded_fns() {
+                break;
+            }
+        }
+        self.log_phase("mono");
+
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+
+        // Release raw parsed AST items and heavy lookup caches before drop elaboration and async finalization.
+        for sf in &mut self.files {
+            sf.ast.items = Vec::new();
+            sf.ast.attrs = Vec::new();
+        }
+        self.clear_lookup_caches();
+        maybe_trim_heap();
+        self.log_phase("post_mono_trim");
+
+        // Pass 8.2: for non-library builds (binaries/tests/freestanding), compute exact
+        // reachability (including drop glue for all reachable types) and prune unreachable
+        // HIR bodies and vtables before async flattening, drop elaboration, and track_caller
+        // rewriting so dead dependency functions never inflate memory or compile time.
+        if let Err(e) = self.prune_pre_drop_unreachable() {
+            self.errors.push(e);
+        }
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+
+        // Pass 8.5: flatten nested `.await` points in async coroutine bodies before drop elaboration.
+        self.flatten_all_async_awaits();
+
+        // Pass 9: synthesize `Drop` glue and elaborate automatic scope-exit drops & drop flags.
+        if let Err(e) = self.elaborate_all_drops() {
+            self.errors.push(e);
+        }
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
+
+        // Pass 9.5: finalize async State layouts (fixed-point), vtable sizes, and cancellation Drops,
+        // iterating if drop elaboration or resurrection instantiates additional async functions.
+        for _ in 0..8 {
+            let pre_async_fin_fns = self.completed_hir_fns.len();
+            if let Err(e) = self.finalize_all_async_fns() {
+                self.errors.push(e);
+            }
+            if !self.errors.is_empty() {
+                return Err(core::mem::take(&mut self.errors));
+            }
+            let has_primary_rpit = self
+                .pending_rpit_fns
+                .values()
+                .any(|pf| self.modules[pf.mod_id].crate_root == 0);
+            if !self.mono_worklist.is_empty()
+                || has_primary_rpit
+                || self.resurrect_all_reachable_discarded_fns()
+                || self.completed_hir_fns.len() > pre_async_fin_fns
+            {
+                if let Err(e) = self.elaborate_pending_drops_from(pre_async_fin_fns) {
+                    self.errors.push(e);
+                }
+                if !self.errors.is_empty() {
+                    return Err(core::mem::take(&mut self.errors));
+                }
+                if self.completed_hir_fns[pre_async_fin_fns..]
+                    .iter()
+                    .any(|f| f.async_meta.is_some())
+                {
+                    continue;
+                }
+            }
+            break;
+        }
+
+        self.flush_discarded_pending_fns();
+        self.log_phase("post_async_drops");
+        let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
+        hir_fns.sort_unstable_by_key(|f| f.id.0);
+        if hir_fns.len() < self.fn_sigs.len() {
+            let mut present = vec![false; self.fn_sigs.len()];
+            for f in &hir_fns {
+                present[f.id.0 as usize] = true;
+            }
+            for (idx, &has) in present.iter().enumerate() {
+                if !has {
+                    self.push_discarded_hir_fn(FnId(idx as u32), FileId(0), Span::DUMMY);
+                }
+            }
+            hir_fns.extend(core::mem::take(&mut self.completed_hir_fns));
+            hir_fns.sort_unstable_by_key(|f| f.id.0);
+        }
+        debug_assert!(
+            hir_fns
+                .iter()
+                .enumerate()
+                .all(|(i, f)| f.id.0 as usize == i),
+            "HirFn IDs must form a dense 0..N sequence"
+        );
+
+        self.rewrite_track_caller_calls(&mut hir_fns);
+        self.log_phase("post_track_caller");
+
+        let extern_fns: Vec<HirExternFn> = core::mem::take(&mut self.extern_fns)
+            .into_iter()
+            .map(|e| HirExternFn {
+                id: e.id,
+                name: e.name,
+                link_name: e.link_name,
+                params: e.params,
+                ret: e.ret,
+                is_variadic: e.is_variadic,
+                link_lib: e.link_lib,
+                link_kind: e.link_kind,
+            })
+            .collect();
+
+        let overflow_checked = hir_fns
+            .iter()
+            .filter(|f| {
+                let in_library = matches!(
+                    self.files[f.file.0 as usize].path.as_str(),
+                    "<core>" | "<std>"
+                );
+                self.config.overflow_checks
+                    && (!in_library || self.inherit_overflow_fns.contains(&f.id))
+            })
+            .map(|f| f.id)
+            .collect();
+        let debug_sources: Vec<(String, LineMap)> = core::mem::take(&mut self.files)
+            .into_iter()
+            .map(|f| (f.path, f.line_map))
+            .collect();
+
+        self.release_sema_tables();
+        maybe_trim_heap();
+        self.log_phase("done");
+
+        Ok(HirProgram {
+            types: core::mem::take(&mut self.types),
+            fns: hir_fns,
+            extern_fns,
+            globals: core::mem::take(&mut self.globals),
+            vtables: core::mem::take(&mut self.vtables),
+            entry_fn: self.entry_fn,
+            panic_handler: self.panic_handler,
+            global_allocator: self.global_allocator,
+            file_asm: core::mem::take(&mut self.file_asm),
+            tests: core::mem::take(&mut self.tests),
+            debug_sources,
+            overflow_checked,
+            native_links: core::mem::take(&mut self.native_links),
+        })
+    }
+
+    /// Collects the items of every crate and resolves everything except function bodies.
+    fn declare_items(&mut self) -> Result<(), Vec<RustError>> {
         if self.files.is_empty() {
             return Err(vec![RustError::new(
                 Phase::Sema,
@@ -1008,7 +1322,7 @@ impl Sema {
         // sema never clones or drops them during monomorphization and trait resolution.
         for sf in &mut self.files {
             sf.ast.attrs = Vec::new();
-            strip_non_semantic_attrs(&mut sf.ast.items);
+            strip_informational_attrs(&mut sf.ast.items);
         }
 
         // Create root module (id 0) for the primary crate.
@@ -1086,35 +1400,6 @@ impl Sema {
             }
         }
 
-        #[cfg(feature = "std")]
-        let stats_start = std::env::var_os("BADC_RUST_STATS")
-            .is_some()
-            .then(std::time::Instant::now);
-        #[cfg(feature = "std")]
-        let log_phase = |name: &str, sema: &Sema| {
-            if let Some(t0) = stats_start {
-                let rss_mib = current_rss_mib();
-                std::eprintln!(
-                    "rust-sema-phase: {name} t={:.1}ms rss={rss_mib}MiB mods={} types={} traits={} timpls={} gimpls={} gfns={} pfns={} mono_fns={} hir_fns={} caches={}/{}/{}/{}/{}",
-                    t0.elapsed().as_secs_f64() * 1000.0,
-                    sema.modules.len(),
-                    sema.types.len(),
-                    sema.traits.len(),
-                    sema.trait_impls.len(),
-                    sema.generic_impls.len(),
-                    sema.generic_fns.len(),
-                    sema.pending_fns.len(),
-                    sema.mono_fns.len(),
-                    sema.completed_hir_fns.len(),
-                    sema.trait_impl_method_cache.1.len(),
-                    sema.generic_impl_method_cache.1.len(),
-                    sema.type_impls_trait_cache_noargs.1.len(),
-                    sema.type_impls_trait_cache.1.len(),
-                    sema.assoc_type_cache.1.len(),
-                );
-            }
-        };
-
         for (ext_mod_id, fid) in ext_roots_to_collect {
             let ext_items = core::mem::take(&mut self.files[fid.0 as usize].ast.items);
             self.collect_module_items(ext_mod_id, fid, &ext_items);
@@ -1122,8 +1407,7 @@ impl Sema {
 
         let root_items = core::mem::take(&mut self.files[0].ast.items);
         self.collect_module_items(0, FileId(0), &root_items);
-        #[cfg(feature = "std")]
-        log_phase("collect", self);
+        self.log_phase("collect");
 
         // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
         self.resolve_uses();
@@ -1151,14 +1435,12 @@ impl Sema {
             self.resolve_consts_prelim();
             self.resolve_uses();
         }
-        #[cfg(feature = "std")]
-        log_phase("pass1-2", self);
+        self.log_phase("pass1-2");
 
         // Pass 3: resolve struct, union, and enum layouts (iterative to support
         // structs/enums containing other value structs/enums in any declaration order).
         self.resolve_type_layouts();
-        #[cfg(feature = "std")]
-        log_phase("layouts", self);
+        self.log_phase("layouts");
         self.layouts_resolved = true;
         self.needs_drop_cache.clear();
         self.assoc_type_cache.1.clear();
@@ -1202,8 +1484,7 @@ impl Sema {
         // Pass 4: resolve `impl` targets and register inherent & trait methods/consts.
         self.resolve_impl_headers();
         self.resolve_concrete_trait_impl_targets();
-        #[cfg(feature = "std")]
-        log_phase("impl_headers", self);
+        self.log_phase("impl_headers");
 
         // Pass 4b: preliminarily evaluate inherent associated consts (e.g.
         // `Group::WIDTH = size_of::<Self>()`) before Pass 5 resolves fn signatures.
@@ -1212,29 +1493,25 @@ impl Sema {
 
         // Synthesize `#[derive(...)]` trait impls for derived structs/enums.
         self.synthesize_all_derived_impls();
-        #[cfg(feature = "std")]
-        log_phase("derives", self);
+        self.log_phase("derives");
 
         // Pass 5: resolve function & extern function signatures.
         self.resolve_fn_sigs();
-        #[cfg(feature = "std")]
-        log_phase("fn_sigs", self);
+        self.log_phase("fn_sigs");
 
         // Pass 6: evaluate `const` items (iterative for consts referencing consts).
         self.resolve_consts();
 
         // Re-run `use` imports so imported `const` values propagate.
         self.resolve_uses();
-        #[cfg(feature = "std")]
-        log_phase("consts", self);
+        self.log_phase("consts");
 
         // Pass 7: resolve and evaluate `static` items.
         self.resolve_statics();
 
         // Re-run `use` imports so imported `static` items get their resolved types.
         self.resolve_uses();
-        #[cfg(feature = "std")]
-        log_phase("statics", self);
+        self.log_phase("statics");
         if self.entry_fn.is_none()
             && let Some(&fid) = self.modules[0].fns.get("main")
             && self.fn_sigs[fid.0 as usize].params.is_empty()
@@ -1249,246 +1526,17 @@ impl Sema {
         if !self.errors.is_empty() {
             return Err(core::mem::take(&mut self.errors));
         }
+        Ok(())
+    }
 
-        // Pass 8: type-check primary-crate and root concrete bodies eagerly; defer
-        // non-exported `<core>`/`<std>`/`--extern` concrete bodies to demand-driven
-        // resurrection so unused dependency code is never type-checked or monomorphized.
-        let pending_fns = core::mem::take(&mut self.pending_fns);
-        let mut eager_pending = Vec::new();
-        for pf in pending_fns {
-            let is_primary = self.modules[pf.mod_id].crate_root == 0;
-            let fpath = self.files[pf.file.0 as usize].path.as_str();
-            let is_builtin_rt = fpath == "<core>" || fpath == "<std>";
-            let is_root = is_primary
-                || is_builtin_rt
-                || self.entry_fn == Some(pf.fn_id)
-                || self.panic_handler == Some(pf.fn_id)
-                || self.tests.iter().any(|t| t.fn_id == pf.fn_id)
-                || self
-                    .global_allocator
-                    .is_some_and(|ga| ga.alloc_fn == pf.fn_id || ga.dealloc_fn == pf.fn_id)
-                || self
-                    .file_asm
-                    .iter()
-                    .any(|ga| ga.sym_fns.contains(&pf.fn_id))
-                || self.fn_sigs[pf.fn_id.0 as usize].is_exported
-                || pf
-                    .decl
-                    .body
-                    .as_deref()
-                    .is_some_and(block_has_used_or_link_section_static);
-            if is_root {
-                eager_pending.push(pf);
-            } else {
-                self.discarded_pending_fns.insert(pf.fn_id, pf);
-            }
+    /// Records the attributes of a function that change how its calls or body are compiled.
+    pub(crate) fn record_fn_attrs(&mut self, id: FnId, attrs: &[Attr]) {
+        if has_attr(attrs, "track_caller") {
+            self.track_caller_fns.insert(id);
         }
-        for pf in eager_pending {
-            let fpath = pf
-                .origin_file
-                .clone()
-                .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
-            match self.check_fn_body(pf) {
-                Ok(hf) => self.completed_hir_fns.push(hf),
-                Err(mut e) => {
-                    if e.file.is_none() {
-                        e.file = Some(fpath);
-                    }
-                    self.errors.push(e);
-                }
-            }
+        if has_attr(attrs, "rustc_inherit_overflow_checks") {
+            self.inherit_overflow_fns.insert(id);
         }
-        #[cfg(feature = "std")]
-        log_phase("pending_fns", self);
-        loop {
-            while let Some(pf) = self.mono_worklist.pop_front() {
-                let fpath = pf
-                    .origin_file
-                    .clone()
-                    .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
-                let subst = pf.subst.clone();
-                let fn_name_for_err = pf.decl.name.clone();
-                let res = if let Some(s) = subst.clone() {
-                    self.push_subst(s);
-                    let r = self.check_fn_body(pf);
-                    self.pop_subst();
-                    r
-                } else {
-                    self.check_fn_body(pf)
-                };
-                match res {
-                    Ok(hf) => self.completed_hir_fns.push(hf),
-                    Err(mut e) => {
-                        if e.file.is_none() {
-                            e.file = Some(fpath.clone());
-                        }
-                        self.attach_mono_err_ctx(&mut e, &fpath, &fn_name_for_err, subst.as_ref());
-                        self.errors.push(e);
-                    }
-                }
-            }
-            let next_rpit = self
-                .pending_rpit_fns
-                .iter()
-                .find(|(_, pf)| self.modules[pf.mod_id].crate_root == 0)
-                .map(|(&fid, _)| fid);
-            if let Some(fid) = next_rpit {
-                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
-                    self.pending_rpit_fns.remove(&fid);
-                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
-                    self.errors.push(e);
-                }
-            } else if self.resurrect_all_reachable_discarded_fns() {
-                continue;
-            } else {
-                break;
-            }
-        }
-        #[cfg(feature = "std")]
-        log_phase("mono", self);
-
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-
-        // Release raw parsed AST items and heavy lookup caches before drop elaboration and async finalization.
-        for sf in &mut self.files {
-            sf.ast.items = Vec::new();
-            sf.ast.attrs = Vec::new();
-        }
-        self.clear_lookup_caches();
-        maybe_trim_heap();
-        #[cfg(feature = "std")]
-        log_phase("post_mono_trim", self);
-
-        // Pass 8.2: for non-library builds (binaries/tests/freestanding), compute exact
-        // reachability (including drop glue for all reachable types) and prune unreachable
-        // HIR bodies and vtables before async flattening, drop elaboration, and track_caller
-        // rewriting so dead dependency functions never inflate memory or compile time.
-        if let Err(e) = self.prune_pre_drop_unreachable(
-            #[cfg(feature = "std")]
-            stats_start,
-        ) {
-            self.errors.push(e);
-        }
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-
-        // Pass 8.5: flatten nested `.await` points in async coroutine bodies before drop elaboration.
-        self.flatten_all_async_awaits();
-
-        // Pass 9: synthesize `Drop` glue and elaborate automatic scope-exit drops & drop flags.
-        if let Err(e) = self.elaborate_all_drops() {
-            self.errors.push(e);
-        }
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-
-        // Pass 9.5: finalize async State layouts (fixed-point), vtable sizes, and cancellation Drops,
-        // iterating if drop elaboration or resurrection instantiates additional async functions.
-        for _ in 0..8 {
-            let pre_async_fin_fns = self.completed_hir_fns.len();
-            if let Err(e) = self.finalize_all_async_fns() {
-                self.errors.push(e);
-            }
-            if !self.errors.is_empty() {
-                return Err(core::mem::take(&mut self.errors));
-            }
-            let has_primary_rpit = self
-                .pending_rpit_fns
-                .values()
-                .any(|pf| self.modules[pf.mod_id].crate_root == 0);
-            if !self.mono_worklist.is_empty()
-                || has_primary_rpit
-                || self.resurrect_all_reachable_discarded_fns()
-                || self.completed_hir_fns.len() > pre_async_fin_fns
-            {
-                if let Err(e) = self.elaborate_pending_drops_from(pre_async_fin_fns) {
-                    self.errors.push(e);
-                }
-                if !self.errors.is_empty() {
-                    return Err(core::mem::take(&mut self.errors));
-                }
-                if self.completed_hir_fns[pre_async_fin_fns..]
-                    .iter()
-                    .any(|f| f.async_meta.is_some())
-                {
-                    continue;
-                }
-            }
-            break;
-        }
-
-        self.flush_discarded_pending_fns();
-        #[cfg(feature = "std")]
-        log_phase("post_async_drops", self);
-        let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
-        hir_fns.sort_unstable_by_key(|f| f.id.0);
-        if hir_fns.len() < self.fn_sigs.len() {
-            let mut present = vec![false; self.fn_sigs.len()];
-            for f in &hir_fns {
-                present[f.id.0 as usize] = true;
-            }
-            for (idx, &has) in present.iter().enumerate() {
-                if !has {
-                    self.push_discarded_hir_fn(FnId(idx as u32), FileId(0), Span::DUMMY);
-                }
-            }
-            hir_fns.extend(core::mem::take(&mut self.completed_hir_fns));
-            hir_fns.sort_unstable_by_key(|f| f.id.0);
-        }
-        debug_assert!(
-            hir_fns
-                .iter()
-                .enumerate()
-                .all(|(i, f)| f.id.0 as usize == i),
-            "HirFn IDs must form a dense 0..N sequence"
-        );
-
-        self.rewrite_track_caller_calls(&mut hir_fns);
-        #[cfg(feature = "std")]
-        log_phase("post_track_caller", self);
-
-        let extern_fns: Vec<HirExternFn> = core::mem::take(&mut self.extern_fns)
-            .into_iter()
-            .map(|e| HirExternFn {
-                id: e.id,
-                name: e.name,
-                link_name: e.link_name,
-                params: e.params,
-                ret: e.ret,
-                is_variadic: e.is_variadic,
-                link_lib: e.link_lib,
-                link_kind: e.link_kind,
-            })
-            .collect();
-
-        let debug_sources: Vec<(String, LineMap)> = core::mem::take(&mut self.files)
-            .into_iter()
-            .map(|f| (f.path, f.line_map))
-            .collect();
-
-        self.release_sema_tables();
-        maybe_trim_heap();
-        #[cfg(feature = "std")]
-        log_phase("done", self);
-
-        Ok(HirProgram {
-            types: core::mem::take(&mut self.types),
-            fns: hir_fns,
-            extern_fns,
-            globals: core::mem::take(&mut self.globals),
-            vtables: core::mem::take(&mut self.vtables),
-            entry_fn: self.entry_fn,
-            panic_handler: self.panic_handler,
-            global_allocator: self.global_allocator,
-            file_asm: core::mem::take(&mut self.file_asm),
-            tests: core::mem::take(&mut self.tests),
-            debug_sources,
-            native_links: core::mem::take(&mut self.native_links),
-        })
     }
 
     pub(crate) fn type_contains_async_future(&self, ty: TypeId) -> bool {
@@ -1716,38 +1764,12 @@ impl Sema {
         let mut ran = false;
         while let Some(pf) = self.mono_worklist.pop_front() {
             ran = true;
-            let fpath = pf
-                .origin_file
-                .clone()
-                .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
-            let subst = pf.subst.clone();
-            let fn_name_for_err = pf.decl.name.clone();
-            let res = if let Some(s) = subst.clone() {
-                self.push_subst(s);
-                let r = self.check_fn_body(pf);
-                self.pop_subst();
-                r
-            } else {
-                self.check_fn_body(pf)
-            };
-            match res {
-                Ok(hf) => self.completed_hir_fns.push(hf),
-                Err(mut e) => {
-                    if e.file.is_none() {
-                        e.file = Some(fpath.clone());
-                    }
-                    self.attach_mono_err_ctx(&mut e, &fpath, &fn_name_for_err, subst.as_ref());
-                    self.errors.push(e);
-                }
-            }
+            self.check_pending_fn(pf);
         }
         ran
     }
 
-    fn prune_pre_drop_unreachable(
-        &mut self,
-        #[cfg(feature = "std")] stats_start: Option<std::time::Instant>,
-    ) -> Result<(), RustError> {
+    fn prune_pre_drop_unreachable(&mut self) -> Result<(), RustError> {
         let is_lib = self.entry_fn.is_none()
             && !self.config.test_mode
             && !self.config.freestanding
@@ -1835,7 +1857,7 @@ impl Sema {
         self.clear_lookup_caches();
         maybe_trim_heap();
         #[cfg(feature = "std")]
-        if let Some(t0) = stats_start {
+        if let Some(t0) = self.stats_start {
             std::eprintln!(
                 "rust-sema-phase: pre_drop_prune t={:.1}ms rss={}MiB kept_fns={kept_fns}/{total_fns} kept_vts={kept_vts}/{total_vts}",
                 t0.elapsed().as_secs_f64() * 1000.0,
@@ -2094,7 +2116,6 @@ impl Sema {
                     | HirExprKind::CharLit(_)
                     | HirExprKind::StrLit(_)
                     | HirExprKind::ByteStrLit(_)
-                    | HirExprKind::CStrLit(_)
                     | HirExprKind::Local(_)
                     | HirExprKind::ExternFnRef(_)
                     | HirExprKind::Continue { .. } => {}
@@ -2436,55 +2457,74 @@ impl Sema {
         }
     }
 
-    pub(super) fn attach_mono_err_ctx(
-        &self,
-        e: &mut RustError,
-        fpath: &str,
-        fn_name: &str,
-        subst: Option<&SubstEnv>,
-    ) {
-        if (fpath == "<core>" || fpath == "<std>" || fpath.contains("/.cargo/registry/"))
-            && let Some(s) = subst
-        {
-            let mut ctx = String::new();
-            for &ty in s.types.values() {
-                if let Some(cinfo) = self.closures.get(&ty)
-                    && let Some(hf) = self
-                        .completed_hir_fns
-                        .iter()
-                        .find(|h| h.id == cinfo.call_fn)
-                {
-                    let sf = &self.files[hf.file.0 as usize];
-                    let lc = sf.line_map.line_col(hf.span.start);
-                    ctx = format!(" (in `{fn_name}` via {}:{})", sf.path, lc.line);
-                    break;
-                }
-            }
-            if ctx.is_empty() {
-                let mut parts = Vec::new();
-                for (k, &ty) in &s.types {
-                    parts.push(format!("{k}={}", self.types.type_name(ty)));
-                }
-                if !parts.is_empty() {
-                    ctx = format!(" (in `{fn_name}`<{}>)", parts.join(", "));
-                }
-            }
-            if !ctx.is_empty() {
-                e.message.push_str(&ctx);
-            }
+    /// Checks the body of `pf` and records the function or its error.
+    pub(crate) fn check_pending_fn(&mut self, pf: PendingFn) {
+        match self.check_fn_instance(pf) {
+            Ok(hf) => self.completed_hir_fns.push(hf),
+            Err(e) => self.errors.push(e),
         }
     }
 
+    /// Checks the body of `pf` under its substitution. An error names the file and the instance.
+    pub(crate) fn check_fn_instance(&mut self, pf: PendingFn) -> Result<HirFn, RustError> {
+        let (origin, file) = (pf.origin_file.clone(), pf.file);
+        let instance = pf.subst.clone().map(|s| (pf.decl.name.clone(), s));
+        if let Some((_, s)) = &instance {
+            self.push_subst(s.clone());
+        }
+        let checked = self.check_fn_body(pf);
+        if instance.is_some() {
+            self.pop_subst();
+        }
+        checked.map_err(|mut e| {
+            e.file.get_or_insert_with(|| {
+                origin.unwrap_or_else(|| self.files[file.0 as usize].path.clone())
+            });
+            if let Some((name, s)) = &instance {
+                self.attach_mono_err_ctx(&mut e, name, s);
+            }
+            e
+        })
+    }
+
+    /// Names the instance of `fn_name` in which `e` was found: the closure among its type
+    /// arguments by place, or else all of them.
+    fn attach_mono_err_ctx(&self, e: &mut RustError, fn_name: &str, subst: &SubstEnv) {
+        let closure = subst.types.values().find_map(|ty| {
+            let call_fn = self.closures.get(ty)?.call_fn;
+            self.completed_hir_fns.iter().find(|h| h.id == call_fn)
+        });
+        let ctx = match closure {
+            Some(hf) => {
+                let sf = &self.files[hf.file.0 as usize];
+                let line = sf.line_map.line_col(hf.span.start).line;
+                format!(" (in `{fn_name}` via {}:{line})", sf.path)
+            }
+            None if subst.types.is_empty() => return,
+            None => {
+                let args = subst.types.iter();
+                let args = args.map(|(k, &ty)| format!("{k}={}", self.types.type_name(ty)));
+                format!(" (in `{fn_name}`<{}>)", args.collect::<Vec<_>>().join(", "))
+            }
+        };
+        e.message.push_str(&ctx);
+    }
+
     fn load_builtin_core(&mut self) {
-        let src = core_prelude::CORE_LIB_SRC;
+        let library = self.config.library.clone();
+        let src = &*library.core;
         let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
-        let Ok(mut ast) = crate::rust::parser::parse_with_cfg(src, "<core>", &cfg) else {
-            return;
+        let mut ast = match crate::rust::parser::parse_with_cfg(src, "<core>", &cfg) {
+            Ok(ast) => ast,
+            Err(e) => {
+                self.errors.extend(e);
+                return;
+            }
         };
         let core_file = FileId(self.files.len() as u32);
         let mut items = core::mem::take(&mut ast.items);
         ast.attrs = Vec::new();
-        strip_non_semantic_attrs(&mut items);
+        strip_informational_attrs(&mut items);
         self.files.push(SourceFile {
             name: String::from("core"),
             path: String::from("<core>"),
@@ -2500,13 +2540,13 @@ impl Sema {
         });
         self.core_mod_id = Some(core_mod);
         self.collect_module_items(core_mod, core_file, &items);
-        let std_src = std_prelude::STD_LIB_SRC;
+        let std_src = &*library.std;
         match crate::rust::parser::parse_with_cfg(std_src, "<std>", &cfg) {
             Ok(mut std_ast) => {
                 let std_file = FileId(self.files.len() as u32);
                 let mut std_items = core::mem::take(&mut std_ast.items);
                 std_ast.attrs = Vec::new();
-                strip_non_semantic_attrs(&mut std_items);
+                strip_informational_attrs(&mut std_items);
                 self.files.push(SourceFile {
                     name: String::from("std"),
                     path: String::from("<std>"),
@@ -2617,6 +2657,7 @@ impl Sema {
         self.trait_impl_assoc_by_head = HashMap::new();
         self.trait_impls_by_trait = HashMap::new();
         self.trait_impls_by_trait_head = HashMap::new();
+        self.trait_concrete_impls_by_shape = HashMap::new();
         self.trait_fn_bound_blanket_impls = HashMap::new();
         self.trait_fn_bound_blanket_by_method = HashMap::new();
         self.generic_types = Vec::new();
@@ -2757,38 +2798,31 @@ fn current_rss_mib() -> u64 {
     0
 }
 
-fn is_sema_relevant_attr(a: &Attr) -> bool {
-    if a.path.len() == 1 {
-        matches!(
-            a.path[0].as_str(),
-            "repr"
-                | "derive"
-                | "derive_const"
-                | "define_opaque"
-                | "no_mangle"
-                | "export_name"
-                | "thread_local"
-                | "used"
-                | "link_section"
-                | "global_allocator"
-                | "panic_handler"
-                | "test"
-                | "should_panic"
-                | "ignore"
-                | "link"
-                | "link_name"
-                | "path"
-                | "cold"
-                | "inline"
-                | "track_caller"
+/// Whether `a` has no effect after parsing: documentation, lint levels, and stability, which
+/// are most of the attributes.
+fn is_informational_attr(a: &Attr) -> bool {
+    matches!(
+        a.path.first().map(String::as_str),
+        Some(
+            "doc"
+                | "allow"
+                | "warn"
+                | "deny"
+                | "forbid"
+                | "expect"
+                | "clippy"
+                | "rustfmt"
+                | "diagnostic"
+                | "cfg"
+                | "cfg_attr"
+                | "must_use"
+                | "deprecated"
+                | "stable"
+                | "unstable"
+                | "rustc_const_stable"
+                | "rustc_const_unstable"
         )
-    } else {
-        match a.path.last().map(String::as_str) {
-            Some("derive" | "derive_const") => true,
-            Some("test") => a.path.iter().any(|s| s == "prelude"),
-            _ => false,
-        }
-    }
+    )
 }
 
 fn strip_struct_kind_attrs(kind: &mut StructKind) {
@@ -2811,10 +2845,10 @@ fn strip_struct_kind_attrs(kind: &mut StructKind) {
     }
 }
 
-fn strip_non_semantic_attrs(items: &mut [Item]) {
+fn strip_informational_attrs(items: &mut [Item]) {
     for item in items {
         if !item.attrs.is_empty() {
-            item.attrs.retain(is_sema_relevant_attr);
+            item.attrs.retain(|a| !is_informational_attr(a));
             if item.attrs.is_empty() {
                 item.attrs = Vec::new();
             }
@@ -2822,11 +2856,11 @@ fn strip_non_semantic_attrs(items: &mut [Item]) {
         match &mut item.kind {
             ItemKind::Mod(md) => {
                 if let Some(sub) = &mut md.items {
-                    strip_non_semantic_attrs(sub);
+                    strip_informational_attrs(sub);
                 }
             }
-            ItemKind::Impl(imp) => strip_non_semantic_attrs(&mut imp.items),
-            ItemKind::ExternBlock(eb) => strip_non_semantic_attrs(&mut eb.items),
+            ItemKind::Impl(imp) => strip_informational_attrs(&mut imp.items),
+            ItemKind::ExternBlock(eb) => strip_informational_attrs(&mut eb.items),
             ItemKind::Struct(s) => strip_struct_kind_attrs(&mut s.kind),
             ItemKind::Enum(e) => {
                 for v in &mut e.variants {

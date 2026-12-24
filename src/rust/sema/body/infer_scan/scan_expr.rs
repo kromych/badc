@@ -448,7 +448,10 @@ impl<'a> BodyChecker<'a> {
                         if !is_eq_ne {
                             return false;
                         }
-                        let base = this.sema.types.deref_inner(ty).unwrap_or(ty);
+                        let mut base = ty;
+                        while let Some(inner) = this.sema.types.deref_inner(base) {
+                            base = inner;
+                        }
                         if matches!(
                             this.sema.types.get(base),
                             TypeKind::Str | TypeKind::Slice(_)
@@ -672,10 +675,53 @@ impl<'a> BodyChecker<'a> {
                             })
                     ) && super::super::ast_util::expr_has_untyped_num_lit(e)
                 };
+                let has_hetero_peq = |this: &mut Self, ty: TypeId| -> bool {
+                    let mut base = ty;
+                    while let Some(inner) = this.sema.types.deref_inner(base) {
+                        base = inner;
+                    }
+                    if matches!(
+                        this.sema.types.get(base),
+                        TypeKind::Str | TypeKind::Slice(_)
+                    ) {
+                        return true;
+                    }
+                    if !matches!(
+                        this.sema.types.get(base),
+                        TypeKind::Struct(_) | TypeKind::Enum(_)
+                    ) {
+                        return false;
+                    }
+                    let Some(peq_tid) = this.sema.core_trait_id("cmp", "PartialEq") else {
+                        return false;
+                    };
+                    this.sema.sync_trait_impl_index();
+                    let cands = this.sema.collect_trait_impl_candidates(peq_tid, base);
+                    cands.into_iter().any(|idx| {
+                        let imp = &this.sema.trait_impls[idx];
+                        imp.block
+                            .trait_path
+                            .as_ref()
+                            .is_some_and(|(_, ta)| !ta.is_empty())
+                    })
+                };
+                let is_range_slice = |e: &Expr| -> bool {
+                    matches!(
+                        &e.kind,
+                        ExprKind::Unary {
+                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                            expr: inner,
+                        } if matches!(
+                            &inner.kind,
+                            ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. })
+                        )
+                    )
+                };
                 if lhs_has
                     && !is_untyped_int_expr(rhs)
                     && !is_untyped_vec(rhs)
                     && let Some(rt) = self.quick_infer_expr_ty(rhs)
+                    && (!has_hetero_peq(self, rt) || is_range_slice(lhs))
                 {
                     if let Some(t) = self.unwrap_var_use(lhs, name, rt) {
                         return Some(t);
@@ -692,6 +738,7 @@ impl<'a> BodyChecker<'a> {
                     && !is_untyped_int_expr(lhs)
                     && !is_untyped_vec(lhs)
                     && let Some(lt) = self.quick_infer_expr_ty(lhs)
+                    && (!has_hetero_peq(self, lt) || is_range_slice(rhs))
                 {
                     if let Some(t) = self.unwrap_var_use(rhs, name, lt) {
                         return Some(t);

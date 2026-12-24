@@ -807,6 +807,7 @@ impl<'a> BodyChecker<'a> {
             for &(inh_self, require_ref_self) in &inh_targets {
                 if ty_args.is_empty()
                     && let Some(fid) = self.sema.get_inherent_method(inh_self, method)
+                    && self.sema.is_inherent_method_visible(fid, self.mod_id)
                     && self.sema.fn_sigs[fid.0 as usize].self_param.is_some()
                 {
                     let want_ref_ok = !require_ref_self
@@ -1077,12 +1078,25 @@ impl<'a> BodyChecker<'a> {
                             want_mut,
                             sig.params[0],
                         )?;
-                        let mut hargs = Vec::with_capacity(args.len() + 1);
-                        hargs.push(self_arg);
-                        for (a, &pt) in args.iter().zip(sig.params[1..].iter()) {
-                            let ha = self.check_expr(a, Some(pt))?;
-                            hargs.push(self.coerce_expr(ha, pt)?);
-                        }
+                        let saved_rfo = self.arg_future_output.take();
+                        let saved_tok = self.try_ok_hint.take();
+                        let saved_terr = self.try_err_hint.take();
+                        let saved_csig = self.expected_closure_sig.take();
+                        let hargs_res: Result<Vec<HirExpr>, RustError> = (|| {
+                            let mut hargs = Vec::with_capacity(args.len() + 1);
+                            hargs.push(self_arg);
+                            for (a, &pt) in args.iter().zip(sig.params[1..].iter()) {
+                                let ha = self.check_expr(a, Some(pt))?;
+                                hargs.push(self.coerce_expr(ha, pt)?);
+                            }
+                            Ok(hargs)
+                        })(
+                        );
+                        self.arg_future_output = saved_rfo;
+                        self.try_ok_hint = saved_tok;
+                        self.try_err_hint = saved_terr;
+                        self.expected_closure_sig = saved_csig;
+                        let hargs = hargs_res?;
                         return Ok(HirExpr {
                             kind: HirExprKind::CallDirect {
                                 callee: fid,
@@ -1131,17 +1145,15 @@ impl<'a> BodyChecker<'a> {
                         _ => None,
                     }
                 {
-                    let is_foreign_private = self.sema.modules[self.mod_id].crate_root
-                        != self.sema.modules[imp_mod].crate_root
-                        && self.sema.generic_impls[impl_idx]
-                            .block
-                            .items
-                            .iter()
-                            .any(|it| {
-                                matches!(&it.kind, ItemKind::Fn(fd) if fd.name == method)
-                                    && matches!(it.vis, crate::rust::ast::Vis::Private)
-                            });
-                    if is_foreign_private {
+                    let is_inaccessible = self.sema.generic_impls[impl_idx]
+                        .block
+                        .items
+                        .iter()
+                        .find(|it| matches!(&it.kind, ItemKind::Fn(fd) if fd.name == method))
+                        .is_some_and(|it| {
+                            !self.sema.is_vis_accessible(&it.vis, imp_mod, self.mod_id)
+                        });
+                    if is_inaccessible {
                         continue;
                     }
                     let want_ref_ok = !require_ref_self || self_is_ref;
@@ -1470,12 +1482,25 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             self.coerce_expr(hrecv, sig.params[0])?
                         };
-                        let mut hargs = Vec::with_capacity(args.len() + 1);
-                        hargs.push(self_arg);
-                        for (a, &pt) in args.iter().zip(sig.params[1..].iter()) {
-                            let ha = self.check_expr(a, Some(pt))?;
-                            hargs.push(self.coerce_expr(ha, pt)?);
-                        }
+                        let saved_rfo = self.arg_future_output.take();
+                        let saved_tok = self.try_ok_hint.take();
+                        let saved_terr = self.try_err_hint.take();
+                        let saved_csig = self.expected_closure_sig.take();
+                        let hargs_res: Result<Vec<HirExpr>, RustError> = (|| {
+                            let mut hargs = Vec::with_capacity(args.len() + 1);
+                            hargs.push(self_arg);
+                            for (a, &pt) in args.iter().zip(sig.params[1..].iter()) {
+                                let ha = self.check_expr(a, Some(pt))?;
+                                hargs.push(self.coerce_expr(ha, pt)?);
+                            }
+                            Ok(hargs)
+                        })(
+                        );
+                        self.arg_future_output = saved_rfo;
+                        self.try_ok_hint = saved_tok;
+                        self.try_err_hint = saved_terr;
+                        self.expected_closure_sig = saved_csig;
+                        let hargs = hargs_res?;
                         return Ok(HirExpr {
                             kind: HirExprKind::CallDirect {
                                 callee: fid,
@@ -1524,12 +1549,7 @@ impl<'a> BodyChecker<'a> {
                     );
                 }
                 let local_arb_tr = {
-                    let mut ltids: Vec<TraitId> = Vec::new();
-                    for &tid in self.sema.modules[self.mod_id].traits.values() {
-                        if !ltids.contains(&tid) {
-                            ltids.push(tid);
-                        }
-                    }
+                    let mut ltids: Vec<TraitId> = self.sema.local_scope_traits(self.mod_id);
                     if let Some(itid) = self.impl_trait_id {
                         for tid in self.sema.collect_supertraits(itid) {
                             if !ltids.contains(&tid) {
@@ -1719,12 +1739,25 @@ impl<'a> BodyChecker<'a> {
                             dyn_recv
                         };
                         let self_arg = self.coerce_expr(dyn_self_recv, sig.params[0])?;
-                        let mut hargs = Vec::with_capacity(args.len() + 1);
-                        hargs.push(self_arg);
-                        for (a, &pt) in args.iter().zip(sig.params[1..].iter()) {
-                            let ha = self.check_expr(a, Some(pt))?;
-                            hargs.push(self.coerce_expr(ha, pt)?);
-                        }
+                        let saved_rfo = self.arg_future_output.take();
+                        let saved_tok = self.try_ok_hint.take();
+                        let saved_terr = self.try_err_hint.take();
+                        let saved_csig = self.expected_closure_sig.take();
+                        let hargs_res: Result<Vec<HirExpr>, RustError> = (|| {
+                            let mut hargs = Vec::with_capacity(args.len() + 1);
+                            hargs.push(self_arg);
+                            for (a, &pt) in args.iter().zip(sig.params[1..].iter()) {
+                                let ha = self.check_expr(a, Some(pt))?;
+                                hargs.push(self.coerce_expr(ha, pt)?);
+                            }
+                            Ok(hargs)
+                        })(
+                        );
+                        self.arg_future_output = saved_rfo;
+                        self.try_ok_hint = saved_tok;
+                        self.try_err_hint = saved_terr;
+                        self.expected_closure_sig = saved_csig;
+                        let hargs = hargs_res?;
                         return Ok(HirExpr {
                             kind: HirExprKind::CallDirect {
                                 callee: fid,
@@ -1791,10 +1824,10 @@ impl<'a> BodyChecker<'a> {
                             )
                         })
                         .unwrap_or(hrecv.ty);
-                    let cand_tids: Vec<TraitId> = self.sema.modules[self.mod_id]
-                        .traits
-                        .values()
-                        .copied()
+                    let cand_tids: Vec<TraitId> = self
+                        .sema
+                        .local_scope_traits(self.mod_id)
+                        .into_iter()
                         .chain(
                             self.impl_trait_id
                                 .into_iter()
@@ -1869,8 +1902,7 @@ impl<'a> BodyChecker<'a> {
                 };
             }
             let into_expected = expected.or_else(|| {
-                self.solved_call_hints
-                    .get(&self.current_expr_key)
+                self.solved_hint(self.current_expr_key)
                     .filter(|h| h.span == span)
                     .and_then(|h| h.expected_ty.or_else(|| h.generic_types.get("U").copied()))
             });
@@ -2011,21 +2043,25 @@ impl<'a> BodyChecker<'a> {
                 })
                 .or(self.try_ok_hint)
                 .or_else(|| {
-                    self.solved_call_hints
-                        .get(&self.current_expr_key)
+                    self.solved_hint(self.current_expr_key)
                         .filter(|h| h.span == span)
                         .and_then(|h| {
-                            h.generic_types.get("U").copied().or_else(|| {
-                                h.expected_ty
-                                    .and_then(|exp_ty| match self.sema.types.get(exp_ty) {
-                                        TypeKind::Enum(et) => et
-                                            .variants
-                                            .iter()
-                                            .find(|v| v.name == "Ok" && v.fields.len() == 1)
-                                            .map(|v| v.fields[0].ty),
-                                        _ => None,
+                            h.generic_types
+                                .get("U")
+                                .or_else(|| h.generic_types.get("T"))
+                                .copied()
+                                .or_else(|| {
+                                    h.expected_ty.and_then(|exp_ty| {
+                                        match self.sema.types.get(exp_ty) {
+                                            TypeKind::Enum(et) => et
+                                                .variants
+                                                .iter()
+                                                .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                                .map(|v| v.fields[0].ty),
+                                            _ => None,
+                                        }
                                     })
-                            })
+                                })
                         })
                 })
         {

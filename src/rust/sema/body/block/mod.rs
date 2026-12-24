@@ -11,6 +11,7 @@ mod let_pre_init;
 mod let_tuple;
 mod let_tuple_match;
 
+use super::local_items::has_items;
 use super::*;
 use helpers::*;
 pub(crate) use helpers::{patch_provisional_either_block, patch_provisional_either_expr};
@@ -24,17 +25,34 @@ impl<'a> BodyChecker<'a> {
         expected: Option<TypeId>,
         labeled_loop_idx: Option<usize>,
     ) -> Result<HirBlock, RustError> {
-        // Pre-pass block-scoped items (in declaration-friendly order) so local `fn`,
-        // `struct`, `enum`, `const`, `static`, `type`, `mod`, `use` are visible across
-        // the entire block even when defined after their first use.
-        let has_items = block
-            .stmts
-            .iter()
-            .any(|s| matches!(s.kind, StmtKind::Item(_)));
-        let block_wl_start = self.sema.mono_worklist.len();
-        if has_items {
-            self.prepass_local_items(block)?;
+        let propagate_rpit_to_tail = self.rpit_ret_active;
+        self.rpit_ret_active = false;
+        let items_wl_start = has_items(block).then(|| self.sema.mono_worklist.len());
+        let outer_mod = match items_wl_start {
+            Some(_) => Some(self.enter_block_items(block)?),
+            None => None,
+        };
+        let res = self.check_block_inner_body(
+            block,
+            expected,
+            labeled_loop_idx,
+            items_wl_start,
+            propagate_rpit_to_tail,
+        );
+        if let Some(outer) = outer_mod {
+            self.mod_id = outer;
         }
+        res
+    }
+
+    fn check_block_inner_body(
+        &mut self,
+        block: &Block,
+        expected: Option<TypeId>,
+        labeled_loop_idx: Option<usize>,
+        items_wl_start: Option<usize>,
+        propagate_rpit_to_tail: bool,
+    ) -> Result<HirBlock, RustError> {
         let mut stmts = Vec::with_capacity(block.stmts.len());
         type DeferredVecEntry = (LocalId, usize, usize, usize, BTreeMap<String, LocalId>);
         let mut block_deferred_vecs: Vec<DeferredVecEntry> = Vec::new();
@@ -194,13 +212,15 @@ impl<'a> BodyChecker<'a> {
                                 t.clone()
                             }
                         });
-                        let partial_ann = cleaned_ty.as_ref().filter(|t| type_expr_has_infer(t));
                         let mut ann_ty = match &cleaned_ty {
                             Some(t) if !type_expr_has_infer(t) => {
                                 Some(self.sema.resolve_type(t, self.mod_id, self.self_ty)?)
                             }
-                            _ => None,
+                            _ => self.body_type(pat_key(pat)),
                         };
+                        let partial_ann = cleaned_ty
+                            .as_ref()
+                            .filter(|t| ann_ty.is_none() && type_expr_has_infer(t));
                         let mut closure_sig_hint: Option<(Vec<TypeId>, Option<TypeId>)> = None;
                         let mut hint_ty: Option<TypeId> = None;
                         let mut iter_item_hint: Option<TypeId> = None;
@@ -237,14 +257,19 @@ impl<'a> BodyChecker<'a> {
                             self.hint_target_gid = prev_tgid;
                         } else if ann_ty.is_none()
                             && let PatKind::Ident {
-                                name, subpat: None, ..
+                                name,
+                                by_ref,
+                                is_mut,
+                                subpat: None,
                             } = &pat.kind
                         {
                             let rem = &block.stmts[stmt_idx + 1..];
+                            let by_ref_mut = (*by_ref).then_some(*is_mut);
                             if let Some(ie) = init {
                                 (closure_sig_hint, hint_ty, iter_item_hint) = self
                                     .infer_let_ident_hints(
                                         name,
+                                        by_ref_mut,
                                         ie,
                                         rem,
                                         block,
@@ -1647,7 +1672,7 @@ impl<'a> BodyChecker<'a> {
                     let saved_tail_try_ok = self.try_ok_hint;
                     let saved_rpit_active = self.rpit_ret_active;
                     if tail_exp.is_none()
-                        && self.scopes.len() <= top_scope_depth
+                        && (propagate_rpit_to_tail || self.scopes.len() <= top_scope_depth)
                         && self.is_inferring_ret
                         && self.rpit_ret_te.is_some()
                     {
@@ -1772,7 +1797,33 @@ impl<'a> BodyChecker<'a> {
                                     self.pending_arg0_hint = prev_arg0;
                                     res?
                                 } else if !self.rpit_iter_wrapped {
-                                    self.check_iter_expr_with_item_hint(te, ih)?
+                                    let installed = if self.solves_locally()
+                                        && let Some((ref rte, rmod)) = self.rpit_ret_te.clone()
+                                    {
+                                        let solved = crate::rust::sema::infer_cx::solve_expr::solve_generic_call_tree(
+                                            self,
+                                            te,
+                                            None,
+                                            None,
+                                            self.try_ok_hint,
+                                            self.try_err_hint,
+                                            Some((rte, rmod)),
+                                            None,
+                                        );
+                                        if !solved.is_empty() {
+                                            self.solved_call_hints = solved;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                    let res = self.check_iter_expr_with_item_hint(te, ih);
+                                    if installed {
+                                        self.solved_call_hints.clear();
+                                    }
+                                    res?
                                 } else {
                                     self.check_expr(te, tail_exp)?
                                 }
@@ -1924,22 +1975,16 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
-        if has_items && self.sema.mono_worklist.len() > block_wl_start {
-            self.drain_local_worklist(block_wl_start, false);
-        }
-        if has_items {
-            let local_rpits: Vec<FnId> = self
-                .local_fn_restores
-                .last()
-                .map(|r| {
-                    r.iter()
-                        .filter_map(|(name, _)| {
-                            self.sema.modules[self.mod_id].fns.get(name).copied()
-                        })
-                        .filter(|fid| self.sema.pending_rpit_fns.contains_key(fid))
-                        .collect()
-                })
-                .unwrap_or_default();
+        if let Some(block_wl_start) = items_wl_start {
+            if self.sema.mono_worklist.len() > block_wl_start {
+                self.drain_local_worklist(block_wl_start, false);
+            }
+            let local_rpits: Vec<FnId> = self.sema.modules[self.mod_id]
+                .fns
+                .values()
+                .copied()
+                .filter(|fid| self.sema.pending_rpit_fns.contains_key(fid))
+                .collect();
             for rfid in local_rpits {
                 if let Err(e) = self.sema.ensure_rpit_fn_checked(rfid) {
                     self.sema.pending_rpit_fns.remove(&rfid);

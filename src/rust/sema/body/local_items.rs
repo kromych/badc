@@ -1,5 +1,6 @@
 //! Function-local item hoisting (`prepass_local_items`) and local item checking.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -12,7 +13,57 @@ use crate::rust::types::*;
 
 use super::BodyChecker;
 
+/// Whether `block` declares items.
+pub(super) fn has_items(block: &Block) -> bool {
+    block
+        .stmts
+        .iter()
+        .any(|s| matches!(s.kind, StmtKind::Item(_)))
+}
+
 impl<'a> BodyChecker<'a> {
+    /// Registers the items of `block` in a module of their own and enters it, so that they
+    /// stay scoped to the block and visible to items instantiated later. Returns the
+    /// enclosing module, which the caller restores.
+    pub(super) fn enter_block_items(&mut self, block: &Block) -> Result<usize, RustError> {
+        let outer = self.mod_id;
+        let block_mod = self.sema.modules.len();
+        let pm = &self.sema.modules[outer];
+        let scope = crate::rust::sema::ModuleScope {
+            path_prefix: pm.path_prefix.clone(),
+            crate_root: pm.crate_root,
+            parent: Some(outer),
+            is_transparent_scope: true,
+            ..Default::default()
+        };
+        self.sema.modules.push(scope);
+        self.mod_id = block_mod;
+        if let Err(e) = self.prepass_local_items(block) {
+            self.mod_id = outer;
+            return Err(e);
+        }
+        Ok(outer)
+    }
+
+    /// Enters `block` while its types are solved. An error in its items is left for the check
+    /// of the block to report.
+    pub(in crate::rust::sema) fn enter_solved_block(&mut self, block: &Block) -> Option<usize> {
+        if !has_items(block) {
+            return None;
+        }
+        // The module holds the constants; the enclosing scope must not get them.
+        self.local_consts.push(BTreeMap::new());
+        let outer = self.enter_block_items(block).ok();
+        self.local_consts.pop();
+        outer
+    }
+
+    pub(in crate::rust::sema) fn leave_solved_block(&mut self, outer: Option<usize>) {
+        if let Some(outer) = outer {
+            self.mod_id = outer;
+        }
+    }
+
     fn collect_flat_local_items<'b>(stmts: &'b [Stmt], out: &mut Vec<&'b Item>) {
         for st in stmts {
             if let StmtKind::Item(item) = &st.kind {
@@ -27,6 +78,18 @@ impl<'a> BodyChecker<'a> {
                 out.push(item);
             }
         }
+    }
+
+    fn enclosing_non_transparent_mod(&self) -> usize {
+        let mut cur = self.mod_id;
+        while self.sema.modules[cur].is_transparent_scope {
+            if let Some(p) = self.sema.modules[cur].parent {
+                cur = p;
+            } else {
+                break;
+            }
+        }
+        cur
     }
 
     #[inline(never)]
@@ -128,12 +191,9 @@ impl<'a> BodyChecker<'a> {
                             ),
                             tid,
                         );
-                        let prev = self.sema.modules[self.mod_id]
+                        self.sema.modules[self.mod_id]
                             .types
                             .insert(s.name.clone(), tid);
-                        if let Some(r) = self.local_type_restores.last_mut() {
-                            r.push((s.name.clone(), prev));
-                        }
                         reserved_structs.push((si, tid));
                     }
                 }
@@ -242,12 +302,9 @@ impl<'a> BodyChecker<'a> {
                             file: self.file,
                             span: s.span,
                         });
-                        let prev = self.sema.modules[self.mod_id]
+                        self.sema.modules[self.mod_id]
                             .statics
                             .insert(s.name.clone(), (gid, ty));
-                        if let Some(r) = self.local_static_restores.last_mut() {
-                            r.push((s.name.clone(), prev));
-                        }
                         pre_statics.push((si, gid, ty));
                     }
                 }
@@ -557,12 +614,9 @@ impl<'a> BodyChecker<'a> {
                 if let Some(scope) = self.local_consts.last_mut() {
                     scope.insert(c.name.clone(), (stored_cv.clone(), ty));
                 }
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .consts
                     .insert(c.name.clone(), (stored_cv, ty));
-                if let Some(restores) = self.local_const_restores.last_mut() {
-                    restores.push((c.name.clone(), prev));
-                }
             }
             ItemKind::Struct(s) if s.generics.is_empty() => {
                 let ty_id = if let Some(&cached) = self.sema.local_item_types.get(&(
@@ -640,12 +694,9 @@ impl<'a> BodyChecker<'a> {
                     }
                     tid
                 };
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .types
                     .insert(s.name.clone(), ty_id);
-                if let Some(r) = self.local_type_restores.last_mut() {
-                    r.push((s.name.clone(), prev));
-                }
             }
             ItemKind::Enum(e) if e.generics.is_empty() => {
                 let ty_id = if let Some(&cached) = self.sema.local_item_types.get(&(
@@ -747,12 +798,9 @@ impl<'a> BodyChecker<'a> {
                     }
                     tid
                 };
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .types
                     .insert(e.name.clone(), ty_id);
-                if let Some(r) = self.local_type_restores.last_mut() {
-                    r.push((e.name.clone(), prev));
-                }
             }
             ItemKind::Union(u) if u.generics.is_empty() => {
                 let ty_id = if let Some(&cached) = self.sema.local_item_types.get(&(
@@ -799,22 +847,14 @@ impl<'a> BodyChecker<'a> {
                     }
                     tid
                 };
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .types
                     .insert(u.name.clone(), ty_id);
-                if let Some(r) = self.local_type_restores.last_mut() {
-                    r.push((u.name.clone(), prev));
-                }
             }
             ItemKind::Struct(s) if !s.generics.is_empty() => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 let key = (
                     self.file,
-                    self.mod_id,
+                    self.enclosing_non_transparent_mod(),
                     self.cur_local_block_span,
                     s.span,
                     s.name.clone(),
@@ -852,14 +892,9 @@ impl<'a> BodyChecker<'a> {
                     .insert(s.name.clone(), gid);
             }
             ItemKind::Union(u) if !u.generics.is_empty() => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 let key = (
                     self.file,
-                    self.mod_id,
+                    self.enclosing_non_transparent_mod(),
                     self.cur_local_block_span,
                     u.span,
                     u.name.clone(),
@@ -897,14 +932,9 @@ impl<'a> BodyChecker<'a> {
                     .insert(u.name.clone(), gid);
             }
             ItemKind::Enum(e) if !e.generics.is_empty() => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 let key = (
                     self.file,
-                    self.mod_id,
+                    self.enclosing_non_transparent_mod(),
                     self.cur_local_block_span,
                     e.span,
                     e.name.clone(),
@@ -945,14 +975,9 @@ impl<'a> BodyChecker<'a> {
                 if let TypeAliasDecl { name, generics, ty } = __ta.as_ref()
                     && !generics.is_empty() =>
             {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 let key = (
                     self.file,
-                    self.mod_id,
+                    self.enclosing_non_transparent_mod(),
                     self.cur_local_block_span,
                     item.span,
                     name.clone(),
@@ -984,12 +1009,9 @@ impl<'a> BodyChecker<'a> {
                     && generics.is_empty() =>
             {
                 let tid = self.sema.resolve_type(ty, self.mod_id, self.self_ty)?;
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .types
                     .insert(name.clone(), tid);
-                if let Some(r) = self.local_type_restores.last_mut() {
-                    r.push((name.clone(), prev));
-                }
             }
             ItemKind::Impl(imp) if imp.trait_path.is_none() && !imp.generics.is_empty() => {
                 if self.sema.local_impl_spans.insert((
@@ -1052,11 +1074,6 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ItemKind::Trait(t) => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 let key = (self.file, t.span, t.name.clone());
                 let tid = if let Some(&cached) = self.sema.local_traits.get(&key) {
                     cached
@@ -1183,30 +1200,19 @@ impl<'a> BodyChecker<'a> {
                     file: self.file,
                     span: s.span,
                 });
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .statics
                     .insert(s.name.clone(), (gid, ty));
-                if let Some(r) = self.local_static_restores.last_mut() {
-                    r.push((s.name.clone(), prev));
-                }
             }
             ItemKind::Fn(f) if f.generics.is_empty() => {
                 let fid =
                     self.sema
                         .register_local_fn(self.mod_id, self.file, None, f, &item.attrs)?;
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .fns
                     .insert(f.name.clone(), fid);
-                if let Some(r) = self.local_fn_restores.last_mut() {
-                    r.push((f.name.clone(), prev));
-                }
             }
             ItemKind::Fn(f) if !f.generics.is_empty() => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 let gid = GenericFnId(self.sema.generic_fns.len() as u32);
                 self.sema
                     .generic_fns
@@ -1230,12 +1236,9 @@ impl<'a> BodyChecker<'a> {
                 let sub_id =
                     self.sema
                         .populate_inline_local_mod(self.mod_id, self.file, name, inner)?;
-                let prev = self.sema.modules[self.mod_id]
+                self.sema.modules[self.mod_id]
                     .submodules
                     .insert(name.clone(), sub_id);
-                if let Some(r) = self.local_submod_restores.last_mut() {
-                    r.push((name.clone(), prev));
-                }
             }
             ItemKind::Mod(__md) if let ModDecl { name, items: None } = __md.as_ref() => {
                 let path_attr = item.attrs.iter().find_map(|a| {
@@ -1266,20 +1269,12 @@ impl<'a> BodyChecker<'a> {
                         name,
                         &child_items,
                     )?;
-                    let prev = self.sema.modules[self.mod_id]
+                    self.sema.modules[self.mod_id]
                         .submodules
                         .insert(name.clone(), sub_id);
-                    if let Some(r) = self.local_submod_restores.last_mut() {
-                        r.push((name.clone(), prev));
-                    }
                 }
             }
             ItemKind::Use(tree) => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 self.sema.apply_use_tree(self.mod_id, &[], tree);
             }
             ItemKind::ExternCrate(__ec) => {
@@ -1296,21 +1291,13 @@ impl<'a> BodyChecker<'a> {
                         self.sema.resolve_extern_crate(self.mod_id, name)
                     };
                     if let Some(target_mod) = target {
-                        let prev = self.sema.modules[self.mod_id]
+                        self.sema.modules[self.mod_id]
                             .submodules
                             .insert(alloc::string::String::from(bind), target_mod);
-                        if let Some(r) = self.local_submod_restores.last_mut() {
-                            r.push((alloc::string::String::from(bind), prev));
-                        }
                     }
                 }
             }
             ItemKind::ExternBlock(eb) => {
-                if let Some(slot) = self.local_mod_restores.last_mut()
-                    && slot.is_none()
-                {
-                    *slot = Some(self.sema.modules[self.mod_id].clone());
-                }
                 for pair in crate::rust::sema::resolve::extract_link_attrs(&item.attrs) {
                     if !self.sema.native_links.contains(&pair) {
                         self.sema.native_links.push(pair);

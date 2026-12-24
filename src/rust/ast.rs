@@ -358,6 +358,33 @@ pub struct TypeGenericParam {
     pub span: Span,
 }
 
+impl TypeGenericParam {
+    /// The trait bounds in the declaration and its where clause, with their arguments.
+    pub fn declared_bounds(&self) -> impl Iterator<Item = (&Vec<String>, &[GenericArg])> {
+        let with_args = &self.trait_bound_args;
+        let plain = self
+            .trait_bounds
+            .iter()
+            .filter(|p| with_args.iter().all(|(q, _)| q != *p));
+        with_args
+            .iter()
+            .map(|(p, a)| (p, &a[..]))
+            .chain(plain.map(|p| (p, &[][..])))
+    }
+
+    /// Whether `?Sized` lifts the implicit `Sized` bound, here or in a where clause.
+    pub fn may_be_unsized(
+        &self,
+        where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+    ) -> bool {
+        let lifts = |path: &[String]| path.last().is_some_and(|s| s == "?Sized");
+        self.trait_bounds.iter().any(|p| lifts(p))
+            || where_bounds
+                .iter()
+                .any(|(lhs, path, _)| lifts(path) && lhs.as_ident() == Some(&self.name))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConstGenericParam {
     pub name: String,
@@ -392,6 +419,27 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     pub body: Option<alloc::rc::Rc<Block>>,
     pub span: Span,
+}
+
+impl FnDecl {
+    /// Whether the first parameter is `self`, in any of its forms.
+    pub fn has_self(&self) -> bool {
+        match self.params.first() {
+            Some(FnParam::SelfParam { .. }) => true,
+            Some(FnParam::Typed { pat, .. }) => {
+                matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
+            }
+            None => false,
+        }
+    }
+
+    /// The types of the parameters other than `self`.
+    pub fn typed_params(&self) -> impl Iterator<Item = &TypeExpr> {
+        self.params.iter().filter_map(|p| match p {
+            FnParam::Typed { ty, .. } => Some(ty),
+            FnParam::SelfParam { .. } => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -543,6 +591,18 @@ pub struct TypeExpr {
     pub span: Span,
 }
 
+impl TypeExpr {
+    /// The name that is the whole type.
+    pub fn as_ident(&self) -> Option<&str> {
+        match &self.kind {
+            TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
+                Some(&segs[0])
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct QualifiedTypeExpr {
     pub self_ty: Box<TypeExpr>,
@@ -550,6 +610,25 @@ pub struct QualifiedTypeExpr {
     pub trait_args: Vec<GenericArg>,
     pub assoc: String,
     pub args: Vec<GenericArg>,
+}
+
+/// Whether an ABI string names a calling convention of C functions.
+pub fn is_c_abi(abi: Option<&str>) -> bool {
+    matches!(
+        abi.map(|a| a.strip_suffix("-unwind").unwrap_or(a)),
+        Some(
+            "C" | "system"
+                | "cdecl"
+                | "stdcall"
+                | "fastcall"
+                | "thiscall"
+                | "vectorcall"
+                | "win64"
+                | "sysv64"
+                | "efiapi"
+                | "aapcs"
+        )
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -903,6 +982,22 @@ pub struct InlineAsmExpr {
     pub clobber_abis: Vec<String>,
     pub options: AsmOptions,
     pub brace_delim: bool,
+}
+
+impl Expr {
+    /// Whether the syntax denotes a place: a path, a dereference, a field, or an element.
+    pub fn is_place(&self) -> bool {
+        matches!(
+            self.kind,
+            ExprKind::Path { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    ..
+                }
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

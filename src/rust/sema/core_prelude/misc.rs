@@ -192,55 +192,20 @@ pub mod hash {
             }
         }
     }
-    impl Hash for &str { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(*self); } }
     impl Hash for crate::string::String { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { state.write_str(self.as_str()); } }
     impl<T: Hash + ?Sized> Hash for &T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(*self, state); } }
     impl<T: Hash + ?Sized> Hash for &mut T { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
     impl<T: Hash + ?Sized> Hash for crate::boxed::Box<T> { #[inline] fn hash<H: Hasher>(&self, state: &mut H) { Hash::hash(&**self, state); } }
-    impl<T: Hash> Hash for crate::option::Option<T> {
-        #[inline]
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            match self {
-                crate::option::Option::None => state.write_u8(0),
-                crate::option::Option::Some(v) => { state.write_u8(1); Hash::hash(v, state); }
-            }
-        }
-    }
     impl<T: Hash> Hash for crate::vec::Vec<T> {
         #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(self.as_slice(), state);
         }
     }
-    impl<T: Hash> Hash for &[T] {
-        #[inline]
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            Hash::hash(*self, state);
-        }
-    }
     impl<T: Hash, const N: usize> Hash for [T; N] {
         #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
             Hash::hash(self.as_slice(), state);
-        }
-    }
-    impl<T: Hash> Hash for &mut [T] {
-        #[inline]
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            Hash::hash(&**self, state);
-        }
-    }
-    impl<A: Hash> Hash for (A,) {
-        #[inline]
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            Hash::hash(&self.0, state);
-        }
-    }
-    impl<A: Hash, B: Hash> Hash for (A, B) {
-        #[inline]
-        fn hash<H: Hasher>(&self, state: &mut H) {
-            Hash::hash(&self.0, state);
-            Hash::hash(&self.1, state);
         }
     }
     macro_rules! impl_hash_tuple {
@@ -253,12 +218,18 @@ pub mod hash {
             }
         };
     }
+    impl_hash_tuple!(A: 0);
+    impl_hash_tuple!(A: 0, B: 1);
     impl_hash_tuple!(A: 0, B: 1, C: 2);
     impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3);
     impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4);
     impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5);
     impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6);
     impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10);
+    impl_hash_tuple!(A: 0, B: 1, C: 2, D: 3, E: 4, F: 5, G: 6, H: 7, I: 8, J: 9, K: 10, L: 11);
 }
 
 #[macro_export]
@@ -365,12 +336,12 @@ pub mod task {
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RawWaker {
         pub data: *const (),
-        pub vtable: *const RawWakerVTable,
+        pub vtable: &'static RawWakerVTable,
     }
 
     impl RawWaker {
         pub const fn new(data: *const (), vtable: &'static RawWakerVTable) -> RawWaker {
-            RawWaker { data, vtable: vtable as *const RawWakerVTable }
+            RawWaker { data, vtable }
         }
     }
 
@@ -387,31 +358,31 @@ pub mod task {
         pub fn wake(self) {
             let raw = self.raw;
             crate::mem::forget(self);
-            unsafe { ((*raw.vtable).wake)(raw.data); }
+            unsafe { (raw.vtable.wake)(raw.data); }
         }
-        pub fn wake_by_ref(&self) { unsafe { ((*self.raw.vtable).wake_by_ref)(self.raw.data); } }
+        pub fn wake_by_ref(&self) { unsafe { (self.raw.vtable.wake_by_ref)(self.raw.data); } }
         pub fn will_wake(&self, other: &Waker) -> bool {
             if (self.raw.data as usize) != (other.raw.data as usize) {
                 return false;
             }
-            if (self.raw.vtable as usize) == (other.raw.vtable as usize) {
+            let av = self.raw.vtable as *const RawWakerVTable as usize;
+            let bv = other.raw.vtable as *const RawWakerVTable as usize;
+            if av == bv {
                 return true;
             }
-            if (self.raw.vtable as usize) == 0 || (other.raw.vtable as usize) == 0 {
+            if av == 0 || bv == 0 {
                 return false;
             }
-            unsafe {
-                let a = &*self.raw.vtable;
-                let b = &*other.raw.vtable;
-                (a.clone as usize) == (b.clone as usize)
-                    && (a.wake as usize) == (b.wake as usize)
-                    && (a.wake_by_ref as usize) == (b.wake_by_ref as usize)
-                    && (a.drop as usize) == (b.drop as usize)
-            }
+            let a = self.raw.vtable;
+            let b = other.raw.vtable;
+            (a.clone as usize) == (b.clone as usize)
+                && (a.wake as usize) == (b.wake as usize)
+                && (a.wake_by_ref as usize) == (b.wake_by_ref as usize)
+                && (a.drop as usize) == (b.drop as usize)
         }
         pub fn as_raw(&self) -> &RawWaker { &self.raw }
         pub fn data(&self) -> *const () { self.raw.data }
-        pub fn vtable(&self) -> &'static RawWakerVTable { unsafe { &*self.raw.vtable } }
+        pub fn vtable(&self) -> &'static RawWakerVTable { self.raw.vtable }
         pub fn noop() -> &'static Waker {
             fn noop_clone(p: *const ()) -> RawWaker { RawWaker::new(p, &NOOP_VTABLE) }
             fn noop_wake(_: *const ()) {}
@@ -423,15 +394,15 @@ pub mod task {
 
     impl crate::ops::Drop for Waker {
         fn drop(&mut self) {
-            if (self.raw.vtable as usize) != 0 {
-                unsafe { ((*self.raw.vtable).drop)(self.raw.data); }
+            if (self.raw.vtable as *const RawWakerVTable as usize) != 0 {
+                unsafe { (self.raw.vtable.drop)(self.raw.data); }
             }
         }
     }
 
     impl crate::clone::Clone for Waker {
         fn clone(&self) -> Waker {
-            unsafe { Waker { raw: ((*self.raw.vtable).clone)(self.raw.data) } }
+            unsafe { Waker { raw: (self.raw.vtable.clone)(self.raw.data) } }
         }
     }
 
@@ -653,244 +624,275 @@ pub mod future {
     }
 }
 
-impl<T: crate::fmt::Debug> crate::fmt::Debug for crate::option::Option<T> {
-    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        match self {
-            crate::option::Option::Some(v) => {
-                let _ = crate::fmt::Write::write_str(f, "Some(");
-                let _ = crate::fmt::Debug::fmt(v, f);
-                crate::fmt::Write::write_str(f, ")")
-            }
-            crate::option::Option::None => crate::fmt::Write::write_str(f, "None"),
-        }
-    }
-}
 
-impl<T: crate::fmt::Debug, E: crate::fmt::Debug> crate::fmt::Debug for crate::result::Result<T, E> {
-    fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        match self {
-            crate::result::Result::Ok(v) => {
-                let _ = crate::fmt::Write::write_str(f, "Ok(");
-                let _ = crate::fmt::Debug::fmt(v, f);
-                crate::fmt::Write::write_str(f, ")")
-            }
-            crate::result::Result::Err(e) => {
-                let _ = crate::fmt::Write::write_str(f, "Err(");
-                let _ = crate::fmt::Debug::fmt(e, f);
-                crate::fmt::Write::write_str(f, ")")
-            }
-        }
-    }
-}
 
 pub mod time {
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    const NANOS_PER_SEC: u32 = 1_000_000_000;
+
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct Duration {
-        pub secs: u64,
-        pub nanos: u32,
+        secs: u64,
+        nanos: u32,
     }
 
     impl Duration {
         pub const ZERO: Duration = Duration { secs: 0, nanos: 0 };
-        pub const MAX: Duration = Duration { secs: u64::MAX, nanos: 999_999_999 };
+        pub const MAX: Duration = Duration { secs: u64::MAX, nanos: NANOS_PER_SEC - 1 };
+        pub const SECOND: Duration = Duration::from_secs(1);
+        pub const MILLISECOND: Duration = Duration::from_millis(1);
+        pub const MICROSECOND: Duration = Duration::from_micros(1);
+        pub const NANOSECOND: Duration = Duration::from_nanos(1);
 
         pub const fn new(secs: u64, nanos: u32) -> Duration {
-            let extra = (nanos / 1_000_000_000) as u64;
-            Duration {
-                secs: secs + extra,
-                nanos: nanos % 1_000_000_000,
+            match secs.checked_add((nanos / NANOS_PER_SEC) as u64) {
+                Option::Some(secs) => Duration { secs, nanos: nanos % NANOS_PER_SEC },
+                Option::None => panic!("overflow in Duration::new"),
             }
         }
         pub const fn from_secs(secs: u64) -> Duration {
             Duration { secs, nanos: 0 }
         }
         pub const fn from_mins(mins: u64) -> Duration {
-            Duration { secs: mins * 60, nanos: 0 }
+            match mins.checked_mul(60) {
+                Option::Some(secs) => Duration { secs, nanos: 0 },
+                Option::None => panic!("overflow in Duration::from_mins"),
+            }
         }
         pub const fn from_hours(hours: u64) -> Duration {
-            Duration { secs: hours * 3600, nanos: 0 }
+            match hours.checked_mul(60 * 60) {
+                Option::Some(secs) => Duration { secs, nanos: 0 },
+                Option::None => panic!("overflow in Duration::from_hours"),
+            }
         }
         pub const fn from_days(days: u64) -> Duration {
-            Duration { secs: days * 86400, nanos: 0 }
+            match days.checked_mul(24 * 60 * 60) {
+                Option::Some(secs) => Duration { secs, nanos: 0 },
+                Option::None => panic!("overflow in Duration::from_days"),
+            }
         }
         pub const fn from_weeks(weeks: u64) -> Duration {
-            Duration { secs: weeks * 604800, nanos: 0 }
+            match weeks.checked_mul(7 * 24 * 60 * 60) {
+                Option::Some(secs) => Duration { secs, nanos: 0 },
+                Option::None => panic!("overflow in Duration::from_weeks"),
+            }
         }
         pub const fn from_millis(millis: u64) -> Duration {
-            Duration {
-                secs: millis / 1_000,
-                nanos: ((millis % 1_000) * 1_000_000) as u32,
-            }
+            Duration { secs: millis / 1_000, nanos: (millis % 1_000) as u32 * 1_000_000 }
         }
         pub const fn from_micros(micros: u64) -> Duration {
-            Duration {
-                secs: micros / 1_000_000,
-                nanos: ((micros % 1_000_000) * 1_000) as u32,
-            }
+            Duration { secs: micros / 1_000_000, nanos: (micros % 1_000_000) as u32 * 1_000 }
         }
         pub const fn from_nanos(nanos: u64) -> Duration {
-            Duration {
-                secs: nanos / 1_000_000_000,
-                nanos: (nanos % 1_000_000_000) as u32,
+            let unit = NANOS_PER_SEC as u64;
+            Duration { secs: nanos / unit, nanos: (nanos % unit) as u32 }
+        }
+        pub const fn from_nanos_u128(nanos: u128) -> Duration {
+            let unit = NANOS_PER_SEC as u128;
+            let secs = nanos / unit;
+            if secs > u64::MAX as u128 {
+                panic!("overflow in `Duration::from_nanos_u128`");
             }
-        }
-        pub const fn as_secs(&self) -> u64 {
-            self.secs
-        }
-        pub fn as_secs_f64(&self) -> f64 {
-            (self.secs as f64) + ((self.nanos as f64) / 1_000_000_000.0)
-        }
-        pub fn as_secs_f32(&self) -> f32 {
-            (self.secs as f32) + ((self.nanos as f32) / 1_000_000_000.0)
-        }
-        pub const fn subsec_nanos(&self) -> u32 {
-            self.nanos
-        }
-        pub const fn subsec_micros(&self) -> u32 {
-            self.nanos / 1_000
-        }
-        pub const fn subsec_millis(&self) -> u32 {
-            self.nanos / 1_000_000
-        }
-        pub const fn as_millis(&self) -> u128 {
-            (self.secs as u128) * 1_000 + ((self.nanos / 1_000_000) as u128)
-        }
-        pub const fn as_micros(&self) -> u128 {
-            (self.secs as u128) * 1_000_000 + ((self.nanos / 1_000) as u128)
-        }
-        pub const fn as_nanos(&self) -> u128 {
-            (self.secs as u128) * 1_000_000_000 + (self.nanos as u128)
+            Duration { secs: secs as u64, nanos: (nanos % unit) as u32 }
         }
         pub const fn is_zero(&self) -> bool {
             self.secs == 0 && self.nanos == 0
         }
-        pub const fn checked_add(self, rhs: Duration) -> crate::option::Option<Duration> {
-            let mut s = self.secs.wrapping_add(rhs.secs);
-            let mut n = self.nanos + rhs.nanos;
-            if n >= 1_000_000_000 {
-                n -= 1_000_000_000;
-                s = s.wrapping_add(1);
-            }
-            crate::option::Option::Some(Duration { secs: s, nanos: n })
+        pub const fn as_secs(&self) -> u64 {
+            self.secs
         }
-        pub const fn checked_sub(self, rhs: Duration) -> crate::option::Option<Duration> {
-            if self.secs < rhs.secs || (self.secs == rhs.secs && self.nanos < rhs.nanos) {
-                return crate::option::Option::None;
-            }
-            if self.nanos >= rhs.nanos {
-                crate::option::Option::Some(Duration { secs: self.secs - rhs.secs, nanos: self.nanos - rhs.nanos })
-            } else {
-                crate::option::Option::Some(Duration { secs: self.secs - rhs.secs - 1, nanos: self.nanos + 1_000_000_000 - rhs.nanos })
-            }
+        pub const fn subsec_millis(&self) -> u32 {
+            self.nanos / 1_000_000
         }
-        pub const fn abs_diff(self, other: Duration) -> Duration {
-            match self.checked_sub(other) {
-                crate::option::Option::Some(d) => d,
-                crate::option::Option::None => match other.checked_sub(self) {
-                    crate::option::Option::Some(d) => d,
-                    crate::option::Option::None => Duration::ZERO,
+        pub const fn subsec_micros(&self) -> u32 {
+            self.nanos / 1_000
+        }
+        pub const fn subsec_nanos(&self) -> u32 {
+            self.nanos
+        }
+        pub const fn as_millis(&self) -> u128 {
+            self.secs as u128 * 1_000 + self.subsec_millis() as u128
+        }
+        pub const fn as_micros(&self) -> u128 {
+            self.secs as u128 * 1_000_000 + self.subsec_micros() as u128
+        }
+        pub const fn as_nanos(&self) -> u128 {
+            self.secs as u128 * NANOS_PER_SEC as u128 + self.nanos as u128
+        }
+        pub const fn as_secs_f64(&self) -> f64 {
+            self.secs as f64 + self.nanos as f64 / NANOS_PER_SEC as f64
+        }
+        pub const fn as_secs_f32(&self) -> f32 {
+            self.secs as f32 + self.nanos as f32 / NANOS_PER_SEC as f32
+        }
+        pub const fn as_millis_f64(&self) -> f64 {
+            self.secs as f64 * 1e3 + self.nanos as f64 / 1e6
+        }
+        pub const fn as_millis_f32(&self) -> f32 {
+            self.secs as f32 * 1e3 + self.nanos as f32 / 1e6
+        }
+
+        pub const fn checked_add(self, rhs: Duration) -> Option<Duration> {
+            let nanos = self.nanos + rhs.nanos;
+            match self.secs.checked_add(rhs.secs) {
+                Option::None => Option::None,
+                Option::Some(secs) if nanos < NANOS_PER_SEC => Option::Some(Duration { secs, nanos }),
+                Option::Some(secs) => match secs.checked_add(1) {
+                    Option::None => Option::None,
+                    Option::Some(secs) => {
+                        Option::Some(Duration { secs, nanos: nanos - NANOS_PER_SEC })
+                    }
                 },
             }
         }
-        pub const fn saturating_add(self, rhs: Duration) -> Duration {
-            match self.checked_add(rhs) {
-                crate::option::Option::Some(d) => d,
-                crate::option::Option::None => Duration::MAX,
+        pub const fn checked_sub(self, rhs: Duration) -> Option<Duration> {
+            let (nanos, borrow) = if self.nanos >= rhs.nanos {
+                (self.nanos - rhs.nanos, 0)
+            } else {
+                (self.nanos + NANOS_PER_SEC - rhs.nanos, 1)
+            };
+            match self.secs.checked_sub(rhs.secs) {
+                Option::None => Option::None,
+                Option::Some(secs) => match secs.checked_sub(borrow) {
+                    Option::None => Option::None,
+                    Option::Some(secs) => Option::Some(Duration { secs, nanos }),
+                },
             }
         }
-        pub const fn from_nanos_u128(nanos: u128) -> Duration {
-            Duration {
-                secs: (nanos / 1_000_000_000u128) as u64,
-                nanos: (nanos % 1_000_000_000u128) as u32,
+        pub const fn checked_mul(self, rhs: u32) -> Option<Duration> {
+            let nanos = self.nanos as u64 * rhs as u64;
+            let carry = nanos / NANOS_PER_SEC as u64;
+            match self.secs.checked_mul(rhs as u64) {
+                Option::None => Option::None,
+                Option::Some(secs) => match secs.checked_add(carry) {
+                    Option::None => Option::None,
+                    Option::Some(secs) => Option::Some(Duration {
+                        secs,
+                        nanos: (nanos % NANOS_PER_SEC as u64) as u32,
+                    }),
+                },
+            }
+        }
+        pub const fn checked_div(self, rhs: u32) -> Option<Duration> {
+            if rhs == 0 {
+                return Option::None;
+            }
+            let rhs = rhs as u64;
+            // The remaining seconds are divided together with the nanoseconds.
+            let rest = self.secs % rhs * NANOS_PER_SEC as u64 + self.nanos as u64;
+            Option::Some(Duration { secs: self.secs / rhs, nanos: (rest / rhs) as u32 })
+        }
+        pub const fn saturating_add(self, rhs: Duration) -> Duration {
+            match self.checked_add(rhs) {
+                Option::Some(d) => d,
+                Option::None => Duration::MAX,
             }
         }
         pub const fn saturating_sub(self, rhs: Duration) -> Duration {
             match self.checked_sub(rhs) {
-                crate::option::Option::Some(d) => d,
-                crate::option::Option::None => Duration::ZERO,
-            }
-        }
-        pub fn from_secs_f64(secs: f64) -> Duration {
-            if secs <= 0.0 || secs != secs {
-                return Duration::ZERO;
-            }
-            let whole = secs as u64;
-            let frac = secs - (whole as f64);
-            let mut nanos = (frac * 1_000_000_000.0 + 0.5) as u32;
-            let mut s = whole;
-            if nanos >= 1_000_000_000 {
-                nanos -= 1_000_000_000;
-                s = s.saturating_add(1);
-            }
-            Duration { secs: s, nanos }
-        }
-        pub fn from_secs_f32(secs: f32) -> Duration {
-            Duration::from_secs_f64(secs as f64)
-        }
-        pub fn try_from_secs_f64(secs: f64) -> crate::result::Result<Duration, TryFromFloatSecsError> {
-            if secs < 0.0 || secs != secs || secs >= 18446744073709551616.0 {
-                return crate::result::Result::Err(TryFromFloatSecsError);
-            }
-            crate::result::Result::Ok(Duration::from_secs_f64(secs))
-        }
-        pub fn try_from_secs_f32(secs: f32) -> crate::result::Result<Duration, TryFromFloatSecsError> {
-            Duration::try_from_secs_f64(secs as f64)
-        }
-        pub fn mul_f64(self, rhs: f64) -> Duration {
-            Duration::from_secs_f64(self.as_secs_f64() * rhs)
-        }
-        pub fn mul_f32(self, rhs: f32) -> Duration {
-            Duration::from_secs_f64(self.as_secs_f64() * (rhs as f64))
-        }
-        pub fn div_f64(self, rhs: f64) -> Duration {
-            Duration::from_secs_f64(self.as_secs_f64() / rhs)
-        }
-        pub fn div_f32(self, rhs: f32) -> Duration {
-            Duration::from_secs_f64(self.as_secs_f64() / (rhs as f64))
-        }
-        pub fn div_duration_f64(self, rhs: Duration) -> f64 {
-            self.as_secs_f64() / rhs.as_secs_f64()
-        }
-        pub fn div_duration_f32(self, rhs: Duration) -> f32 {
-            (self.as_secs_f64() / rhs.as_secs_f64()) as f32
-        }
-        pub const fn checked_mul(self, rhs: u32) -> crate::option::Option<Duration> {
-            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
-            let prod = total_nanos * (rhs as u128);
-            let s = prod / 1_000_000_000u128;
-            if s > (u64::MAX as u128) {
-                crate::option::Option::None
-            } else {
-                crate::option::Option::Some(Duration {
-                    secs: s as u64,
-                    nanos: (prod % 1_000_000_000u128) as u32,
-                })
+                Option::Some(d) => d,
+                Option::None => Duration::ZERO,
             }
         }
         pub const fn saturating_mul(self, rhs: u32) -> Duration {
             match self.checked_mul(rhs) {
-                crate::option::Option::Some(d) => d,
-                crate::option::Option::None => Duration::MAX,
+                Option::Some(d) => d,
+                Option::None => Duration::MAX,
             }
         }
-        pub const fn checked_div(self, rhs: u32) -> crate::option::Option<Duration> {
-            if rhs == 0 {
-                return crate::option::Option::None;
+        pub const fn abs_diff(self, other: Duration) -> Duration {
+            match self.checked_sub(other) {
+                Option::Some(d) => d,
+                Option::None => other.saturating_sub(self),
             }
-            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
-            let q = total_nanos / (rhs as u128);
-            crate::option::Option::Some(Duration {
-                secs: (q / 1_000_000_000u128) as u64,
-                nanos: (q % 1_000_000_000u128) as u32,
-            })
+        }
+
+        /// The exact value of `secs` rounded to nanoseconds, a tie to the even one.
+        pub const fn try_from_secs_f64(secs: f64) -> Result<Duration, TryFromFloatSecsError> {
+            const MANTISSA_BITS: u32 = 52;
+            if secs < 0.0 {
+                return Result::Err(TryFromFloatSecsError { kind: TryFromFloatSecsErrorKind::Negative });
+            }
+            // 2^64 seconds do not fit.
+            if secs != secs || secs >= 18446744073709551616.0 {
+                return Result::Err(TryFromFloatSecsError {
+                    kind: TryFromFloatSecsErrorKind::OverflowOrNan,
+                });
+            }
+            let bits = secs.to_bits();
+            let mantissa = (bits & ((1 << MANTISSA_BITS) - 1)) | (1 << MANTISSA_BITS);
+            let exponent = ((bits >> MANTISSA_BITS) & 0x7ff) as i32 - 1023 - MANTISSA_BITS as i32;
+            if exponent >= 0 {
+                return Result::Ok(Duration::from_secs(mantissa << exponent));
+            }
+            // Below 2^-32 seconds the nearest number of nanoseconds is zero.
+            if exponent < -84 {
+                return Result::Ok(Duration::ZERO);
+            }
+            let scaled = mantissa as u128 * NANOS_PER_SEC as u128;
+            let floor = scaled >> -exponent;
+            let rest = scaled - (floor << -exponent);
+            let half = 1u128 << (-exponent - 1);
+            let up = rest > half || (rest == half && floor & 1 == 1);
+            Result::Ok(Duration::from_nanos_u128(floor + up as u128))
+        }
+        pub const fn try_from_secs_f32(secs: f32) -> Result<Duration, TryFromFloatSecsError> {
+            Duration::try_from_secs_f64(secs as f64)
+        }
+        pub const fn from_secs_f64(secs: f64) -> Duration {
+            match Duration::try_from_secs_f64(secs) {
+                Result::Ok(d) => d,
+                Result::Err(e) => panic!("{}", e.description()),
+            }
+        }
+        pub const fn from_secs_f32(secs: f32) -> Duration {
+            Duration::from_secs_f64(secs as f64)
+        }
+        pub const fn mul_f64(self, rhs: f64) -> Duration {
+            Duration::from_secs_f64(rhs * self.as_secs_f64())
+        }
+        pub const fn mul_f32(self, rhs: f32) -> Duration {
+            Duration::from_secs_f32(rhs * self.as_secs_f32())
+        }
+        pub const fn div_f64(self, rhs: f64) -> Duration {
+            Duration::from_secs_f64(self.as_secs_f64() / rhs)
+        }
+        pub const fn div_f32(self, rhs: f32) -> Duration {
+            Duration::from_secs_f32(self.as_secs_f32() / rhs)
+        }
+        pub const fn div_duration_f64(self, rhs: Duration) -> f64 {
+            let unit = NANOS_PER_SEC as f64;
+            (self.secs as f64 * unit + self.nanos as f64) / (rhs.secs as f64 * unit + rhs.nanos as f64)
+        }
+        pub const fn div_duration_f32(self, rhs: Duration) -> f32 {
+            let unit = NANOS_PER_SEC as f32;
+            (self.secs as f32 * unit + self.nanos as f32) / (rhs.secs as f32 * unit + rhs.nanos as f32)
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct TryFromFloatSecsError;
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    enum TryFromFloatSecsErrorKind {
+        Negative,
+        OverflowOrNan,
+    }
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct TryFromFloatSecsError {
+        kind: TryFromFloatSecsErrorKind,
+    }
+    impl TryFromFloatSecsError {
+        const fn description(&self) -> &'static str {
+            match self.kind {
+                TryFromFloatSecsErrorKind::Negative => {
+                    "cannot convert float seconds to Duration: value is negative"
+                }
+                TryFromFloatSecsErrorKind::OverflowOrNan => {
+                    "cannot convert float seconds to Duration: value is either too big or NaN"
+                }
+            }
+        }
+    }
     impl crate::fmt::Display for TryFromFloatSecsError {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            crate::fmt::Write::write_str(f, "can not convert float seconds to Duration")
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.pad(self.description())
         }
     }
     impl crate::error::Error for TryFromFloatSecsError {}
@@ -898,70 +900,56 @@ pub mod time {
     impl crate::default::Default for Duration {
         fn default() -> Duration { Duration::ZERO }
     }
-    impl crate::ops::Add<Duration> for Duration {
+    impl crate::ops::Add for Duration {
         type Output = Duration;
-        fn add(self, rhs: Duration) -> Duration { self.saturating_add(rhs) }
+        fn add(self, rhs: Duration) -> Duration {
+            self.checked_add(rhs).expect("overflow when adding durations")
+        }
     }
-    impl crate::ops::AddAssign<Duration> for Duration {
-        fn add_assign(&mut self, rhs: Duration) { *self = self.saturating_add(rhs); }
+    impl crate::ops::AddAssign for Duration {
+        fn add_assign(&mut self, rhs: Duration) { *self = *self + rhs; }
     }
-    impl crate::ops::Sub<Duration> for Duration {
+    impl crate::ops::Sub for Duration {
         type Output = Duration;
-        fn sub(self, rhs: Duration) -> Duration { self.saturating_sub(rhs) }
+        fn sub(self, rhs: Duration) -> Duration {
+            self.checked_sub(rhs).expect("overflow when subtracting durations")
+        }
     }
-    impl crate::ops::SubAssign<Duration> for Duration {
-        fn sub_assign(&mut self, rhs: Duration) { *self = self.saturating_sub(rhs); }
+    impl crate::ops::SubAssign for Duration {
+        fn sub_assign(&mut self, rhs: Duration) { *self = *self - rhs; }
     }
     impl crate::ops::Mul<u32> for Duration {
         type Output = Duration;
         fn mul(self, rhs: u32) -> Duration {
-            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
-            let prod = total_nanos * (rhs as u128);
-            Duration {
-                secs: (prod / 1_000_000_000u128) as u64,
-                nanos: (prod % 1_000_000_000u128) as u32,
-            }
+            self.checked_mul(rhs).expect("overflow when multiplying duration by scalar")
         }
     }
     impl crate::ops::Mul<Duration> for u32 {
         type Output = Duration;
-        fn mul(self, rhs: Duration) -> Duration {
-            crate::ops::Mul::mul(rhs, self)
-        }
+        fn mul(self, rhs: Duration) -> Duration { rhs * self }
     }
     impl crate::ops::MulAssign<u32> for Duration {
-        fn mul_assign(&mut self, rhs: u32) { *self = crate::ops::Mul::mul(*self, rhs); }
+        fn mul_assign(&mut self, rhs: u32) { *self = *self * rhs; }
     }
     impl crate::ops::Div<u32> for Duration {
         type Output = Duration;
         fn div(self, rhs: u32) -> Duration {
-            let total_nanos = (self.secs as u128) * 1_000_000_000u128 + (self.nanos as u128);
-            let q = total_nanos / (rhs as u128);
-            Duration {
-                secs: (q / 1_000_000_000u128) as u64,
-                nanos: (q % 1_000_000_000u128) as u32,
-            }
+            self.checked_div(rhs).expect("divide by zero error when dividing duration by scalar")
         }
     }
     impl crate::ops::DivAssign<u32> for Duration {
-        fn div_assign(&mut self, rhs: u32) { *self = crate::ops::Div::div(*self, rhs); }
+        fn div_assign(&mut self, rhs: u32) { *self = *self / rhs; }
     }
-    impl crate::iter::Sum<Duration> for Duration {
-        fn sum<I: crate::iter::Iterator<Item = Duration>>(mut iter: I) -> Duration {
-            let mut acc = Duration::ZERO;
-            while let crate::option::Option::Some(d) = iter.next() {
-                acc = acc + d;
-            }
-            acc
+    impl crate::iter::Sum for Duration {
+        fn sum<I: Iterator<Item = Duration>>(iter: I) -> Duration {
+            iter.fold(Duration::ZERO, |acc, d| {
+                acc.checked_add(d).expect("overflow in iter::sum over durations")
+            })
         }
     }
     impl<'a> crate::iter::Sum<&'a Duration> for Duration {
-        fn sum<I: crate::iter::Iterator<Item = &'a Duration>>(mut iter: I) -> Duration {
-            let mut acc = Duration::ZERO;
-            while let crate::option::Option::Some(d) = iter.next() {
-                acc = acc + *d;
-            }
-            acc
+        fn sum<I: Iterator<Item = &'a Duration>>(iter: I) -> Duration {
+            iter.copied().sum()
         }
     }
 
@@ -983,11 +971,9 @@ pub mod time {
         fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: *mut u64);
     }
 
+    /// The time since the origin of the monotonic clock.
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-    pub struct Instant {
-        secs: u64,
-        nanos: u32,
-    }
+    pub struct Instant(Duration);
 
     impl Instant {
         pub fn now() -> Instant {
@@ -1000,14 +986,14 @@ pub mod time {
                     let _ = QueryPerformanceFrequency(&mut freq as *mut i64);
                 }
                 if freq <= 0 || ctr <= 0 {
-                    return Instant { secs: 0, nanos: 0 };
+                    return Instant(Duration { secs: 0, nanos: 0 });
                 }
                 let c = ctr as u64;
                 let f = freq as u64;
                 let secs = c / f;
                 let rem = c % f;
                 let nanos = (((rem as u128) * 1_000_000_000u128) / (f as u128)) as u32;
-                return Instant { secs, nanos };
+                return Instant(Duration { secs, nanos });
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -1017,82 +1003,53 @@ pub mod time {
                 #[cfg(not(target_os = "macos"))]
                 let clk: i32 = 1;
                 unsafe { let _ = clock_gettime(clk, &mut ts as *mut __Timespec); }
-                Instant {
+                Instant(Duration {
                     secs: if ts.tv_sec > 0 { ts.tv_sec as u64 } else { 0 },
                     nanos: if ts.tv_nsec > 0 { ts.tv_nsec as u32 } else { 0 },
-                }
+                })
             }
         }
         pub fn duration_since(&self, earlier: Instant) -> Duration {
             self.saturating_duration_since(earlier)
         }
-        pub fn checked_duration_since(&self, earlier: Instant) -> crate::option::Option<Duration> {
-            if self.secs < earlier.secs || (self.secs == earlier.secs && self.nanos < earlier.nanos) {
-                return crate::option::Option::None;
-            }
-            if self.nanos >= earlier.nanos {
-                crate::option::Option::Some(Duration { secs: self.secs - earlier.secs, nanos: self.nanos - earlier.nanos })
-            } else {
-                crate::option::Option::Some(Duration { secs: self.secs - earlier.secs - 1, nanos: self.nanos + 1_000_000_000 - earlier.nanos })
-            }
+        pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> {
+            self.0.checked_sub(earlier.0)
         }
         pub fn saturating_duration_since(&self, earlier: Instant) -> Duration {
-            match self.checked_duration_since(earlier) {
-                crate::option::Option::Some(d) => d,
-                crate::option::Option::None => Duration::ZERO,
-            }
+            self.0.saturating_sub(earlier.0)
         }
         pub fn elapsed(&self) -> Duration {
             Instant::now().saturating_duration_since(*self)
         }
-        pub fn checked_add(&self, duration: Duration) -> crate::option::Option<Instant> {
-            let mut s = self.secs.checked_add(duration.secs)?;
-            let mut n = self.nanos + duration.nanos;
-            if n >= 1_000_000_000 {
-                n -= 1_000_000_000;
-                s = s.checked_add(1)?;
-            }
-            crate::option::Option::Some(Instant { secs: s, nanos: n })
+        pub fn checked_add(&self, duration: Duration) -> Option<Instant> {
+            self.0.checked_add(duration).map(Instant)
         }
-        pub fn checked_sub(&self, duration: Duration) -> crate::option::Option<Instant> {
-            if self.secs < duration.secs || (self.secs == duration.secs && self.nanos < duration.nanos) {
-                return crate::option::Option::None;
-            }
-            if self.nanos >= duration.nanos {
-                crate::option::Option::Some(Instant { secs: self.secs - duration.secs, nanos: self.nanos - duration.nanos })
-            } else {
-                crate::option::Option::Some(Instant { secs: self.secs - duration.secs - 1, nanos: self.nanos + 1_000_000_000 - duration.nanos })
-            }
+        pub fn checked_sub(&self, duration: Duration) -> Option<Instant> {
+            self.0.checked_sub(duration).map(Instant)
         }
     }
 
     impl crate::ops::Add<Duration> for Instant {
         type Output = Instant;
         fn add(self, other: Duration) -> Instant {
-            self.checked_add(other).unwrap()
+            self.checked_add(other).expect("overflow when adding duration to instant")
         }
+    }
+    impl crate::ops::AddAssign<Duration> for Instant {
+        fn add_assign(&mut self, other: Duration) { *self = *self + other; }
     }
     impl crate::ops::Sub<Duration> for Instant {
         type Output = Instant;
         fn sub(self, other: Duration) -> Instant {
-            self.checked_sub(other).unwrap()
-        }
-    }
-    impl crate::ops::Sub<Instant> for Instant {
-        type Output = Duration;
-        fn sub(self, other: Instant) -> Duration {
-            self.saturating_duration_since(other)
-        }
-    }
-    impl crate::ops::AddAssign<Duration> for Instant {
-        fn add_assign(&mut self, other: Duration) {
-            *self = self.checked_add(other).unwrap();
+            self.checked_sub(other).expect("overflow when subtracting duration from instant")
         }
     }
     impl crate::ops::SubAssign<Duration> for Instant {
-        fn sub_assign(&mut self, other: Duration) {
-            *self = self.checked_sub(other).unwrap();
-        }
+        fn sub_assign(&mut self, other: Duration) { *self = *self - other; }
+    }
+    impl crate::ops::Sub<Instant> for Instant {
+        type Output = Duration;
+        fn sub(self, other: Instant) -> Duration { self.saturating_duration_since(other) }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -1151,78 +1108,42 @@ pub mod time {
             }
         }
 
-        pub fn duration_since(&self, earlier: SystemTime) -> crate::result::Result<Duration, SystemTimeError> {
-            if self.secs < earlier.secs || (self.secs == earlier.secs && self.nanos < earlier.nanos) {
-                let d = if earlier.nanos >= self.nanos {
-                    Duration {
-                        secs: ((earlier.secs as i128) - (self.secs as i128)) as u64,
-                        nanos: earlier.nanos - self.nanos,
-                    }
-                } else {
-                    Duration {
-                        secs: ((earlier.secs as i128) - (self.secs as i128) - 1) as u64,
-                        nanos: earlier.nanos + 1_000_000_000 - self.nanos,
-                    }
-                };
-                return crate::result::Result::Err(SystemTimeError(d));
+        const fn __unix_nanos(&self) -> i128 {
+            self.secs as i128 * NANOS_PER_SEC as i128 + self.nanos as i128
+        }
+
+        const fn __from_unix_nanos(nanos: i128) -> Option<SystemTime> {
+            let secs = nanos.div_euclid(NANOS_PER_SEC as i128);
+            if secs < i64::MIN as i128 || secs > i64::MAX as i128 {
+                return Option::None;
             }
-            if self.nanos >= earlier.nanos {
-                crate::result::Result::Ok(Duration {
-                    secs: ((self.secs as i128) - (earlier.secs as i128)) as u64,
-                    nanos: self.nanos - earlier.nanos,
-                })
-            } else {
-                crate::result::Result::Ok(Duration {
-                    secs: ((self.secs as i128) - (earlier.secs as i128) - 1) as u64,
-                    nanos: self.nanos + 1_000_000_000 - earlier.nanos,
-                })
-            }
+            let nanos = nanos.rem_euclid(NANOS_PER_SEC as i128) as u32;
+            Option::Some(SystemTime { secs: secs as i64, nanos })
+        }
+
+        pub fn duration_since(&self, earlier: SystemTime) -> Result<Duration, SystemTimeError> {
+            let nanos = self.__unix_nanos() - earlier.__unix_nanos();
+            let d = Duration::from_nanos_u128(nanos.unsigned_abs());
+            if nanos >= 0 { Result::Ok(d) } else { Result::Err(SystemTimeError(d)) }
         }
 
         pub fn elapsed(&self) -> crate::result::Result<Duration, SystemTimeError> {
             SystemTime::now().duration_since(*self)
         }
 
-        pub fn checked_add(&self, duration: Duration) -> crate::option::Option<SystemTime> {
-            let total_nanos = (self.nanos as u64) + (duration.nanos as u64);
-            let carry = (total_nanos / 1_000_000_000) as i128;
-            let nanos = (total_nanos % 1_000_000_000) as u32;
-            let total_secs = (self.secs as i128) + (duration.secs as i128) + carry;
-            if total_secs >= (i64::MIN as i128) && total_secs <= (i64::MAX as i128) {
-                crate::option::Option::Some(SystemTime {
-                    secs: total_secs as i64,
-                    nanos,
-                })
-            } else {
-                crate::option::Option::None
-            }
+        pub fn checked_add(&self, duration: Duration) -> Option<SystemTime> {
+            SystemTime::__from_unix_nanos(self.__unix_nanos() + duration.as_nanos() as i128)
         }
 
-        pub fn checked_sub(&self, duration: Duration) -> crate::option::Option<SystemTime> {
-            let (nanos, borrow) = if self.nanos >= duration.nanos {
-                (self.nanos - duration.nanos, 0i128)
-            } else {
-                (self.nanos + 1_000_000_000 - duration.nanos, 1i128)
-            };
-            let total_secs = (self.secs as i128) - (duration.secs as i128) - borrow;
-            if total_secs >= (i64::MIN as i128) && total_secs <= (i64::MAX as i128) {
-                crate::option::Option::Some(SystemTime {
-                    secs: total_secs as i64,
-                    nanos,
-                })
-            } else {
-                crate::option::Option::None
-            }
+        pub fn checked_sub(&self, duration: Duration) -> Option<SystemTime> {
+            SystemTime::__from_unix_nanos(self.__unix_nanos() - duration.as_nanos() as i128)
         }
     }
 
     impl crate::ops::Add<Duration> for SystemTime {
         type Output = SystemTime;
         fn add(self, rhs: Duration) -> SystemTime {
-            match self.checked_add(rhs) {
-                crate::option::Option::Some(t) => t,
-                crate::option::Option::None => panic!("overflow when adding duration to system time"),
-            }
+            self.checked_add(rhs).expect("overflow when adding duration to instant")
         }
     }
 
@@ -1235,10 +1156,7 @@ pub mod time {
     impl crate::ops::Sub<Duration> for SystemTime {
         type Output = SystemTime;
         fn sub(self, rhs: Duration) -> SystemTime {
-            match self.checked_sub(rhs) {
-                crate::option::Option::Some(t) => t,
-                crate::option::Option::None => panic!("overflow when subtracting duration from system time"),
-            }
+            self.checked_sub(rhs).expect("overflow when subtracting duration from instant")
         }
     }
 
@@ -1249,143 +1167,73 @@ pub mod time {
     }
 }
 
-macro_rules! impl_int_try_from_uu {
-    ($src:ty => $($dst:ty),*) => {
-        $(
-            impl crate::convert::TryFrom<$src> for $dst {
-                type Error = crate::num::TryFromIntError;
-                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
-                    if (v as u128) <= (<$dst>::MAX as u128) {
-                        crate::result::Result::Ok(v as $dst)
-                    } else {
-                        crate::result::Result::Err(crate::num::TryFromIntError)
-                    }
+/// `TryFrom` for each pair of integer types without `From`.
+macro_rules! __try_from_integer {
+    ($($src:ty => $($dst:ty)*;)*) => { $($(
+        impl crate::convert::TryFrom<$src> for $dst {
+            type Error = crate::num::TryFromIntError;
+            #[inline]
+            fn try_from(value: $src) -> Result<$dst, crate::num::TryFromIntError> {
+                let result = value as $dst;
+                // Equal bits with different signs are different values.
+                if result as $src == value && (result < 0) == (value < 0) {
+                    Ok(result)
+                } else {
+                    Err(crate::num::TryFromIntError::__out_of_range(value < 0))
                 }
             }
-        )*
-    };
-}
-macro_rules! impl_int_try_from_su {
-    ($src:ty => $($dst:ty),*) => {
-        $(
-            impl crate::convert::TryFrom<$src> for $dst {
-                type Error = crate::num::TryFromIntError;
-                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
-                    if v >= 0 && (v as u128) <= (<$dst>::MAX as u128) {
-                        crate::result::Result::Ok(v as $dst)
-                    } else {
-                        crate::result::Result::Err(crate::num::TryFromIntError)
-                    }
-                }
-            }
-        )*
-    };
-}
-macro_rules! impl_int_try_from_us {
-    ($src:ty => $($dst:ty),*) => {
-        $(
-            impl crate::convert::TryFrom<$src> for $dst {
-                type Error = crate::num::TryFromIntError;
-                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
-                    if (v as u128) <= (<$dst>::MAX as u128) {
-                        crate::result::Result::Ok(v as $dst)
-                    } else {
-                        crate::result::Result::Err(crate::num::TryFromIntError)
-                    }
-                }
-            }
-        )*
-    };
-}
-macro_rules! impl_int_try_from_ss {
-    ($src:ty => $($dst:ty),*) => {
-        $(
-            impl crate::convert::TryFrom<$src> for $dst {
-                type Error = crate::num::TryFromIntError;
-                fn try_from(v: $src) -> crate::result::Result<$dst, crate::num::TryFromIntError> {
-                    if (v as i128) >= (<$dst>::MIN as i128) && (v as i128) <= (<$dst>::MAX as i128) {
-                        crate::result::Result::Ok(v as $dst)
-                    } else {
-                        crate::result::Result::Err(crate::num::TryFromIntError)
-                    }
-                }
-            }
-        )*
-    };
-}
-
-impl_int_try_from_uu!(u8 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_uu!(u16 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_uu!(u32 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_uu!(u64 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_uu!(usize => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_uu!(u128 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_su!(i8 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_su!(i16 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_su!(i32 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_su!(i64 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_su!(isize => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_su!(i128 => u8, u16, u32, u64, usize, u128);
-impl_int_try_from_us!(u8 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_us!(u16 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_us!(u32 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_us!(u64 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_us!(usize => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_us!(u128 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_ss!(i8 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_ss!(i16 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_ss!(i32 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_ss!(i64 => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_ss!(isize => i8, i16, i32, i64, isize, i128);
-impl_int_try_from_ss!(i128 => i8, i16, i32, i64, isize, i128);
-
-impl crate::convert::TryFrom<char> for u8 {
-    type Error = crate::num::TryFromIntError;
-    fn try_from(c: char) -> crate::result::Result<u8, crate::num::TryFromIntError> {
-        let v = c as u32;
-        if v <= 255 {
-            crate::result::Result::Ok(v as u8)
-        } else {
-            crate::result::Result::Err(crate::num::TryFromIntError)
         }
-    }
+    )*)* };
 }
-impl crate::convert::TryFrom<u8> for bool {
-    type Error = crate::num::TryFromIntError;
-    fn try_from(v: u8) -> crate::result::Result<bool, crate::num::TryFromIntError> {
-        match v {
-            0 => crate::result::Result::Ok(false),
-            1 => crate::result::Result::Ok(true),
-            _ => crate::result::Result::Err(crate::num::TryFromIntError),
+__try_from_integer! {
+    i8 => u8 u16 u32 u64 u128 usize;
+    i16 => i8 u8 u16 u32 u64 u128 usize;
+    i32 => i8 i16 isize u8 u16 u32 u64 u128 usize;
+    i64 => i8 i16 i32 isize u8 u16 u32 u64 u128 usize;
+    i128 => i8 i16 i32 i64 isize u8 u16 u32 u64 u128 usize;
+    isize => i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 usize;
+    u8 => i8;
+    u16 => i8 i16 isize u8;
+    u32 => i8 i16 i32 isize u8 u16 usize;
+    u64 => i8 i16 i32 i64 isize u8 u16 u32 usize;
+    u128 => i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize;
+    usize => i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128;
+}
+macro_rules! __bool_try_from_integer {
+    ($($src:ty)*) => { $(
+        impl crate::convert::TryFrom<$src> for bool {
+            type Error = crate::num::TryFromIntError;
+            fn try_from(value: $src) -> Result<bool, crate::num::TryFromIntError> {
+                match value {
+                    0 => Ok(false),
+                    1 => Ok(true),
+                    _ => Err(crate::num::TryFromIntError::__out_of_range(value < 0)),
+                }
+            }
         }
-    }
+    )* };
 }
+__bool_try_from_integer!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128);
+
+macro_rules! __integer_try_from_char {
+    ($($dst:ty)*) => { $(
+        impl crate::convert::TryFrom<char> for $dst {
+            type Error = crate::char::TryFromCharError;
+            fn try_from(c: char) -> Result<$dst, crate::char::TryFromCharError> {
+                match <$dst>::try_from(c as u32) {
+                    Ok(value) => Ok(value),
+                    Err(_) => Err(crate::char::TryFromCharError(())),
+                }
+            }
+        }
+    )* };
+}
+__integer_try_from_char!(u8 u16 usize);
 impl crate::convert::TryFrom<u32> for char {
     type Error = crate::char::CharTryFromError;
-    fn try_from(v: u32) -> crate::result::Result<char, crate::char::CharTryFromError> {
-        match crate::char::from_u32(v) {
-            crate::option::Option::Some(c) => crate::result::Result::Ok(c),
-            crate::option::Option::None => crate::result::Result::Err(crate::char::CharTryFromError),
-        }
+    fn try_from(value: u32) -> Result<char, crate::char::CharTryFromError> {
+        crate::char::from_u32(value).ok_or(crate::char::CharTryFromError(()))
     }
-}
-impl crate::convert::TryFrom<u8> for char {
-    type Error = crate::convert::Infallible;
-    fn try_from(b: u8) -> crate::result::Result<char, crate::convert::Infallible> {
-        crate::result::Result::Ok(b as char)
-    }
-}
-impl crate::convert::TryFrom<char> for u32 {
-    type Error = crate::convert::Infallible;
-    fn try_from(c: char) -> crate::result::Result<u32, crate::convert::Infallible> {
-        crate::result::Result::Ok(c as u32)
-    }
-}
-impl crate::convert::From<u8> for char {
-    fn from(b: u8) -> char { b as char }
-}
-impl crate::convert::From<char> for u32 {
-    fn from(c: char) -> u32 { c as u32 }
 }
 
 #[repr(transparent)]
@@ -1499,8 +1347,6 @@ pub mod error {
             crate::any::TypeId::of::<Self>()
         }
     }
-    impl Error for crate::string::String {}
-    impl Error for &str {}
     impl<T: Error + ?Sized> Error for &T {
         fn source(&self) -> crate::option::Option<&dyn Error> {
             (**self).source()

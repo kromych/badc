@@ -66,13 +66,22 @@ pub mod char {
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-    pub struct CharTryFromError;
+    pub struct CharTryFromError(pub(crate) ());
     impl crate::fmt::Display for CharTryFromError {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Write::write_str(f, "converted integer out of range for `char`")
         }
     }
     impl crate::error::Error for CharTryFromError {}
+
+    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    pub struct TryFromCharError(pub(crate) ());
+    impl crate::fmt::Display for TryFromCharError {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.pad("unicode code point out of range")
+        }
+    }
+    impl crate::error::Error for TryFromCharError {}
 
     #[derive(Clone)]
     pub struct EscapeDebug {
@@ -395,7 +404,10 @@ pub mod char {
         unsafe { crate::mem::transmute::<u32, char>(i) }
     }
     pub const fn from_digit(num: u32, radix: u32) -> Option<char> {
-        if radix < 2 || radix > 36 || num >= radix {
+        if radix > 36 {
+            panic!("from_digit: radix is too high (maximum 36)");
+        }
+        if num >= radix {
             return Option::None;
         }
         let c = if num < 10 { (b'0' as u32) + num } else { (b'a' as u32) + (num - 10) };
@@ -494,18 +506,6 @@ pub mod u64 { pub const MIN: u64 = 0; pub const MAX: u64 = 18446744073709551615;
 pub mod u128 { pub const MIN: u128 = 0; pub const MAX: u128 = 340282366920938463463374607431768211455; pub const BITS: u32 = 128; }
 pub mod usize { pub const MIN: usize = 0; pub const MAX: usize = 18446744073709551615; pub const BITS: u32 = 64; }
 
-impl crate::convert::AsRef<crate::ffi::OsStr> for &crate::path::Path {
-    fn as_ref(&self) -> &crate::ffi::OsStr { self.as_os_str() }
-}
-impl crate::convert::AsRef<crate::ffi::OsStr> for &crate::path::PathBuf {
-    fn as_ref(&self) -> &crate::ffi::OsStr { self.as_os_str() }
-}
-impl crate::convert::AsRef<crate::path::Path> for &crate::path::Path {
-    fn as_ref(&self) -> &crate::path::Path { *self }
-}
-impl crate::convert::AsRef<crate::path::Path> for &crate::path::PathBuf {
-    fn as_ref(&self) -> &crate::path::Path { self.as_path() }
-}
 
 pub mod proc_macro {
     use crate::string::String;

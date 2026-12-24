@@ -302,6 +302,11 @@ impl<'a> BodyChecker<'a> {
                     return Some(t);
                 }
             }
+            if arms.len() >= 2 {
+                return crate::rust::sema::infer_cx::solve_expr_stmts::solve_match_arms_ty(
+                    self, sty, arms, span,
+                );
+            }
             None
         });
         if res_ty.is_none()
@@ -1259,6 +1264,70 @@ impl<'a> BodyChecker<'a> {
                     } {
                         4u8
                     } else if is_deferred_ok_arm(&a.body)
+                        || {
+                            let mut tail_e = &a.body;
+                            while let ExprKind::Block { block, .. } = &tail_e.kind {
+                                if let Some(t) = block.tail.as_deref() {
+                                    tail_e = t;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let variant_segs_opt = match &tail_e.kind {
+                                ExprKind::Call { callee, .. } => match &callee.kind {
+                                    ExprKind::Path { segs, args }
+                                        if args.parent_ty_args().is_empty()
+                                            && args.ty_args().is_empty() =>
+                                    {
+                                        Some(segs.as_slice())
+                                    }
+                                    _ => None,
+                                },
+                                ExprKind::Path { segs, args }
+                                    if args.parent_ty_args().is_empty()
+                                        && args.ty_args().is_empty() =>
+                                {
+                                    Some(segs.as_slice())
+                                }
+                                _ => None,
+                            };
+                            variant_segs_opt.is_some_and(|segs| {
+                                let Some((raw_gid, vidx)) =
+                                    self.sema.resolve_generic_enum_variant_path(segs, self.mod_id)
+                                else {
+                                    return false;
+                                };
+                                let gid = self.sema.unwrap_generic_type_alias(raw_gid);
+                                let tpl = &self.sema.generic_types[gid.0 as usize];
+                                let GenericTypeKind::Enum(ed) = &tpl.kind else {
+                                    return false;
+                                };
+                                let Some(v) = ed.variants.get(vidx) else {
+                                    return false;
+                                };
+                                tpl.generics.iter().any(|gp| {
+                                    let GenericParam::Type(tp) = gp else {
+                                        return false;
+                                    };
+                                    if tp.default.is_some() {
+                                        return false;
+                                    }
+                                    match &v.kind {
+                                        StructKind::Unit => true,
+                                        StructKind::Tuple(fs) => !fs.iter().any(|f| {
+                                            super::super::ast_util::type_expr_mentions_ident(
+                                                &f.ty, &tp.name,
+                                            )
+                                        }),
+                                        StructKind::Named(fs) => !fs.iter().any(|f| {
+                                            super::super::ast_util::type_expr_mentions_ident(
+                                                &f.ty, &tp.name,
+                                            )
+                                        }),
+                                    }
+                                })
+                            })
+                        }
                         || (self.expr_has_unbound_generic_ret(&a.body)
                             && !matches!(
                                 &a.body.kind,

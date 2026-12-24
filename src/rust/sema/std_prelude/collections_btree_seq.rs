@@ -869,6 +869,20 @@
             }
         }
 
+        /// The bounds of a range must be in order.
+        pub(super) fn __check_range<T: ?Sized + Ord, R: crate::ops::RangeBounds<T>>(range: &R, collection: &str) {
+            use crate::ops::Bound::{Excluded, Included};
+            match (range.start_bound(), range.end_bound()) {
+                (Excluded(s), Excluded(e)) if s == e => {
+                    panic!("range start and end are equal and excluded in {}", collection)
+                }
+                (Included(s) | Excluded(s), Included(e) | Excluded(e)) if s > e => {
+                    panic!("range start is greater than range end in {}", collection)
+                }
+                _ => {}
+            }
+        }
+
         pub struct Range<K, V> {
             inner: Iter<K, V>,
         }
@@ -1164,6 +1178,14 @@
             where
                 K: Borrow<T>,
             {
+                __check_range(&range, "BTreeMap");
+                self.__ordered_range(range)
+            }
+
+            pub(super) fn __ordered_range<T: ?Sized + Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
+            where
+                K: Borrow<T>,
+            {
                 let mut it = Iter::empty();
                 if (self.root as usize) == 0 {
                     return Range { inner: it };
@@ -1336,7 +1358,7 @@
                 Range { inner: it }
             }
 
-            pub fn range_mut<T: Ord, R: crate::ops::RangeBounds<T>>(
+            pub fn range_mut<T: ?Sized + Ord, R: crate::ops::RangeBounds<T>>(
                 &mut self,
                 range: R,
             ) -> RangeMut<K, V>
@@ -1879,7 +1901,8 @@
             where
                 T: Borrow<K>,
             {
-                Range { inner: self.map.range(range) }
+                super::btree_map::__check_range(&range, "BTreeSet");
+                Range { inner: self.map.__ordered_range(range) }
             }
             pub fn difference(&self, other: &BTreeSet<T>) -> Difference<T> {
                 Difference { a: self.iter(), b: other }
@@ -2023,190 +2046,247 @@
     }
 
     pub mod vec_deque {
+        use crate::alloc::{TryReserveError, TryReserveErrorKind};
+        use crate::cmp::{Ord, Ordering, PartialEq, PartialOrd, max, min};
+        use crate::iter::{
+            DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, FusedIterator,
+            IntoIterator, Iterator,
+        };
+        use crate::ops::{Range, RangeBounds};
         use crate::option::Option;
+        use crate::ptr;
+        use crate::result::Result;
+        use crate::slice::{SliceIter, SliceIterMut};
         use crate::vec::Vec;
 
+        /// A ring buffer: element `i` is at position `head + i` modulo the capacity of `buf`,
+        /// which owns the allocation and has length 0 as a vector.
         pub struct VecDeque<T> {
-            buf: *mut T,
+            buf: Vec<T>,
             head: usize,
             len: usize,
-            cap: usize,
+        }
+
+        struct DropSlice<T>(*mut [T]);
+
+        impl<T> crate::ops::Drop for DropSlice<T> {
+            fn drop(&mut self) {
+                unsafe { ptr::drop_in_place(self.0) };
+            }
+        }
+
+        /// Drops two slices, the second one also if a destructor in the first one panics.
+        unsafe fn drop_slices<T>((first, second): (*mut [T], *mut [T])) {
+            let _second = DropSlice(second);
+            unsafe { ptr::drop_in_place(first) };
         }
 
         impl<T> VecDeque<T> {
             pub const fn new() -> VecDeque<T> {
-                VecDeque {
-                    buf: 8 as *mut T,
-                    head: 0,
-                    len: 0,
-                    cap: 0,
-                }
+                VecDeque { buf: Vec::new(), head: 0, len: 0 }
             }
 
             pub fn with_capacity(capacity: usize) -> VecDeque<T> {
-                if capacity == 0 {
-                    return VecDeque::new();
-                }
-                let mut c: usize = 4;
-                while c < capacity {
-                    c *= 2;
-                }
-                let elem_sz = crate::mem::size_of::<T>();
-                let align = crate::mem::align_of::<T>();
-                let ptr = if elem_sz == 0 {
-                    align as *mut T
-                } else if align > 16 {
-                    unsafe {
-                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                            c * elem_sz,
-                            align,
-                        )) as *mut T
-                    }
-                } else {
-                    unsafe { crate::alloc::malloc(c * elem_sz) as *mut T }
-                };
-                VecDeque {
-                    buf: ptr,
-                    head: 0,
-                    len: 0,
-                    cap: c,
-                }
+                VecDeque { buf: Vec::with_capacity(capacity), head: 0, len: 0 }
             }
 
             pub fn len(&self) -> usize { self.len }
             pub fn is_empty(&self) -> bool { self.len == 0 }
-            pub fn capacity(&self) -> usize { self.cap }
+            pub fn capacity(&self) -> usize { self.buf.capacity() }
+
+            fn ptr(&self) -> *mut T {
+                self.buf.as_ptr() as *mut T
+            }
+
+            /// The position `n` elements after position `at`; both are at most the capacity.
+            fn wrap_add(&self, at: usize, n: usize) -> usize {
+                let (sum, cap) = (at.wrapping_add(n), self.capacity());
+                if sum >= cap { sum - cap } else { sum }
+            }
+
+            fn wrap_sub(&self, at: usize, n: usize) -> usize {
+                self.wrap_add(at, self.capacity() - n)
+            }
+
+            fn position(&self, index: usize) -> usize {
+                self.wrap_add(self.head, index)
+            }
+
+            unsafe fn slot(&self, index: usize) -> *mut T {
+                unsafe { self.ptr().add(self.position(index)) }
+            }
+
+            /// The elements of `range` as two slices of the buffer, the second one at its start.
+            fn parts(&self, range: Range<usize>) -> (*mut [T], *mut [T]) {
+                let (at, len) = (self.position(range.start), range.end - range.start);
+                let first = min(len, self.capacity() - at);
+                let p = self.ptr();
+                (
+                    ptr::slice_from_raw_parts_mut(unsafe { p.add(at) }, first),
+                    ptr::slice_from_raw_parts_mut(p, len - first),
+                )
+            }
+
+            /// Copies `len` elements from position `src` to position `dst`; the ranges may
+            /// overlap and wrap around the end of the buffer.
+            unsafe fn wrap_copy(&mut self, src: usize, dst: usize, len: usize) {
+                if crate::mem::size_of::<T>() == 0 || src == dst {
+                    return;
+                }
+                let (cap, p) = (self.capacity(), self.ptr());
+                let backward = self.wrap_sub(dst, src) < len;
+                let mut done: usize = 0;
+                while done < len {
+                    let left = len - done;
+                    let (s, d, n) = if backward {
+                        let s_end = self.wrap_add(src, left - 1) + 1;
+                        let d_end = self.wrap_add(dst, left - 1) + 1;
+                        let n = min(left, min(s_end, d_end));
+                        (s_end - n, d_end - n, n)
+                    } else {
+                        let (s, d) = (self.wrap_add(src, done), self.wrap_add(dst, done));
+                        (s, d, min(left, cap - max(s, d)))
+                    };
+                    unsafe { ptr::copy(p.add(s) as *const T, p.add(d), n) };
+                    done += n;
+                }
+            }
+
+            fn try_grow(&mut self, additional: usize, exact: bool) -> Result<(), TryReserveError> {
+                let old = self.capacity();
+                if additional <= old - self.len {
+                    return Result::Ok(());
+                }
+                let Option::Some(needed) = self.len.checked_add(additional) else {
+                    return Result::Err(TryReserveErrorKind::CapacityOverflow.into());
+                };
+                let cap = if exact {
+                    needed
+                } else {
+                    crate::alloc::__grown_capacity::<T>(old, needed)
+                };
+                self.buf.try_reserve_exact(cap)?;
+                if self.head > old - self.len {
+                    // The elements wrap around the old end: move the shorter part.
+                    let (cap, p) = (self.capacity(), self.ptr());
+                    let head_len = old - self.head;
+                    let tail_len = self.len - head_len;
+                    if head_len > tail_len && cap - old >= tail_len {
+                        unsafe { ptr::copy_nonoverlapping(p as *const T, p.add(old), tail_len) };
+                    } else {
+                        let head = cap - head_len;
+                        unsafe { ptr::copy(p.add(self.head) as *const T, p.add(head), head_len) };
+                        self.head = head;
+                    }
+                }
+                Result::Ok(())
+            }
 
             pub fn reserve(&mut self, additional: usize) {
-                let needed = self.len + additional;
-                while self.cap < needed {
-                    self.grow();
+                if let Result::Err(e) = self.try_grow(additional, false) {
+                    crate::alloc::__reserve_failed(e);
                 }
             }
 
             pub fn reserve_exact(&mut self, additional: usize) {
-                self.reserve(additional);
+                if let Result::Err(e) = self.try_grow(additional, true) {
+                    crate::alloc::__reserve_failed(e);
+                }
             }
 
-            pub fn shrink_to_fit(&mut self) {}
+            pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+                self.try_grow(additional, false)
+            }
+
+            pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+                self.try_grow(additional, true)
+            }
+
+            pub fn shrink_to_fit(&mut self) {
+                self.shrink_to(0);
+            }
+
+            pub fn shrink_to(&mut self, min_capacity: usize) {
+                let cap = max(min_capacity, self.len);
+                if crate::mem::size_of::<T>() == 0 || self.capacity() <= cap {
+                    return;
+                }
+                self.make_contiguous();
+                let (p, head) = (self.ptr(), self.head);
+                unsafe { ptr::copy(p.add(head) as *const T, p, self.len) };
+                self.head = 0;
+                self.buf.shrink_to(cap);
+            }
+
+            pub fn truncate(&mut self, len: usize) {
+                if len < self.len {
+                    let dropped = self.parts(len..self.len);
+                    self.len = len;
+                    unsafe { drop_slices(dropped) };
+                }
+            }
+
+            pub fn retain_back(&mut self, len: usize) {
+                if len < self.len {
+                    let n = self.len - len;
+                    let dropped = self.parts(0..n);
+                    self.head = self.position(n);
+                    self.len = len;
+                    unsafe { drop_slices(dropped) };
+                }
+            }
+
+            pub fn clear(&mut self) {
+                self.truncate(0);
+                self.head = 0;
+            }
 
             pub fn resize(&mut self, new_len: usize, value: T)
             where
                 T: crate::clone::Clone,
             {
-                while self.len > new_len {
-                    self.pop_back();
-                }
-                while self.len < new_len {
-                    self.push_back(value.clone());
-                }
-            }
-
-            fn phys(&self, idx: usize) -> usize {
-                (self.head + idx) & (self.cap - 1)
-            }
-
-            fn grow(&mut self) {
-                let new_cap = if self.cap == 0 { 4 } else { self.cap * 2 };
-                let elem_sz = crate::mem::size_of::<T>();
-                if elem_sz == 0 {
-                    self.cap = new_cap;
-                    return;
-                }
-                let align = crate::mem::align_of::<T>();
-                let new_buf = if align > 16 {
-                    unsafe {
-                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                            new_cap * elem_sz,
-                            align,
-                        )) as *mut T
-                    }
+                if new_len > self.len {
+                    self.extend(crate::iter::repeat_n(value, new_len - self.len));
                 } else {
-                    unsafe { crate::alloc::malloc(new_cap * elem_sz) as *mut T }
-                };
-                let mut i: usize = 0;
-                while i < self.len {
-                    let src_idx = self.phys(i);
-                    let src = ((self.buf as usize) + src_idx * elem_sz) as *const T;
-                    let dst = ((new_buf as usize) + i * elem_sz) as *mut T;
-                    unsafe {
-                        let v = crate::ptr::read(src);
-                        crate::ptr::write(dst, v);
-                    }
-                    i += 1;
+                    self.truncate(new_len);
                 }
-                if self.cap > 0 {
-                    unsafe { crate::alloc::__dealloc_aligned(self.buf as *mut u8, align); }
+            }
+
+            pub fn resize_with(&mut self, new_len: usize, generator: impl FnMut() -> T) {
+                if new_len > self.len {
+                    let n = new_len - self.len;
+                    self.extend(crate::iter::repeat_with(generator).take(n));
+                } else {
+                    self.truncate(new_len);
                 }
-                self.buf = new_buf;
-                self.head = 0;
-                self.cap = new_cap;
             }
 
             pub fn push_back(&mut self, value: T) {
-                if self.len == self.cap {
-                    self.grow();
+                let _ = self.push_back_mut(value);
+            }
+
+            pub fn push_back_mut(&mut self, value: T) -> &mut T {
+                self.reserve(1);
+                unsafe {
+                    let p = self.slot(self.len);
+                    self.len += 1;
+                    ptr::write(p, value);
+                    &mut *p
                 }
-                let idx = self.phys(self.len);
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + idx * elem_sz) as *mut T;
-                unsafe { crate::ptr::write(p, value); }
-                self.len += 1;
             }
 
             pub fn push_front(&mut self, value: T) {
-                if self.len == self.cap {
-                    self.grow();
-                }
-                self.head = self.head.wrapping_sub(1) & (self.cap - 1);
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + self.head * elem_sz) as *mut T;
-                unsafe { crate::ptr::write(p, value); }
-                self.len += 1;
+                let _ = self.push_front_mut(value);
             }
 
-            pub fn insert(&mut self, index: usize, value: T) {
-                if index > self.len {
-                    panic!("index out of bounds");
-                }
-                if self.len == self.cap {
-                    self.grow();
-                }
-                let elem_sz = crate::mem::size_of::<T>();
-                let mut i = self.len;
-                while i > index {
-                    let src_idx = self.phys(i - 1);
-                    let dst_idx = self.phys(i);
-                    unsafe {
-                        let src = ((self.buf as usize) + src_idx * elem_sz) as *const T;
-                        let dst = ((self.buf as usize) + dst_idx * elem_sz) as *mut T;
-                        let v = crate::ptr::read(src);
-                        crate::ptr::write(dst, v);
-                    }
-                    i -= 1;
-                }
-                let dst_idx = self.phys(index);
+            pub fn push_front_mut(&mut self, value: T) -> &mut T {
+                self.reserve(1);
+                self.head = self.wrap_sub(self.head, 1);
+                self.len += 1;
                 unsafe {
-                    let dst = ((self.buf as usize) + dst_idx * elem_sz) as *mut T;
-                    crate::ptr::write(dst, value);
-                }
-                self.len += 1;
-            }
-
-            pub fn pop_back(&mut self) -> Option<T> {
-                if self.len == 0 {
-                    return Option::None;
-                }
-                self.len -= 1;
-                let idx = self.phys(self.len);
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + idx * elem_sz) as *const T;
-                Option::Some(unsafe { crate::ptr::read(p) })
-            }
-
-            pub fn truncate(&mut self, len: usize) {
-                while self.len > len {
-                    let _ = self.pop_back();
+                    let p = self.slot(0);
+                    ptr::write(p, value);
+                    &mut *p
                 }
             }
 
@@ -2214,304 +2294,50 @@
                 if self.len == 0 {
                     return Option::None;
                 }
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + self.head * elem_sz) as *const T;
-                let v = unsafe { crate::ptr::read(p) };
-                self.head = (self.head + 1) & (self.cap - 1);
+                let p = unsafe { self.slot(0) };
+                self.head = self.position(1);
                 self.len -= 1;
-                Option::Some(v)
+                Option::Some(unsafe { ptr::read(p) })
             }
 
-            pub fn pop_front_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
-                match self.front_mut() {
-                    Option::Some(first) => {
-                        if predicate(first) {
-                            self.pop_front()
-                        } else {
-                            Option::None
-                        }
-                    }
-                    Option::None => Option::None,
-                }
-            }
-
-            pub fn pop_back_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
-                match self.back_mut() {
-                    Option::Some(last) => {
-                        if predicate(last) {
-                            self.pop_back()
-                        } else {
-                            Option::None
-                        }
-                    }
-                    Option::None => Option::None,
-                }
-            }
-
-            pub fn get(&self, index: usize) -> Option<&T> {
-                if index >= self.len {
+            pub fn pop_back(&mut self) -> Option<T> {
+                if self.len == 0 {
                     return Option::None;
                 }
-                let idx = self.phys(index);
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + idx * elem_sz) as *const T;
-                Option::Some(unsafe { &*p })
+                self.len -= 1;
+                Option::Some(unsafe { ptr::read(self.slot(self.len)) })
             }
 
-            pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-                if index >= self.len {
-                    return Option::None;
-                }
-                let idx = self.phys(index);
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + idx * elem_sz) as *mut T;
-                Option::Some(unsafe { &mut *p })
+            pub fn pop_front_if(&mut self, predicate: impl FnOnce(&mut T) -> bool) -> Option<T> {
+                let first = self.front_mut()?;
+                if predicate(first) { self.pop_front() } else { Option::None }
             }
 
-            pub fn front(&self) -> Option<&T> { self.get(0) }
-            pub fn front_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
-            pub fn back(&self) -> Option<&T> {
-                if self.len == 0 { Option::None } else { self.get(self.len - 1) }
-            }
-            pub fn back_mut(&mut self) -> Option<&mut T> {
-                if self.len == 0 { Option::None } else { self.get_mut(self.len - 1) }
+            pub fn pop_back_if(&mut self, predicate: impl FnOnce(&mut T) -> bool) -> Option<T> {
+                let last = self.back_mut()?;
+                if predicate(last) { self.pop_back() } else { Option::None }
             }
 
-            pub fn binary_search(&self, x: &T) -> crate::result::Result<usize, usize>
-            where
-                T: crate::cmp::Ord,
-            {
-                self.binary_search_by(|p| crate::cmp::Ord::cmp(p, x))
+            pub fn insert(&mut self, index: usize, value: T) {
+                let _ = self.insert_mut(index, value);
             }
 
-            pub fn binary_search_by<F>(&self, mut f: F) -> crate::result::Result<usize, usize>
-            where
-                F: FnMut(&T) -> crate::cmp::Ordering,
-            {
-                let mut size = self.len;
-                let mut left: usize = 0;
-                let mut right = size;
-                while left < right {
-                    let mid = left + size / 2;
-                    let elem = self.get(mid).unwrap();
-                    let cmp = f(elem);
-                    if cmp == crate::cmp::Ordering::Less {
-                        left = mid + 1;
-                    } else if cmp == crate::cmp::Ordering::Greater {
-                        right = mid;
-                    } else {
-                        return crate::result::Result::Ok(mid);
-                    }
-                    size = right - left;
-                }
-                crate::result::Result::Err(left)
-            }
-
-            pub fn binary_search_by_key<B, F>(&self, b: &B, mut f: F) -> crate::result::Result<usize, usize>
-            where
-                F: FnMut(&T) -> B,
-                B: crate::cmp::Ord,
-            {
-                self.binary_search_by(|k| crate::cmp::Ord::cmp(&f(k), b))
-            }
-
-            pub fn partition_point<P>(&self, mut pred: P) -> usize
-            where
-                P: FnMut(&T) -> bool,
-            {
-                let mut left: usize = 0;
-                let mut right = self.len;
-                while left < right {
-                    let mid = left + (right - left) / 2;
-                    if pred(self.get(mid).unwrap()) {
-                        left = mid + 1;
-                    } else {
-                        right = mid;
-                    }
-                }
-                left
-            }
-
-            pub fn clear(&mut self) {
-                if crate::mem::needs_drop::<T>() {
-                    while let Option::Some(_) = self.pop_front() {}
-                } else {
-                    self.head = 0;
-                    self.len = 0;
-                }
-            }
-
-            pub fn drain<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> crate::vec::VecIntoIter<T> {
-                let start = match range.start_bound() {
-                    crate::ops::Bound::Included(&s) => s,
-                    crate::ops::Bound::Excluded(&s) => s + 1,
-                    crate::ops::Bound::Unbounded => 0,
-                };
-                let end = match range.end_bound() {
-                    crate::ops::Bound::Included(&e) => e + 1,
-                    crate::ops::Bound::Excluded(&e) => e,
-                    crate::ops::Bound::Unbounded => self.len,
-                };
-                let mut drained: crate::vec::Vec<T> = crate::vec::Vec::new();
-                if start >= end || start >= self.len {
-                    return drained.into_iter();
-                }
-                let end = if end > self.len { self.len } else { end };
-                if start == 0 {
-                    let mut i: usize = 0;
-                    while i < end {
-                        if let Option::Some(v) = self.pop_front() {
-                            drained.push(v);
-                        }
-                        i += 1;
-                    }
-                    return drained.into_iter();
-                }
-                let count = end - start;
-                let mut i: usize = 0;
-                while i < count {
-                    let p = self.phys(start + i);
-                    drained.push(unsafe { crate::ptr::read(self.buf.add(p)) });
-                    i += 1;
-                }
-                let mut j: usize = end;
-                while j < self.len {
-                    let src = self.phys(j);
-                    let dst = self.phys(j - count);
-                    unsafe {
-                        let v = crate::ptr::read(self.buf.add(src));
-                        crate::ptr::write(self.buf.add(dst), v);
-                    }
-                    j += 1;
-                }
-                self.len -= count;
-                drained.into_iter()
-            }
-
-            pub fn append(&mut self, other: &mut VecDeque<T>) {
-                while let Option::Some(v) = other.pop_front() {
-                    self.push_back(v);
-                }
-            }
-
-            pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
-                let n = self.len;
-                let mut i: usize = 0;
-                while i < n {
-                    if let Option::Some(v) = self.pop_front() {
-                        if f(&v) {
-                            self.push_back(v);
-                        }
-                    }
-                    i += 1;
-                }
-            }
-
-            pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
-                let n = self.len;
-                let mut i: usize = 0;
-                while i < n {
-                    if let Option::Some(mut v) = self.pop_front() {
-                        if f(&mut v) {
-                            self.push_back(v);
-                        }
-                    }
-                    i += 1;
-                }
-            }
-
-            pub fn iter(&self) -> Iter<T> {
-                Iter { deque: self as *const VecDeque<T>, idx: 0, end: self.len }
-            }
-
-            pub fn iter_mut(&mut self) -> IterMut<T> {
-                IterMut { deque: self as *mut VecDeque<T>, idx: 0, end: self.len }
-            }
-
-            pub fn range<R: crate::ops::RangeBounds<usize>>(&self, range: R) -> Iter<T> {
-                let start = match range.start_bound() {
-                    crate::ops::Bound::Included(n) => *n,
-                    crate::ops::Bound::Excluded(n) => *n + 1,
-                    crate::ops::Bound::Unbounded => 0,
-                };
-                let end = match range.end_bound() {
-                    crate::ops::Bound::Included(n) => *n + 1,
-                    crate::ops::Bound::Excluded(n) => *n,
-                    crate::ops::Bound::Unbounded => self.len,
-                };
-                if start > end || end > self.len {
-                    panic!("VecDeque::range out of bounds");
-                }
-                Iter { deque: self as *const VecDeque<T>, idx: start, end }
-            }
-
-            pub fn range_mut<R: crate::ops::RangeBounds<usize>>(&mut self, range: R) -> IterMut<T> {
-                let start = match range.start_bound() {
-                    crate::ops::Bound::Included(n) => *n,
-                    crate::ops::Bound::Excluded(n) => *n + 1,
-                    crate::ops::Bound::Unbounded => 0,
-                };
-                let end = match range.end_bound() {
-                    crate::ops::Bound::Included(n) => *n + 1,
-                    crate::ops::Bound::Excluded(n) => *n,
-                    crate::ops::Bound::Unbounded => self.len,
-                };
-                if start > end || end > self.len {
-                    panic!("VecDeque::range_mut out of bounds");
-                }
-                IterMut { deque: self as *mut VecDeque<T>, idx: start, end }
-            }
-
-            pub fn swap(&mut self, i: usize, j: usize) {
-                if i >= self.len || j >= self.len {
-                    panic!("VecDeque::swap index out of bounds");
-                }
-                if i == j {
-                    return;
-                }
-                let elem_sz = crate::mem::size_of::<T>();
-                if elem_sz == 0 {
-                    return;
-                }
-                let pi = ((self.buf as usize) + self.phys(i) * elem_sz) as *mut T;
-                let pj = ((self.buf as usize) + self.phys(j) * elem_sz) as *mut T;
+            pub fn insert_mut(&mut self, index: usize, value: T) -> &mut T {
+                assert!(index <= self.len, "index out of bounds");
+                self.reserve(1);
+                let after = self.len - index;
                 unsafe {
-                    let a = crate::ptr::read(pi);
-                    let b = crate::ptr::read(pj);
-                    crate::ptr::write(pi, b);
-                    crate::ptr::write(pj, a);
-                }
-            }
-
-            pub fn rotate_left(&mut self, mid: usize) {
-                if mid > self.len {
-                    panic!("VecDeque::rotate_left out of bounds");
-                }
-                if self.len <= 1 || mid == 0 || mid == self.len {
-                    return;
-                }
-                let mut i: usize = 0;
-                while i < mid {
-                    if let Option::Some(v) = self.pop_front() {
-                        self.push_back(v);
+                    if after < index {
+                        self.wrap_copy(self.position(index), self.position(index + 1), after);
+                    } else {
+                        let head = self.wrap_sub(self.head, 1);
+                        self.wrap_copy(self.head, head, index);
+                        self.head = head;
                     }
-                    i += 1;
-                }
-            }
-
-            pub fn rotate_right(&mut self, k: usize) {
-                if k > self.len {
-                    panic!("VecDeque::rotate_right out of bounds");
-                }
-                if self.len <= 1 || k == 0 || k == self.len {
-                    return;
-                }
-                let mut i: usize = 0;
-                while i < k {
-                    if let Option::Some(v) = self.pop_back() {
-                        self.push_front(v);
-                    }
-                    i += 1;
+                    self.len += 1;
+                    let p = self.slot(index);
+                    ptr::write(p, value);
+                    &mut *p
                 }
             }
 
@@ -2519,36 +2345,26 @@
                 if index >= self.len {
                     return Option::None;
                 }
-                if index == 0 {
-                    return self.pop_front();
-                }
-                if index + 1 == self.len {
-                    return self.pop_back();
-                }
-                let elem_sz = crate::mem::size_of::<T>();
-                let p = ((self.buf as usize) + self.phys(index) * elem_sz) as *mut T;
-                let val = unsafe { crate::ptr::read(p) };
-                let mut i = index;
-                while i + 1 < self.len {
-                    let dst = ((self.buf as usize) + self.phys(i) * elem_sz) as *mut T;
-                    let src = ((self.buf as usize) + self.phys(i + 1) * elem_sz) as *const T;
-                    unsafe {
-                        let v = crate::ptr::read(src);
-                        crate::ptr::write(dst, v);
+                unsafe {
+                    let value = ptr::read(self.slot(index));
+                    let after = self.len - index - 1;
+                    if after < index {
+                        self.wrap_copy(self.position(index + 1), self.position(index), after);
+                    } else {
+                        let head = self.position(1);
+                        self.wrap_copy(self.head, head, index);
+                        self.head = head;
                     }
-                    i += 1;
+                    self.len -= 1;
+                    Option::Some(value)
                 }
-                self.len -= 1;
-                Option::Some(val)
             }
 
             pub fn swap_remove_front(&mut self, index: usize) -> Option<T> {
                 if index >= self.len {
                     return Option::None;
                 }
-                if index != 0 {
-                    self.swap(0, index);
-                }
+                self.swap(index, 0);
                 self.pop_front()
             }
 
@@ -2556,172 +2372,437 @@
                 if index >= self.len {
                     return Option::None;
                 }
-                let last = self.len - 1;
-                if index != last {
-                    self.swap(index, last);
-                }
+                self.swap(index, self.len - 1);
                 self.pop_back()
             }
 
-            pub fn as_slices(&self) -> (&[T], &[T]) {
-                if self.len == 0 || self.cap == 0 {
-                    let empty = unsafe { crate::slice::from_raw_parts(1 as *const T, 0) };
-                    return (empty, empty);
-                }
-                let head = self.head;
-                let end = head + self.len;
-                if end <= self.cap {
-                    let a = unsafe { crate::slice::from_raw_parts(self.buf.add(head) as *const T, self.len) };
-                    let b = unsafe { crate::slice::from_raw_parts(1 as *const T, 0) };
-                    (a, b)
+            pub fn get(&self, index: usize) -> Option<&T> {
+                if index < self.len {
+                    Option::Some(unsafe { &*self.slot(index) })
                 } else {
-                    let first_len = self.cap - head;
-                    let second_len = self.len - first_len;
-                    let a = unsafe { crate::slice::from_raw_parts(self.buf.add(head) as *const T, first_len) };
-                    let b = unsafe { crate::slice::from_raw_parts(self.buf as *const T, second_len) };
-                    (a, b)
+                    Option::None
                 }
+            }
+
+            pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+                if index < self.len {
+                    Option::Some(unsafe { &mut *self.slot(index) })
+                } else {
+                    Option::None
+                }
+            }
+
+            pub fn front(&self) -> Option<&T> { self.get(0) }
+            pub fn front_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
+            pub fn back(&self) -> Option<&T> { self.get(self.len.wrapping_sub(1)) }
+            pub fn back_mut(&mut self) -> Option<&mut T> { self.get_mut(self.len.wrapping_sub(1)) }
+
+            pub fn swap(&mut self, i: usize, j: usize) {
+                assert!(i < self.len);
+                assert!(j < self.len);
+                unsafe { ptr::swap(self.slot(i), self.slot(j)) };
+            }
+
+            pub fn contains(&self, x: &T) -> bool
+            where
+                T: PartialEq,
+            {
+                let (a, b) = self.as_slices();
+                a.contains(x) || b.contains(x)
+            }
+
+            pub fn binary_search(&self, x: &T) -> Result<usize, usize>
+            where
+                T: Ord,
+            {
+                self.binary_search_by(|e| e.cmp(x))
+            }
+
+            pub fn binary_search_by<'a, F>(&'a self, mut f: F) -> Result<usize, usize>
+            where
+                F: FnMut(&'a T) -> Ordering,
+            {
+                let (front, back) = self.as_slices();
+                let n = front.len();
+                match back.first().map(|e| f(e)) {
+                    Option::Some(Ordering::Equal) => Result::Ok(n),
+                    Option::Some(Ordering::Less) => match back.binary_search_by(f) {
+                        Result::Ok(i) => Result::Ok(n + i),
+                        Result::Err(i) => Result::Err(n + i),
+                    },
+                    _ => front.binary_search_by(f),
+                }
+            }
+
+            pub fn binary_search_by_key<'a, B, F>(&'a self, b: &B, mut f: F) -> Result<usize, usize>
+            where
+                F: FnMut(&'a T) -> B,
+                B: Ord,
+            {
+                self.binary_search_by(|k| f(k).cmp(b))
+            }
+
+            pub fn partition_point<P>(&self, mut pred: P) -> usize
+            where
+                P: FnMut(&T) -> bool,
+            {
+                let (front, back) = self.as_slices();
+                match back.first() {
+                    Option::Some(e) if pred(e) => front.len() + back.partition_point(pred),
+                    _ => front.partition_point(pred),
+                }
+            }
+
+            pub fn as_slices(&self) -> (&[T], &[T]) {
+                let (a, b) = self.parts(0..self.len);
+                unsafe { (&*a, &*b) }
+            }
+
+            pub fn as_mut_slices(&mut self) -> (&mut [T], &mut [T]) {
+                let (a, b) = self.parts(0..self.len);
+                unsafe { (&mut *a, &mut *b) }
+            }
+
+            pub fn iter(&self) -> Iter<'_, T> {
+                self.range(..)
+            }
+
+            pub fn iter_mut(&mut self) -> IterMut<'_, T> {
+                self.range_mut(..)
+            }
+
+            pub fn range<R: RangeBounds<usize>>(&self, range: R) -> Iter<'_, T> {
+                let (a, b) = self.parts(crate::slice::range(range, ..self.len));
+                unsafe { Iter { i1: (&*a).iter(), i2: (&*b).iter() } }
+            }
+
+            pub fn range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> IterMut<'_, T> {
+                let (a, b) = self.parts(crate::slice::range(range, ..self.len));
+                unsafe { IterMut { i1: (&mut *a).iter_mut(), i2: (&mut *b).iter_mut() } }
+            }
+
+            pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> Drain<'_, T> {
+                let Range { start, end } = crate::slice::range(range, ..self.len);
+                let drained = end - start;
+                let new_len = self.len - drained;
+                self.len = start;
+                Drain {
+                    deque: self as *mut VecDeque<T>,
+                    next: start,
+                    left: drained,
+                    drained,
+                    new_len,
+                    marker: crate::marker::PhantomData,
+                }
+            }
+
+            pub fn split_off(&mut self, at: usize) -> VecDeque<T> {
+                assert!(at <= self.len, "`at` out of bounds");
+                let len = self.len - at;
+                let mut other = VecDeque::with_capacity(len);
+                let (a, b) = self.parts(at..self.len);
+                unsafe {
+                    let (a, b) = (&*a, &*b);
+                    ptr::copy_nonoverlapping(a.as_ptr(), other.ptr(), a.len());
+                    ptr::copy_nonoverlapping(b.as_ptr(), other.ptr().add(a.len()), b.len());
+                }
+                self.len = at;
+                other.len = len;
+                other
+            }
+
+            pub fn append(&mut self, other: &mut VecDeque<T>) {
+                self.reserve(other.len);
+                let (a, b) = other.parts(0..other.len);
+                unsafe {
+                    self.append_slice(a);
+                    self.append_slice(b);
+                }
+                other.len = 0;
+                other.head = 0;
+            }
+
+            /// Moves the elements of `s` to the end; the capacity suffices.
+            unsafe fn append_slice(&mut self, s: *mut [T]) {
+                let s = unsafe { &*s };
+                let n = s.len();
+                let (a, b) = self.parts(self.len..self.len + n);
+                unsafe {
+                    let first = (&*a).len();
+                    ptr::copy_nonoverlapping(s.as_ptr(), a as *mut T, first);
+                    ptr::copy_nonoverlapping(s.as_ptr().add(first), b as *mut T, n - first);
+                }
+                self.len += n;
+            }
+
+            pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+                self.retain_mut(|elem| f(elem));
+            }
+
+            pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
+                let len = self.len;
+                let mut kept: usize = 0;
+                let mut cur: usize = 0;
+                while cur < len {
+                    if f(&mut self[cur]) {
+                        if kept != cur {
+                            self.swap(kept, cur);
+                        }
+                        kept += 1;
+                    }
+                    cur += 1;
+                }
+                self.truncate(kept);
+            }
+
+            pub fn make_contiguous(&mut self) -> &mut [T] {
+                let (cap, p) = (self.capacity(), self.ptr());
+                if crate::mem::size_of::<T>() == 0 {
+                    self.head = 0;
+                }
+                if self.head > cap - self.len {
+                    // Moves the wrapped elements up to the first ones and exchanges the two parts.
+                    let free = cap - self.len;
+                    let wrapped = self.len - (cap - self.head);
+                    unsafe {
+                        ptr::copy(p as *const T, p.add(free), wrapped);
+                        crate::slice::from_raw_parts_mut(p.add(free), self.len).rotate_left(wrapped);
+                    }
+                    self.head = free;
+                }
+                unsafe { crate::slice::from_raw_parts_mut(p.add(self.head), self.len) }
+            }
+
+            pub fn rotate_left(&mut self, n: usize) {
+                assert!(n <= self.len);
+                let k = self.len - n;
+                unsafe {
+                    if n <= k { self.rotate_left_by(n) } else { self.rotate_right_by(k) }
+                }
+            }
+
+            pub fn rotate_right(&mut self, n: usize) {
+                assert!(n <= self.len);
+                let k = self.len - n;
+                unsafe {
+                    if n <= k { self.rotate_right_by(n) } else { self.rotate_left_by(k) }
+                }
+            }
+
+            unsafe fn rotate_left_by(&mut self, n: usize) {
+                unsafe { self.wrap_copy(self.head, self.position(self.len), n) };
+                self.head = self.position(n);
+            }
+
+            unsafe fn rotate_right_by(&mut self, n: usize) {
+                self.head = self.wrap_sub(self.head, n);
+                unsafe { self.wrap_copy(self.position(self.len), self.head, n) };
             }
         }
 
         impl<T> crate::ops::Drop for VecDeque<T> {
             fn drop(&mut self) {
-                self.clear();
-                if self.cap > 0 && crate::mem::size_of::<T>() > 0 {
-                    unsafe {
-                        crate::alloc::__dealloc_aligned(
-                            self.buf as *mut u8,
-                            crate::mem::align_of::<T>(),
-                        );
+                unsafe { drop_slices(self.parts(0..self.len)) };
+            }
+        }
+
+        pub struct Iter<'a, T> {
+            i1: SliceIter<'a, T>,
+            i2: SliceIter<'a, T>,
+        }
+
+        pub struct IterMut<'a, T> {
+            i1: SliceIterMut<'a, T>,
+            i2: SliceIterMut<'a, T>,
+        }
+
+        impl<T> crate::clone::Clone for Iter<'_, T> {
+            fn clone(&self) -> Self {
+                Iter { i1: self.i1.clone(), i2: self.i2.clone() }
+            }
+        }
+
+        /// Implements the iterators over the two slices; exhausting one side swaps the slices.
+        macro_rules! __deque_iter {
+            ($name:ident, $item:ty) => {
+                impl<'a, T> Iterator for $name<'a, T> {
+                    type Item = $item;
+                    fn next(&mut self) -> Option<$item> {
+                        if self.i1.len() == 0 {
+                            crate::mem::swap(&mut self.i1, &mut self.i2);
+                        }
+                        self.i1.next()
+                    }
+                    fn size_hint(&self) -> (usize, Option<usize>) {
+                        let n = self.i1.len() + self.i2.len();
+                        (n, Option::Some(n))
                     }
                 }
-            }
-        }
-
-        pub struct Iter<T> {
-            deque: *const VecDeque<T>,
-            idx: usize,
-            end: usize,
-        }
-        impl<T> crate::iter::Iterator for Iter<T> {
-            type Item = &T;
-            fn next(&mut self) -> Option<&T> {
-                let d = unsafe { &*self.deque };
-                if self.idx < self.end {
-                    let i = self.idx;
-                    self.idx += 1;
-                    d.get(i)
-                } else {
-                    Option::None
+                impl<'a, T> DoubleEndedIterator for $name<'a, T> {
+                    fn next_back(&mut self) -> Option<$item> {
+                        if self.i2.len() == 0 {
+                            crate::mem::swap(&mut self.i1, &mut self.i2);
+                        }
+                        self.i2.next_back()
+                    }
                 }
-            }
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                let n = self.end - self.idx;
-                (n, Option::Some(n))
-            }
+                impl<T> ExactSizeIterator for $name<'_, T> {}
+                impl<T> FusedIterator for $name<'_, T> {}
+                impl<T> crate::default::Default for $name<'_, T> {
+                    fn default() -> Self {
+                        $name {
+                            i1: crate::default::Default::default(),
+                            i2: crate::default::Default::default(),
+                        }
+                    }
+                }
+                impl<T: crate::fmt::Debug> crate::fmt::Debug for $name<'_, T> {
+                    fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                        let (a, b) = (self.i1.as_slice(), self.i2.as_slice());
+                        f.debug_tuple(stringify!($name)).field(&a).field(&b).finish()
+                    }
+                }
+            };
         }
-        pub struct IterMut<T> {
+        __deque_iter!(Iter, &'a T);
+        __deque_iter!(IterMut, &'a mut T);
+
+        /// The deque has only the elements before the drained range until the iterator is dropped.
+        pub struct Drain<'a, T> {
             deque: *mut VecDeque<T>,
-            idx: usize,
-            end: usize,
-        }
-        impl<T> crate::iter::Iterator for IterMut<T> {
-            type Item = &mut T;
-            fn next(&mut self) -> Option<&mut T> {
-                let d = unsafe { &mut *self.deque };
-                if self.idx < self.end {
-                    let i = self.idx;
-                    self.idx += 1;
-                    d.get_mut(i)
-                } else {
-                    Option::None
-                }
-            }
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                let n = self.end - self.idx;
-                (n, Option::Some(n))
-            }
-        }
-        impl<T> crate::iter::DoubleEndedIterator for Iter<T> {
-            fn next_back(&mut self) -> Option<&T> {
-                let d = unsafe { &*self.deque };
-                if self.idx < self.end {
-                    self.end -= 1;
-                    d.get(self.end)
-                } else {
-                    Option::None
-                }
-            }
-        }
-        impl<T> crate::iter::ExactSizeIterator for Iter<T> {
-            fn len(&self) -> usize {
-                self.end - self.idx
-            }
-        }
-        impl<T> crate::iter::DoubleEndedIterator for IterMut<T> {
-            fn next_back(&mut self) -> Option<&mut T> {
-                let d = unsafe { &mut *self.deque };
-                if self.idx < self.end {
-                    self.end -= 1;
-                    d.get_mut(self.end)
-                } else {
-                    Option::None
-                }
-            }
-        }
-        impl<T> crate::iter::ExactSizeIterator for IterMut<T> {
-            fn len(&self) -> usize {
-                self.end - self.idx
-            }
+            next: usize,
+            left: usize,
+            drained: usize,
+            new_len: usize,
+            marker: crate::marker::PhantomData<&'a mut T>,
         }
 
-        pub struct IntoIter<T> {
-            deque: VecDeque<T>,
-        }
-        impl<T: crate::clone::Clone> crate::clone::Clone for IntoIter<T> {
-            fn clone(&self) -> IntoIter<T> {
-                IntoIter { deque: self.deque.clone() }
-            }
-        }
-        impl<T> crate::iter::Iterator for IntoIter<T> {
+        impl<T> Iterator for Drain<'_, T> {
             type Item = T;
             fn next(&mut self) -> Option<T> {
-                self.deque.pop_front()
+                if self.left == 0 {
+                    return Option::None;
+                }
+                let at = self.next;
+                self.next += 1;
+                self.left -= 1;
+                Option::Some(unsafe { ptr::read((*self.deque).slot(at)) })
             }
             fn size_hint(&self) -> (usize, Option<usize>) {
-                let n = self.deque.len();
-                (n, Option::Some(n))
+                (self.left, Option::Some(self.left))
             }
         }
-        impl<T> crate::iter::DoubleEndedIterator for IntoIter<T> {
+        impl<T> DoubleEndedIterator for Drain<'_, T> {
             fn next_back(&mut self) -> Option<T> {
-                self.deque.pop_back()
+                if self.left == 0 {
+                    return Option::None;
+                }
+                self.left -= 1;
+                Option::Some(unsafe { ptr::read((*self.deque).slot(self.next + self.left)) })
             }
         }
-        impl<T> crate::iter::ExactSizeIterator for IntoIter<T> {
-            fn len(&self) -> usize {
-                self.deque.len()
+        impl<T> ExactSizeIterator for Drain<'_, T> {}
+        impl<T> FusedIterator for Drain<'_, T> {}
+        impl<T: crate::fmt::Debug> crate::fmt::Debug for Drain<'_, T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                let head = unsafe { (*self.deque).len };
+                f.debug_tuple("Drain")
+                    .field(&self.drained)
+                    .field(&self.next)
+                    .field(&(self.new_len - head))
+                    .field(&self.left)
+                    .finish()
             }
         }
-        impl<T> crate::iter::IntoIterator for VecDeque<T> {
+
+        /// Joins the elements before and after a drained range.
+        struct CloseGap<T> {
+            deque: *mut VecDeque<T>,
+            drained: usize,
+            new_len: usize,
+        }
+        impl<T> crate::ops::Drop for CloseGap<T> {
+            fn drop(&mut self) {
+                let deque = unsafe { &mut *self.deque };
+                let before = deque.len;
+                let after = self.new_len - before;
+                unsafe {
+                    if before < after {
+                        let head = deque.position(self.drained);
+                        deque.wrap_copy(deque.head, head, before);
+                        deque.head = head;
+                    } else {
+                        let src = deque.position(before + self.drained);
+                        deque.wrap_copy(src, deque.position(before), after);
+                    }
+                }
+                deque.len = self.new_len;
+                if self.new_len == 0 {
+                    deque.head = 0;
+                }
+            }
+        }
+        impl<T> crate::ops::Drop for Drain<'_, T> {
+            fn drop(&mut self) {
+                let _gap = CloseGap {
+                    deque: self.deque,
+                    drained: self.drained,
+                    new_len: self.new_len,
+                };
+                unsafe { drop_slices((*self.deque).parts(self.next..self.next + self.left)) };
+            }
+        }
+
+        #[derive(Clone)]
+        pub struct IntoIter<T> {
+            inner: VecDeque<T>,
+        }
+        impl<T> Iterator for IntoIter<T> {
+            type Item = T;
+            fn next(&mut self) -> Option<T> {
+                self.inner.pop_front()
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (self.inner.len, Option::Some(self.inner.len))
+            }
+        }
+        impl<T> DoubleEndedIterator for IntoIter<T> {
+            fn next_back(&mut self) -> Option<T> {
+                self.inner.pop_back()
+            }
+        }
+        impl<T> ExactSizeIterator for IntoIter<T> {}
+        impl<T> FusedIterator for IntoIter<T> {}
+        impl<T: crate::fmt::Debug> crate::fmt::Debug for IntoIter<T> {
+            fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                f.debug_tuple("IntoIter").field(&self.inner).finish()
+            }
+        }
+        impl<T> IntoIterator for VecDeque<T> {
             type Item = T;
             type IntoIter = IntoIter<T>;
-            fn into_iter(self) -> IntoIter<T> { IntoIter { deque: self } }
+            fn into_iter(self) -> IntoIter<T> { IntoIter { inner: self } }
         }
-        impl<T> crate::iter::IntoIterator for &VecDeque<T> {
-            type Item = &T;
-            type IntoIter = Iter<T>;
-            fn into_iter(self) -> Iter<T> { self.iter() }
+        impl<'a, T> IntoIterator for &'a VecDeque<T> {
+            type Item = &'a T;
+            type IntoIter = Iter<'a, T>;
+            fn into_iter(self) -> Iter<'a, T> { self.iter() }
         }
+        impl<'a, T> IntoIterator for &'a mut VecDeque<T> {
+            type Item = &'a mut T;
+            type IntoIter = IterMut<'a, T>;
+            fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() }
+        }
+
         impl<T> crate::ops::Index<usize> for VecDeque<T> {
             type Output = T;
             fn index(&self, index: usize) -> &T {
-                self.get(index).expect("index out of bounds")
+                self.get(index).expect("Out of bounds access")
             }
         }
         impl<T> crate::ops::IndexMut<usize> for VecDeque<T> {
             fn index_mut(&mut self, index: usize) -> &mut T {
-                self.get_mut(index).expect("index out of bounds")
+                self.get_mut(index).expect("Out of bounds access")
             }
         }
         impl<T> crate::default::Default for VecDeque<T> {
@@ -2730,89 +2811,108 @@
         impl<T: crate::clone::Clone> crate::clone::Clone for VecDeque<T> {
             fn clone(&self) -> VecDeque<T> {
                 let mut out = VecDeque::with_capacity(self.len);
-                let mut i: usize = 0;
-                while i < self.len {
-                    out.push_back(self[i].clone());
-                    i += 1;
+                for x in self {
+                    out.push_back(x.clone());
                 }
                 out
             }
         }
-        impl<T: crate::cmp::PartialEq> crate::cmp::PartialEq for VecDeque<T> {
+
+        fn eq_slice<T: PartialEq<U>, U>(deque: &VecDeque<T>, other: &[U]) -> bool {
+            let (a, b) = deque.as_slices();
+            deque.len == other.len() && *a == other[..a.len()] && *b == other[a.len()..]
+        }
+        impl<T: PartialEq> PartialEq for VecDeque<T> {
             fn eq(&self, other: &VecDeque<T>) -> bool {
-                if self.len != other.len { return false; }
-                let mut i: usize = 0;
-                while i < self.len {
-                    if !crate::cmp::PartialEq::eq(&self[i], &other[i]) { return false; }
-                    i += 1;
-                }
-                true
+                self.len == other.len && self.iter().eq(other.iter())
             }
         }
-        impl<T: crate::cmp::Eq> crate::cmp::Eq for VecDeque<T> {}
-        impl<T> crate::convert::From<Vec<T>> for VecDeque<T> {
-            fn from(v: Vec<T>) -> VecDeque<T> {
-                let mut d = VecDeque::with_capacity(v.len());
-                let mut it = v.into_iter();
-                while let Option::Some(x) = it.next() {
-                    d.push_back(x);
+        macro_rules! __deque_eq {
+            ($([$($n:tt)*] $rhs:ty;)*) => { $(
+                impl<T: PartialEq<U>, U, $($n)*> PartialEq<$rhs> for VecDeque<T> {
+                    fn eq(&self, other: &$rhs) -> bool { eq_slice(self, &other[..]) }
                 }
-                d
+            )* };
+        }
+        __deque_eq! {
+            [] Vec<U>;
+            [] &[U];
+            [] &mut [U];
+            [const N: usize] [U; N];
+            [const N: usize] &[U; N];
+            [const N: usize] &mut [U; N];
+        }
+        impl<T: crate::cmp::Eq> crate::cmp::Eq for VecDeque<T> {}
+        impl<T: PartialOrd> PartialOrd for VecDeque<T> {
+            fn partial_cmp(&self, other: &VecDeque<T>) -> Option<Ordering> {
+                self.iter().partial_cmp(other.iter())
+            }
+        }
+        impl<T: Ord> Ord for VecDeque<T> {
+            fn cmp(&self, other: &VecDeque<T>) -> Ordering {
+                self.iter().cmp(other.iter())
+            }
+        }
+        impl<T: crate::hash::Hash> crate::hash::Hash for VecDeque<T> {
+            fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+                state.write_usize(self.len);
+                for x in self {
+                    x.hash(state);
+                }
+            }
+        }
+
+        impl<T> crate::convert::From<Vec<T>> for VecDeque<T> {
+            fn from(mut buf: Vec<T>) -> VecDeque<T> {
+                let len = buf.len();
+                unsafe { buf.set_len(0) };
+                VecDeque { buf, head: 0, len }
             }
         }
         impl<T> crate::convert::From<VecDeque<T>> for Vec<T> {
-            fn from(mut d: VecDeque<T>) -> Vec<T> {
-                let mut v = Vec::with_capacity(d.len());
-                while let Option::Some(x) = d.pop_front() {
-                    v.push(x);
+            fn from(mut deque: VecDeque<T>) -> Vec<T> {
+                deque.make_contiguous();
+                let deque = crate::mem::ManuallyDrop::new(deque);
+                let p = deque.ptr();
+                unsafe {
+                    ptr::copy(p.add(deque.head) as *const T, p, deque.len);
+                    let mut buf = ptr::read(&deque.buf);
+                    buf.set_len(deque.len);
+                    buf
                 }
-                v
             }
         }
         impl<T, const N: usize> crate::convert::From<[T; N]> for VecDeque<T> {
             fn from(arr: [T; N]) -> VecDeque<T> {
-                let mut d = VecDeque::with_capacity(N);
-                for x in arr {
-                    d.push_back(x);
-                }
-                d
+                Vec::from(arr).into()
             }
         }
-        impl<T> crate::iter::FromIterator<T> for VecDeque<T> {
-            fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> VecDeque<T> {
-                let mut d = VecDeque::new();
-                let mut it = iter.into_iter();
-                while let Option::Some(x) = it.next() {
-                    d.push_back(x);
-                }
-                d
+        impl<T> FromIterator<T> for VecDeque<T> {
+            fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> VecDeque<T> {
+                Vec::from_iter(iter).into()
             }
         }
-        impl<T> crate::iter::Extend<T> for VecDeque<T> {
-            fn extend<I: crate::iter::IntoIterator<Item = T>>(&mut self, iter: I) {
-                let mut it = iter.into_iter();
-                while let Option::Some(x) = it.next() {
+        impl<T> Extend<T> for VecDeque<T> {
+            fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+                let mut iter = iter.into_iter();
+                self.reserve(iter.size_hint().0);
+                while let Option::Some(x) = iter.next() {
                     self.push_back(x);
                 }
             }
         }
-        impl<'a, T: crate::marker::Copy> crate::iter::Extend<&'a T> for VecDeque<T> {
-            fn extend<I: crate::iter::IntoIterator<Item = &'a T>>(&mut self, iter: I) {
-                let mut it = iter.into_iter();
-                while let Option::Some(x) = it.next() {
+        impl<'a, T: 'a + crate::marker::Copy> Extend<&'a T> for VecDeque<T> {
+            fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+                let mut iter = iter.into_iter();
+                self.reserve(iter.size_hint().0);
+                while let Option::Some(x) = iter.next() {
                     self.push_back(*x);
                 }
             }
         }
         impl<T: crate::fmt::Debug> crate::fmt::Debug for VecDeque<T> {
-            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-                let mut l = f.debug_list();
-                let mut i: usize = 0;
-                while i < self.len {
-                    l.entry(&self[i]);
-                    i += 1;
-                }
-                l.finish()
+            fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+                f.debug_list().entries(self).finish()
             }
         }
     }
@@ -2966,6 +3066,19 @@
                 h
             }
         }
+        impl<T: Ord, const N: usize> crate::convert::From<[T; N]> for BinaryHeap<T> {
+            fn from(arr: [T; N]) -> BinaryHeap<T> { crate::iter::FromIterator::from_iter(arr) }
+        }
+        impl<T> crate::iter::IntoIterator for BinaryHeap<T> {
+            type Item = T;
+            type IntoIter = crate::vec::IntoIter<T>;
+            fn into_iter(self) -> crate::vec::IntoIter<T> { self.data.into_iter() }
+        }
+        impl<T> crate::iter::IntoIterator for &BinaryHeap<T> {
+            type Item = &T;
+            type IntoIter = crate::slice::Iter<T>;
+            fn into_iter(self) -> crate::slice::Iter<T> { self.data.iter() }
+        }
         impl<T: Ord> crate::iter::FromIterator<T> for BinaryHeap<T> {
             fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> BinaryHeap<T> {
                 let mut h = BinaryHeap::new();
@@ -3008,6 +3121,7 @@
                 }
             }
             pub fn iter(&self) -> super::vec_deque::Iter<T> { self.inner.iter() }
+            pub fn iter_mut(&mut self) -> super::vec_deque::IterMut<T> { self.inner.iter_mut() }
         }
         impl<T> crate::default::Default for LinkedList<T> {
             fn default() -> LinkedList<T> { LinkedList::new() }
@@ -3023,6 +3137,19 @@
             type Item = T;
             type IntoIter = super::vec_deque::IntoIter<T>;
             fn into_iter(self) -> super::vec_deque::IntoIter<T> { self.inner.into_iter() }
+        }
+        impl<T> crate::iter::IntoIterator for &LinkedList<T> {
+            type Item = &T;
+            type IntoIter = super::vec_deque::Iter<T>;
+            fn into_iter(self) -> super::vec_deque::Iter<T> { self.inner.iter() }
+        }
+        impl<T> crate::iter::IntoIterator for &mut LinkedList<T> {
+            type Item = &mut T;
+            type IntoIter = super::vec_deque::IterMut<T>;
+            fn into_iter(self) -> super::vec_deque::IterMut<T> { self.inner.iter_mut() }
+        }
+        impl<T, const N: usize> crate::convert::From<[T; N]> for LinkedList<T> {
+            fn from(arr: [T; N]) -> LinkedList<T> { crate::iter::FromIterator::from_iter(arr) }
         }
         impl<T> crate::iter::FromIterator<T> for LinkedList<T> {
             fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> LinkedList<T> {

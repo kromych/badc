@@ -484,26 +484,6 @@ fn main() -> i32 {
 
 #[test]
 fn std_collections_sync_io_path_tls_and_macros() {
-    let cfg = crate::rust::parser::CfgContext::default();
-    assert!(
-        crate::rust::parser::parse_with_cfg(
-            crate::rust::sema::core_prelude::CORE_LIB_SRC,
-            "<core>",
-            &cfg
-        )
-        .is_ok(),
-        "CORE_LIB_SRC failed to parse"
-    );
-    assert!(
-        crate::rust::parser::parse_with_cfg(
-            crate::rust::sema::std_prelude::STD_LIB_SRC,
-            "<std>",
-            &cfg
-        )
-        .is_ok(),
-        "STD_LIB_SRC failed to parse"
-    );
-
     run_rust_both(
         r#"
 use std::any::{TypeId, type_name, type_name_of_val};

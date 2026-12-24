@@ -153,8 +153,8 @@ impl Sema {
                 Ok((ConstVal::Bytes(b.clone()), ref_ty))
             }
             ExprKind::CStrLit(b) => {
-                let ptr_ty = self.types.intern_ptr(false, TY_I8);
-                Ok((ConstVal::CStr(b.clone()), ptr_ty))
+                let bytes = [b.as_slice(), &[0]].concat();
+                Ok((ConstVal::Bytes(bytes), self.c_str_ref_ty(expr.span)?))
             }
             ExprKind::Path { segs, args: __pa } => {
                 let parent_ty_args = __pa.parent_ty_args();
@@ -1145,7 +1145,7 @@ impl Sema {
                         Ok(Some(sema.types.intern_fn_ptr(FnPtrType {
                             params: ptys,
                             ret: rty,
-                            is_c_abi: abi.as_deref().is_some_and(|a| a != "Rust"),
+                            is_c_abi: is_c_abi(abi.as_deref()),
                             is_variadic: *is_variadic,
                         })))
                     };
@@ -1273,7 +1273,6 @@ impl Sema {
                         };
                         ConstVal::Int(mask_int(&self.types, target_ty, disc))
                     }
-                    (ConstVal::CStr(b), TypeKind::Ptr { .. }) => ConstVal::CStr(b),
                     (ConstVal::Bytes(b), TypeKind::Ptr { .. }) => ConstVal::Bytes(b),
                     (other, _) => other,
                 };

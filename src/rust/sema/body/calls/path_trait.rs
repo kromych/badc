@@ -100,6 +100,16 @@ impl<'a> BodyChecker<'a> {
             let mut candidate_tys: Vec<TypeId> = Vec::new();
             let mut checked_h0_ty: Option<TypeId> = None;
             if takes_no_self {
+                let solved_hint = self
+                    .solved_hint(self.current_expr_key)
+                    .filter(|h| h.span == span)
+                    .cloned();
+                if let Some(ref h) = solved_hint
+                    && let Some(&self_t) = h.generic_types.get("Self")
+                {
+                    candidate_tys.push(self_t);
+                }
+                let eff_expected = expected.or_else(|| solved_hint.and_then(|h| h.expected_ty));
                 let ret_is_bare_self = tmethod.as_ref().is_none_or(|f| {
                     f.ret.as_ref().is_some_and(|rt| {
                         matches!(
@@ -109,7 +119,7 @@ impl<'a> BodyChecker<'a> {
                         )
                     })
                 });
-                if let Some(exp) = expected {
+                if let Some(exp) = eff_expected {
                     if ret_is_bare_self {
                         candidate_tys.push(exp);
                     }

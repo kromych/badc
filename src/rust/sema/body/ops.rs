@@ -684,6 +684,21 @@ impl<'a> BodyChecker<'a> {
                     self.infer_ops_rhs_for_type(hl.ty, tid, tname, want_int_opt, rhs_ret_gid, 0)
                 });
                 inferred.or(Some(hl.ty))
+            } else if is_cmp
+                && !self.sema.types.is_numeric(hl.ty)
+                && hl.ty != TY_BOOL
+                && (is_untyped_int_tuple(rhs)
+                    || is_untyped_int_expr(rhs)
+                    || is_untyped_float_expr(rhs))
+            {
+                let cmp_tname = match op {
+                    BinOpKind::Eq | BinOpKind::Ne => "PartialEq",
+                    _ => "PartialOrd",
+                };
+                let inferred = self
+                    .resolve_core_cmp_trait(cmp_tname)
+                    .and_then(|tid| self.infer_cmp_rhs_for_type(hl.ty, tid, rhs));
+                inferred.or(Some(hl.ty))
             } else if !is_cmp && !self.sema.types.is_numeric(hl.ty) && hl.ty != TY_BOOL {
                 None
             } else {
@@ -709,6 +724,55 @@ impl<'a> BodyChecker<'a> {
                     span: rhs.span,
                 };
             }
+            let is_range_slice_expr = |e: &Expr| {
+                matches!(
+                    &e.kind,
+                    ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::Range { .. })
+                )
+            };
+            let (hl, hr) = if is_cmp
+                && is_range_slice_expr(lhs)
+                && matches!(
+                    self.sema.types.get(hr.ty),
+                    TypeKind::Str | TypeKind::Slice(_)
+                )
+                && self.sema.types.deref_inner(hl.ty) == Some(hr.ty)
+            {
+                let r_ref = self.sema.types.intern_ref(false, hr.ty);
+                (
+                    hl,
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOf,
+                            expr: Box::new(hr),
+                        },
+                        ty: r_ref,
+                        span: rhs.span,
+                    },
+                )
+            } else if is_cmp
+                && is_range_slice_expr(rhs)
+                && matches!(
+                    self.sema.types.get(hl.ty),
+                    TypeKind::Str | TypeKind::Slice(_)
+                )
+                && self.sema.types.deref_inner(hr.ty) == Some(hl.ty)
+            {
+                let l_ref = self.sema.types.intern_ref(false, hl.ty);
+                (
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOf,
+                            expr: Box::new(hl),
+                        },
+                        ty: l_ref,
+                        span: lhs.span,
+                    },
+                    hr,
+                )
+            } else {
+                (hl, hr)
+            };
             if is_shift {
                 (hl, hr)
             } else if op == BinOpKind::Add && self.sema.is_string_ty(hl.ty) {
@@ -944,21 +1008,29 @@ impl<'a> BodyChecker<'a> {
                 return Some((lhs.ty, m));
             }
             if lhs.ty != rhs.ty {
-                for &lt in &l_cands {
-                    for &rt in &r_cands {
-                        if lt == lhs.ty && rt == rhs.ty {
-                            continue;
-                        }
-                        if let Some(m) =
-                            sema.find_trait_impl_method_with_trait_args(lt, mname, req_trait, &[rt])
-                        {
-                            return Some((lt, m));
-                        }
+                // Rust `PartialEq`/`PartialOrd` blanket impls (`impl PartialEq<&B> for &A`)
+                // peel matching reference depths symmetrically, never asymmetrically
+                // (so `&PathBuf == &str` is valid via `PathBuf: PartialEq<str>`, while
+                // `PathBuf == &str` is rejected just like rustc).
+                for (&lt, &rt) in l_cands.iter().zip(r_cands.iter()).skip(1) {
+                    if let Some(m) =
+                        sema.find_trait_impl_method_with_trait_args(lt, mname, req_trait, &[rt])
+                    {
+                        return Some((lt, m));
                     }
                 }
             }
-            sema.find_trait_impl_method(lhs.ty, mname, req_trait)
-                .map(|m| (lhs.ty, m))
+            if let Some(m) =
+                sema.find_trait_impl_method_with_trait_args(lhs.ty, mname, req_trait, &[lhs.ty])
+            {
+                return Some((lhs.ty, m));
+            }
+            if lhs.ty == rhs.ty {
+                sema.find_trait_impl_method(lhs.ty, mname, req_trait)
+                    .map(|m| (lhs.ty, m))
+            } else {
+                None
+            }
         };
         let (use_negate, found) = if let Some(m) = find_cmp_impl(self.sema, method_name) {
             (false, Some((method_name, m)))
@@ -1560,26 +1632,17 @@ impl<'a> BodyChecker<'a> {
                 }
                 if let HirExprKind::CallDirect { callee, args } = &inner.kind
                     && let Some(sig) = self.sema.fn_sigs.get(callee.0 as usize)
+                    && matches!(sig.name.as_str(), "deref_mut" | "index_mut")
+                    && let Some(arg0) = args.first()
                 {
-                    if matches!(sig.name.as_str(), "deref" | "index") {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            span,
-                            format!("cannot {action} data in a `&` reference{as_mut}"),
-                        ));
-                    }
-                    if matches!(sig.name.as_str(), "deref_mut" | "index_mut")
-                        && let Some(arg0) = args.first()
+                    if let HirExprKind::Unary {
+                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                        expr: recv,
+                    } = &arg0.kind
                     {
-                        if let HirExprKind::Unary {
-                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
-                            expr: recv,
-                        } = &arg0.kind
-                        {
-                            return self.validate_mut_place(recv, for_borrow, span);
-                        }
-                        return Ok(());
+                        return self.validate_mut_place(recv, for_borrow, span);
                     }
+                    return Ok(());
                 }
                 match self.sema.types.get(inner.ty) {
                     TypeKind::Ref { mutable: true, .. } | TypeKind::Ptr { mutable: true, .. } => {
@@ -1666,30 +1729,7 @@ impl<'a> BodyChecker<'a> {
                     _ => self.validate_mut_place(base, for_borrow, span),
                 }
             }
-            HirExprKind::CallDirect { callee, args } => {
-                if let Some(sig) = self.sema.fn_sigs.get(callee.0 as usize) {
-                    if matches!(sig.name.as_str(), "deref" | "index") {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            span,
-                            format!("cannot {action} data in a `&` reference{as_mut}"),
-                        ));
-                    }
-                    if matches!(sig.name.as_str(), "deref_mut" | "index_mut")
-                        && let Some(HirExpr {
-                            kind:
-                                HirExprKind::Unary {
-                                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
-                                    expr: recv,
-                                },
-                            ..
-                        }) = args.first()
-                    {
-                        return self.validate_mut_place(recv, for_borrow, span);
-                    }
-                }
-                Ok(())
-            }
+            // Any other expression is a value, and borrowing it borrows a temporary.
             _ => Ok(()),
         }
     }
@@ -3034,6 +3074,86 @@ impl<'a> BodyChecker<'a> {
             }
         }
         unique
+    }
+
+    fn infer_cmp_rhs_for_type(
+        &mut self,
+        lhs_ty: TypeId,
+        tid: TraitId,
+        rhs: &Expr,
+    ) -> Option<TypeId> {
+        let want_tuple_len = match &rhs.kind {
+            ExprKind::Tuple(es) if !es.is_empty() => Some(es.len()),
+            _ => None,
+        };
+        let want_int = super::ast_util::is_untyped_int_expr(rhs);
+        let want_float = super::ast_util::is_untyped_float_expr(rhs);
+        self.sema.sync_trait_impl_index();
+        let t_impls = self.sema.collect_trait_impl_candidates(tid, lhs_ty);
+        let mut uniq_rhs: Option<TypeId> = None;
+        for idx in t_impls {
+            let imp_ref = &self.sema.trait_impls[idx];
+            let imp_mod = imp_ref.mod_id;
+            let block = alloc::rc::Rc::clone(&imp_ref.block);
+            let Some((_, ref imp_targs)) = block.trait_path else {
+                continue;
+            };
+            let mut inf_t = alloc::collections::BTreeMap::new();
+            let mut inf_c = alloc::collections::BTreeMap::new();
+            self.sema.unify_type_expr(
+                &block.target,
+                lhs_ty,
+                &block.generics,
+                &mut inf_t,
+                &mut inf_c,
+                imp_mod,
+                None,
+            );
+            if self.try_resolve_under(&block.target, imp_mod, None, None, &inf_t, &inf_c)
+                != Some(lhs_ty)
+            {
+                continue;
+            }
+            let subst = SubstEnv {
+                types: inf_t,
+                consts: inf_c,
+                ..SubstEnv::default()
+            };
+            self.sema.push_subst(subst);
+            let rhs_ty = if let Some(GenericArg::Type(rte)) = imp_targs.first() {
+                self.sema.resolve_type(rte, imp_mod, Some(lhs_ty)).ok()
+            } else {
+                Some(lhs_ty)
+            };
+            self.sema.pop_subst();
+            let Some(rty) = rhs_ty else {
+                continue;
+            };
+            let matches_shape = if let Some(k) = want_tuple_len {
+                matches!(
+                    self.sema.types.get(rty),
+                    TypeKind::Tuple(tt)
+                        if tt.elems.len() == k
+                            && tt.elems.iter().all(|&e| self.sema.types.is_int(e))
+                )
+            } else if want_int {
+                self.sema.types.is_int(rty)
+            } else if want_float {
+                self.sema.types.is_float(rty)
+            } else {
+                false
+            };
+            if matches_shape {
+                if let Some(prev) = uniq_rhs {
+                    if prev != rty {
+                        return None;
+                    }
+                } else {
+                    uniq_rhs = Some(rty);
+                }
+            }
+        }
+        uniq_rhs
     }
 
     fn infer_ops_rhs_for_type(

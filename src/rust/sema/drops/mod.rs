@@ -453,19 +453,11 @@ impl Sema {
                 ty: crate::rust::types::TY_USIZE,
                 span,
             };
-            let hdr_addr = HirExpr {
-                kind: HirExprKind::Binary {
-                    op: crate::rust::ast::BinOpKind::Sub,
-                    lhs: alloc::boxed::Box::new(as_usize),
-                    rhs: alloc::boxed::Box::new(HirExpr {
-                        kind: HirExprKind::IntLit(8),
-                        ty: crate::rust::types::TY_USIZE,
-                        span,
-                    }),
-                },
-                ty: crate::rust::types::TY_USIZE,
-                span,
-            };
+            let hdr_addr = HirExpr::wrapping(
+                BuiltinIntOp::WrappingSub,
+                as_usize,
+                HirExpr::int(8, crate::rust::types::TY_USIZE, span),
+            );
             let hdr_ptr = HirExpr {
                 kind: HirExprKind::Cast {
                     expr: alloc::boxed::Box::new(hdr_addr),
@@ -486,28 +478,12 @@ impl Sema {
         }
     }
 
-    fn drain_mono_and_rpit(&mut self) {
+    /// Checks the bodies on the worklist and those that give the opaque return types of the
+    /// primary crate, until none is left.
+    pub(crate) fn drain_mono_and_rpit(&mut self) {
         loop {
             while let Some(pf) = self.mono_worklist.pop_front() {
-                let fpath = self.files[pf.file.0 as usize].path.clone();
-                let subst = pf.subst.clone();
-                let res = if let Some(s) = subst {
-                    self.push_subst(s);
-                    let r = self.check_fn_body(pf);
-                    self.pop_subst();
-                    r
-                } else {
-                    self.check_fn_body(pf)
-                };
-                match res {
-                    Ok(hf) => self.completed_hir_fns.push(hf),
-                    Err(mut e) => {
-                        if e.file.is_none() {
-                            e.file = Some(fpath);
-                        }
-                        self.errors.push(e);
-                    }
-                }
+                self.check_pending_fn(pf);
             }
             let next_rpit = self
                 .pending_rpit_fns
@@ -571,9 +547,7 @@ impl Sema {
             let is_pruned_empty = hfn_ref.locals.is_empty()
                 && hfn_ref.body.stmts.is_empty()
                 && hfn_ref.body.tail.is_none();
-            let skip = is_pruned_empty
-                || self.drop_glue_fn_ids.contains(&fid)
-                || self.is_raw_core_mem_fn(hfn_ref);
+            let skip = is_pruned_empty || self.drop_glue_fn_ids.contains(&fid);
             if !skip {
                 let placeholder = HirFn {
                     id: fid,
@@ -608,29 +582,6 @@ impl Sema {
             idx += 1;
         }
         Ok(())
-    }
-
-    fn is_raw_core_mem_fn(&self, hfn: &HirFn) -> bool {
-        let is_core = self
-            .files
-            .get(hfn.file.0 as usize)
-            .is_some_and(|f| f.path == "<core>");
-        is_core
-            && matches!(
-                hfn.name.as_str(),
-                "forget"
-                    | "swap"
-                    | "replace"
-                    | "write"
-                    | "read"
-                    | "copy"
-                    | "copy_nonoverlapping"
-                    | "transmute_copy"
-                    | "assume_init"
-                    | "assume_init_read"
-                    | "into_inner"
-                    | "take"
-            )
     }
 
     fn elaborate_fn_drops(&mut self, hfn: &mut HirFn) -> Result<(), RustError> {

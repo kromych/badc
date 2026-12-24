@@ -1,16 +1,19 @@
 //! Principled trait obligation selection and associated-type projection
 //! normalization for `InferCx`.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::rust::ast::*;
+use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::super::generics::TraitId;
 use super::super::{ImplTargetHead, Sema};
-use super::{InferArg, InferCx, InferSubst, InferTy, InferTyId};
+use super::lower::{ParamDecl, Scope};
+use super::{InferArg, InferCx, InferSubst, InferTy, InferTyId, VarKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TraitPredicate {
@@ -18,6 +21,17 @@ pub(crate) struct TraitPredicate {
     pub trait_id: TraitId,
     pub args: Vec<InferArg>,
     pub assoc_eqs: Vec<(String, InferTyId)>,
+}
+
+impl TraitPredicate {
+    pub(super) fn new(self_ty: InferTyId, trait_id: TraitId, args: Vec<InferArg>) -> Self {
+        TraitPredicate {
+            self_ty,
+            trait_id,
+            args,
+            assoc_eqs: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +50,14 @@ pub(crate) enum Obligation {
         trait_args: Vec<InferArg>,
         assoc: String,
     },
+    GatProjection {
+        target: InferTyId,
+        self_ty: InferTyId,
+        trait_id: Option<TraitId>,
+        trait_args: Vec<InferArg>,
+        assoc: String,
+        assoc_args: Vec<InferArg>,
+    },
 }
 
 enum SelectOutcome {
@@ -44,7 +66,14 @@ enum SelectOutcome {
     NoMatch,
 }
 
+/// An impl that applies, with its parameters and the type it is for.
+pub(super) struct ImplMatch {
+    pub(super) subst: InferSubst,
+    pub(super) self_ty: InferTyId,
+}
+
 impl InferCx {
+    /// Registers the bounds declared on `generics` and in where clauses.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_generic_bounds(
         &mut self,
@@ -56,194 +85,99 @@ impl InferCx {
         self_ty: Option<InferTyId>,
         subst: &InferSubst,
     ) {
+        let scope = Scope::new(mod_id, self_ty, subst);
         for gp in generics {
-            let GenericParam::Type(__tp) = gp else {
+            let GenericParam::Type(tp) = gp else {
                 continue;
             };
-            let TypeGenericParam {
-                name,
-                fn_bound,
-                trait_bounds,
-                trait_bound_args,
-                assoc_bounds,
-                ..
-            } = __tp.as_ref();
-            let Some(&param_ty) = subst.types.get(name) else {
+            let Some(&ty) = subst.types.get(&tp.name) else {
                 continue;
             };
-            if let Some(fb) = fn_bound {
-                let ps: Vec<InferTyId> = fb
-                    .params
-                    .iter()
-                    .map(|p| self.lower_type_expr(sema, p, mod_id, self_ty, subst))
-                    .collect();
-                let r = match fb.ret.as_deref() {
-                    Some(rt) => self.lower_type_expr(sema, rt, mod_id, self_ty, subst),
-                    None => self.concrete(TY_UNIT),
-                };
-                self.obligations.push(Obligation::FnBound {
-                    self_ty: param_ty,
-                    params: ps,
-                    ret: r,
-                    is_async: fb.is_async,
-                });
+            if let Some(fb) = &tp.fn_bound {
+                self.enqueue_fn_bound(sema, ty, fb, scope);
             }
-            for (bp, bargs) in trait_bound_args {
-                if bp.len() == 1 && bp[0] == "__fn_bound" {
-                    if let Some(GenericArg::Type(TypeExpr {
-                        kind: TypeExprKind::ImplFn(fb),
-                        ..
-                    })) = bargs.first()
-                    {
-                        let ps: Vec<InferTyId> = fb
-                            .params
-                            .iter()
-                            .map(|p| self.lower_type_expr(sema, p, mod_id, self_ty, subst))
-                            .collect();
-                        let r = match fb.ret.as_deref() {
-                            Some(rt) => self.lower_type_expr(sema, rt, mod_id, self_ty, subst),
-                            None => self.concrete(TY_UNIT),
-                        };
-                        self.obligations.push(Obligation::FnBound {
-                            self_ty: param_ty,
-                            params: ps,
-                            ret: r,
-                            is_async: fb.is_async,
-                        });
-                    }
-                    continue;
-                }
-                let Some(tid) = sema.resolve_trait_path(bp, mod_id) else {
-                    continue;
-                };
-                let args: Vec<InferArg> = bargs
-                    .iter()
-                    .map(|ga| match ga {
-                        GenericArg::Type(t) => {
-                            InferArg::Type(self.lower_type_expr(sema, t, mod_id, self_ty, subst))
-                        }
-                        GenericArg::Const(c) => {
-                            InferArg::Const(self.lower_const_expr(sema, c, mod_id, subst))
-                        }
-                    })
-                    .collect();
-                let aeqs: Vec<(String, InferTyId)> = assoc_bounds
-                    .iter()
-                    .filter(|(ap, _, _)| ap == bp)
-                    .map(|(_, aname, ate)| {
-                        (
-                            aname.clone(),
-                            self.lower_type_expr(sema, ate, mod_id, self_ty, subst),
-                        )
-                    })
-                    .collect();
-                self.obligations.push(Obligation::Trait(TraitPredicate {
-                    self_ty: param_ty,
-                    trait_id: tid,
-                    args,
-                    assoc_eqs: aeqs,
-                }));
-            }
-            for bp in trait_bounds {
-                if trait_bound_args.iter().any(|(p, _)| p == bp) {
-                    continue;
-                }
-                let Some(tid) = sema.resolve_trait_path(bp, mod_id) else {
-                    continue;
-                };
-                let aeqs: Vec<(String, InferTyId)> = assoc_bounds
-                    .iter()
-                    .filter(|(ap, _, _)| ap == bp)
-                    .map(|(_, aname, ate)| {
-                        (
-                            aname.clone(),
-                            self.lower_type_expr(sema, ate, mod_id, self_ty, subst),
-                        )
-                    })
-                    .collect();
-                if !aeqs.is_empty() || !sema.traits[tid.0 as usize].decl.generics.is_empty() {
-                    self.obligations.push(Obligation::Trait(TraitPredicate {
-                        self_ty: param_ty,
-                        trait_id: tid,
-                        args: Vec::new(),
-                        assoc_eqs: aeqs,
-                    }));
-                }
+            for (path, args) in tp.declared_bounds() {
+                let eqs = tp.assoc_bounds.iter().filter(|(p, _, _)| p == path);
+                let eqs = eqs.map(|(_, name, te)| (name, te));
+                self.enqueue_trait_bound(sema, ty, path, args, eqs, scope);
             }
         }
-
-        for (lhs_te, bp, bargs) in where_trait_bounds {
-            let lhs_ty = self.lower_type_expr(sema, lhs_te, mod_id, self_ty, subst);
-            if bp.len() == 1 && bp[0] == "__fn_bound" {
-                if let Some(GenericArg::Type(TypeExpr {
-                    kind: TypeExprKind::ImplFn(fb),
-                    ..
-                })) = bargs.first()
-                {
-                    let ps: Vec<InferTyId> = fb
-                        .params
-                        .iter()
-                        .map(|p| self.lower_type_expr(sema, p, mod_id, self_ty, subst))
-                        .collect();
-                    let r = match fb.ret.as_deref() {
-                        Some(rt) => self.lower_type_expr(sema, rt, mod_id, self_ty, subst),
-                        None => self.concrete(TY_UNIT),
-                    };
-                    self.obligations.push(Obligation::FnBound {
-                        self_ty: lhs_ty,
-                        params: ps,
-                        ret: r,
-                        is_async: fb.is_async,
-                    });
-                }
-                continue;
-            }
-            let Some(tid) = sema.resolve_trait_path(bp, mod_id) else {
-                continue;
-            };
-            let args: Vec<InferArg> = bargs
+        for (lhs, path, args) in where_trait_bounds {
+            let ty = self.lower_ty(sema, lhs, scope);
+            let of_bound = |l: &TypeExpr, p: &[String]| l.span == lhs.span && p == path;
+            let eqs = where_assoc_bounds
                 .iter()
-                .map(|ga| match ga {
-                    GenericArg::Type(t) => {
-                        InferArg::Type(self.lower_type_expr(sema, t, mod_id, self_ty, subst))
-                    }
-                    GenericArg::Const(c) => {
-                        InferArg::Const(self.lower_const_expr(sema, c, mod_id, subst))
-                    }
-                })
-                .collect();
-            self.obligations.push(Obligation::Trait(TraitPredicate {
-                self_ty: lhs_ty,
-                trait_id: tid,
-                args,
-                assoc_eqs: Vec::new(),
-            }));
-        }
-
-        for (lhs_te, bp, aname, rhs_te) in where_assoc_bounds {
-            let lhs_ty = self.lower_type_expr(sema, lhs_te, mod_id, self_ty, subst);
-            let rhs_ty = self.lower_type_expr(sema, rhs_te, mod_id, self_ty, subst);
-            let tid = sema.resolve_trait_path(bp, mod_id);
-            self.obligations.push(Obligation::Projection {
-                target: rhs_ty,
-                self_ty: lhs_ty,
-                trait_id: tid,
-                trait_args: Vec::new(),
-                assoc: aname.clone(),
-            });
+                .filter(|(l, p, _, _)| of_bound(l, p));
+            let eqs = eqs.map(|(_, _, name, te)| (name, te));
+            self.enqueue_trait_bound(sema, ty, path, args, eqs, scope);
         }
     }
 
+    fn enqueue_trait_bound<'e>(
+        &mut self,
+        sema: &mut Sema,
+        bounded: InferTyId,
+        path: &[String],
+        args: &[GenericArg],
+        assoc_eqs: impl Iterator<Item = (&'e String, &'e TypeExpr)>,
+        scope: Scope<'_>,
+    ) {
+        if path == ["__fn_bound"] {
+            if let Some(GenericArg::Type(TypeExpr {
+                kind: TypeExprKind::ImplFn(fb),
+                ..
+            })) = args.first()
+            {
+                self.enqueue_fn_bound(sema, bounded, fb, scope);
+            }
+            return;
+        }
+        let Some(trait_id) = sema.resolve_trait_path(path, scope.mod_id) else {
+            return;
+        };
+        let args = self.lower_trait_args(sema, trait_id, args, bounded, scope);
+        let mut bound = TraitPredicate::new(bounded, trait_id, args);
+        for (assoc, te) in assoc_eqs {
+            let ty = self.lower_ty(sema, te, scope);
+            match self.declaring_trait(sema, &bound, assoc) {
+                Some((tid, trait_args)) if tid != trait_id => {
+                    self.register(Obligation::Projection {
+                        target: ty,
+                        self_ty: bounded,
+                        trait_id: Some(tid),
+                        trait_args,
+                        assoc: assoc.clone(),
+                    });
+                }
+                _ => bound.assoc_eqs.push((assoc.clone(), ty)),
+            }
+        }
+        self.register(Obligation::Trait(bound));
+    }
+
+    fn enqueue_fn_bound(
+        &mut self,
+        sema: &mut Sema,
+        bounded: InferTyId,
+        bound: &FnBound,
+        scope: Scope<'_>,
+    ) {
+        let (params, ret) = self.lower_sig(sema, &bound.params, bound.ret.as_deref(), scope);
+        self.register(Obligation::FnBound {
+            self_ty: bounded,
+            params,
+            ret,
+            is_async: bound.is_async,
+        });
+    }
+
     pub(crate) fn solve_obligations(&mut self, sema: &mut Sema) {
-        if self.obligations.is_empty()
-            || (self.progress_epoch == self.last_solved_epoch
-                && self.obligations.len() == self.last_solved_ob_len)
-        {
+        if self.obligations.is_empty() || self.progress_epoch == self.last_solved_epoch {
             return;
         }
         sema.sync_trait_impl_index();
         const MAX_ROUNDS: usize = 32;
-        const MAX_OBLIGATIONS: usize = 1024;
+        const MAX_OBLIGATIONS: usize = 4096;
         for _ in 0..MAX_ROUNDS {
             if self.obligations.is_empty() || self.obligations.len() > MAX_OBLIGATIONS {
                 break;
@@ -283,7 +217,37 @@ impl InferCx {
             }
         }
         self.last_solved_epoch = self.progress_epoch;
-        self.last_solved_ob_len = self.obligations.len();
+    }
+
+    /// The associated type `assoc` of `trait_id` for `self_ty`, or `None` without any effect
+    /// while no impl is selected. Pending obligations take no part in the selection.
+    pub(super) fn project(
+        &mut self,
+        sema: &mut Sema,
+        self_ty: InferTyId,
+        trait_id: TraitId,
+        assoc: &str,
+    ) -> Option<InferTyId> {
+        let solved = self.last_solved_epoch;
+        let outer = core::mem::take(&mut self.obligations);
+        let snap = self.snapshot_light();
+        let target = self.fresh_ty_var();
+        self.register(Obligation::Projection {
+            target,
+            self_ty,
+            trait_id: Some(trait_id),
+            trait_args: Vec::new(),
+            assoc: String::from(assoc),
+        });
+        self.solve_obligations(sema);
+        let res = self.resolve_shallow(target);
+        if res == target {
+            self.rollback_light(snap);
+        }
+        let nested = core::mem::replace(&mut self.obligations, outer);
+        self.obligations.extend(nested);
+        self.last_solved_epoch = solved;
+        (res != target).then_some(res)
     }
 
     fn process_obligation(&mut self, sema: &mut Sema, ob: &Obligation) -> SelectOutcome {
@@ -294,7 +258,11 @@ impl InferCx {
                 ret,
                 is_async,
             } => {
-                let st = self.resolve_shallow(*self_ty);
+                let mut st = self.resolve_shallow(*self_ty);
+                // `&F` and `&mut F` are callable if `F` is.
+                while let InferTy::Ref { inner, .. } = *self.node(st) {
+                    st = self.resolve_shallow(inner);
+                }
                 let unify_fn_ret = |cx: &mut InferCx, sema: &mut Sema, sr: InferTyId| -> bool {
                     if !*is_async {
                         return cx.unify(sema, sr, *ret).is_ok();
@@ -322,7 +290,7 @@ impl InferCx {
                         return cx.unify(sema, oid, *ret).is_ok();
                     }
                     if future_tid.is_some() {
-                        cx.obligations.push(Obligation::Projection {
+                        cx.register(Obligation::Projection {
                             target: *ret,
                             self_ty: sr_res,
                             trait_id: future_tid,
@@ -333,7 +301,10 @@ impl InferCx {
                     true
                 };
                 match self.node(st).clone() {
-                    InferTy::Var(_) => SelectOutcome::Ambiguous,
+                    InferTy::Var(v) => match self.var_kind(v) {
+                        VarKind::Int | VarKind::Float => SelectOutcome::NoMatch,
+                        VarKind::General | VarKind::MaybeUnsized => SelectOutcome::Ambiguous,
+                    },
                     InferTy::FnSig {
                         params: sp,
                         ret: sr,
@@ -397,7 +368,7 @@ impl InferCx {
                             let sig_ty = self.alloc(InferTy::FnSig {
                                 params: params.clone(),
                                 ret: *ret,
-                                is_fn_ptr: false,
+                                ptr: None,
                             });
                             let snap = self.snapshot_light();
                             if self.unify(sema, st, sig_ty).is_ok() {
@@ -419,490 +390,212 @@ impl InferCx {
                 trait_args,
                 assoc,
             } => self.normalize_projection(sema, *target, *self_ty, *trait_id, trait_args, assoc),
+            Obligation::GatProjection {
+                target,
+                self_ty,
+                trait_id,
+                trait_args,
+                assoc,
+                assoc_args,
+            } => self.normalize_gat_projection(
+                sema, *target, *self_ty, *trait_id, trait_args, assoc, assoc_args,
+            ),
         }
     }
 
-    pub(super) fn heads_for_infer_ty(
-        &self,
-        sema: &Sema,
-        ty: InferTyId,
-    ) -> Option<(ImplTargetHead, Option<ImplTargetHead>)> {
-        let ty = self.resolve_shallow(ty);
-        match self.node(ty) {
-            InferTy::Var(_) => None,
-            InferTy::Concrete(ct)
-            | InferTy::Opaque {
-                underlying: Some(ct),
-                ..
-            } => Some((
-                ImplTargetHead::Concrete(*ct),
-                sema.secondary_head_for_ty(*ct),
-            )),
-            InferTy::Adt { gid, .. } => Some((
-                ImplTargetHead::Generic(sema.unwrap_generic_type_alias(*gid)),
-                None,
-            )),
-            InferTy::Ref { .. } => Some((ImplTargetHead::Ref, None)),
-            InferTy::Ptr { .. } => Some((ImplTargetHead::Ptr, None)),
-            InferTy::Slice(_) => Some((ImplTargetHead::Slice, None)),
-            InferTy::Array { .. } => Some((ImplTargetHead::Array, None)),
-            InferTy::Tuple(es) => Some((ImplTargetHead::Tuple(es.len()), None)),
-            InferTy::FnSig { .. }
-            | InferTy::Opaque {
-                underlying: None, ..
-            } => Some((ImplTargetHead::Blanket, None)),
-        }
-    }
-
-    pub(super) fn head_for_infer_ty(&self, sema: &Sema, ty: InferTyId) -> Option<ImplTargetHead> {
-        self.heads_for_infer_ty(sema, ty)
-            .map(|(h1, h2)| h2.unwrap_or(h1))
-    }
-
-    fn instantiate_impl_generics(&mut self, generics: &[GenericParam]) -> InferSubst {
-        let mut subst = InferSubst::default();
-        for gp in generics {
-            match gp {
-                GenericParam::Type(__tp) => {
-                    let TypeGenericParam { name, .. } = __tp.as_ref();
-                    let v = self.fresh_ty_var();
-                    subst.types.insert(name.clone(), v);
-                }
-                GenericParam::Const(__cp) => {
-                    let ConstGenericParam { name, .. } = __cp.as_ref();
-                    let c = self.fresh_const_var();
-                    subst.consts.insert(name.clone(), c);
-                }
-            }
-        }
-        subst
-    }
-
-    fn try_match_impl(
-        &mut self,
-        sema: &mut Sema,
-        imp_idx: usize,
-        pred: &TraitPredicate,
-    ) -> Option<InferSubst> {
-        let (imp_mod, block) = {
-            let imp = &sema.trait_impls[imp_idx];
-            if imp.block.is_negative {
-                return None;
-            }
-            (imp.mod_id, alloc::rc::Rc::clone(&imp.block))
+    /// The heads that the target of an impl for `ty` may have, other than a type parameter, or
+    /// `None` while the type is open.
+    pub(super) fn target_heads(&self, sema: &Sema, ty: InferTyId) -> Option<Vec<ImplTargetHead>> {
+        const INTS: [TypeId; 12] = [
+            TY_I8, TY_I16, TY_I32, TY_I64, TY_I128, TY_ISIZE, TY_U8, TY_U16, TY_U32, TY_U64,
+            TY_U128, TY_USIZE,
+        ];
+        let concrete = |types: &[TypeId]| {
+            types
+                .iter()
+                .copied()
+                .map(ImplTargetHead::Concrete)
+                .collect()
         };
-        let (_, imp_targs) = block.trait_path.as_ref()?;
-        if !pred.args.is_empty() && imp_targs.len() != pred.args.len() {
-            return None;
-        }
-        let subst = self.instantiate_impl_generics(&block.generics);
-        let imp_self = self.lower_type_expr(sema, &block.target, imp_mod, None, &subst);
-        if self.unify(sema, imp_self, pred.self_ty).is_err() {
-            return None;
-        }
-        if !pred.args.is_empty() {
-            for (imp_ga, pred_arg) in imp_targs.iter().zip(pred.args.iter()) {
-                match (imp_ga, pred_arg) {
-                    (GenericArg::Type(ite), InferArg::Type(pt)) => {
-                        let it = self.lower_type_expr(sema, ite, imp_mod, Some(imp_self), &subst);
-                        if self.unify(sema, it, *pt).is_err() {
-                            return None;
-                        }
-                    }
-                    (GenericArg::Const(ice), InferArg::Const(pc)) => {
-                        let ic = self.lower_const_expr(sema, ice, imp_mod, &subst);
-                        if self.unify_const(ic, *pc).is_err() {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                }
+        let ty = self.resolve_shallow(ty);
+        let head = match self.node(ty) {
+            InferTy::Var(v) => {
+                return match self.var_kind(*v) {
+                    VarKind::Int => Some(concrete(&INTS)),
+                    VarKind::Float => Some(concrete(&[TY_F32, TY_F64])),
+                    VarKind::General | VarKind::MaybeUnsized => None,
+                };
             }
-        }
-        // Check fn_bound compatibility when probing blanket impls for callable self types.
-        if !self.check_fn_bounds_match(sema, imp_mod, &block, imp_self, &subst) {
-            return None;
-        }
-        Some(subst)
-    }
-
-    fn trait_bound_plausible(
-        &mut self,
-        sema: &mut Sema,
-        ty: InferTyId,
-        bp: &[String],
-        imp_mod: usize,
-    ) -> bool {
-        let is_skipped_marker = bp.last().is_some_and(|s| {
-            matches!(
-                s.as_str(),
-                "Sized"
-                    | "?Sized"
-                    | "Send"
-                    | "Sync"
-                    | "Unpin"
-                    | "MetaSized"
-                    | "PointeeSized"
-                    | "Freeze"
-                    | "UnwindSafe"
-                    | "RefUnwindSafe"
-            )
-        });
-        if is_skipped_marker {
-            return true;
-        }
-        let ty_res = self.resolve_shallow(ty);
-        match self.node(ty_res).clone() {
             InferTy::Concrete(ct)
             | InferTy::Opaque {
                 underlying: Some(ct),
                 ..
             } => {
-                if bp.last().map(String::as_str) == Some("Copy") {
-                    return !sema.type_is_non_copy_for_capture(ct);
-                }
-                if let Some(tid) = sema.resolve_trait_path(bp, imp_mod)
-                    && sema.traits[tid.0 as usize].decl.generics.is_empty()
-                    && !sema.type_implements_trait(ct, tid)
-                {
-                    return false;
-                }
-                true
+                let mut heads: Vec<_> = concrete(&[*ct]);
+                heads.extend(sema.secondary_head_for_ty(*ct));
+                return Some(heads);
             }
             InferTy::Adt { gid, .. } => {
-                let is_builtin_or_derive = bp.last().is_some_and(|s| {
-                    matches!(
-                        s.as_str(),
-                        "Copy"
-                            | "Clone"
-                            | "Debug"
-                            | "Default"
-                            | "PartialEq"
-                            | "Eq"
-                            | "PartialOrd"
-                            | "Ord"
-                            | "Hash"
-                            | "Fn"
-                            | "FnMut"
-                            | "FnOnce"
-                            | "AsyncFn"
-                            | "AsyncFnMut"
-                            | "AsyncFnOnce"
-                    )
-                });
-                if is_builtin_or_derive {
-                    return true;
-                }
-                let Some(tid) = sema.resolve_trait_path(bp, imp_mod) else {
-                    return true;
-                };
-                if !sema.traits[tid.0 as usize].decl.generics.is_empty() {
-                    return true;
-                }
-                let canon_gid = sema.unwrap_generic_type_alias(gid);
-                let head = ImplTargetHead::Generic(canon_gid);
-                if sema
-                    .trait_impls_by_trait_head
-                    .get(&(tid, head))
-                    .is_some_and(|b| !b.is_empty())
-                    || sema
-                        .trait_impls_by_trait_head
-                        .get(&(tid, ImplTargetHead::Blanket))
-                        .is_some_and(|b| !b.is_empty())
-                {
-                    return true;
-                }
-                if let Some(unres) = sema
-                    .trait_impls_by_trait_head
-                    .get(&(tid, ImplTargetHead::Unresolved))
-                    .cloned()
-                {
-                    for imp_idx in unres {
-                        let (umod, ublock) = {
-                            let imp = &sema.trait_impls[imp_idx];
-                            (imp.mod_id, alloc::rc::Rc::clone(&imp.block))
-                        };
-                        let snap = self.snapshot_light();
-                        let usubst = self.instantiate_impl_generics(&ublock.generics);
-                        let uself = self.lower_type_expr(sema, &ublock.target, umod, None, &usubst);
-                        let ok = self.unify(sema, uself, ty_res).is_ok();
-                        self.rollback_light(snap);
-                        if ok {
-                            return true;
-                        }
-                    }
-                }
-                false
+                ImplTargetHead::Generic(sema.unwrap_generic_type_alias(*gid))
             }
-            _ => true,
-        }
-    }
-
-    pub(crate) fn check_fn_bounds_match(
-        &mut self,
-        sema: &mut Sema,
-        imp_mod: usize,
-        block: &ImplBlock,
-        imp_self: InferTyId,
-        subst: &InferSubst,
-    ) -> bool {
-        let mut fn_bounds: Vec<(InferTyId, &FnBound)> = Vec::new();
-        for gp in &block.generics {
-            if let GenericParam::Type(__tp) = gp
-                && let TypeGenericParam {
-                    name,
-                    fn_bound,
-                    trait_bounds,
-                    ..
-                } = __tp.as_ref()
-                && let Some(&gty) = subst.types.get(name)
-            {
-                if let Some(fb) = fn_bound {
-                    fn_bounds.push((gty, fb));
-                }
-                let allows_unsized = trait_bounds
-                    .iter()
-                    .any(|bp| bp.last().map(String::as_str) == Some("?Sized"));
-                if !allows_unsized {
-                    let gres = self.resolve_shallow(gty);
-                    let is_unsized = match self.node(gres) {
-                        InferTy::Slice(_) => true,
-                        InferTy::Concrete(ct)
-                        | InferTy::Opaque {
-                            underlying: Some(ct),
-                            ..
-                        } => sema.types.is_unsized(*ct),
-                        _ => false,
-                    };
-                    if is_unsized {
-                        return false;
-                    }
-                }
-                for bp in trait_bounds {
-                    if !self.trait_bound_plausible(sema, gty, bp, imp_mod) {
-                        return false;
-                    }
-                }
-            }
-        }
-        for (lhs, bp, bargs) in &block.where_trait_bounds {
-            if bp.len() == 1
-                && bp[0] == "__fn_bound"
-                && let Some(GenericArg::Type(TypeExpr {
-                    kind: TypeExprKind::ImplFn(fb),
-                    ..
-                })) = bargs.first()
-            {
-                let lhs_ty = self.lower_type_expr(sema, lhs, imp_mod, Some(imp_self), subst);
-                fn_bounds.push((lhs_ty, fb.as_ref()));
-            } else if bargs.is_empty() {
-                let lhs_ty = self.lower_type_expr(sema, lhs, imp_mod, Some(imp_self), subst);
-                if !self.trait_bound_plausible(sema, lhs_ty, bp, imp_mod) {
-                    return false;
-                }
-            } else if bargs.len() == 1
-                && let GenericArg::Type(arg_te) = &bargs[0]
-                && let Some(tlast) = bp.last().map(String::as_str)
-                && matches!(tlast, "Into" | "From")
-                && let Some(from_tid) = sema.core_trait_id("convert", "From")
-            {
-                let lhs_ty = self.lower_type_expr(sema, lhs, imp_mod, Some(imp_self), subst);
-                let rhs_ty = self.lower_type_expr(sema, arg_te, imp_mod, Some(imp_self), subst);
-                let (src_id, dst_id) = if tlast == "Into" {
-                    (self.resolve_shallow(lhs_ty), self.resolve_shallow(rhs_ty))
-                } else {
-                    (self.resolve_shallow(rhs_ty), self.resolve_shallow(lhs_ty))
-                };
-                if !self.has_unresolved_var(src_id) && !self.has_unresolved_var(dst_id) {
-                    let eq_snap = self.snapshot_light();
-                    let same = self.unify(sema, src_id, dst_id).is_ok();
-                    self.rollback_light(eq_snap);
-                    if !same
-                        && let Some((h1, h2)) = self.heads_for_infer_ty(sema, dst_id)
-                        && h1 != ImplTargetHead::Blanket
-                    {
-                        let mut from_cands: Vec<usize> = Vec::new();
-                        if let Some(b) = sema.trait_impls_by_trait_head.get(&(from_tid, h1)) {
-                            from_cands.extend_from_slice(b);
-                        }
-                        if let Some(sh) = h2
-                            && let Some(b) = sema.trait_impls_by_trait_head.get(&(from_tid, sh))
-                        {
-                            from_cands.extend_from_slice(b);
-                        }
-                        if let Some(b) = sema
-                            .trait_impls_by_trait_head
-                            .get(&(from_tid, ImplTargetHead::Unresolved))
-                        {
-                            from_cands.extend_from_slice(b);
-                        }
-                        let mut found_from = false;
-                        for f_idx in from_cands {
-                            let (fmod, fblock) = {
-                                let imp = &sema.trait_impls[f_idx];
-                                (imp.mod_id, alloc::rc::Rc::clone(&imp.block))
-                            };
-                            let Some((_, ref ftargs)) = fblock.trait_path else {
-                                continue;
-                            };
-                            let Some(GenericArg::Type(fsrc_te)) = ftargs.first() else {
-                                continue;
-                            };
-                            let snap = self.snapshot_light();
-                            let fsubst = self.instantiate_impl_generics(&fblock.generics);
-                            let fself =
-                                self.lower_type_expr(sema, &fblock.target, fmod, None, &fsubst);
-                            let ok = self.unify(sema, fself, dst_id).is_ok() && {
-                                let fsrc =
-                                    self.lower_type_expr(sema, fsrc_te, fmod, Some(fself), &fsubst);
-                                self.unify(sema, fsrc, src_id).is_ok()
-                            };
-                            self.rollback_light(snap);
-                            if ok {
-                                found_from = true;
-                                break;
-                            }
-                        }
-                        if !found_from {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        for (gty, fb) in fn_bounds {
-            let gty_res = self.resolve_shallow(gty);
-            match self.node(gty_res).clone() {
-                InferTy::FnSig { params, ret, .. }
-                | InferTy::Opaque {
-                    fn_sig: Some((params, ret)),
-                    ..
-                } => {
-                    if params.len() != fb.params.len() {
-                        return false;
-                    }
-                    for (fp, &ap) in fb.params.iter().zip(params.iter()) {
-                        let fpt = self.lower_type_expr(sema, fp, imp_mod, Some(imp_self), subst);
-                        if self.unify(sema, fpt, ap).is_err() {
-                            return false;
-                        }
-                    }
-                    let fr = match fb.ret.as_deref() {
-                        Some(rt) => self.lower_type_expr(sema, rt, imp_mod, Some(imp_self), subst),
-                        None => self.concrete(TY_UNIT),
-                    };
-                    if !fb.is_async && self.unify(sema, fr, ret).is_err() {
-                        return false;
-                    }
-                }
-                InferTy::Concrete(ct)
-                | InferTy::Opaque {
-                    underlying: Some(ct),
-                    ..
-                } => {
-                    let fp_tys: Vec<InferTyId> = fb
-                        .params
-                        .iter()
-                        .map(|fp| self.lower_type_expr(sema, fp, imp_mod, Some(imp_self), subst))
-                        .collect();
-                    let fr = if fb.is_async {
-                        self.fresh_ty_var()
-                    } else {
-                        match fb.ret.as_deref() {
-                            Some(rt) => {
-                                self.lower_type_expr(sema, rt, imp_mod, Some(imp_self), subst)
-                            }
-                            None => self.concrete(TY_UNIT),
-                        }
-                    };
-                    let expected_fn = self.alloc(InferTy::FnSig {
-                        params: fp_tys,
-                        ret: fr,
-                        is_fn_ptr: false,
-                    });
-                    let ct_id = self.concrete(ct);
-                    if self.unify(sema, ct_id, expected_fn).is_err() {
-                        return false;
-                    }
-                }
-                InferTy::Var(_) => {}
-                _ => return false,
-            }
-        }
-        true
-    }
-
-    pub(crate) fn expand_bound_supertraits(
-        &mut self,
-        sema: &mut Sema,
-        self_ty: InferTyId,
-        bound: &TraitPredicate,
-        depth: u32,
-        out: &mut Vec<TraitPredicate>,
-    ) {
-        if depth > 4 {
-            return;
-        }
-        let (tr_mod, tr_generics, super_args) = {
-            let tr = &sema.traits[bound.trait_id.0 as usize];
-            (
-                tr.mod_id,
-                tr.decl.generics.clone(),
-                tr.decl.supertrait_bound_args.clone(),
-            )
+            InferTy::Ref { .. } => ImplTargetHead::Ref,
+            InferTy::Ptr { .. } => ImplTargetHead::Ptr,
+            InferTy::Slice(_) => ImplTargetHead::Slice,
+            InferTy::Array { .. } => ImplTargetHead::Array,
+            InferTy::Tuple(es) => ImplTargetHead::Tuple(es.len()),
+            InferTy::FnSig { .. } | InferTy::Opaque { .. } => return Some(Vec::new()),
         };
-        if super_args.is_empty() {
-            return;
-        }
-        let mut tr_subst = InferSubst::default();
-        for (idx, gp) in tr_generics.iter().enumerate() {
-            match gp {
+        Some(alloc::vec![head])
+    }
+
+    pub(super) fn instantiate_impl_generics(&mut self, block: &Rc<ImplBlock>) -> InferSubst {
+        let mut subst = InferSubst::default();
+        for gp in &block.generics {
+            let arg = match gp {
                 GenericParam::Type(tp) => {
-                    let v = match bound.args.get(idx) {
-                        Some(InferArg::Type(t)) => *t,
-                        _ => self.fresh_ty_var(),
-                    };
-                    tr_subst.types.insert(tp.name.clone(), v);
+                    InferArg::Type(self.fresh_ty_var_for_param(tp, &block.where_trait_bounds))
                 }
-                GenericParam::Const(cp) => {
-                    let c = match bound.args.get(idx) {
-                        Some(InferArg::Const(c)) => *c,
-                        _ => self.fresh_const_var(),
-                    };
-                    tr_subst.consts.insert(cp.name.clone(), c);
+                GenericParam::Const(_) => InferArg::Const(self.fresh_const_var()),
+            };
+            subst.bind(gp, arg);
+        }
+        if !block.generics.is_empty() {
+            subst.decls.push(ParamDecl::Impl(Rc::clone(block)));
+        }
+        subst
+    }
+
+    /// The impls of `trait_id` that may apply to `ty`, or `None` while the type is open.
+    fn impl_candidates(&self, sema: &Sema, trait_id: TraitId, ty: InferTyId) -> Option<Vec<usize>> {
+        let mut heads = self.target_heads(sema, ty)?;
+        let mut found = Vec::new();
+        // An impl for `(u8, u8)` can apply to `(?A, ?B)`.
+        for &head in &heads {
+            let by_shape = &sema.trait_concrete_impls_by_shape;
+            found.extend(by_shape.get(&(trait_id, head)).into_iter().flatten());
+        }
+        let is_callable = match self.node(self.resolve_shallow(ty)) {
+            InferTy::FnSig { .. }
+            | InferTy::Opaque {
+                fn_sig: Some(_), ..
+            } => true,
+            InferTy::Concrete(ct)
+            | InferTy::Opaque {
+                underlying: Some(ct),
+                ..
+            } => {
+                sema.closures.contains_key(ct) || matches!(sema.types.get(*ct), TypeKind::FnPtr(_))
+            }
+            _ => false,
+        };
+        if is_callable && let Some(impls) = sema.trait_fn_bound_blanket_impls.get(&trait_id) {
+            found.extend(impls);
+        }
+        heads.extend([ImplTargetHead::Unresolved, ImplTargetHead::Blanket]);
+        for head in heads {
+            let by_head = &sema.trait_impls_by_trait_head;
+            found.extend(by_head.get(&(trait_id, head)).into_iter().flatten());
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
+    }
+
+    /// Matches the header of the impl `imp_idx`, but not its bounds, with `pred`.
+    pub(super) fn try_match_impl(
+        &mut self,
+        sema: &mut Sema,
+        imp_idx: usize,
+        pred: &TraitPredicate,
+    ) -> Option<ImplMatch> {
+        let imp = &sema.trait_impls[imp_idx];
+        if imp.block.is_negative {
+            return None;
+        }
+        let (imp_mod, block) = (imp.mod_id, Rc::clone(&imp.block));
+        let (_, imp_targs) = block.trait_path.as_ref()?;
+        let mut subst = self.instantiate_impl_generics(&block);
+        let imp_self = self.lower_type_expr(sema, &block.target, imp_mod, None, &subst);
+        if self.unify(sema, imp_self, pred.self_ty).is_err() {
+            return None;
+        }
+        let scope = Scope::new(imp_mod, Some(imp_self), &subst);
+        let args = self.lower_trait_args(sema, pred.trait_id, imp_targs, imp_self, scope);
+        if !pred.args.is_empty() && self.unify_args(sema, &args, &pred.args).is_err() {
+            return None;
+        }
+        subst.self_trait_id = Some(pred.trait_id);
+        subst.self_trait_args = args;
+        // An impl that gives an associated type another value than the predicate does not apply.
+        for (name, expected) in &pred.assoc_eqs {
+            if let Some(ta) = assoc_type_decl(&block, name) {
+                let ty = self.lower_type_expr(sema, &ta.ty, imp_mod, Some(imp_self), &subst);
+                if self.unify(sema, ty, *expected).is_err() {
+                    return None;
                 }
             }
         }
-        for (sp, sargs) in super_args {
-            let Some(stid) = sema.resolve_trait_path(&sp, tr_mod) else {
-                continue;
-            };
-            let lowered_args: Vec<InferArg> = sargs
-                .iter()
-                .map(|ga| match ga {
-                    GenericArg::Type(t) => InferArg::Type(self.lower_type_expr(
-                        sema,
-                        t,
-                        tr_mod,
-                        Some(self_ty),
-                        &tr_subst,
-                    )),
-                    GenericArg::Const(c) => {
-                        InferArg::Const(self.lower_const_expr(sema, c, tr_mod, &tr_subst))
-                    }
-                })
-                .collect();
-            let spred = TraitPredicate {
-                self_ty,
-                trait_id: stid,
-                args: lowered_args,
-                assoc_eqs: Vec::new(),
-            };
-            let already = out.iter().any(|p| p.trait_id == stid);
-            if !already {
-                out.push(spred.clone());
-                self.expand_bound_supertraits(sema, self_ty, &spred, depth + 1, out);
+        Some(ImplMatch {
+            subst,
+            self_ty: imp_self,
+        })
+    }
+
+    /// Whether the impl `imp_idx` may apply to `pred`. Binds nothing.
+    pub(super) fn impl_may_apply(
+        &mut self,
+        sema: &mut Sema,
+        imp_idx: usize,
+        pred: &TraitPredicate,
+    ) -> bool {
+        let snap = self.snapshot_light();
+        let found = self.try_match_impl(sema, imp_idx, pred);
+        let applies = found.is_some_and(|m| self.impl_bounds_may_hold(sema, imp_idx, &m));
+        self.rollback_light(snap);
+        applies
+    }
+
+    /// Whether the bounds of the impl `imp_idx` may hold. The caller rolls back what this binds.
+    pub(super) fn impl_bounds_may_hold(
+        &mut self,
+        sema: &mut Sema,
+        imp_idx: usize,
+        found: &ImplMatch,
+    ) -> bool {
+        const MAX_DEPTH: u8 = 6;
+        if self.probe_depth >= MAX_DEPTH {
+            return true;
+        }
+        let block = Rc::clone(&sema.trait_impls[imp_idx].block);
+        for gp in &block.generics {
+            if let GenericParam::Type(tp) = gp
+                && !tp.may_be_unsized(&block.where_trait_bounds)
+                && let Some(&ty) = found.subst.types.get(&tp.name)
+                && self.is_unsized(sema, ty)
+            {
+                return false;
             }
+        }
+        let outer = self.obligations.len();
+        self.enqueue_impl_bounds(sema, imp_idx, found);
+        let nested = self.obligations.split_off(outer);
+        self.probe_depth += 1;
+        let holds = nested
+            .iter()
+            .all(|ob| !matches!(self.process_obligation(sema, ob), SelectOutcome::NoMatch));
+        self.probe_depth -= 1;
+        holds
+    }
+
+    fn is_unsized(&self, sema: &Sema, ty: InferTyId) -> bool {
+        match self.node(self.resolve_shallow(ty)) {
+            InferTy::Slice(_) => true,
+            InferTy::Concrete(ct)
+            | InferTy::Opaque {
+                underlying: Some(ct),
+                ..
+            } => sema.types.is_unsized(*ct),
+            _ => false,
         }
     }
 
@@ -913,46 +606,52 @@ impl InferCx {
         pred: &TraitPredicate,
     ) -> SelectOutcome {
         let snap = self.snapshot_light();
-        let Some(subst) = self.try_match_impl(sema, imp_idx, pred) else {
+        let Some(found) = self.try_match_impl(sema, imp_idx, pred) else {
             self.rollback_light(snap);
             return SelectOutcome::NoMatch;
         };
-        let (imp_mod, block) = {
-            let imp = &sema.trait_impls[imp_idx];
-            (imp.mod_id, alloc::rc::Rc::clone(&imp.block))
-        };
-        let imp_self = self.lower_type_expr(sema, &block.target, imp_mod, None, &subst);
-        for (aname, rhs_ty) in &pred.assoc_eqs {
-            if let Some(assoc_te) = block.items.iter().find_map(|it| match &it.kind {
-                ItemKind::TypeAlias(__ta)
-                    if let TypeAliasDecl { name, ty, .. } = __ta.as_ref()
-                        && name == aname =>
-                {
-                    Some(ty)
-                }
-                _ => None,
-            }) {
-                let aty = self.lower_type_expr(sema, assoc_te, imp_mod, Some(imp_self), &subst);
-                if self.unify(sema, aty, *rhs_ty).is_err() {
-                    self.rollback_light(snap);
-                    return SelectOutcome::NoMatch;
-                }
-            }
-        }
+        self.enqueue_impl_bounds(sema, imp_idx, &found);
+        SelectOutcome::Solved
+    }
+
+    fn enqueue_impl_bounds(&mut self, sema: &mut Sema, imp_idx: usize, found: &ImplMatch) {
+        let imp = &sema.trait_impls[imp_idx];
+        let (imp_mod, block) = (imp.mod_id, Rc::clone(&imp.block));
         self.enqueue_generic_bounds(
             sema,
             &block.generics,
             &block.where_trait_bounds,
             &block.where_assoc_bounds,
             imp_mod,
-            Some(imp_self),
-            &subst,
+            Some(found.self_ty),
+            &found.subst,
         );
-        SelectOutcome::Solved
+    }
+
+    /// Whether some impl may satisfy `pred`. The caller rolls back what this binds.
+    pub(super) fn trait_may_hold(&mut self, sema: &mut Sema, pred: &TraitPredicate) -> bool {
+        sema.sync_trait_impl_index();
+        !matches!(
+            self.select_trait_predicate(sema, pred),
+            SelectOutcome::NoMatch
+        )
     }
 
     fn select_trait_predicate(&mut self, sema: &mut Sema, pred: &TraitPredicate) -> SelectOutcome {
         let st = self.resolve_shallow(pred.self_ty);
+        if let InferTy::Var(v) = *self.node(st)
+            && !matches!(self.var_kind(v), VarKind::Int | VarKind::Float)
+        {
+            return SelectOutcome::Ambiguous;
+        }
+        if sema.is_marker_trait(pred.trait_id)
+            || pred.assoc_eqs.is_empty() && !self.predicate_has_var(pred)
+        {
+            return match self.known_predicate_holds(sema, pred) {
+                Some(false) => SelectOutcome::NoMatch,
+                _ => SelectOutcome::Solved,
+            };
+        }
 
         // Built-in Fn/FnMut/FnOnce and AsyncFn/AsyncFnMut/AsyncFnOnce lang traits.
         let is_sync_fn = matches!(
@@ -1006,32 +705,12 @@ impl InferCx {
         if let InferTy::Opaque { ref bounds, .. } = self.node(st).clone() {
             let mut all_bounds = bounds.clone();
             for b in bounds {
-                self.expand_bound_supertraits(sema, st, b, 0, &mut all_bounds);
+                self.expand_bound_supertraits(sema, b, &mut all_bounds);
             }
             for b in &all_bounds {
                 if b.trait_id == pred.trait_id && b.args.len() == pred.args.len() {
                     let snap = self.snapshot_light();
-                    let mut ok = true;
-                    for (ba, pa) in b.args.iter().zip(pred.args.iter()) {
-                        match (ba, pa) {
-                            (InferArg::Type(x), InferArg::Type(y)) => {
-                                if self.unify(sema, *x, *y).is_err() {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            (InferArg::Const(x), InferArg::Const(y)) => {
-                                if self.unify_const(*x, *y).is_err() {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            _ => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
+                    let mut ok = self.unify_args(sema, &b.args, &pred.args).is_ok();
                     if ok {
                         for (aname, rhs_ty) in &pred.assoc_eqs {
                             if let Some((_, brhs)) = b.assoc_eqs.iter().find(|(n, _)| n == aname)
@@ -1050,82 +729,44 @@ impl InferCx {
             }
         }
 
-        let Some((h1, h2)) = self.heads_for_infer_ty(sema, st) else {
+        // An impl for any type takes part, so that `Option<?V>: From<Option<T>>`, which
+        // `impl<U> From<U> for Option<U>` also satisfies, stays open.
+        let Some(cands) = self.impl_candidates(sema, pred.trait_id, st) else {
             return SelectOutcome::Ambiguous;
         };
+        let mut matching = None;
+        for idx in cands {
+            if self.impl_may_apply(sema, idx, pred) && matching.replace(idx).is_some() {
+                return SelectOutcome::Ambiguous;
+            }
+        }
+        match matching {
+            Some(idx) => self.apply_selected_impl(sema, idx, pred),
+            None => SelectOutcome::NoMatch,
+        }
+    }
 
-        let mut cands: Vec<usize> = Vec::new();
-        if h1 != ImplTargetHead::Blanket {
-            if let Some(bucket) = sema.trait_impls_by_trait_head.get(&(pred.trait_id, h1)) {
-                cands.extend_from_slice(bucket);
-            }
-            if let Some(sh) = h2
-                && let Some(bucket) = sema.trait_impls_by_trait_head.get(&(pred.trait_id, sh))
-            {
-                cands.extend_from_slice(bucket);
-            }
-            if let Some(bucket) = sema
-                .trait_impls_by_trait_head
-                .get(&(pred.trait_id, ImplTargetHead::Unresolved))
-            {
-                cands.extend_from_slice(bucket);
-            }
+    /// Whether `pred` holds, or `None` if that is not known: it has variables, one of its types
+    /// is not lowered yet, or the compiler does not track the marker trait.
+    fn known_predicate_holds(&mut self, sema: &mut Sema, pred: &TraitPredicate) -> Option<bool> {
+        let self_ty = self.known_type(sema, pred.self_ty)?;
+        if Some(pred.trait_id) == sema.core_trait_id("marker", "Copy") {
+            return Some(!sema.type_is_non_copy_for_capture(self_ty));
         }
-        // Callable types (closures, fn ptrs, `impl Fn`) also consider fn-bound blanket impls.
-        let is_callable = matches!(
-            self.node(st),
-            InferTy::FnSig { .. }
-                | InferTy::Opaque {
-                    fn_sig: Some(_),
-                    ..
-                }
-        ) || matches!(
-            self.node(st),
-            InferTy::Concrete(ct)
-                | InferTy::Opaque {
-                    underlying: Some(ct),
-                    ..
-                } if sema.closures.contains_key(ct)
-                    || matches!(sema.types.get(*ct), TypeKind::FnPtr(_))
-        );
-        if is_callable && let Some(blankets) = sema.trait_fn_bound_blanket_impls.get(&pred.trait_id)
-        {
-            cands.extend_from_slice(blankets);
+        if sema.is_marker_trait(pred.trait_id) || sema.is_callable_trait(pred.trait_id) {
+            return None;
         }
-        // Blanket impls participate alongside specific impls so overlapping candidates
-        // with inference variables (e.g. `Option<V0>: From<Option<T>>` matching both
-        // `impl<U> From<U> for Option<U>` and `impl<T> From<T> for T`) stay Ambiguous
-        // instead of prematurely committing to a specific impl.
-        if let Some(bucket) = sema
-            .trait_impls_by_trait_head
-            .get(&(pred.trait_id, ImplTargetHead::Blanket))
-        {
-            cands.extend_from_slice(bucket);
-        }
-        if cands.is_empty() {
-            return SelectOutcome::NoMatch;
-        }
-        if cands.len() > 1 {
-            cands.sort_unstable();
-            cands.dedup();
-        }
+        let args = self.known_type_args(sema, &pred.args)?;
+        Some(sema.type_implements_trait_with_args(self_ty, pred.trait_id, &args))
+    }
 
-        let mut matching: Vec<usize> = Vec::new();
-        for &imp_idx in &cands {
-            let snap = self.snapshot_light();
-            let matched = self.try_match_impl(sema, imp_idx, pred).is_some();
-            self.rollback_light(snap);
-            if matched {
-                matching.push(imp_idx);
-                if matching.len() > 1 {
-                    return SelectOutcome::Ambiguous;
-                }
-            }
-        }
-        if matching.len() == 1 {
-            return self.apply_selected_impl(sema, matching[0], pred);
-        }
-        SelectOutcome::NoMatch
+    /// The types among `args`, or `None` if one is open.
+    fn known_type_args(&mut self, sema: &mut Sema, args: &[InferArg]) -> Option<Vec<TypeId>> {
+        let types = args.iter().filter_map(|a| match a {
+            InferArg::Type(t) => Some(self.known_type(sema, *t)),
+            InferArg::Const(_) => None,
+        });
+        types.collect()
     }
 
     fn normalize_projection(
@@ -1144,7 +785,7 @@ impl InferCx {
         {
             let mut all_bounds = bounds.clone();
             for b in &bounds {
-                self.expand_bound_supertraits(sema, st, b, 0, &mut all_bounds);
+                self.expand_bound_supertraits(sema, b, &mut all_bounds);
             }
             for b in &all_bounds {
                 if trait_id.is_none_or(|tid| b.trait_id == tid)
@@ -1176,13 +817,18 @@ impl InferCx {
                 }
             }
         }
-        if trait_args.is_empty()
-            && let InferTy::Concrete(ct)
-            | InferTy::Opaque {
-                underlying: Some(ct),
-                ..
-            } = self.node(st).clone()
-            && let Some(resolved) = sema.resolve_assoc_type(ct, trait_id, assoc)
+        if let Some(args) = self.known_type_args(sema, trait_args)
+            && let Some(ct) = self.known_type(sema, st)
+            && let Some(resolved) = sema.resolve_assoc_type_with_args(
+                ct,
+                trait_id,
+                &args,
+                assoc,
+                &[],
+                0,
+                None,
+                Span::DUMMY,
+            )
         {
             let res_id = self.concrete(resolved);
             let snap = self.snapshot_light();
@@ -1202,59 +848,76 @@ impl InferCx {
             };
             return self.select_trait_predicate(sema, &pred);
         }
-        if let Some(head) = self.head_for_infer_ty(sema, st)
-            && head != ImplTargetHead::Blanket
-        {
-            sema.sync_trait_item_indices();
-            let matching_traits: Vec<TraitId> = sema
-                .traits_by_assoc_type
-                .get(assoc)
-                .cloned()
-                .unwrap_or_default();
-            let mut matched_impls: Vec<(TraitId, usize)> = Vec::new();
-            for tid in matching_traits {
-                let mut cands: Vec<usize> = Vec::new();
-                if let Some(bucket) = sema.trait_impls_by_trait_head.get(&(tid, head)) {
-                    cands.extend_from_slice(bucket);
-                }
-                if let Some(bucket) = sema
-                    .trait_impls_by_trait_head
-                    .get(&(tid, ImplTargetHead::Unresolved))
-                {
-                    cands.extend_from_slice(bucket);
-                }
-                let pred = TraitPredicate {
-                    self_ty: st,
-                    trait_id: tid,
-                    args: trait_args.to_vec(),
-                    assoc_eqs: vec![(String::from(assoc), target)],
-                };
-                for imp_idx in cands {
-                    let snap = self.snapshot_light();
-                    let ok = self.try_match_impl(sema, imp_idx, &pred).is_some();
-                    self.rollback_light(snap);
-                    if ok {
-                        matched_impls.push((tid, imp_idx));
-                        if matched_impls.len() > 1 {
-                            break;
-                        }
-                    }
-                }
-                if matched_impls.len() > 1 {
-                    break;
-                }
-            }
-            if matched_impls.len() == 1 {
-                let (tid, imp_idx) = matched_impls[0];
-                let pred = TraitPredicate {
-                    self_ty: st,
-                    trait_id: tid,
-                    args: trait_args.to_vec(),
-                    assoc_eqs: vec![(String::from(assoc), target)],
-                };
-                return self.apply_selected_impl(sema, imp_idx, &pred);
-            }
-        }
         SelectOutcome::Ambiguous
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn normalize_gat_projection(
+        &mut self,
+        sema: &mut Sema,
+        target: InferTyId,
+        self_ty: InferTyId,
+        trait_id: Option<TraitId>,
+        trait_args: &[InferArg],
+        assoc: &str,
+        assoc_args: &[InferArg],
+    ) -> SelectOutcome {
+        let st = self.resolve_shallow(self_ty);
+        sema.sync_trait_impl_index();
+        let Some(tid) = trait_id else {
+            return SelectOutcome::Ambiguous;
+        };
+        let Some(cands) = self.impl_candidates(sema, tid, st) else {
+            return SelectOutcome::Ambiguous;
+        };
+        let pred = TraitPredicate::new(st, tid, trait_args.to_vec());
+        let mut matched = None;
+        for idx in cands {
+            if assoc_type_decl(&sema.trait_impls[idx].block, assoc).is_none() {
+                continue;
+            }
+            if self.impl_may_apply(sema, idx, &pred) && matched.replace(idx).is_some() {
+                return SelectOutcome::Ambiguous;
+            }
+        }
+        let Some(imp_idx) = matched else {
+            return SelectOutcome::NoMatch;
+        };
+        let snap = self.snapshot_light();
+        let Some(found) = self.try_match_impl(sema, imp_idx, &pred) else {
+            self.rollback_light(snap);
+            return SelectOutcome::NoMatch;
+        };
+        let imp = &sema.trait_impls[imp_idx];
+        let (imp_mod, block) = (imp.mod_id, Rc::clone(&imp.block));
+        let imp_self = found.self_ty;
+        let Some(ta) = assoc_type_decl(&block, assoc) else {
+            self.rollback_light(snap);
+            return SelectOutcome::NoMatch;
+        };
+        let mut gat_subst = found.subst.clone();
+        for (idx, gp) in ta.generics.iter().enumerate() {
+            let arg = assoc_args.get(idx).copied().unwrap_or_else(|| match gp {
+                GenericParam::Type(_) => InferArg::Type(self.fresh_ty_var()),
+                GenericParam::Const(_) => InferArg::Const(self.fresh_const_var()),
+            });
+            gat_subst.bind(gp, arg);
+        }
+        gat_subst.declare(&ta.generics, &[]);
+        let aty = self.lower_type_expr(sema, &ta.ty, imp_mod, Some(imp_self), &gat_subst);
+        if self.unify(sema, aty, target).is_err() {
+            self.rollback_light(snap);
+            return SelectOutcome::NoMatch;
+        }
+        self.enqueue_impl_bounds(sema, imp_idx, &found);
+        SelectOutcome::Solved
+    }
+}
+
+/// The associated type `name` in `block`.
+fn assoc_type_decl<'b>(block: &'b ImplBlock, name: &str) -> Option<&'b TypeAliasDecl> {
+    block.items.iter().find_map(|it| match &it.kind {
+        ItemKind::TypeAlias(ta) if ta.name == name => Some(ta.as_ref()),
+        _ => None,
+    })
 }

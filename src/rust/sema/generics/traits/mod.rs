@@ -69,6 +69,7 @@ impl Sema {
         self.trait_impl_assoc_by_head.clear();
         self.trait_impls_by_trait.clear();
         self.trait_impls_by_trait_head.clear();
+        self.trait_concrete_impls_by_shape.clear();
         self.trait_fn_bound_blanket_impls.clear();
         self.trait_fn_bound_blanket_by_method.clear();
         self.trait_impl_method_cache.1.clear();
@@ -1200,6 +1201,14 @@ impl Sema {
                     .entry((tid, target_head))
                     .or_default()
                     .push(idx);
+                if let ImplTargetHead::Concrete(ty) = target_head
+                    && let Some(shape) = self.secondary_head_for_ty(ty)
+                {
+                    self.trait_concrete_impls_by_shape
+                        .entry((tid, shape))
+                        .or_default()
+                        .push(idx);
+                }
                 if is_fn_bound_blanket {
                     self.trait_fn_bound_blanket_impls
                         .entry(tid)
@@ -2760,11 +2769,7 @@ impl Sema {
                     if stid == rt || (stid.0 as usize) >= self.traits.len() {
                         continue;
                     }
-                    let declares_assoc =
-                        self.traits[stid.0 as usize].decl.items.iter().any(
-                            |it| matches!(it, TraitItem::Type { name, .. } if name == assoc_name),
-                        );
-                    if !declares_assoc {
+                    if !self.declares_assoc_type(stid, assoc_name) {
                         continue;
                     }
                     if let Some(tid) = self.resolve_assoc_type_with_args(
@@ -2877,7 +2882,7 @@ impl Sema {
         self.sync_traits_method_index();
         if let Some(all_const_tids) = self.traits_by_const_name.get(const_name).cloned() {
             let mut local_tids: Vec<TraitId> = Vec::new();
-            for &tid in self.modules[mod_id].traits.values() {
+            for tid in self.local_scope_traits(mod_id) {
                 if !local_tids.contains(&tid) && all_const_tids.contains(&tid) {
                     local_tids.push(tid);
                 }

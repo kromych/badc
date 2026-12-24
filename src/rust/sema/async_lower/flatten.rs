@@ -39,7 +39,6 @@ impl<'a> AwaitFlattener<'a> {
                 | HirExprKind::AlignOf(_)
                 | HirExprKind::StrLit(_)
                 | HirExprKind::ByteStrLit(_)
-                | HirExprKind::CStrLit(_)
                 | HirExprKind::FnRef(_)
                 | HirExprKind::ExternFnRef(_)
                 | HirExprKind::Local(_)
@@ -814,9 +813,9 @@ impl<'a> AwaitFlattener<'a> {
                 }
             }
             HirExprKind::CompoundAssign { op, lhs, rhs } => {
-                let fl = self.flatten_place(*lhs, out);
                 let fr = self.flatten_expr(*rhs, out);
                 let fr = self.bind_tmp(fr, out);
+                let fl = self.flatten_place(*lhs, out);
                 HirExpr {
                     kind: HirExprKind::CompoundAssign {
                         op,
@@ -1967,7 +1966,6 @@ pub(super) fn compute_async_state_locals(
                     | HirExprKind::AlignOf(_)
                     | HirExprKind::StrLit(_)
                     | HirExprKind::ByteStrLit(_)
-                    | HirExprKind::CStrLit(_)
                     | HirExprKind::Local(_)
                     | HirExprKind::Global(_)
                     | HirExprKind::FnRef(_)
@@ -2184,7 +2182,6 @@ pub(super) fn compute_async_state_locals(
                     | HirExprKind::AlignOf(_)
                     | HirExprKind::StrLit(_)
                     | HirExprKind::ByteStrLit(_)
-                    | HirExprKind::CStrLit(_)
                     | HirExprKind::Global(_)
                     | HirExprKind::FnRef(_)
                     | HirExprKind::ExternFnRef(_)

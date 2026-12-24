@@ -933,7 +933,24 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let scrut_exp = self.infer_let_scrutinee_hint(pat, scrutinee, then_blk, expected);
-        let hs = self.check_expr(scrutinee, scrut_exp)?;
+        let hs = if scrut_exp.is_none()
+            && self.solves_locally()
+            && matches!(
+                scrutinee.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall(_) | ExprKind::Try(_)
+            )
+            && let solved = crate::rust::sema::infer_cx::solve_expr::solve_if_let_call_hints(
+                self, pat, scrutinee, then_blk,
+            )
+            && !solved.is_empty()
+        {
+            self.solved_call_hints = solved;
+            let r = self.check_expr(scrutinee, None);
+            self.solved_call_hints.clear();
+            r?
+        } else {
+            self.check_expr(scrutinee, scrut_exp)?
+        };
         let mut hs = self.maybe_deref_slice_scrutinee(scrutinee, hs);
         if matches!(pat.kind, PatKind::Slice(_))
             && let TypeKind::Ref { mutable, inner } = *self.sema.types.get(hs.ty)

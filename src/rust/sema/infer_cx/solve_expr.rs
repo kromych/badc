@@ -18,16 +18,26 @@ use crate::rust::token::FloatSuffix;
 use crate::rust::types::*;
 
 use super::super::body::BodyChecker;
-use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::super::generics::{GenericTypeId, GenericTypeKind, MonoArg};
 use super::super::{FnId, FnSig};
+use super::queries::expr_mentions_env;
+use super::solve_body::{FnScope, Stalled};
 use super::traits::{Obligation, TraitPredicate};
 use super::{InferArg, InferConst, InferCx, InferSubst, InferTy, InferTyId};
 
 pub(crate) type ExprKey = usize;
 
+/// The types of the local variables in scope.
+pub(super) type Env = BTreeMap<String, InferTyId>;
+
 #[inline]
 pub(crate) fn expr_key(expr: &Expr) -> ExprKey {
     (expr as *const Expr) as usize
+}
+
+#[inline]
+pub(crate) fn pat_key(pat: &Pat) -> ExprKey {
+    (pat as *const Pat) as usize
 }
 
 #[derive(Debug, Clone, Default)]
@@ -37,6 +47,9 @@ pub(crate) struct SolvedExprHint {
     pub expected_closure_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
     pub generic_types: BTreeMap<String, TypeId>,
     pub generic_consts: BTreeMap<String, (i128, TypeId)>,
+    /// The arguments of the called function's own parameters, by position: a trait and its
+    /// impl can name them differently.
+    pub fn_args: Vec<Option<MonoArg>>,
 }
 
 pub(crate) type SolvedCallMap = BTreeMap<ExprKey, SolvedExprHint>;
@@ -62,14 +75,14 @@ pub(in crate::rust::sema) fn derive_rpit_closure_hint(
         let sig_id = cx.alloc(InferTy::FnSig {
             params: ps,
             ret: r,
-            is_fn_ptr: false,
+            ptr: None,
         });
         return cx.materialize_fn_sig(sema, sig_id, span);
     }
     sema.sync_trait_impl_index();
     let mut all_bounds = bounds.clone();
     for b in &bounds {
-        cx.expand_bound_supertraits(sema, rpit_ty, b, 0, &mut all_bounds);
+        cx.expand_bound_supertraits(sema, b, &mut all_bounds);
     }
     for b in &all_bounds {
         let mut arities: Vec<usize> = Vec::new();
@@ -105,9 +118,9 @@ pub(in crate::rust::sema) fn derive_rpit_closure_hint(
             let fn_ty = cx.alloc(InferTy::FnSig {
                 params: ps,
                 ret: r,
-                is_fn_ptr: false,
+                ptr: None,
             });
-            cx.obligations.push(Obligation::Trait(TraitPredicate {
+            cx.register(Obligation::Trait(TraitPredicate {
                 self_ty: fn_ty,
                 trait_id: b.trait_id,
                 args: b.args.clone(),
@@ -141,8 +154,15 @@ pub(in crate::rust::sema) fn solve_generic_call_tree(
     if let Some(et) = expected_ty
         && !solver.bc.sema.types.is_unsized(et)
     {
+        let root_has_var = solver.cx.has_unresolved_var(root_ty);
+        let prev_conflict = solver.had_conflict;
+        let snap = solver.cx.snapshot();
         let et_id = solver.cx.concrete(et);
         solver.unify_arg_with_param(root_ty, et_id);
+        if !root_has_var && !prev_conflict && solver.had_conflict {
+            solver.cx.rollback(snap);
+            solver.had_conflict = false;
+        }
     }
     if let Some((ps, ret_opt)) = expected_closure_sig {
         let ips: Vec<InferTyId> = ps.iter().map(|&p| solver.cx.concrete(p)).collect();
@@ -153,7 +173,7 @@ pub(in crate::rust::sema) fn solve_generic_call_tree(
         let sig_id = solver.cx.alloc(InferTy::FnSig {
             params: ips,
             ret: ir,
-            is_fn_ptr: false,
+            ptr: None,
         });
         let _ = solver.cx.unify(solver.bc.sema, root_ty, sig_id);
     }
@@ -191,7 +211,7 @@ pub(in crate::rust::sema) fn solve_generic_call_tree(
         if let Some(ok_inf) = solver.unwrap_try_ok_infer_ty(root_ty) {
             solver.unify_arg_with_param(ok_inf, ok_id);
         } else if let Some(try_tid) = solver.bc.sema.core_trait_id("ops", "Try") {
-            solver.cx.obligations.push(Obligation::Projection {
+            solver.cx.register(Obligation::Projection {
                 target: ok_id,
                 self_ty: root_ty,
                 trait_id: Some(try_tid),
@@ -206,6 +226,7 @@ pub(in crate::rust::sema) fn solve_generic_call_tree(
         solver.constrain_try_err(root_ty, err_ty);
     }
     solver.solve_worklist();
+    solver.apply_call_subst_numeric_fallback(&[root_ty]);
     solver.finalize_call_map()
 }
 
@@ -248,6 +269,7 @@ pub(in crate::rust::sema) fn solve_local_binding_call_hints(
     if !solver.cx.has_unresolved_var(init_ty) {
         solver.record_spans = false;
         solver.solve_worklist();
+        solver.apply_call_subst_numeric_fallback(&[init_ty]);
         return solver.finalize_call_map();
     }
     let mut env = BTreeMap::new();
@@ -259,6 +281,224 @@ pub(in crate::rust::sema) fn solve_local_binding_call_hints(
     let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
     solver.collect_stmt_constraints(rem, tail, block_expected, &mut env, &mut tracked, 0);
     solver.solve_worklist();
+    let mut escaping_roots: Vec<InferTyId> = Vec::with_capacity(1 + env.len());
+    escaping_roots.push(init_ty);
+    escaping_roots.extend(env.values().copied());
+    solver.apply_call_subst_numeric_fallback(&escaping_roots);
+    solver.finalize_call_map()
+}
+
+/// Solves a local closure binding's parameter and return types from both its
+/// downstream call sites (including equality / container contexts) and its body.
+pub(in crate::rust::sema) fn solve_local_closure_sig(
+    bc: &mut BodyChecker<'_>,
+    name: &str,
+    init: &Expr,
+    rem: &[Stmt],
+    tail: Option<&Expr>,
+    block_expected: Option<TypeId>,
+) -> Option<(Vec<TypeId>, Option<TypeId>)> {
+    let mut solver = LocalConstraintSolver::new(bc);
+    let empty_env = BTreeMap::new();
+    let cl_ty = solver.lower_value_expr(init, &empty_env);
+    let mut env = BTreeMap::new();
+    env.insert(String::from(name), cl_ty);
+    let mut tracked = BTreeSet::new();
+    tracked.insert(String::from(name));
+    solver.collect_stmt_constraints(rem, tail, block_expected, &mut env, &mut tracked, 0);
+    solver.solve_worklist();
+    solver.verify_deref_checks();
+    if solver.had_conflict {
+        return None;
+    }
+    if let Some(sig) = solver
+        .cx
+        .materialize_fn_sig(solver.bc.sema, cl_ty, init.span)
+    {
+        return Some(sig);
+    }
+    let no_escape = BTreeSet::new();
+    solver
+        .cx
+        .apply_scoped_numeric_fallback(solver.bc.sema, &no_escape);
+    solver.cx.solve_obligations(solver.bc.sema);
+    solver
+        .cx
+        .materialize_fn_sig(solver.bc.sema, cl_ty, init.span)
+}
+
+/// Solves nested generic call / closure / untyped-literal hints inside a
+/// `for pat in iter { body }` iterator expression from uses of `pat` in `body`.
+pub(in crate::rust::sema) fn solve_for_iter_call_hints(
+    bc: &mut BodyChecker<'_>,
+    pat: &Pat,
+    iter: &Expr,
+    body: &Block,
+) -> SolvedCallMap {
+    let mut solver = LocalConstraintSolver::new(bc);
+    solver.record_spans = true;
+    let empty_env = BTreeMap::new();
+    let iter_ty = solver.lower_value_expr(iter, &empty_env);
+    solver.solve_worklist();
+    if solver.expr_tys.is_empty() && solver.call_substs.is_empty() {
+        return SolvedCallMap::new();
+    }
+    let iter_res = solver.cx.resolve_shallow(iter_ty);
+    let elem_ty = match solver.cx.node(iter_res).clone() {
+        InferTy::Array { elem, .. } | InferTy::Slice(elem) => Some(elem),
+        InferTy::Ref { mutable, inner } => {
+            let ir = solver.cx.resolve_shallow(inner);
+            match solver.cx.node(ir).clone() {
+                InferTy::Array { elem, .. } | InferTy::Slice(elem) => {
+                    Some(solver.cx.alloc(InferTy::Ref {
+                        mutable,
+                        inner: elem,
+                    }))
+                }
+                _ => None,
+            }
+        }
+        InferTy::Adt { gid, args }
+            if Some(solver.bc.sema.unwrap_generic_type_alias(gid))
+                == solver.bc.sema.core_vec_gid()
+                && let Some(InferArg::Type(el)) = args.first().copied() =>
+        {
+            Some(el)
+        }
+        _ => {
+            let mut solved_item = None;
+            if let Some(ii_tid) = solver.bc.sema.core_trait_id("iter", "IntoIterator") {
+                let snap = solver.cx.snapshot();
+                let item_v = solver.cx.fresh_ty_var();
+                solver.cx.register(Obligation::Projection {
+                    target: item_v,
+                    self_ty: iter_ty,
+                    trait_id: Some(ii_tid),
+                    trait_args: Vec::new(),
+                    assoc: String::from("Item"),
+                });
+                solver.cx.solve_obligations(solver.bc.sema);
+                if solver.cx.resolve_shallow(item_v) != item_v {
+                    solved_item = Some(solver.cx.resolve_shallow(item_v));
+                } else {
+                    solver.cx.rollback(snap);
+                }
+            }
+            if solved_item.is_none()
+                && let Some(it_tid) = solver.bc.sema.core_trait_id("iter", "Iterator")
+            {
+                let item_v = solver.cx.fresh_ty_var();
+                solver.cx.register(Obligation::Projection {
+                    target: item_v,
+                    self_ty: iter_ty,
+                    trait_id: Some(it_tid),
+                    trait_args: Vec::new(),
+                    assoc: String::from("Item"),
+                });
+                solver.cx.solve_obligations(solver.bc.sema);
+                solved_item = Some(solver.cx.resolve_shallow(item_v));
+            }
+            solved_item
+        }
+    };
+    let Some(et) = elem_ty else {
+        return SolvedCallMap::new();
+    };
+    if !solver.cx.has_unresolved_var(et) {
+        return SolvedCallMap::new();
+    }
+    solver.record_spans = false;
+    let mut env = BTreeMap::new();
+    solver.bind_pat_into_env(pat, et, &mut env);
+    if env.is_empty() {
+        return SolvedCallMap::new();
+    }
+    let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
+    solver.collect_stmt_constraints(
+        &body.stmts,
+        body.tail.as_deref(),
+        None,
+        &mut env,
+        &mut tracked,
+        0,
+    );
+    solver.solve_worklist();
+    let no_escape = BTreeSet::new();
+    solver
+        .cx
+        .apply_scoped_numeric_fallback(solver.bc.sema, &no_escape);
+    solver.cx.solve_obligations(solver.bc.sema);
+    solver.finalize_call_map()
+}
+
+/// Solves nested generic call / RPIT / untyped-literal hints inside an
+/// `if let pat = scrutinee { then_blk }` scrutinee from uses of `pat` in `then_blk`.
+pub(in crate::rust::sema) fn solve_if_let_call_hints(
+    bc: &mut BodyChecker<'_>,
+    pat: &Pat,
+    scrutinee: &Expr,
+    then_blk: &Block,
+) -> SolvedCallMap {
+    let mut solver = LocalConstraintSolver::new(bc);
+    solver.record_spans = true;
+    let empty_env = BTreeMap::new();
+    let scrut_ty = solver.lower_value_expr(scrutinee, &empty_env);
+    solver.solve_worklist();
+    if (solver.expr_tys.is_empty() && solver.call_substs.is_empty())
+        || !solver.cx.has_unresolved_var(scrut_ty)
+    {
+        return SolvedCallMap::new();
+    }
+    solver.record_spans = false;
+    let mut env = BTreeMap::new();
+    solver.bind_pat_into_env(pat, scrut_ty, &mut env);
+    if env.is_empty() {
+        return SolvedCallMap::new();
+    }
+    let mut tracked: BTreeSet<String> = env.keys().cloned().collect();
+    solver.collect_stmt_constraints(
+        &then_blk.stmts,
+        then_blk.tail.as_deref(),
+        None,
+        &mut env,
+        &mut tracked,
+        0,
+    );
+    solver.solve_worklist();
+    solver.finalize_call_map()
+}
+
+/// Solves nested generic call / method / fn-item hints inside a `match scrutinee { arms }`
+/// scrutinee from how arm pattern bindings are constrained inside the arm bodies.
+pub(in crate::rust::sema) fn solve_match_scrutinee_call_hints(
+    bc: &mut BodyChecker<'_>,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+) -> SolvedCallMap {
+    let mut solver = LocalConstraintSolver::new(bc);
+    solver.record_spans = true;
+    let empty_env = BTreeMap::new();
+    let scrut_ty = solver.lower_value_expr(scrutinee, &empty_env);
+    solver.solve_worklist();
+    if (solver.expr_tys.is_empty() && solver.call_substs.is_empty())
+        || !solver.cx.has_unresolved_var(scrut_ty)
+    {
+        return SolvedCallMap::new();
+    }
+    solver.record_spans = false;
+    for arm in arms {
+        let mut arm_env = BTreeMap::new();
+        solver.bind_pat_into_env(&arm.pat, scrut_ty, &mut arm_env);
+        if arm_env.is_empty() {
+            continue;
+        }
+        let tracked: BTreeSet<String> = arm_env.keys().cloned().collect();
+        if let Some(g) = &arm.guard {
+            solver.collect_expr_constraints(g, &mut arm_env, &tracked, 0);
+        }
+        solver.collect_expr_constraints(&arm.body, &mut arm_env, &tracked, 0);
+    }
+    solver.solve_worklist();
     solver.finalize_call_map()
 }
 
@@ -269,6 +509,7 @@ pub(in crate::rust::sema) fn solve_local_binding_call_hints(
 pub(in crate::rust::sema) fn solve_local_binding_ty(
     bc: &mut BodyChecker<'_>,
     name: &str,
+    by_ref_mut: Option<bool>,
     init: &Expr,
     rem: &[Stmt],
     tail: Option<&Expr>,
@@ -289,12 +530,20 @@ pub(in crate::rust::sema) fn solve_local_binding_ty(
         );
         let _ = solver.cx.unify(solver.bc.sema, var_ty, ann_ty);
     }
+    let bound_ty = match by_ref_mut {
+        Some(mutable) => solver.cx.alloc(InferTy::Ref {
+            mutable,
+            inner: var_ty,
+        }),
+        None => var_ty,
+    };
     let mut env: BTreeMap<String, InferTyId> = BTreeMap::new();
-    env.insert(String::from(name), var_ty);
+    env.insert(String::from(name), bound_ty);
     let mut tracked = BTreeSet::new();
     tracked.insert(String::from(name));
     solver.collect_stmt_constraints(rem, tail, block_expected, &mut env, &mut tracked, 0);
     solver.solve_worklist();
+    solver.verify_deref_checks();
     if solver.had_conflict {
         return None;
     }
@@ -309,6 +558,27 @@ pub(in crate::rust::sema) fn solve_local_binding_ty(
     solver
         .cx
         .materialize_final(solver.bc.sema, var_ty, init.span)
+}
+
+/// Infers the common element type of an array literal `[e0, e1, ...]` by unifying
+/// all element expressions in `InferCx` (e.g. `[("a", None), ("b", Some(1u16))]`).
+pub(in crate::rust::sema) fn solve_array_elem_ty(
+    bc: &mut BodyChecker<'_>,
+    array_expr: &Expr,
+    span: Span,
+) -> Option<TypeId> {
+    let mut solver = LocalConstraintSolver::new(bc);
+    let env = BTreeMap::new();
+    let arr_ty = solver.lower_value_expr(array_expr, &env);
+    solver.solve_worklist();
+    if solver.had_conflict {
+        return None;
+    }
+    let res = solver.cx.resolve_shallow(arr_ty);
+    let InferTy::Array { elem, .. } = *solver.cx.node(res) else {
+        return None;
+    };
+    solver.cx.materialize_final(solver.bc.sema, elem, span)
 }
 
 /// Infers the yielded item type of an arbitrary iterator expression (`iter_expr`)
@@ -330,7 +600,7 @@ pub(in crate::rust::sema) fn solve_iter_elem_ty(
         };
         let snap = solver.cx.snapshot();
         let item_v = solver.cx.fresh_ty_var();
-        solver.cx.obligations.push(Obligation::Projection {
+        solver.cx.register(Obligation::Projection {
             target: item_v,
             self_ty: iter_ty,
             trait_id: Some(tid),
@@ -470,20 +740,22 @@ pub(in crate::rust::sema) fn solve_method_recv_try_ok(
     }
 }
 
+/// The local that holds the vector in the expansion of `vec!`, whose names are reserved.
+pub(super) fn vec_macro_buffer(block: &Block) -> Option<&str> {
+    match &block.tail.as_deref()?.kind {
+        ExprKind::Path { segs, args } if args.is_empty() => match segs.as_slice() {
+            [name] if matches!(name.as_str(), "__vec_lit" | "__vec_buf") => Some(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn is_vec_macro_block(e: &Expr) -> Option<&Block> {
-    let ExprKind::Block { block, .. } = &e.kind else {
-        return None;
-    };
-    let tail = block.tail.as_deref()?;
-    let is_vec_tmp = matches!(
-        &tail.kind,
-        ExprKind::Path { segs, args: __pa }
-            if segs.len() == 1
-                && __pa.parent_ty_args().is_empty()
-                && __pa.ty_args().is_empty()
-                && matches!(segs[0].as_str(), "__v" | "__vec_lit" | "__vec_buf")
-    );
-    is_vec_tmp.then_some(block)
+    match &e.kind {
+        ExprKind::Block { block, .. } if vec_macro_buffer(block).is_some() => Some(block),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -504,246 +776,6 @@ pub(super) fn self_param_ok(fdecl: &FnDecl, mode: SelfMatchMode) -> bool {
     }
 }
 
-fn expr_mentions_env(expr: &Expr, env: &BTreeMap<String, InferTyId>) -> bool {
-    if env.is_empty() {
-        return false;
-    }
-    match &expr.kind {
-        ExprKind::Path { segs, args } => {
-            segs.len() == 1
-                && args.parent_ty_args().is_empty()
-                && args.ty_args().is_empty()
-                && env.contains_key(&segs[0])
-        }
-        ExprKind::Field { base, .. }
-        | ExprKind::Unary { expr: base, .. }
-        | ExprKind::Try(base)
-        | ExprKind::Cast { expr: base, .. } => expr_mentions_env(base, env),
-        ExprKind::Index { base, index } => {
-            expr_mentions_env(base, env) || expr_mentions_env(index, env)
-        }
-        ExprKind::Binary { lhs, rhs, .. }
-        | ExprKind::Assign { lhs, rhs }
-        | ExprKind::CompoundAssign { lhs, rhs, .. } => {
-            expr_mentions_env(lhs, env) || expr_mentions_env(rhs, env)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_mentions_env(callee, env) || args.iter().any(|a| expr_mentions_env(a, env))
-        }
-        ExprKind::MethodCall(mc) => {
-            expr_mentions_env(&mc.receiver, env)
-                || mc.args.iter().any(|a| expr_mentions_env(a, env))
-        }
-        ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().any(|e| expr_mentions_env(e, env)),
-        ExprKind::StructLit(se) => {
-            se.fields.iter().any(|(_, fe)| expr_mentions_env(fe, env))
-                || se
-                    .base
-                    .as_deref()
-                    .is_some_and(|b| expr_mentions_env(b, env))
-        }
-        ExprKind::Block { block, .. } => block
-            .tail
-            .as_deref()
-            .is_some_and(|t| expr_mentions_env(t, env)),
-        ExprKind::Closure { body, .. } => expr_mentions_env(body, env),
-        _ => false,
-    }
-}
-
-fn expr_mentions_names(expr: &Expr, names: &BTreeSet<String>, depth: u32) -> bool {
-    if names.is_empty() || depth > 48 {
-        return false;
-    }
-    match &expr.kind {
-        ExprKind::Path { segs, args } => {
-            segs.len() == 1
-                && args.parent_ty_args().is_empty()
-                && args.ty_args().is_empty()
-                && names.contains(&segs[0])
-        }
-        ExprKind::Field { base, .. }
-        | ExprKind::Unary { expr: base, .. }
-        | ExprKind::Try(base)
-        | ExprKind::Cast { expr: base, .. } => expr_mentions_names(base, names, depth + 1),
-        ExprKind::Index { base, index } => {
-            expr_mentions_names(base, names, depth + 1)
-                || expr_mentions_names(index, names, depth + 1)
-        }
-        ExprKind::Binary { lhs, rhs, .. }
-        | ExprKind::Assign { lhs, rhs }
-        | ExprKind::CompoundAssign { lhs, rhs, .. } => {
-            expr_mentions_names(lhs, names, depth + 1) || expr_mentions_names(rhs, names, depth + 1)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_mentions_names(callee, names, depth + 1)
-                || args
-                    .iter()
-                    .any(|a| expr_mentions_names(a, names, depth + 1))
-        }
-        ExprKind::MethodCall(mc) => {
-            expr_mentions_names(&mc.receiver, names, depth + 1)
-                || mc
-                    .args
-                    .iter()
-                    .any(|a| expr_mentions_names(a, names, depth + 1))
-        }
-        ExprKind::Tuple(es) | ExprKind::Array(es) => {
-            es.iter().any(|e| expr_mentions_names(e, names, depth + 1))
-        }
-        ExprKind::ArrayRepeat { value, count } => {
-            expr_mentions_names(value, names, depth + 1)
-                || expr_mentions_names(count, names, depth + 1)
-        }
-        ExprKind::StructLit(se) => {
-            se.fields
-                .iter()
-                .any(|(_, fe)| expr_mentions_names(fe, names, depth + 1))
-                || se
-                    .base
-                    .as_deref()
-                    .is_some_and(|b| expr_mentions_names(b, names, depth + 1))
-        }
-        ExprKind::Block { block, .. }
-        | ExprKind::ConstBlock(block)
-        | ExprKind::Loop { body: block, .. } => block_mentions_names(block, names, depth + 1),
-        ExprKind::TryBlock(tb) => block_mentions_names(&tb.body, names, depth + 1),
-        ExprKind::Async(ae) => block_mentions_names(&ae.body, names, depth + 1),
-        ExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        } => {
-            expr_mentions_names(cond, names, depth + 1)
-                || block_mentions_names(then_blk, names, depth + 1)
-                || else_expr
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_names(e, names, depth + 1))
-        }
-        ExprKind::IfLet(il) => {
-            expr_mentions_names(&il.scrutinee, names, depth + 1)
-                || block_mentions_names(&il.then_blk, names, depth + 1)
-                || il
-                    .else_expr
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_names(e, names, depth + 1))
-        }
-        ExprKind::Let { scrutinee, .. } => expr_mentions_names(scrutinee, names, depth + 1),
-        ExprKind::Match { scrutinee, arms } => {
-            expr_mentions_names(scrutinee, names, depth + 1)
-                || arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_mentions_names(g, names, depth + 1))
-                        || expr_mentions_names(&arm.body, names, depth + 1)
-                })
-        }
-        ExprKind::While(wh) => {
-            expr_mentions_names(&wh.cond, names, depth + 1)
-                || block_mentions_names(&wh.body, names, depth + 1)
-        }
-        ExprKind::WhileLet(wl) => {
-            expr_mentions_names(&wl.scrutinee, names, depth + 1)
-                || block_mentions_names(&wl.body, names, depth + 1)
-        }
-        ExprKind::For(fe) => {
-            expr_mentions_names(&fe.iter, names, depth + 1)
-                || block_mentions_names(&fe.body, names, depth + 1)
-        }
-        ExprKind::Return { value } | ExprKind::Break { value, .. } => value
-            .as_deref()
-            .is_some_and(|v| expr_mentions_names(v, names, depth + 1)),
-        ExprKind::Range { start, end, .. } => {
-            start
-                .as_deref()
-                .is_some_and(|s| expr_mentions_names(s, names, depth + 1))
-                || end
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_names(e, names, depth + 1))
-        }
-        ExprKind::Closure { body, .. } => expr_mentions_names(body, names, depth + 1),
-        _ => false,
-    }
-}
-
-fn stmts_mention_names(
-    stmts: &[Stmt],
-    tail: Option<&Expr>,
-    names: &BTreeSet<String>,
-    depth: u32,
-) -> bool {
-    if names.is_empty() || depth > 48 {
-        return false;
-    }
-    for st in stmts {
-        match &st.kind {
-            StmtKind::Let(ls) => {
-                if ls
-                    .init
-                    .as_ref()
-                    .is_some_and(|ie| expr_mentions_names(ie, names, depth + 1))
-                    || ls
-                        .else_blk
-                        .as_ref()
-                        .is_some_and(|eb| block_mentions_names(eb, names, depth + 1))
-                {
-                    return true;
-                }
-            }
-            StmtKind::Expr { expr, .. } => {
-                if expr_mentions_names(expr, names, depth + 1) {
-                    return true;
-                }
-            }
-            StmtKind::Item(_) => {}
-        }
-    }
-    tail.is_some_and(|t| expr_mentions_names(t, names, depth + 1))
-}
-
-fn block_mentions_names(block: &Block, names: &BTreeSet<String>, depth: u32) -> bool {
-    stmts_mention_names(&block.stmts, block.tail.as_deref(), names, depth)
-}
-
-fn collect_pat_names(pat: &Pat, out: &mut BTreeSet<String>) {
-    match &pat.kind {
-        PatKind::Ident { name, subpat, .. } => {
-            out.insert(name.clone());
-            if let Some(sp) = subpat {
-                collect_pat_names(sp, out);
-            }
-        }
-        PatKind::Ref { inner, .. } => collect_pat_names(inner, out),
-        PatKind::Tuple { elems: ps, .. } | PatKind::Or(ps) => {
-            for p in ps {
-                collect_pat_names(p, out);
-            }
-        }
-        PatKind::TupleStruct(ts) => {
-            for p in &ts.elems {
-                collect_pat_names(p, out);
-            }
-        }
-        PatKind::Slice(sp) => {
-            for p in &sp.prefix {
-                collect_pat_names(p, out);
-            }
-            if let Some(Some(rname)) = &sp.rest {
-                out.insert(rname.clone());
-            }
-            for p in &sp.suffix {
-                collect_pat_names(p, out);
-            }
-        }
-        PatKind::Struct(sp) => {
-            for fp in &sp.fields {
-                collect_pat_names(&fp.pat, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 type DeferredClosure<'a> = (
     Vec<InferTyId>,
     &'a [ClosureParam],
@@ -757,19 +789,29 @@ pub(super) struct LocalConstraintSolver<'a, 'b> {
     pub(super) bc: &'a mut BodyChecker<'b>,
     pub(super) cx: InferCx,
     deferred_closures: Vec<DeferredClosure<'a>>,
-    visited_closures: BTreeSet<ExprKey>,
+    pub(super) visited_closures: BTreeSet<ExprKey>,
     record_spans: bool,
     pub(super) had_conflict: bool,
     pub(super) deref_checks: Vec<(InferTyId, InferTyId)>,
     pub(super) try_err_constraints: Vec<(InferTyId, InferTyId)>,
-    current_fn_ret: Option<InferTyId>,
+    pub(super) current_fn_ret: Option<InferTyId>,
     expr_tys: Vec<(ExprKey, Span, InferTyId)>,
     call_substs: Vec<(ExprKey, Span, InferSubst)>,
-    budget: usize,
+    call_args: Vec<(ExprKey, Span, Vec<Option<InferArg>>)>,
+    pub(super) budget: usize,
+    /// Set when a whole body is solved; the fields below are used only then.
+    whole_body: bool,
+    pub(super) depth: u32,
+    pub(super) fn_scope: FnScope,
+    pub(super) stalled: Vec<Stalled<'a>>,
+    /// References to a sized variable that must coerce to a reference to an unsized type.
+    pub(super) open_coercions: Vec<(InferTyId, InferTyId)>,
+    /// Operand and target types of casts.
+    pub(super) casts: Vec<(InferTyId, InferTyId)>,
 }
 
 impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
-    fn new(bc: &'a mut BodyChecker<'b>) -> Self {
+    pub(super) fn new(bc: &'a mut BodyChecker<'b>) -> Self {
         Self {
             bc,
             cx: InferCx::new(),
@@ -782,8 +824,22 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             current_fn_ret: None,
             expr_tys: Vec::new(),
             call_substs: Vec::new(),
-            budget: 2048,
+            call_args: Vec::new(),
+            budget: 4096,
+            whole_body: false,
+            depth: 0,
+            fn_scope: FnScope::default(),
+            stalled: Vec::new(),
+            open_coercions: Vec::new(),
+            casts: Vec::new(),
         }
+    }
+
+    /// Prepares to solve a whole body: each expression has one type and all are recorded.
+    pub(super) fn start_whole_body(&mut self) {
+        self.whole_body = true;
+        self.record_spans = true;
+        self.budget = usize::MAX;
     }
 
     pub(super) fn lower_fn_sig_ret(&mut self, fid: FnId, sig: &FnSig) -> InferTyId {
@@ -805,7 +861,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         self.cx.fresh_ty_var()
     }
 
-    fn record_expr(&mut self, key: ExprKey, span: Span, ty: InferTyId) -> InferTyId {
+    pub(super) fn record_expr(&mut self, key: ExprKey, span: Span, ty: InferTyId) -> InferTyId {
         if self.record_spans && key != 0 {
             self.expr_tys.push((key, span, ty));
         }
@@ -818,6 +874,31 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         }
     }
 
+    /// Records the type arguments of a call; `generics` are the parameters of the function.
+    pub(super) fn record_call(
+        &mut self,
+        key: ExprKey,
+        span: Span,
+        subst: InferSubst,
+        generics: &[GenericParam],
+    ) {
+        if self.record_spans && key != 0 && !generics.is_empty() {
+            let args = generics
+                .iter()
+                .map(|gp| match gp {
+                    GenericParam::Type(tp) => {
+                        subst.types.get(&tp.name).copied().map(InferArg::Type)
+                    }
+                    GenericParam::Const(cp) => {
+                        subst.consts.get(&cp.name).copied().map(InferArg::Const)
+                    }
+                })
+                .collect();
+            self.call_args.push((key, span, args));
+        }
+        self.record_subst(key, span, subst);
+    }
+
     pub(super) fn constrain_by_opaque(
         &mut self,
         actual: InferTyId,
@@ -825,7 +906,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         fn_sig: Option<&(Vec<InferTyId>, InferTyId)>,
     ) {
         for b in bounds {
-            self.cx.obligations.push(Obligation::Trait(TraitPredicate {
+            self.cx.register(Obligation::Trait(TraitPredicate {
                 self_ty: actual,
                 trait_id: b.trait_id,
                 args: b.args.clone(),
@@ -836,7 +917,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             let sig_id = self.cx.alloc(InferTy::FnSig {
                 params: ps.clone(),
                 ret: *r,
-                is_fn_ptr: false,
+                ptr: None,
             });
             if self.cx.unify(self.bc.sema, actual, sig_id).is_err() {
                 self.had_conflict = true;
@@ -844,7 +925,26 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         }
     }
 
-    fn finalize_call_map(mut self) -> SolvedCallMap {
+    fn apply_call_subst_numeric_fallback(&mut self, escaping_roots: &[InferTyId]) {
+        if self.had_conflict {
+            return;
+        }
+        let needs_fb = self
+            .call_substs
+            .iter()
+            .any(|(_, _, s)| s.types.values().any(|&t| self.cx.has_unresolved_var(t)));
+        if needs_fb {
+            let mut escaping = BTreeSet::new();
+            for &r in escaping_roots {
+                self.cx.collect_unresolved_ty_vars(r, &mut escaping);
+            }
+            self.cx
+                .apply_scoped_numeric_fallback(self.bc.sema, &escaping);
+            self.cx.solve_obligations(self.bc.sema);
+        }
+    }
+
+    fn verify_deref_checks(&mut self) {
         if !self.had_conflict && !self.deref_checks.is_empty() {
             let checks = core::mem::take(&mut self.deref_checks);
             for (a_in, p_in) in checks {
@@ -888,7 +988,12 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 }
             }
         }
-        if self.had_conflict {
+    }
+
+    pub(super) fn finalize_call_map(mut self) -> SolvedCallMap {
+        self.verify_deref_checks();
+        // The body checker reports the conflict of a whole body where it is.
+        if self.had_conflict && !self.whole_body {
             return SolvedCallMap::new();
         }
         let mut out = SolvedCallMap::new();
@@ -916,10 +1021,25 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         span: sp,
                         expected_ty: exp_ty,
                         expected_closure_sig: exp_csig,
-                        generic_types: BTreeMap::new(),
-                        generic_consts: BTreeMap::new(),
+                        ..SolvedExprHint::default()
                     });
             }
+        }
+        for (ekey, sp, args) in core::mem::take(&mut self.call_args) {
+            let args = args.into_iter().map(|a| match a? {
+                InferArg::Type(t) => self
+                    .cx
+                    .materialize_final(self.bc.sema, t, sp)
+                    .map(MonoArg::Type),
+                InferArg::Const(c) => match self.cx.resolve_const(c) {
+                    InferConst::Concrete(v) => Some(MonoArg::Const(v)),
+                    _ => None,
+                },
+            });
+            let fn_args: Vec<_> = args.collect();
+            let entry = out.entry(ekey).or_default();
+            entry.span = sp;
+            entry.fn_args = fn_args;
         }
         let recorded_substs = core::mem::take(&mut self.call_substs);
         for (ekey, sp, subst) in recorded_substs {
@@ -967,7 +1087,14 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             let mut still_waiting = Vec::new();
             let mut ran_any = false;
             for (param_tys, cparams, mut cenv, ret_ty, body, rec) in pending {
-                if self.budget > 0 && param_tys.iter().all(|&pt| !self.cx.has_unresolved_var(pt)) {
+                let params_head_ready = param_tys.iter().all(|&pt| {
+                    let mut cur = self.cx.resolve_shallow(pt);
+                    while let InferTy::Ref { inner, .. } = *self.cx.node(cur) {
+                        cur = self.cx.resolve_shallow(inner);
+                    }
+                    !matches!(self.cx.node(cur), InferTy::Var(_))
+                });
+                if self.budget > 0 && params_head_ready {
                     ran_any = true;
                     self.budget = self.budget.saturating_sub(1);
                     for (cp, &pt) in cparams.iter().zip(param_tys.iter()) {
@@ -987,6 +1114,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             0,
                         );
                         if let Some(t) = block.tail.as_deref() {
+                            self.collect_expr_constraints(t, &mut cenv, &ctracked, 0);
                             let bty = self.lower_value_expr(t, &cenv);
                             self.unify_arg_with_param(bty, ret_ty);
                         } else if block.stmts.is_empty() {
@@ -1013,7 +1141,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         }
     }
 
-    fn solve_worklist(&mut self) {
+    pub(super) fn solve_worklist(&mut self) {
         self.cx.solve_obligations(self.bc.sema);
         for _ in 0..8 {
             if self.deferred_closures.is_empty() || self.budget == 0 {
@@ -1045,6 +1173,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         0,
                     );
                     if let Some(t) = block.tail.as_deref() {
+                        self.collect_expr_constraints(t, &mut cenv, &ctracked, 0);
                         let bty = self.lower_value_expr(t, &cenv);
                         self.unify_arg_with_param(bty, ret_ty);
                     } else if block.stmts.is_empty() {
@@ -1059,327 +1188,6 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 self.record_spans = prev_rec;
             }
             self.cx.solve_obligations(self.bc.sema);
-        }
-    }
-
-    fn bind_pat_into_env(
-        &mut self,
-        pat: &Pat,
-        ty: InferTyId,
-        env: &mut BTreeMap<String, InferTyId>,
-    ) {
-        self.bind_pat_with_mode(pat, ty, None, env);
-    }
-
-    fn bind_pat_with_mode(
-        &mut self,
-        pat: &Pat,
-        ty: InferTyId,
-        default_mode: Option<bool>,
-        env: &mut BTreeMap<String, InferTyId>,
-    ) {
-        let mut eff_ty = self.cx.resolve_shallow(ty);
-        let peel_refs = |cx: &mut InferCx,
-                         sema: &crate::rust::sema::Sema,
-                         mut t: InferTyId|
-         -> (InferTyId, Option<bool>) {
-            let mut ref_mut = None;
-            while let Some((m, inner)) = match cx.node(t).clone() {
-                InferTy::Ref { mutable, inner } => Some((mutable, cx.resolve_shallow(inner))),
-                InferTy::Concrete(ct) => match *sema.types.get(ct) {
-                    TypeKind::Ref { mutable, inner } => Some((mutable, cx.concrete(inner))),
-                    _ => None,
-                },
-                _ => None,
-            } {
-                ref_mut = Some(match ref_mut {
-                    Some(prev) => prev && m,
-                    None => m,
-                });
-                t = inner;
-            }
-            (t, ref_mut)
-        };
-        let combine_mode = |prev: Option<bool>, peeled: Option<bool>| -> Option<bool> {
-            match (prev, peeled) {
-                (Some(a), Some(b)) => Some(a && b),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            }
-        };
-        match &pat.kind {
-            PatKind::Ident {
-                name,
-                is_mut,
-                by_ref,
-                subpat,
-            } => {
-                if subpat.is_none() {
-                    let segs = [name.clone()];
-                    let is_unit_or_const = self
-                        .bc
-                        .sema
-                        .resolve_enum_variant_path(&segs, self.bc.mod_id, self.bc.self_ty)
-                        .is_some()
-                        || self
-                            .bc
-                            .sema
-                            .resolve_generic_enum_variant_path(&segs, self.bc.mod_id)
-                            .is_some()
-                        || self
-                            .bc
-                            .sema
-                            .resolve_const_path(&segs, self.bc.mod_id, self.bc.self_ty)
-                            .is_some()
-                        || self
-                            .bc
-                            .sema
-                            .resolve_type_path(&segs, self.bc.mod_id, self.bc.self_ty)
-                            .is_some_and(|st| {
-                                matches!(self.bc.sema.types.get(st), TypeKind::Struct(sd) if sd.fields.is_empty())
-                            });
-                    if is_unit_or_const {
-                        return;
-                    }
-                }
-                let bound_ty = if *by_ref {
-                    self.cx.alloc(InferTy::Ref {
-                        mutable: *is_mut,
-                        inner: ty,
-                    })
-                } else if let Some(m) = default_mode {
-                    self.cx.alloc(InferTy::Ref {
-                        mutable: m,
-                        inner: ty,
-                    })
-                } else {
-                    ty
-                };
-                env.insert(name.clone(), bound_ty);
-                if let Some(sp) = subpat {
-                    self.bind_pat_with_mode(sp, ty, default_mode, env);
-                }
-            }
-            PatKind::Tuple {
-                elems,
-                rest_pos: None,
-            } => {
-                let (inner, peeled) = peel_refs(&mut self.cx, self.bc.sema, eff_ty);
-                eff_ty = inner;
-                let next_mode = combine_mode(default_mode, peeled);
-                let elem_vars: Vec<InferTyId> =
-                    (0..elems.len()).map(|_| self.cx.fresh_ty_var()).collect();
-                let tup = self.cx.alloc(InferTy::Tuple(elem_vars.clone()));
-                let _ = self.cx.unify(self.bc.sema, eff_ty, tup);
-                for (p, et) in elems.iter().zip(elem_vars) {
-                    self.bind_pat_with_mode(p, et, next_mode, env);
-                }
-            }
-            PatKind::Ref { mutable, inner } => {
-                let inner_v = self.cx.fresh_ty_var();
-                let ref_ty = self.cx.alloc(InferTy::Ref {
-                    mutable: *mutable,
-                    inner: inner_v,
-                });
-                let _ = self.cx.unify(self.bc.sema, ty, ref_ty);
-                self.bind_pat_with_mode(inner, inner_v, None, env);
-            }
-            PatKind::Slice(sp) => {
-                let (inner, peeled) = peel_refs(&mut self.cx, self.bc.sema, eff_ty);
-                eff_ty = inner;
-                let next_mode = combine_mode(default_mode, peeled);
-                if sp.rest.is_none() {
-                    let elem_v = self.cx.fresh_ty_var();
-                    let arr_ty = self.cx.alloc(InferTy::Array {
-                        elem: elem_v,
-                        len: InferConst::Concrete((sp.prefix.len() + sp.suffix.len()) as i128),
-                    });
-                    let _ = self.cx.unify(self.bc.sema, eff_ty, arr_ty);
-                    for p in sp.prefix.iter().chain(sp.suffix.iter()) {
-                        self.bind_pat_with_mode(p, elem_v, next_mode, env);
-                    }
-                }
-            }
-            PatKind::TupleStruct(ts) => {
-                let (inner, peeled) = peel_refs(&mut self.cx, self.bc.sema, eff_ty);
-                eff_ty = inner;
-                let next_mode = combine_mode(default_mode, peeled);
-                if let Some((raw_gid, vidx)) = self
-                    .bc
-                    .sema
-                    .resolve_generic_enum_variant_path(&ts.path, self.bc.mod_id)
-                {
-                    let gid = self.bc.sema.unwrap_generic_type_alias(raw_gid);
-                    let tpl = self.bc.sema.generic_types[gid.0 as usize].clone();
-                    if let GenericTypeKind::Enum(ed) = &tpl.kind
-                        && let Some(v) = ed.variants.get(vidx)
-                        && let StructKind::Tuple(tfs) = &v.kind
-                    {
-                        let mut subst = InferSubst::default();
-                        let mut adt_args = Vec::with_capacity(tpl.generics.len());
-                        for gp in &tpl.generics {
-                            match gp {
-                                GenericParam::Type(tp) => {
-                                    let tv = self.cx.fresh_ty_var();
-                                    subst.types.insert(tp.name.clone(), tv);
-                                    adt_args.push(InferArg::Type(tv));
-                                }
-                                GenericParam::Const(cp) => {
-                                    let cv = self.cx.fresh_const_var();
-                                    subst.consts.insert(cp.name.clone(), cv);
-                                    adt_args.push(InferArg::Const(cv));
-                                }
-                            }
-                        }
-                        let adt_ty = self.cx.alloc(InferTy::Adt {
-                            gid,
-                            args: adt_args,
-                        });
-                        if self.cx.unify(self.bc.sema, eff_ty, adt_ty).is_ok() {
-                            for (p, tf) in ts.elems.iter().zip(tfs.iter()) {
-                                let ft = self.cx.lower_type_expr(
-                                    self.bc.sema,
-                                    &tf.ty,
-                                    tpl.mod_id,
-                                    Some(adt_ty),
-                                    &subst,
-                                );
-                                self.bind_pat_with_mode(p, ft, next_mode, env);
-                            }
-                        }
-                    }
-                } else if let Some((ety, vidx)) = self.bc.sema.resolve_enum_variant_path(
-                    &ts.path,
-                    self.bc.mod_id,
-                    self.bc.self_ty,
-                ) && let TypeKind::Enum(et) = self.bc.sema.types.get(ety).clone()
-                    && let Some(v) = et.variants.get(vidx)
-                {
-                    for (p, f) in ts.elems.iter().zip(v.fields.iter()) {
-                        let ft = self.cx.concrete(f.ty);
-                        self.bind_pat_with_mode(p, ft, next_mode, env);
-                    }
-                } else if let Some(sty) =
-                    self.bc
-                        .sema
-                        .resolve_type_path(&ts.path, self.bc.mod_id, self.bc.self_ty)
-                    && let TypeKind::Struct(st) = self.bc.sema.types.get(sty).clone()
-                {
-                    for (p, f) in ts.elems.iter().zip(st.fields.iter()) {
-                        let ft = self.cx.concrete(f.ty);
-                        self.bind_pat_with_mode(p, ft, next_mode, env);
-                    }
-                } else if let Some(raw_gid) = self
-                    .bc
-                    .sema
-                    .resolve_generic_type_path(&ts.path, self.bc.mod_id)
-                {
-                    let gid = self.bc.sema.unwrap_generic_type_alias(raw_gid);
-                    let tpl = self.bc.sema.generic_types[gid.0 as usize].clone();
-                    if let GenericTypeKind::Struct(sd) = &tpl.kind
-                        && let StructKind::Tuple(tfs) = &sd.kind
-                    {
-                        let mut subst = InferSubst::default();
-                        let mut adt_args = Vec::with_capacity(tpl.generics.len());
-                        for gp in &tpl.generics {
-                            match gp {
-                                GenericParam::Type(tp) => {
-                                    let tv = self.cx.fresh_ty_var();
-                                    subst.types.insert(tp.name.clone(), tv);
-                                    adt_args.push(InferArg::Type(tv));
-                                }
-                                GenericParam::Const(cp) => {
-                                    let cv = self.cx.fresh_const_var();
-                                    subst.consts.insert(cp.name.clone(), cv);
-                                    adt_args.push(InferArg::Const(cv));
-                                }
-                            }
-                        }
-                        let adt_ty = self.cx.alloc(InferTy::Adt {
-                            gid,
-                            args: adt_args,
-                        });
-                        if self.cx.unify(self.bc.sema, eff_ty, adt_ty).is_ok() {
-                            for (p, tf) in ts.elems.iter().zip(tfs.iter()) {
-                                let ft = self.cx.lower_type_expr(
-                                    self.bc.sema,
-                                    &tf.ty,
-                                    tpl.mod_id,
-                                    Some(adt_ty),
-                                    &subst,
-                                );
-                                self.bind_pat_with_mode(p, ft, next_mode, env);
-                            }
-                        }
-                    }
-                }
-            }
-            PatKind::Struct(sp) => {
-                let (inner, peeled) = peel_refs(&mut self.cx, self.bc.sema, eff_ty);
-                let next_mode = combine_mode(default_mode, peeled);
-                if let InferTy::Concrete(sty) = *self.cx.node(inner)
-                    && let TypeKind::Struct(st) = self.bc.sema.types.get(sty).clone()
-                {
-                    for fp in &sp.fields {
-                        if let Some(f) = st.fields.iter().find(|f| f.name == fp.name) {
-                            let ft = self.cx.concrete(f.ty);
-                            self.bind_pat_with_mode(&fp.pat, ft, next_mode, env);
-                        }
-                    }
-                } else if let Some((ety, vidx)) = self.bc.sema.resolve_enum_variant_path(
-                    &sp.path,
-                    self.bc.mod_id,
-                    self.bc.self_ty,
-                ) && let TypeKind::Enum(et) = self.bc.sema.types.get(ety).clone()
-                    && let Some(v) = et.variants.get(vidx)
-                {
-                    for fp in &sp.fields {
-                        if let Some(f) = v.fields.iter().find(|f| f.name == fp.name) {
-                            let ft = self.cx.concrete(f.ty);
-                            self.bind_pat_with_mode(&fp.pat, ft, next_mode, env);
-                        }
-                    }
-                } else if let Some(sty) =
-                    self.bc
-                        .sema
-                        .resolve_type_path(&sp.path, self.bc.mod_id, self.bc.self_ty)
-                    && let TypeKind::Struct(st) = self.bc.sema.types.get(sty).clone()
-                {
-                    for fp in &sp.fields {
-                        if let Some(f) = st.fields.iter().find(|f| f.name == fp.name) {
-                            let ft = self.cx.concrete(f.ty);
-                            self.bind_pat_with_mode(&fp.pat, ft, next_mode, env);
-                        }
-                    }
-                }
-            }
-            PatKind::Lit(lp) => {
-                let lt = match lp.as_ref() {
-                    LitPat::Int { suffix: None, .. } => self.cx.fresh_int_var(),
-                    LitPat::Int {
-                        suffix: Some(s), ..
-                    } => self.cx.concrete(self.bc.sema.int_suffix_to_type(*s)),
-                    LitPat::Float { suffix: None, .. } => self.cx.fresh_float_var(),
-                    LitPat::Float {
-                        suffix: Some(s), ..
-                    } => self.cx.concrete(match s {
-                        FloatSuffix::F32 => TY_F32,
-                        FloatSuffix::F64 => TY_F64,
-                    }),
-                    LitPat::Bool(_) => self.cx.concrete(TY_BOOL),
-                    LitPat::Char(_) => self.cx.concrete(TY_CHAR),
-                    LitPat::Byte(_) => self.cx.concrete(TY_U8),
-                    LitPat::Str(_) => self.cx.concrete(TY_STR_REF),
-                    LitPat::ByteStr(bytes) => {
-                        let arr = self.bc.sema.types.intern_array(TY_U8, bytes.len() as u64);
-                        let r = self.bc.sema.types.intern_ref(false, arr);
-                        self.cx.concrete(r)
-                    }
-                };
-                let _ = self.cx.unify(self.bc.sema, eff_ty, lt);
-            }
-            _ => {}
         }
     }
 
@@ -1570,7 +1378,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         self.lower_call_in_env(init, &BTreeMap::new())
     }
 
-    fn lower_call_in_env(
+    pub(super) fn lower_call_in_env(
         &mut self,
         init: &'a Expr,
         env: &BTreeMap<String, InferTyId>,
@@ -1602,40 +1410,12 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 .collect();
             if param_tes.len() == args.len() {
                 let mut subst = InferSubst::default();
-                let cur_self = self.bc.self_ty.map(|st| self.cx.concrete(st));
-                for (idx, gp) in tpl.decl.generics.iter().enumerate() {
-                    match gp {
-                        GenericParam::Type(__tp) => {
-                            let v = if let Some(GenericArg::Type(ate)) = ty_args.get(idx) {
-                                self.cx.lower_type_expr(
-                                    self.bc.sema,
-                                    ate,
-                                    self.bc.mod_id,
-                                    cur_self,
-                                    &InferSubst::default(),
-                                )
-                            } else {
-                                self.cx
-                                    .fresh_ty_var_for_param(__tp, &tpl.decl.where_trait_bounds)
-                            };
-                            subst.types.insert(__tp.name.clone(), v);
-                        }
-                        GenericParam::Const(__cp) => {
-                            let ConstGenericParam { name, .. } = __cp.as_ref();
-                            let c = if let Some(GenericArg::Const(ace)) = ty_args.get(idx) {
-                                self.cx.lower_const_expr(
-                                    self.bc.sema,
-                                    ace,
-                                    self.bc.mod_id,
-                                    &InferSubst::default(),
-                                )
-                            } else {
-                                self.cx.fresh_const_var()
-                            };
-                            subst.consts.insert(name.clone(), c);
-                        }
-                    }
-                }
+                self.instantiate_generics(
+                    &tpl.decl.generics,
+                    ty_args,
+                    &tpl.decl.where_trait_bounds,
+                    &mut subst,
+                );
                 self.cx.enqueue_generic_bounds(
                     self.bc.sema,
                     &tpl.decl.generics,
@@ -1687,9 +1467,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         } else {
             None
         };
-        if let Some(tid) = trait_method_tid
-            && !args.is_empty()
-        {
+        if let Some(tid) = trait_method_tid {
             let mname = segs.last().unwrap();
             let found_item = self
                 .bc
@@ -1706,28 +1484,33 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     })
                 });
             if let Some((decl_tid, tr_mod, tr_gens, fdecl)) = found_item
-                && let Some(FnParam::SelfParam { is_ref, .. }) = fdecl.params.first()
                 && fdecl.params.len() == args.len()
             {
                 let cur_self = self.bc.self_ty.map(|st| self.cx.concrete(st));
-                let raw_self = self.lower_value_expr(&args[0], env);
-                let self_ty = if *is_ref {
-                    let r = self.cx.resolve_shallow(raw_self);
-                    match self.cx.node(r).clone() {
-                        InferTy::Ref { inner, .. } => self.cx.resolve_shallow(inner),
-                        InferTy::Concrete(ct)
-                        | InferTy::Opaque {
-                            underlying: Some(ct),
-                            ..
-                        } => match *self.bc.sema.types.get(ct) {
-                            TypeKind::Ref { inner, .. } => self.cx.concrete(inner),
-                            _ => r,
-                        },
-                        _ => r,
-                    }
-                } else {
-                    raw_self
-                };
+                let (self_ty, skip_n) =
+                    if let Some(FnParam::SelfParam { is_ref, .. }) = fdecl.params.first() {
+                        let raw_self = self.lower_value_expr(&args[0], env);
+                        let st = if *is_ref {
+                            let r = self.cx.resolve_shallow(raw_self);
+                            match self.cx.node(r).clone() {
+                                InferTy::Ref { inner, .. } => self.cx.resolve_shallow(inner),
+                                InferTy::Concrete(ct)
+                                | InferTy::Opaque {
+                                    underlying: Some(ct),
+                                    ..
+                                } => match *self.bc.sema.types.get(ct) {
+                                    TypeKind::Ref { inner, .. } => self.cx.concrete(inner),
+                                    _ => r,
+                                },
+                                _ => r,
+                            }
+                        } else {
+                            raw_self
+                        };
+                        (st, 1usize)
+                    } else {
+                        (self.cx.fresh_ty_var(), 0usize)
+                    };
                 let mut subst = InferSubst {
                     self_trait_id: Some(decl_tid),
                     ..Default::default()
@@ -1771,38 +1554,13 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     }
                 }
                 subst.self_trait_args = trait_args.clone();
-                for (idx, gp) in fdecl.generics.iter().enumerate() {
-                    match gp {
-                        GenericParam::Type(tp) => {
-                            let v = if let Some(GenericArg::Type(ate)) = ty_args.get(idx) {
-                                self.cx.lower_type_expr(
-                                    self.bc.sema,
-                                    ate,
-                                    self.bc.mod_id,
-                                    cur_self,
-                                    &InferSubst::default(),
-                                )
-                            } else {
-                                self.cx.fresh_ty_var()
-                            };
-                            subst.types.insert(tp.name.clone(), v);
-                        }
-                        GenericParam::Const(cp) => {
-                            let c = if let Some(GenericArg::Const(ace)) = ty_args.get(idx) {
-                                self.cx.lower_const_expr(
-                                    self.bc.sema,
-                                    ace,
-                                    self.bc.mod_id,
-                                    &InferSubst::default(),
-                                )
-                            } else {
-                                self.cx.fresh_const_var()
-                            };
-                            subst.consts.insert(cp.name.clone(), c);
-                        }
-                    }
-                }
-                self.cx.obligations.push(Obligation::Trait(TraitPredicate {
+                self.instantiate_generics(
+                    &fdecl.generics,
+                    ty_args,
+                    &fdecl.where_trait_bounds,
+                    &mut subst,
+                );
+                self.cx.register(Obligation::Trait(TraitPredicate {
                     self_ty,
                     trait_id: decl_tid,
                     args: trait_args,
@@ -1817,7 +1575,11 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     Some(self_ty),
                     &subst,
                 );
-                for (arg_e, p) in args.iter().skip(1).zip(fdecl.params.iter().skip(1)) {
+                for (arg_e, p) in args
+                    .iter()
+                    .skip(skip_n)
+                    .zip(fdecl.params.iter().skip(skip_n))
+                {
                     if let FnParam::Typed { ty: pte, .. } = p {
                         let pt = self.cx.lower_type_expr(
                             self.bc.sema,
@@ -1838,6 +1600,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     None => self.cx.concrete(TY_UNIT),
                 };
                 self.cx.solve_obligations(self.bc.sema);
+                subst.types.insert(String::from("Self"), self_ty);
                 self.record_subst(expr_key(init), init.span, subst);
                 return Some(ret_ty);
             }
@@ -1853,12 +1616,8 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         {
             let sig = self.bc.sema.fn_sigs[fid.0 as usize].clone();
             if sig.params.len() == args.len() {
-                for (arg_e, &pt) in args.iter().zip(sig.params.iter()) {
-                    let a_ty = self.lower_value_expr(arg_e, env);
-                    let pt_id = self.cx.concrete(pt);
-                    self.unify_arg_with_param(a_ty, pt_id);
-                }
-                return Some(self.lower_fn_sig_ret(fid, &sig));
+                let ret = self.lower_fn_sig_ret(fid, &sig);
+                return Some(self.check_sig_call(args, &sig.params, ret, env));
             }
         }
         if !is_trait_method_path
@@ -1870,12 +1629,8 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             if (!sig.is_variadic && args.len() == sig.params.len())
                 || (sig.is_variadic && args.len() >= sig.params.len())
             {
-                for (arg_e, &pt) in args.iter().zip(sig.params.iter()) {
-                    let a_ty = self.lower_value_expr(arg_e, env);
-                    let pt_id = self.cx.concrete(pt);
-                    self.unify_arg_with_param(a_ty, pt_id);
-                }
-                return Some(self.cx.concrete(sig.ret));
+                let ret = self.cx.concrete(sig.ret);
+                return Some(self.check_sig_call(args, &sig.params, ret, env));
             }
         }
         if !is_trait_method_path
@@ -1934,6 +1689,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         call_span: Span,
     ) -> Option<InferTyId> {
         let gid = self.bc.sema.unwrap_generic_type_alias(raw_gid);
+        let mut pre_lowered_args: Option<Vec<InferTyId>> = None;
         let (imp_mod, imp_block, fdecl, fn_mod) = if let Some((_, imp, fdecl, _)) = self
             .bc
             .sema
@@ -1942,22 +1698,16 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             (imp.mod_id, imp.block, fdecl, imp.mod_id)
         } else {
             self.bc.sema.sync_trait_impl_index();
-            let mut found_trait: Option<(usize, alloc::rc::Rc<ImplBlock>, FnDecl, usize)> = None;
-            let mut multi = false;
-            if let Some((b0, b1, _)) = self.bc.sema.trait_impl_method_index.get(method).cloned() {
-                for ti_idx in b0.into_iter().chain(b1) {
+            let mut cands: Vec<(usize, alloc::rc::Rc<ImplBlock>, FnDecl, usize)> = Vec::new();
+            if let Some(ti_idxs) = self
+                .bc
+                .sema
+                .trait_impl_by_generic_target
+                .get(&(gid, String::from(method)))
+                .cloned()
+            {
+                for ti_idx in ti_idxs {
                     let ti = &self.bc.sema.trait_impls[ti_idx];
-                    let target_matches = match &ti.block.target.kind {
-                        TypeExprKind::Path { segs, .. } => self
-                            .bc
-                            .sema
-                            .resolve_generic_type_path(segs, ti.mod_id)
-                            .is_some_and(|g| self.bc.sema.unwrap_generic_type_alias(g) == gid),
-                        _ => false,
-                    };
-                    if !target_matches {
-                        continue;
-                    }
                     let Some((fd, _, fmod, _)) =
                         self.bc.sema.lookup_trait_impl_or_default_method(ti, method)
                     else {
@@ -1974,17 +1724,88 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     if tparams != args.len() {
                         continue;
                     }
-                    if found_trait.is_some() {
-                        multi = true;
-                        break;
-                    }
-                    found_trait = Some((ti.mod_id, alloc::rc::Rc::clone(&ti.block), fd, fmod));
+                    cands.push((ti.mod_id, alloc::rc::Rc::clone(&ti.block), fd, fmod));
                 }
             }
-            if multi {
+            if cands.is_empty() {
                 return None;
             }
-            found_trait?
+            if cands.len() == 1 {
+                cands.pop().unwrap()
+            } else {
+                let lowered: Vec<InferTyId> =
+                    args.iter().map(|a| self.lower_value_expr(a, env)).collect();
+                let mut matched_idx: Option<usize> = None;
+                let mut ambig = false;
+                for (ci, (cmod, cblock, cfd, cfmod)) in cands.iter().enumerate() {
+                    let snap = self.cx.snapshot_light();
+                    let mut csubst = InferSubst::default();
+                    for gp in &cblock.generics {
+                        match gp {
+                            GenericParam::Type(tp) => {
+                                let v = self
+                                    .cx
+                                    .fresh_ty_var_for_param(tp, &cblock.where_trait_bounds);
+                                csubst.types.insert(tp.name.clone(), v);
+                            }
+                            GenericParam::Const(cp) => {
+                                csubst
+                                    .consts
+                                    .insert(cp.name.clone(), self.cx.fresh_const_var());
+                            }
+                        }
+                    }
+                    for gp in &cfd.generics {
+                        match gp {
+                            GenericParam::Type(tp) => {
+                                let v = self.cx.fresh_ty_var_for_param(tp, &cfd.where_trait_bounds);
+                                csubst.types.insert(tp.name.clone(), v);
+                            }
+                            GenericParam::Const(cp) => {
+                                csubst
+                                    .consts
+                                    .insert(cp.name.clone(), self.cx.fresh_const_var());
+                            }
+                        }
+                    }
+                    let cself =
+                        self.cx
+                            .lower_type_expr(self.bc.sema, &cblock.target, *cmod, None, &csubst);
+                    let mut ok = true;
+                    let mut ai = 0usize;
+                    for p in &cfd.params {
+                        let FnParam::Typed { ty: pte, .. } = p else {
+                            continue;
+                        };
+                        let pt = self.cx.lower_type_expr(
+                            self.bc.sema,
+                            pte,
+                            *cfmod,
+                            Some(cself),
+                            &csubst,
+                        );
+                        if self.cx.unify(self.bc.sema, lowered[ai], pt).is_err() {
+                            ok = false;
+                            break;
+                        }
+                        ai += 1;
+                    }
+                    self.cx.rollback_light(snap);
+                    if ok {
+                        if matched_idx.is_some() {
+                            ambig = true;
+                            break;
+                        }
+                        matched_idx = Some(ci);
+                    }
+                }
+                if ambig {
+                    return Some(self.cx.fresh_ty_var());
+                }
+                let idx = matched_idx?;
+                pre_lowered_args = Some(lowered);
+                cands.swap_remove(idx)
+            }
         };
         let param_tes: Vec<&TypeExpr> = fdecl
             .params
@@ -2113,11 +1934,14 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             Some(self_infer),
             &subst,
         );
-        for (arg_e, pte) in args.iter().zip(param_tes.iter()) {
+        for (i, (arg_e, pte)) in args.iter().zip(param_tes.iter()).enumerate() {
             let pt = self
                 .cx
                 .lower_type_expr(self.bc.sema, pte, fn_mod, Some(self_infer), &subst);
-            let at = self.lower_value_expr(arg_e, env);
+            let at = pre_lowered_args
+                .as_ref()
+                .map(|v| v[i])
+                .unwrap_or_else(|| self.lower_value_expr(arg_e, env));
             self.unify_arg_with_param(at, pt);
         }
         let ret_ty = match fdecl.ret.as_ref() {
@@ -2131,7 +1955,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         Some(ret_ty)
     }
 
-    fn lower_local_var(&mut self, vname: &str, lty: TypeId) -> InferTyId {
+    pub(super) fn lower_local_var(&mut self, vname: &str, lty: TypeId) -> InferTyId {
         if let Some(hints) = self.bc.param_trait_bound_hints.get(vname).cloned()
             && !hints.is_empty()
         {
@@ -2173,11 +1997,14 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         expr: &'a Expr,
         env: &BTreeMap<String, InferTyId>,
     ) -> InferTyId {
+        if self.whole_body {
+            return self.check_expr(expr, env, None);
+        }
         let ty = self.lower_value_expr_inner(expr, env);
         self.record_expr(expr_key(expr), expr.span, ty)
     }
 
-    fn lower_value_expr_inner(
+    pub(super) fn lower_value_expr_inner(
         &mut self,
         expr: &'a Expr,
         env: &BTreeMap<String, InferTyId>,
@@ -2213,6 +2040,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 let r = self.bc.sema.types.intern_ref(false, arr);
                 self.cx.concrete(r)
             }
+            ExprKind::CStrLit(_) => match self.bc.sema.c_str_ref_ty(expr.span) {
+                Ok(ty) => self.cx.concrete(ty),
+                Err(_) => self.cx.fresh_ty_var(),
+            },
             ExprKind::Path { segs, args: __pa } => {
                 if segs.len() == 1 && __pa.parent_ty_args().is_empty() && __pa.ty_args().is_empty()
                 {
@@ -2265,12 +2096,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                                     adt_args.push(InferArg::Type(tv));
                                 }
                                 GenericParam::Const(_) => {
-                                    let cv = if let Some(GenericArg::Const(ace)) =
-                                        __pa.ty_args().get(idx)
-                                    {
-                                        self.cx.lower_const_expr(
+                                    let cv = if let Some(ga) = __pa.ty_args().get(idx) {
+                                        self.cx.lower_generic_const_arg(
                                             self.bc.sema,
-                                            ace,
+                                            ga,
                                             self.bc.mod_id,
                                             &InferSubst::default(),
                                         )
@@ -2285,6 +2114,237 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             gid,
                             args: adt_args,
                         });
+                    }
+                }
+                if segs.len() >= 2
+                    && __pa.ty_args().is_empty()
+                    && let Some(raw_gid) = self
+                        .bc
+                        .sema
+                        .resolve_generic_type_path(&segs[..segs.len() - 1], self.bc.mod_id)
+                {
+                    let cname = segs.last().unwrap();
+                    let gid = self.bc.sema.unwrap_generic_type_alias(raw_gid);
+                    let tpl = self.bc.sema.generic_types[gid.0 as usize].clone();
+                    let cur_self = self.bc.self_ty.map(|st| self.cx.concrete(st));
+                    let parent_ty_args = __pa.parent_ty_args();
+                    let mut adt_args = Vec::with_capacity(tpl.generics.len());
+                    if raw_gid != gid {
+                        let rtpl = self.bc.sema.generic_types[raw_gid.0 as usize].clone();
+                        let mut rsubst = InferSubst::default();
+                        for (idx, gp) in rtpl.generics.iter().enumerate() {
+                            match gp {
+                                GenericParam::Type(tp) => {
+                                    let v = if let Some(GenericArg::Type(ate)) =
+                                        parent_ty_args.get(idx)
+                                    {
+                                        self.cx.lower_type_expr(
+                                            self.bc.sema,
+                                            ate,
+                                            self.bc.mod_id,
+                                            cur_self,
+                                            &InferSubst::default(),
+                                        )
+                                    } else {
+                                        self.cx.fresh_ty_var()
+                                    };
+                                    rsubst.types.insert(tp.name.clone(), v);
+                                }
+                                GenericParam::Const(cp) => {
+                                    let c = if let Some(ga) = parent_ty_args.get(idx) {
+                                        self.cx.lower_generic_const_arg(
+                                            self.bc.sema,
+                                            ga,
+                                            self.bc.mod_id,
+                                            &InferSubst::default(),
+                                        )
+                                    } else {
+                                        self.cx.fresh_const_var()
+                                    };
+                                    rsubst.consts.insert(cp.name.clone(), c);
+                                }
+                            }
+                        }
+                        if let GenericTypeKind::Alias(aliased_te) = &rtpl.kind {
+                            let lowered = self.cx.lower_type_expr(
+                                self.bc.sema,
+                                aliased_te,
+                                rtpl.mod_id,
+                                None,
+                                &rsubst,
+                            );
+                            if let InferTy::Adt { args, .. } = self.cx.node(lowered).clone() {
+                                adt_args = args;
+                            }
+                        }
+                    }
+                    if adt_args.len() != tpl.generics.len() {
+                        adt_args.clear();
+                        for (idx, gp) in tpl.generics.iter().enumerate() {
+                            match gp {
+                                GenericParam::Type(_) => {
+                                    let v = if let Some(GenericArg::Type(ate)) =
+                                        parent_ty_args.get(idx)
+                                    {
+                                        self.cx.lower_type_expr(
+                                            self.bc.sema,
+                                            ate,
+                                            self.bc.mod_id,
+                                            cur_self,
+                                            &InferSubst::default(),
+                                        )
+                                    } else {
+                                        self.cx.fresh_ty_var()
+                                    };
+                                    adt_args.push(InferArg::Type(v));
+                                }
+                                GenericParam::Const(_) => {
+                                    let c = if let Some(ga) = parent_ty_args.get(idx) {
+                                        self.cx.lower_generic_const_arg(
+                                            self.bc.sema,
+                                            ga,
+                                            self.bc.mod_id,
+                                            &InferSubst::default(),
+                                        )
+                                    } else {
+                                        self.cx.fresh_const_var()
+                                    };
+                                    adt_args.push(InferArg::Const(c));
+                                }
+                            }
+                        }
+                    }
+                    let adt_ty = self.cx.alloc(InferTy::Adt {
+                        gid,
+                        args: adt_args,
+                    });
+                    self.bc.sema.sync_generic_impl_index();
+                    let g_idxs: Vec<usize> = self
+                        .bc
+                        .sema
+                        .generic_impls_by_gid
+                        .get(&gid)
+                        .cloned()
+                        .unwrap_or_default();
+                    for idx in g_idxs {
+                        let (imp_mod, block) = {
+                            let imp = &self.bc.sema.generic_impls[idx];
+                            (imp.mod_id, alloc::rc::Rc::clone(&imp.block))
+                        };
+                        if let Some(const_te) = block.items.iter().find_map(|it| match &it.kind {
+                            ItemKind::Const(cd) if cd.name == *cname => Some(&cd.ty),
+                            _ => None,
+                        }) {
+                            let mut isub = InferSubst::default();
+                            for gp in &block.generics {
+                                match gp {
+                                    GenericParam::Type(tp) => {
+                                        isub.types.insert(tp.name.clone(), self.cx.fresh_ty_var());
+                                    }
+                                    GenericParam::Const(cp) => {
+                                        isub.consts
+                                            .insert(cp.name.clone(), self.cx.fresh_const_var());
+                                    }
+                                }
+                            }
+                            let imp_self = self.cx.lower_type_expr(
+                                self.bc.sema,
+                                &block.target,
+                                imp_mod,
+                                None,
+                                &isub,
+                            );
+                            let snap = self.cx.snapshot_light();
+                            if self.cx.unify(self.bc.sema, imp_self, adt_ty).is_ok() {
+                                return self.cx.lower_type_expr(
+                                    self.bc.sema,
+                                    const_te,
+                                    imp_mod,
+                                    Some(adt_ty),
+                                    &isub,
+                                );
+                            }
+                            self.cx.rollback_light(snap);
+                            continue;
+                        }
+                        if let Some(fdecl) = block.items.iter().find_map(|it| match &it.kind {
+                            ItemKind::Fn(fd) if fd.name == *cname => Some(fd),
+                            _ => None,
+                        }) {
+                            let mut isub = InferSubst::default();
+                            for gp in &block.generics {
+                                match gp {
+                                    GenericParam::Type(tp) => {
+                                        isub.types.insert(tp.name.clone(), self.cx.fresh_ty_var());
+                                    }
+                                    GenericParam::Const(cp) => {
+                                        isub.consts
+                                            .insert(cp.name.clone(), self.cx.fresh_const_var());
+                                    }
+                                }
+                            }
+                            for gp in &fdecl.generics {
+                                match gp {
+                                    GenericParam::Type(tp) => {
+                                        isub.types.insert(tp.name.clone(), self.cx.fresh_ty_var());
+                                    }
+                                    GenericParam::Const(cp) => {
+                                        isub.consts
+                                            .insert(cp.name.clone(), self.cx.fresh_const_var());
+                                    }
+                                }
+                            }
+                            let imp_self = self.cx.lower_type_expr(
+                                self.bc.sema,
+                                &block.target,
+                                imp_mod,
+                                None,
+                                &isub,
+                            );
+                            let snap = self.cx.snapshot_light();
+                            if self.cx.unify(self.bc.sema, imp_self, adt_ty).is_ok() {
+                                let mut p_tys = Vec::with_capacity(fdecl.params.len());
+                                for p in &fdecl.params {
+                                    match p {
+                                        FnParam::SelfParam { is_ref, is_mut, .. } => {
+                                            if *is_ref {
+                                                p_tys.push(self.cx.alloc(InferTy::Ref {
+                                                    mutable: *is_mut,
+                                                    inner: adt_ty,
+                                                }));
+                                            } else {
+                                                p_tys.push(adt_ty);
+                                            }
+                                        }
+                                        FnParam::Typed { ty, .. } => {
+                                            p_tys.push(self.cx.lower_type_expr(
+                                                self.bc.sema,
+                                                ty,
+                                                imp_mod,
+                                                Some(adt_ty),
+                                                &isub,
+                                            ));
+                                        }
+                                    }
+                                }
+                                let ret_ty = match &fdecl.ret {
+                                    Some(rte) => self.cx.lower_type_expr(
+                                        self.bc.sema,
+                                        rte,
+                                        imp_mod,
+                                        Some(adt_ty),
+                                        &isub,
+                                    ),
+                                    None => self.cx.concrete(TY_UNIT),
+                                };
+                                return self.cx.alloc(InferTy::FnSig {
+                                    params: p_tys,
+                                    ret: ret_ty,
+                                    ptr: None,
+                                });
+                            }
+                            self.cx.rollback_light(snap);
+                        }
                     }
                 }
                 if let Some(t) = self.bc.quick_infer_expr_ty(expr) {
@@ -2340,6 +2400,67 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             }
                             break;
                         }
+                        InferTy::Adt { gid, args } => {
+                            let canon = self.bc.sema.unwrap_generic_type_alias(gid);
+                            let tpl = self.bc.sema.generic_types[canon.0 as usize].clone();
+                            let mut subst = InferSubst::default();
+                            for (gp, ga) in tpl.generics.iter().zip(args.iter()) {
+                                match (gp, ga) {
+                                    (GenericParam::Type(tp), InferArg::Type(t)) => {
+                                        subst.types.insert(tp.name.clone(), *t);
+                                    }
+                                    (GenericParam::Const(cp), InferArg::Const(c)) => {
+                                        subst.consts.insert(cp.name.clone(), *c);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let GenericTypeKind::Struct(sd) = &tpl.kind {
+                                let field_te = match (&sd.kind, field) {
+                                    (StructKind::Named(dfs), FieldName::Named(fname)) => {
+                                        dfs.iter().find(|f| f.name == *fname).map(|f| &f.ty)
+                                    }
+                                    (StructKind::Tuple(tfs), FieldName::Index(idx)) => {
+                                        tfs.get(*idx as usize).map(|f| &f.ty)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(fte) = field_te {
+                                    return self.cx.lower_type_expr(
+                                        self.bc.sema,
+                                        fte,
+                                        tpl.mod_id,
+                                        Some(cur),
+                                        &subst,
+                                    );
+                                }
+                            }
+                            if Some(canon) == self.bc.sema.core_box_gid()
+                                && let Some(InferArg::Type(el)) = args.first().copied()
+                            {
+                                cur = self.cx.resolve_shallow(el);
+                                continue;
+                            }
+                            if let Some(deref_tid) = self.bc.sema.core_trait_id("ops", "Deref") {
+                                let snap = self.cx.snapshot();
+                                let tv = self.cx.fresh_ty_var();
+                                self.cx.register(Obligation::Projection {
+                                    target: tv,
+                                    self_ty: cur,
+                                    trait_id: Some(deref_tid),
+                                    trait_args: Vec::new(),
+                                    assoc: String::from("Target"),
+                                });
+                                self.cx.solve_obligations(self.bc.sema);
+                                let next = self.cx.resolve_shallow(tv);
+                                if next != tv && next != cur {
+                                    cur = next;
+                                    continue;
+                                }
+                                self.cx.rollback(snap);
+                            }
+                            break;
+                        }
                         InferTy::Tuple(es) => {
                             if let FieldName::Index(idx) = field
                                 && let Some(&et) = es.get(*idx as usize)
@@ -2386,7 +2507,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             self.cx.alloc(InferTy::Slice(el))
                         } else if let Some(dtid) = self.bc.sema.core_trait_id("ops", "Deref") {
                             let out_v = self.cx.fresh_ty_var();
-                            self.cx.obligations.push(Obligation::Projection {
+                            self.cx.register(Obligation::Projection {
                                 target: out_v,
                                 self_ty: res,
                                 trait_id: Some(dtid),
@@ -2404,7 +2525,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             }
             ExprKind::Try(inner) => {
                 let it = self.lower_value_expr(inner, env);
-                let ret_for_try = self.current_fn_ret.or_else(|| {
+                let ret_for_try = self.try_target().or_else(|| {
                     (!self.bc.is_inferring_ret).then(|| self.cx.concrete(self.bc.ret_ty))
                 });
                 if let Some(fret) = ret_for_try {
@@ -2415,7 +2536,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 } else {
                     let out_v = self.cx.fresh_ty_var();
                     if let Some(try_tid) = self.bc.sema.core_trait_id("ops", "Try") {
-                        self.cx.obligations.push(Obligation::Projection {
+                        self.cx.register(Obligation::Projection {
                             target: out_v,
                             self_ty: it,
                             trait_id: Some(try_tid),
@@ -2480,6 +2601,11 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                                 &InferSubst::default(),
                             )
                         })
+                        .or_else(|| {
+                            matches!(cp.pat.kind, PatKind::Ref { .. })
+                                .then(|| self.infer_closure_param_pat_ty(&cp.pat))
+                                .flatten()
+                        })
                         .unwrap_or_else(|| self.cx.fresh_ty_var());
                     param_tys.push(pt);
                 }
@@ -2508,14 +2634,28 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 self.cx.alloc(InferTy::FnSig {
                     params: param_tys,
                     ret: ret_ty,
-                    is_fn_ptr: false,
+                    ptr: None,
                 })
             }
             ExprKind::Array(es) => {
-                let elem_ty = self.cx.fresh_ty_var();
+                let mut elem_ty = self.cx.fresh_ty_var();
+                let mut elem_tys = Vec::with_capacity(es.len());
                 for e in es {
-                    let et = self.lower_value_expr(e, env);
-                    let _ = self.cx.unify(self.bc.sema, elem_ty, et);
+                    elem_tys.push(self.lower_value_expr(e, env));
+                }
+                for et in elem_tys {
+                    let et_res = self.cx.resolve_shallow(et);
+                    if matches!(self.cx.node(et_res), InferTy::Concrete(t) if *t == TY_NEVER) {
+                        continue;
+                    }
+                    let snap = self.cx.snapshot_light();
+                    if self.cx.unify(self.bc.sema, elem_ty, et).is_ok() {
+                        continue;
+                    }
+                    self.cx.rollback_light(snap);
+                    if let Some(lub) = self.coerce_infer_lub(elem_ty, et) {
+                        elem_ty = lub;
+                    }
                 }
                 self.cx.alloc(InferTy::Array {
                     elem: elem_ty,
@@ -2537,7 +2677,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 }
                 let is_indirect = matches!(
                     callee.kind,
-                    ExprKind::Call { .. } | ExprKind::MethodCall(_) | ExprKind::Closure { .. }
+                    ExprKind::Call { .. }
+                        | ExprKind::MethodCall(_)
+                        | ExprKind::Closure { .. }
+                        | ExprKind::Try(_)
                 );
                 if is_indirect || matches!(callee.kind, ExprKind::Path { .. }) {
                     let callee_ty = self.lower_value_expr(callee, env);
@@ -2564,15 +2707,34 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     if callee_is_fn {
                         let arg_tys: Vec<InferTyId> =
                             args.iter().map(|a| self.lower_value_expr(a, env)).collect();
-                        let ret_v = self.cx.fresh_ty_var();
-                        let sig_id = self.cx.alloc(InferTy::FnSig {
-                            params: arg_tys,
-                            ret: ret_v,
-                            is_fn_ptr: false,
-                        });
-                        if self.cx.unify(self.bc.sema, callee_ty, sig_id).is_ok() {
-                            self.drain_ready_closures();
-                            return ret_v;
+                        let fn_sig_opt = match self.cx.node(callee_res).clone() {
+                            InferTy::FnSig { params, ret, .. } => Some((params, ret)),
+                            InferTy::Opaque {
+                                fn_sig: Some((params, ret)),
+                                ..
+                            } => Some((params, ret)),
+                            _ => None,
+                        };
+                        if let Some((param_tys, ret_ty)) = fn_sig_opt {
+                            if param_tys.len() == arg_tys.len() {
+                                for (at, pt) in arg_tys.into_iter().zip(param_tys) {
+                                    self.unify_arg_with_param(at, pt);
+                                }
+                                self.drain_ready_closures();
+                                return ret_ty;
+                            }
+                            self.had_conflict = true;
+                        } else {
+                            let ret_v = self.cx.fresh_ty_var();
+                            let sig_id = self.cx.alloc(InferTy::FnSig {
+                                params: arg_tys,
+                                ret: ret_v,
+                                ptr: None,
+                            });
+                            if self.cx.unify(self.bc.sema, callee_ty, sig_id).is_ok() {
+                                self.drain_ready_closures();
+                                return ret_v;
+                            }
                         }
                     }
                 }
@@ -2584,13 +2746,26 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 self.cx.fresh_ty_var()
             }
             ExprKind::If {
+                cond,
                 then_blk,
                 else_expr,
-                ..
             } => {
+                let mut then_env = env.clone();
+                let mut empty_tracked = BTreeSet::new();
+                self.collect_expr_constraints(cond, &mut then_env, &empty_tracked, 0);
                 let t1 = if then_blk.tail.is_some() {
-                    Some(self.lower_block_value(then_blk, env))
+                    Some(self.lower_block_value(then_blk, &then_env))
                 } else {
+                    if !then_blk.stmts.is_empty() {
+                        self.collect_stmt_constraints(
+                            &then_blk.stmts,
+                            None,
+                            None,
+                            &mut then_env,
+                            &mut empty_tracked,
+                            0,
+                        );
+                    }
                     None
                 };
                 let t2 = else_expr.as_deref().map(|e| self.lower_value_expr(e, env));
@@ -2611,6 +2786,17 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 let t1 = if il.then_blk.tail.is_some() {
                     Some(self.lower_block_value(&il.then_blk, &then_env))
                 } else {
+                    if !il.then_blk.stmts.is_empty() {
+                        let mut empty_tracked = BTreeSet::new();
+                        self.collect_stmt_constraints(
+                            &il.then_blk.stmts,
+                            None,
+                            None,
+                            &mut then_env,
+                            &mut empty_tracked,
+                            0,
+                        );
+                    }
                     None
                 };
                 let t2 = il
@@ -2637,6 +2823,18 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     let _ = self.cx.unify(self.bc.sema, out, bt);
                 }
                 out
+            }
+            ExprKind::For(_) | ExprKind::While(_) | ExprKind::WhileLet(_) => {
+                let mut loop_env = env.clone();
+                let empty_tracked = BTreeSet::new();
+                self.collect_expr_constraints(expr, &mut loop_env, &empty_tracked, 0);
+                self.cx.concrete(TY_UNIT)
+            }
+            ExprKind::Loop { .. } => {
+                let mut loop_env = env.clone();
+                let empty_tracked = BTreeSet::new();
+                self.collect_expr_constraints(expr, &mut loop_env, &empty_tracked, 0);
+                self.cx.fresh_ty_var()
             }
             ExprKind::Cast { ty, .. } => {
                 let cur_self = self.bc.self_ty.map(|st| self.cx.concrete(st));
@@ -2863,7 +3061,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 }
                 if !idx_is_range && let Some(idx_tid) = self.bc.sema.core_trait_id("ops", "Index") {
                     let out_v = self.cx.fresh_ty_var();
-                    self.cx.obligations.push(Obligation::Projection {
+                    self.cx.register(Obligation::Projection {
                         target: out_v,
                         self_ty: cur,
                         trait_id: Some(idx_tid),
@@ -2907,7 +3105,10 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             |cx: &InferCx, sema: &crate::rust::sema::Sema, id: InferTyId| {
                                 let r = cx.resolve_shallow(id);
                                 match cx.node(r) {
-                                    InferTy::Var(_) => true,
+                                    InferTy::Var(vid) => matches!(
+                                        cx.var_kind(*vid),
+                                        super::VarKind::Int | super::VarKind::Float
+                                    ),
                                     InferTy::Concrete(ct)
                                     | InferTy::Opaque {
                                         underlying: Some(ct),
@@ -2938,7 +3139,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         };
                         if let Some(otid) = self.bc.sema.core_trait_id("ops", op_trait) {
                             let out_v = self.cx.fresh_ty_var();
-                            self.cx.obligations.push(Obligation::Projection {
+                            self.cx.register(Obligation::Projection {
                                 target: out_v,
                                 self_ty: l_val,
                                 trait_id: Some(otid),
@@ -2948,6 +3149,17 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             self.cx.solve_obligations(self.bc.sema);
                             let res = self.cx.resolve_shallow(out_v);
                             if res != out_v {
+                                return res;
+                            }
+                            // Keep pending projection when either operand is still an inference
+                            // variable (e.g. `pixel_dx / container_size` where `Div::Output = f32`).
+                            if matches!(
+                                self.cx.node(self.cx.resolve_shallow(l_val)),
+                                InferTy::Var(_)
+                            ) || matches!(
+                                self.cx.node(self.cx.resolve_shallow(r_val)),
+                                InferTy::Var(_)
+                            ) {
                                 return res;
                             }
                             // Only fall back to `l_val` if `l_val` and `r_val` actually unify
@@ -2962,18 +3174,50 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         let _ = self.cx.unify(self.bc.sema, l_val, r_val);
                         l_val
                     }
-                    BinOpKind::Eq
-                    | BinOpKind::Ne
-                    | BinOpKind::Lt
-                    | BinOpKind::Le
-                    | BinOpKind::Gt
-                    | BinOpKind::Ge => {
+                    BinOpKind::Eq | BinOpKind::Ne => {
+                        let snap = self.cx.snapshot_light();
+                        if self.cx.unify(self.bc.sema, lt, rt).is_err() {
+                            self.cx.rollback_light(snap);
+                            if let Some(peq_tid) = self.bc.sema.core_trait_id("cmp", "PartialEq") {
+                                self.cx.register(Obligation::Trait(
+                                    super::traits::TraitPredicate {
+                                        self_ty: lt,
+                                        trait_id: peq_tid,
+                                        args: alloc::vec![InferArg::Type(rt)],
+                                        assoc_eqs: Vec::new(),
+                                    },
+                                ));
+                                self.cx.solve_obligations(self.bc.sema);
+                            }
+                        }
+                        self.cx.concrete(TY_BOOL)
+                    }
+                    BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => {
                         let _ = self.cx.unify(self.bc.sema, lt, rt);
                         self.cx.concrete(TY_BOOL)
                     }
                     BinOpKind::LogAnd | BinOpKind::LogOr => self.cx.concrete(TY_BOOL),
                     BinOpKind::Shl | BinOpKind::Shr => peel_num_ref(&mut self.cx, self.bc.sema, lt),
                 }
+            }
+            ExprKind::AssertEq(ae) => {
+                let lt = self.lower_value_expr(&ae.lhs, env);
+                let rt = self.lower_value_expr(&ae.rhs, env);
+                let snap = self.cx.snapshot_light();
+                if self.cx.unify(self.bc.sema, lt, rt).is_err() {
+                    self.cx.rollback_light(snap);
+                    if let Some(peq_tid) = self.bc.sema.core_trait_id("cmp", "PartialEq") {
+                        self.cx
+                            .register(Obligation::Trait(super::traits::TraitPredicate {
+                                self_ty: lt,
+                                trait_id: peq_tid,
+                                args: alloc::vec![InferArg::Type(rt)],
+                                assoc_eqs: Vec::new(),
+                            }));
+                        self.cx.solve_obligations(self.bc.sema);
+                    }
+                }
+                self.cx.concrete(TY_UNIT)
             }
             ExprKind::Range {
                 start,
@@ -3062,456 +3306,6 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         match block.tail.as_deref() {
             Some(t) => self.lower_value_expr(t, &inner_env),
             None => self.cx.fresh_ty_var(),
-        }
-    }
-
-    fn collect_expr_constraints(
-        &mut self,
-        expr: &'a Expr,
-        env: &mut BTreeMap<String, InferTyId>,
-        tracked: &BTreeSet<String>,
-        depth: u32,
-    ) {
-        if depth > 32 || self.budget == 0 {
-            return;
-        }
-        match &expr.kind {
-            ExprKind::Call { args, .. } => {
-                let _ = self.lower_call_in_env(expr, env);
-                self.cx.solve_obligations(self.bc.sema);
-                self.drain_ready_closures();
-                for a in args {
-                    if matches!(a.kind, ExprKind::Closure { .. })
-                        && self.visited_closures.contains(&expr_key(a))
-                    {
-                        continue;
-                    }
-                    self.collect_expr_constraints(a, env, tracked, depth + 1);
-                }
-            }
-            ExprKind::MethodCall(__mc) => {
-                let MethodCallExpr {
-                    receiver,
-                    method,
-                    ty_args,
-                    args,
-                } = __mc.as_ref();
-                let rty = self.lower_value_expr(receiver, env);
-                let _ = self.unify_method_call(
-                    rty,
-                    method,
-                    ty_args,
-                    args,
-                    env,
-                    expr_key(expr),
-                    expr.span,
-                );
-                self.cx.solve_obligations(self.bc.sema);
-                self.drain_ready_closures();
-                self.collect_expr_constraints(receiver, env, tracked, depth + 1);
-                for a in args {
-                    if matches!(a.kind, ExprKind::Closure { .. })
-                        && self.visited_closures.contains(&expr_key(a))
-                    {
-                        continue;
-                    }
-                    self.collect_expr_constraints(a, env, tracked, depth + 1);
-                }
-            }
-            ExprKind::Index { base, index } => {
-                let _ = self.lower_value_expr(expr, env);
-                self.collect_expr_constraints(base, env, tracked, depth + 1);
-                self.collect_expr_constraints(index, env, tracked, depth + 1);
-            }
-            ExprKind::Try(inner)
-            | ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::Field { base: inner, .. } => {
-                self.collect_expr_constraints(inner, env, tracked, depth + 1);
-            }
-            ExprKind::Let { pat, scrutinee } => {
-                let sty = self.lower_value_expr(scrutinee, env);
-                self.collect_expr_constraints(scrutinee, env, tracked, depth + 1);
-                self.bind_pat_into_env(pat, sty, env);
-            }
-            ExprKind::Binary { lhs, rhs, op } => {
-                if !matches!(op, BinOpKind::LogAnd | BinOpKind::LogOr) {
-                    let _ = self.lower_value_expr(expr, env);
-                }
-                self.collect_expr_constraints(lhs, env, tracked, depth + 1);
-                self.collect_expr_constraints(rhs, env, tracked, depth + 1);
-            }
-            ExprKind::Assign { lhs, rhs } => {
-                let lt = self.lower_value_expr(lhs, env);
-                let rt = self.lower_value_expr(rhs, env);
-                self.unify_arg_with_param(rt, lt);
-                self.collect_expr_constraints(lhs, env, tracked, depth + 1);
-                self.collect_expr_constraints(rhs, env, tracked, depth + 1);
-            }
-            ExprKind::CompoundAssign { lhs, rhs, .. } => {
-                let lt = self.lower_value_expr(lhs, env);
-                let rt = self.lower_value_expr(rhs, env);
-                let _ = self.cx.unify(self.bc.sema, lt, rt);
-                self.collect_expr_constraints(lhs, env, tracked, depth + 1);
-                self.collect_expr_constraints(rhs, env, tracked, depth + 1);
-            }
-            ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
-                let mut inner_env = env.clone();
-                let mut inner_tracked = tracked.clone();
-                self.collect_stmt_constraints(
-                    &block.stmts,
-                    block.tail.as_deref(),
-                    None,
-                    &mut inner_env,
-                    &mut inner_tracked,
-                    depth + 1,
-                );
-            }
-            ExprKind::While(__wh) => {
-                let WhileExpr {
-                    cond, body: block, ..
-                } = __wh.as_ref();
-                let mut inner_env = env.clone();
-                let mut inner_tracked = tracked.clone();
-                self.collect_expr_constraints(cond, &mut inner_env, &inner_tracked, depth + 1);
-                self.collect_stmt_constraints(
-                    &block.stmts,
-                    block.tail.as_deref(),
-                    None,
-                    &mut inner_env,
-                    &mut inner_tracked,
-                    depth + 1,
-                );
-            }
-            ExprKind::WhileLet(__wl) => {
-                let WhileLetExpr {
-                    pat,
-                    scrutinee,
-                    body: block,
-                    ..
-                } = __wl.as_ref();
-                let sty = self.lower_value_expr(scrutinee, env);
-                self.collect_expr_constraints(scrutinee, env, tracked, depth + 1);
-                let mut inner_env = env.clone();
-                let mut inner_tracked = tracked.clone();
-                self.bind_pat_into_env(pat, sty, &mut inner_env);
-                if !inner_tracked.is_empty() && expr_mentions_names(scrutinee, &inner_tracked, 0) {
-                    collect_pat_names(pat, &mut inner_tracked);
-                }
-                self.collect_stmt_constraints(
-                    &block.stmts,
-                    block.tail.as_deref(),
-                    None,
-                    &mut inner_env,
-                    &mut inner_tracked,
-                    depth + 1,
-                );
-            }
-            ExprKind::For(__fe) => {
-                let ForExpr {
-                    pat,
-                    iter,
-                    body: block,
-                    ..
-                } = __fe.as_ref();
-                self.collect_expr_constraints(iter, env, tracked, depth + 1);
-                let mut inner_env = env.clone();
-                let mut inner_tracked = tracked.clone();
-                let iter_ty = self.lower_value_expr(iter, env);
-                let iter_res = self.cx.resolve_shallow(iter_ty);
-                let elem_ty = match self.cx.node(iter_res).clone() {
-                    InferTy::Ref { mutable, inner } => {
-                        let ir = self.cx.resolve_shallow(inner);
-                        match self.cx.node(ir).clone() {
-                            InferTy::Slice(el) | InferTy::Array { elem: el, .. } => {
-                                Some(self.cx.alloc(InferTy::Ref { mutable, inner: el }))
-                            }
-                            _ => None,
-                        }
-                    }
-                    InferTy::Array { elem, .. } => Some(elem),
-                    _ => {
-                        let mut solved_item = None;
-                        if let Some(it_tid) = self.bc.sema.core_trait_id("iter", "Iterator") {
-                            let snap = self.cx.snapshot();
-                            let item_v = self.cx.fresh_ty_var();
-                            self.cx.obligations.push(Obligation::Projection {
-                                target: item_v,
-                                self_ty: iter_ty,
-                                trait_id: Some(it_tid),
-                                trait_args: Vec::new(),
-                                assoc: String::from("Item"),
-                            });
-                            self.cx.solve_obligations(self.bc.sema);
-                            if self.cx.resolve_shallow(item_v) != item_v {
-                                solved_item = Some(self.cx.resolve_shallow(item_v));
-                            } else {
-                                self.cx.rollback(snap);
-                            }
-                        }
-                        if solved_item.is_none()
-                            && let Some(ii_tid) = self.bc.sema.core_trait_id("iter", "IntoIterator")
-                        {
-                            let item_v = self.cx.fresh_ty_var();
-                            self.cx.obligations.push(Obligation::Projection {
-                                target: item_v,
-                                self_ty: iter_ty,
-                                trait_id: Some(ii_tid),
-                                trait_args: Vec::new(),
-                                assoc: String::from("Item"),
-                            });
-                            self.cx.solve_obligations(self.bc.sema);
-                            solved_item = Some(self.cx.resolve_shallow(item_v));
-                        }
-                        solved_item
-                    }
-                };
-                if let Some(et) = elem_ty {
-                    self.bind_pat_into_env(pat, et, &mut inner_env);
-                    if !inner_tracked.is_empty() && expr_mentions_names(iter, &inner_tracked, 0) {
-                        collect_pat_names(pat, &mut inner_tracked);
-                    }
-                }
-                self.collect_stmt_constraints(
-                    &block.stmts,
-                    block.tail.as_deref(),
-                    None,
-                    &mut inner_env,
-                    &mut inner_tracked,
-                    depth + 1,
-                );
-            }
-            ExprKind::If {
-                cond,
-                then_blk,
-                else_expr,
-            } => {
-                let mut inner_env = env.clone();
-                let mut inner_tracked = tracked.clone();
-                self.collect_expr_constraints(cond, &mut inner_env, &inner_tracked, depth + 1);
-                if !inner_tracked.is_empty() && expr_mentions_names(cond, &inner_tracked, 0) {
-                    for k in inner_env.keys() {
-                        if !env.contains_key(k) {
-                            inner_tracked.insert(k.clone());
-                        }
-                    }
-                }
-                self.collect_stmt_constraints(
-                    &then_blk.stmts,
-                    then_blk.tail.as_deref(),
-                    None,
-                    &mut inner_env,
-                    &mut inner_tracked,
-                    depth + 1,
-                );
-                if let Some(ee) = else_expr {
-                    let next_depth = if matches!(ee.kind, ExprKind::If { .. } | ExprKind::IfLet(_))
-                    {
-                        depth
-                    } else {
-                        depth + 1
-                    };
-                    self.collect_expr_constraints(ee, env, tracked, next_depth);
-                }
-            }
-            ExprKind::IfLet(__il) => {
-                let IfLetExpr {
-                    pat,
-                    scrutinee,
-                    then_blk,
-                    else_expr,
-                    ..
-                } = __il.as_ref();
-                let sty = self.lower_value_expr(scrutinee, env);
-                self.collect_expr_constraints(scrutinee, env, tracked, depth + 1);
-                let mut inner_env = env.clone();
-                let mut inner_tracked = tracked.clone();
-                self.bind_pat_into_env(pat, sty, &mut inner_env);
-                if !inner_tracked.is_empty() && expr_mentions_names(scrutinee, &inner_tracked, 0) {
-                    collect_pat_names(pat, &mut inner_tracked);
-                }
-                self.collect_stmt_constraints(
-                    &then_blk.stmts,
-                    then_blk.tail.as_deref(),
-                    None,
-                    &mut inner_env,
-                    &mut inner_tracked,
-                    depth + 1,
-                );
-                if let Some(ee) = else_expr {
-                    let next_depth = if matches!(ee.kind, ExprKind::If { .. } | ExprKind::IfLet(_))
-                    {
-                        depth
-                    } else {
-                        depth + 1
-                    };
-                    self.collect_expr_constraints(ee, env, tracked, next_depth);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                let sty = self.lower_value_expr(scrutinee, env);
-                self.collect_expr_constraints(scrutinee, env, tracked, depth + 1);
-                let scrut_tracked =
-                    !tracked.is_empty() && expr_mentions_names(scrutinee, tracked, 0);
-                for arm in arms {
-                    let mut arm_env = env.clone();
-                    let mut arm_tracked = tracked.clone();
-                    self.bind_pat_into_env(&arm.pat, sty, &mut arm_env);
-                    if scrut_tracked {
-                        collect_pat_names(&arm.pat, &mut arm_tracked);
-                    }
-                    if let Some(g) = &arm.guard {
-                        self.collect_expr_constraints(g, &mut arm_env, &arm_tracked, depth + 1);
-                    }
-                    self.collect_expr_constraints(&arm.body, &mut arm_env, &arm_tracked, depth + 1);
-                }
-            }
-            ExprKind::StructLit(se) => {
-                let _ = self.lower_value_expr(expr, env);
-                for (_, fe) in &se.fields {
-                    self.collect_expr_constraints(fe, env, tracked, depth + 1);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::Array(es) => {
-                for el in es {
-                    self.collect_expr_constraints(el, env, tracked, depth + 1);
-                }
-            }
-            ExprKind::Return { value: Some(v) } => {
-                self.collect_expr_constraints(v, env, tracked, depth + 1);
-                if let Some(fret) = self.current_fn_ret {
-                    let vt = self.lower_value_expr(v, env);
-                    self.unify_arg_with_param(vt, fret);
-                }
-            }
-            ExprKind::Break { value: Some(v), .. } => {
-                self.collect_expr_constraints(v, env, tracked, depth + 1);
-            }
-            ExprKind::Closure { body, .. } => {
-                let mut cenv = env.clone();
-                self.collect_expr_constraints(body, &mut cenv, tracked, depth + 1);
-            }
-            _ => {}
-        }
-    }
-
-    fn collect_stmt_constraints(
-        &mut self,
-        stmts: &'a [Stmt],
-        tail: Option<&'a Expr>,
-        block_expected: Option<TypeId>,
-        env: &mut BTreeMap<String, InferTyId>,
-        tracked: &mut BTreeSet<String>,
-        depth: u32,
-    ) {
-        if depth > 32 || self.budget == 0 {
-            return;
-        }
-        let prune = !tracked.is_empty();
-        if prune && !stmts_mention_names(stmts, tail, tracked, 0) {
-            return;
-        }
-        for st in stmts {
-            match &st.kind {
-                StmtKind::Let(__ls) => {
-                    let LetStmt {
-                        pat,
-                        ty,
-                        init,
-                        else_blk,
-                    } = __ls.as_ref();
-                    let mut ie_mentions = !prune;
-                    let eff_ty = if let Some(ie) = init {
-                        ie_mentions = !prune || expr_mentions_names(ie, tracked, 0);
-                        let val_ty = self.lower_value_expr(ie, env);
-                        if ie_mentions
-                            && matches!(
-                                ie.kind,
-                                ExprKind::Block { .. }
-                                    | ExprKind::If { .. }
-                                    | ExprKind::IfLet(_)
-                                    | ExprKind::Match { .. }
-                                    | ExprKind::Loop { .. }
-                                    | ExprKind::While(_)
-                                    | ExprKind::WhileLet(_)
-                                    | ExprKind::For(_)
-                            )
-                        {
-                            self.collect_expr_constraints(ie, env, tracked, depth + 1);
-                        }
-                        if let Some(ann_te) = ty {
-                            let cur_self = self.bc.self_ty.map(|st| self.cx.concrete(st));
-                            let ann_ty = self.cx.lower_type_expr(
-                                self.bc.sema,
-                                ann_te,
-                                self.bc.mod_id,
-                                cur_self,
-                                &InferSubst::default(),
-                            );
-                            let _ = self.cx.unify(self.bc.sema, val_ty, ann_ty);
-                            ann_ty
-                        } else {
-                            val_ty
-                        }
-                    } else if let Some(ann_te) = ty {
-                        let cur_self = self.bc.self_ty.map(|st| self.cx.concrete(st));
-                        self.cx.lower_type_expr(
-                            self.bc.sema,
-                            ann_te,
-                            self.bc.mod_id,
-                            cur_self,
-                            &InferSubst::default(),
-                        )
-                    } else {
-                        self.cx.fresh_ty_var()
-                    };
-                    self.bind_pat_into_env(pat, eff_ty, env);
-                    if prune {
-                        if ie_mentions || self.cx.has_unresolved_var(eff_ty) {
-                            collect_pat_names(pat, tracked);
-                        } else {
-                            let mut shadowed = BTreeSet::new();
-                            collect_pat_names(pat, &mut shadowed);
-                            for name in shadowed {
-                                tracked.remove(&name);
-                            }
-                        }
-                    }
-                    if let Some(eb) = else_blk
-                        && (!prune || block_mentions_names(eb, tracked, 0))
-                    {
-                        let mut eb_env = env.clone();
-                        let mut eb_tracked = tracked.clone();
-                        self.collect_stmt_constraints(
-                            &eb.stmts,
-                            eb.tail.as_deref(),
-                            None,
-                            &mut eb_env,
-                            &mut eb_tracked,
-                            depth + 1,
-                        );
-                    }
-                }
-                StmtKind::Expr { expr, .. } => {
-                    if !prune || expr_mentions_names(expr, tracked, 0) {
-                        self.collect_expr_constraints(expr, env, tracked, depth + 1);
-                    }
-                }
-                StmtKind::Item(_) => {}
-            }
-        }
-        if let Some(t) = tail {
-            if let Some(exp) = block_expected
-                && exp != TY_UNIT
-            {
-                if !prune || expr_mentions_names(t, tracked, 0) {
-                    let tail_ty = self.lower_value_expr(t, env);
-                    let exp_id = self.cx.concrete(exp);
-                    self.unify_arg_with_param(tail_ty, exp_id);
-                }
-            } else if !prune || expr_mentions_names(t, tracked, 0) {
-                self.collect_expr_constraints(t, env, tracked, depth + 1);
-            }
         }
     }
 }

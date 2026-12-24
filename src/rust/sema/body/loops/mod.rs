@@ -1403,6 +1403,65 @@ impl<'a> BodyChecker<'a> {
             self.check_method_call_on_hir(
                 hrecv, rng.span, method, ty_args, args, None, iter.span, 0,
             )?
+        } else if self
+            .solved_hint(crate::rust::sema::infer_cx::solve_expr::expr_key(iter))
+            .is_none()
+            && matches!(
+                iter.kind,
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall(_)
+                    | ExprKind::Array(_)
+                    | ExprKind::Unary {
+                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                        ..
+                    }
+            )
+            && {
+                fn iter_may_need_for_hints_early(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Closure { .. } | ExprKind::IntLit { suffix: None, .. } => true,
+                        ExprKind::FloatLit(fl) if fl.suffix.is_none() => true,
+                        ExprKind::MethodCall(mc) => mc.ty_args.iter().any(
+                            |ga| matches!(ga, GenericArg::Type(t) if super::type_expr_has_infer(t)),
+                        ) || iter_may_need_for_hints_early(
+                            &mc.receiver,
+                        ) || mc
+                            .args
+                            .iter()
+                            .any(iter_may_need_for_hints_early),
+                        ExprKind::Call { callee, args } => {
+                            iter_may_need_for_hints_early(callee)
+                                || args.iter().any(iter_may_need_for_hints_early)
+                        }
+                        ExprKind::Path { args, .. } => args.ty_args().iter().any(
+                            |ga| matches!(ga, GenericArg::Type(t) if super::type_expr_has_infer(t)),
+                        ),
+                        ExprKind::Range { start, end, .. } => {
+                            start.as_deref().is_some_and(iter_may_need_for_hints_early)
+                                || end.as_deref().is_some_and(iter_may_need_for_hints_early)
+                        }
+                        ExprKind::Array(es) | ExprKind::Tuple(es) => {
+                            es.iter().any(iter_may_need_for_hints_early)
+                        }
+                        ExprKind::Unary { expr, .. } => iter_may_need_for_hints_early(expr),
+                        _ => false,
+                    }
+                }
+                iter_may_need_for_hints_early(iter)
+            }
+            && let solved = crate::rust::sema::infer_cx::solve_expr::solve_for_iter_call_hints(
+                self, pat, iter, body,
+            )
+            && !solved.is_empty()
+        {
+            let saved_hints = core::mem::take(&mut self.solved_call_hints);
+            self.solved_call_hints = saved_hints.clone();
+            for (k, v) in solved {
+                self.solved_call_hints.entry(k).or_insert(v);
+            }
+            let r = self.check_expr(iter, None);
+            self.solved_call_hints = saved_hints;
+            r?
         } else if let ExprKind::MethodCall(__mc) = &iter.kind
             && let MethodCallExpr {
                 receiver: zip_recv,
@@ -1527,6 +1586,25 @@ impl<'a> BodyChecker<'a> {
             );
             self.pending_arg0_hint = prev_arg0;
             res?
+        } else if self.solves_locally()
+            && matches!(
+                iter.kind,
+                ExprKind::Array(_)
+                    | ExprKind::Unary {
+                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                        ..
+                    }
+            )
+            && super::ast_util::expr_has_untyped_num_lit(iter)
+            && let solved = crate::rust::sema::infer_cx::solve_expr::solve_for_iter_call_hints(
+                self, pat, iter, body,
+            )
+            && !solved.is_empty()
+        {
+            self.solved_call_hints = solved;
+            let r = self.check_expr(iter, None);
+            self.solved_call_hints.clear();
+            r?
         } else if let ExprKind::Array(es) = &iter.kind
             && !es.is_empty()
             && es.iter().any(super::ast_util::expr_needs_inference_hint)
@@ -1537,7 +1615,6 @@ impl<'a> BodyChecker<'a> {
                         self.infer_pat_hint_from_block(pat, &body.stmts, body.tail.as_deref())
                             .and_then(|raw_elem| self.adapt_pat_hint_to_expr(raw_elem, &es[0]))
                     })
-                    .or_else(|| self.infer_common_array_elem_ty(&refs, iter.span, true))
             }
         {
             let arr_ty = self.sema.types.intern_array(elem_ty, es.len() as u64);
@@ -1558,7 +1635,6 @@ impl<'a> BodyChecker<'a> {
                             .and_then(|raw| self.sema.types.deref_inner(raw).or(Some(raw)))
                             .and_then(|raw_elem| self.adapt_pat_hint_to_expr(raw_elem, &es[0]))
                     })
-                    .or_else(|| self.infer_common_array_elem_ty(&refs, inner.span, true))
             }
         {
             let arr_ty = self.sema.types.intern_array(elem_ty, es.len() as u64);
@@ -1731,6 +1807,55 @@ impl<'a> BodyChecker<'a> {
             self.infer_pat_hint_from_block(pat, &body.stmts, body.tail.as_deref())
         {
             self.check_iter_expr_with_item_hint(iter, elem_ty)?
+        } else if self.solves_locally()
+            && matches!(
+                iter.kind,
+                ExprKind::Call { .. }
+                    | ExprKind::MethodCall(_)
+                    | ExprKind::Array(_)
+                    | ExprKind::Unary {
+                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                        ..
+                    }
+            )
+            && {
+                fn iter_may_need_for_hints(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Closure { .. } | ExprKind::IntLit { suffix: None, .. } => true,
+                        ExprKind::FloatLit(fl) if fl.suffix.is_none() => true,
+                        ExprKind::MethodCall(mc) => mc.ty_args.iter().any(
+                            |ga| matches!(ga, GenericArg::Type(t) if super::type_expr_has_infer(t)),
+                        ) || iter_may_need_for_hints(&mc.receiver)
+                            || mc.args.iter().any(iter_may_need_for_hints),
+                        ExprKind::Call { callee, args } => {
+                            iter_may_need_for_hints(callee)
+                                || args.iter().any(iter_may_need_for_hints)
+                        }
+                        ExprKind::Path { args, .. } => args.ty_args().iter().any(
+                            |ga| matches!(ga, GenericArg::Type(t) if super::type_expr_has_infer(t)),
+                        ),
+                        ExprKind::Range { start, end, .. } => {
+                            start.as_deref().is_some_and(iter_may_need_for_hints)
+                                || end.as_deref().is_some_and(iter_may_need_for_hints)
+                        }
+                        ExprKind::Array(es) | ExprKind::Tuple(es) => {
+                            es.iter().any(iter_may_need_for_hints)
+                        }
+                        ExprKind::Unary { expr, .. } => iter_may_need_for_hints(expr),
+                        _ => false,
+                    }
+                }
+                iter_may_need_for_hints(iter)
+            }
+            && let solved = crate::rust::sema::infer_cx::solve_expr::solve_for_iter_call_hints(
+                self, pat, iter, body,
+            )
+            && !solved.is_empty()
+        {
+            self.solved_call_hints = solved;
+            let r = self.check_expr(iter, None);
+            self.solved_call_hints.clear();
+            r?
         } else {
             self.check_expr(iter, None)?
         };
@@ -1817,158 +1942,10 @@ impl<'a> BodyChecker<'a> {
             });
         }
         let lid = self.sema.fresh_label_id();
-        // `for x in vec_val` (owned `Vec<T>`): pop from reversed copy if `T` needs drop so
-        // elements move out cleanly and early `break` drops remaining elements!
+        // Elements without drop glue may stay in the vector while the loop copies them.
         if let Some(elem) = self.sema.vec_elem_ty(iter_ty) {
             if self.sema.type_needs_drop(elem) {
-                let v_lid = self.alloc_local(String::from("__for_vec"), iter_ty, true, false, span);
-                let vref_ty = self.sema.types.intern_ref(true, iter_ty);
-                let vref = HirExpr {
-                    kind: HirExprKind::Unary {
-                        op: UnaryOp::AddrOfMut,
-                        expr: Box::new(HirExpr {
-                            kind: HirExprKind::Local(v_lid),
-                            ty: iter_ty,
-                            span,
-                        }),
-                    },
-                    ty: vref_ty,
-                    span,
-                };
-                let rev_call = self.call_vec_method_hir(iter_ty, "reverse", vref.clone(), span)?;
-                let pop_call = self.call_vec_method_hir(iter_ty, "pop", vref, span)?;
-                let opt_ty = pop_call.ty;
-                let (some_idx, some_disc, none_idx, none_disc) = match self.sema.types.get(opt_ty) {
-                    TypeKind::Enum(et) => {
-                        let (si, sv) = et
-                            .variants
-                            .iter()
-                            .enumerate()
-                            .find(|(_, v)| v.name == "Some")
-                            .unwrap();
-                        let (ni, nv) = et
-                            .variants
-                            .iter()
-                            .enumerate()
-                            .find(|(_, v)| v.name == "None")
-                            .unwrap();
-                        (si, sv.discriminant, ni, nv.discriminant)
-                    }
-                    _ => unreachable!(),
-                };
-                self.loops.push(LoopCtx {
-                    label,
-                    label_id: lid,
-                    is_block: false,
-                    break_ty: Some(TY_UNIT),
-                });
-                self.push_scope();
-                let hpat = self.check_pat(pat, elem)?;
-                let hb = self.check_block_inner(body, Some(TY_UNIT))?;
-                self.pop_scope();
-                self.loops.pop();
-                let match_e = HirExpr {
-                    kind: HirExprKind::Match(Box::new(HirMatch {
-                        drop_before_else: false,
-                        scrutinee: Box::new(pop_call),
-                        arms: vec![
-                            HirMatchArm {
-                                pat: HirPat {
-                                    kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
-                                        variant_idx: some_idx,
-                                        discriminant: some_disc,
-                                        fields: vec![(0, hpat)],
-                                    })),
-                                    ty: opt_ty,
-                                    span,
-                                },
-                                guard: None,
-                                body: HirExpr {
-                                    kind: HirExprKind::Block {
-                                        label_id: None,
-                                        block: Box::new(hb),
-                                    },
-                                    ty: TY_UNIT,
-                                    span: body.span,
-                                },
-                                span,
-                            },
-                            HirMatchArm {
-                                pat: HirPat {
-                                    kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
-                                        variant_idx: none_idx,
-                                        discriminant: none_disc,
-                                        fields: Vec::new(),
-                                    })),
-                                    ty: opt_ty,
-                                    span,
-                                },
-                                guard: None,
-                                body: HirExpr {
-                                    kind: HirExprKind::Break {
-                                        label_id: lid,
-                                        value: None,
-                                    },
-                                    ty: TY_NEVER,
-                                    span,
-                                },
-                                span,
-                            },
-                        ],
-                    })),
-                    ty: TY_UNIT,
-                    span,
-                };
-                return Ok(HirExpr {
-                    kind: HirExprKind::Block {
-                        label_id: None,
-                        block: Box::new(HirBlock {
-                            stmts: vec![
-                                HirStmt::Let {
-                                    pat: Box::new(HirPat {
-                                        kind: HirPatKind::Binding {
-                                            local: v_lid,
-                                            by_ref: false,
-                                            subpat: None,
-                                        },
-                                        ty: iter_ty,
-                                        span,
-                                    }),
-                                    init: Some(Box::new(hiter)),
-                                    span,
-                                },
-                                HirStmt::Expr {
-                                    expr: rev_call,
-                                    span,
-                                },
-                                HirStmt::Expr {
-                                    expr: HirExpr {
-                                        kind: HirExprKind::Loop {
-                                            label_id: lid,
-                                            body: Box::new(HirBlock {
-                                                stmts: vec![HirStmt::Expr {
-                                                    expr: match_e,
-                                                    span,
-                                                }],
-                                                tail: None,
-                                                ty: TY_UNIT,
-                                                span: body.span,
-                                            }),
-                                        },
-                                        ty: TY_UNIT,
-                                        span,
-                                    },
-                                    span,
-                                },
-                            ],
-                            tail: None,
-                            ty: TY_UNIT,
-                            span,
-                        }),
-                    },
-                    ty: TY_UNIT,
-                    span,
-                });
+                return self.check_iterator_for_loop(label, lid, pat, hiter, body, span);
             }
             let v_lid = self.alloc_local(String::from("__for_vec"), iter_ty, false, false, span);
             let sl = self.make_vec_slice_expr(
@@ -2134,6 +2111,11 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let idx_lid = self.alloc_local(String::from("__for_idx"), TY_USIZE, true, false, span);
+        let index = || HirExpr {
+            kind: HirExprKind::Local(idx_lid),
+            ty: TY_USIZE,
+            span,
+        };
         let len_lid = self.alloc_local(String::from("__for_len"), TY_USIZE, false, false, span);
         let cur_idx_lid = self.alloc_local(String::from("__for_i"), TY_USIZE, false, false, span);
 
@@ -2198,11 +2180,7 @@ impl<'a> BodyChecker<'a> {
                         cond: Box::new(HirExpr {
                             kind: HirExprKind::Binary {
                                 op: BinOpKind::Ge,
-                                lhs: Box::new(HirExpr {
-                                    kind: HirExprKind::Local(idx_lid),
-                                    ty: TY_USIZE,
-                                    span,
-                                }),
+                                lhs: Box::new(index()),
                                 rhs: Box::new(HirExpr {
                                     kind: HirExprKind::Local(len_lid),
                                     ty: TY_USIZE,
@@ -2245,27 +2223,18 @@ impl<'a> BodyChecker<'a> {
                     ty: TY_USIZE,
                     span,
                 }),
-                init: Some(Box::new(HirExpr {
-                    kind: HirExprKind::Local(idx_lid),
-                    ty: TY_USIZE,
-                    span,
-                })),
+                init: Some(Box::new(index())),
                 span,
             },
             HirStmt::Expr {
                 expr: HirExpr {
-                    kind: HirExprKind::CompoundAssign {
-                        op: BinOpKind::Add,
-                        lhs: Box::new(HirExpr {
-                            kind: HirExprKind::Local(idx_lid),
-                            ty: TY_USIZE,
-                            span,
-                        }),
-                        rhs: Box::new(HirExpr {
-                            kind: HirExprKind::IntLit(1),
-                            ty: TY_USIZE,
-                            span,
-                        }),
+                    kind: HirExprKind::Assign {
+                        lhs: Box::new(index()),
+                        rhs: Box::new(HirExpr::wrapping(
+                            BuiltinIntOp::WrappingAdd,
+                            index(),
+                            HirExpr::int(1, TY_USIZE, span),
+                        )),
                     },
                     ty: TY_UNIT,
                     span,
@@ -2707,17 +2676,11 @@ impl<'a> BodyChecker<'a> {
                 (hiter, probe_lid, nc)
             } else {
                 let into_res = if let Some(iitid) = into_iter_tid {
-                    self.call_iterator_trait_method(hiter.clone(), span, iitid, "into_iter", span)
+                    self.call_iterator_trait_method(hiter, span, iitid, "into_iter", span)
                 } else {
                     None
                 };
-                let into_it_opt = match into_res {
-                    Some(Ok(v)) => Some(v),
-                    _ => self
-                        .check_method_call_on_hir(hiter, span, "into_iter", &[], &[], None, span, 0)
-                        .ok(),
-                };
-                if let Some(into_it) = into_it_opt {
+                if let Some(Ok(into_it)) = into_res {
                     let it_ty = into_it.ty;
                     let it_lid =
                         self.alloc_local(String::from("__for_iter"), it_ty, true, false, span);

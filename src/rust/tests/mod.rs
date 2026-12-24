@@ -1,5 +1,6 @@
 //! End-to-end tests of the Rust frontend, organized by feature domain.
 
+mod arithmetic;
 mod core_lang;
 mod drops_alloc_std;
 mod generics_closures;
@@ -41,18 +42,26 @@ fn run_rust_both(src: &str, expected: i64) {
         let prog = compile_ok(&owned);
         let vm_res = Vm::new(prog.clone()).run().expect("VM failed");
         assert_eq!(vm_res, expected, "VM mismatch");
-        let mut opts = NativeOptions::new();
-        opts.verify_ssa = true;
-        let jit_res =
-            i64::from(jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("JIT -O0 failed"));
-        assert_eq!(jit_res, expected, "JIT -O0 mismatch");
-        let mut opt_opts = NativeOptions::new().with_optimize();
-        opt_opts.verify_ssa = true;
-        let jit_opt = i64::from(
-            jit_run_with_options(&prog, &[], opt_opts, &mut |_| {}).expect("JIT -O failed"),
-        );
-        assert_eq!(jit_opt, expected, "JIT -O mismatch");
+        run_jit(&prog, expected);
     });
+}
+
+/// Runs a program that catches panics. That takes a non-local jump, which the VM does not have.
+fn run_rust_jit(src: &str, expected: i64) {
+    let owned = alloc::string::String::from(src);
+    with_large_stack(move || run_jit(&compile_ok(&owned), expected));
+}
+
+fn run_jit(prog: &crate::Program, expected: i64) {
+    for (mut opts, level) in [
+        (NativeOptions::new(), "-O0"),
+        (NativeOptions::new().with_optimize(), "-O"),
+    ] {
+        opts.verify_ssa = true;
+        let res = jit_run_with_options(prog, &[], opts, &mut |_| {})
+            .unwrap_or_else(|e| panic!("JIT {level} failed: {e:?}"));
+        assert_eq!(i64::from(res), expected, "JIT {level} mismatch");
+    }
 }
 
 fn expect_compile_err(src: &str, needle: &str) {

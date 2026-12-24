@@ -2,6 +2,27 @@
 
 use super::*;
 
+fn overflow_message(op: BinOpKind) -> &'static str {
+    match op {
+        BinOpKind::Add => "attempt to add with overflow",
+        BinOpKind::Sub => "attempt to subtract with overflow",
+        BinOpKind::Mul => "attempt to multiply with overflow",
+        BinOpKind::Div => "attempt to divide with overflow",
+        BinOpKind::Rem => "attempt to calculate the remainder with overflow",
+        BinOpKind::Shl => "attempt to shift left with overflow",
+        BinOpKind::Shr => "attempt to shift right with overflow",
+        _ => unreachable!("not a checked operator"),
+    }
+}
+
+fn zero_divisor_message(op: BinOpKind) -> &'static str {
+    if op == BinOpKind::Div {
+        "attempt to divide by zero"
+    } else {
+        "attempt to calculate the remainder with a divisor of zero"
+    }
+}
+
 impl<'a, 'b> FnIrGen<'a, 'b> {
     pub(super) fn eval_if(
         &mut self,
@@ -612,7 +633,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Scalar(self.b.load_local(rslot, LoadKind::U8));
         }
 
-        let lv = self.eval_expr(lhs);
+        // Only 128-bit integers are read late; the other operands in memory are borrowed.
+        let keep = self.types().is_int(lhs.ty) && rhs.may_write();
+        let lv = self.eval_operand(lhs, keep);
         if self.terminated {
             return IrVal::Void;
         }
@@ -621,6 +644,103 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         }
         self.eval_binary_values(op, lv, lhs.ty, rv, rhs.ty, ty)
+    }
+
+    /// The amount of a shift of a `bits`-wide integer, which must be less than `bits`.
+    fn shift_amount(&mut self, op: BinOpKind, amount: IrVal, ty: TypeId, bits: u16) -> ValueId {
+        let mut high = None;
+        let amt = if self.types().size_of(ty) == 16 {
+            let addr = self.materialize_addr(amount, ty);
+            let (lo, hi) = load_i128(&mut self.b, addr);
+            high = Some(hi);
+            lo
+        } else {
+            self.as_scalar(amount, ty)
+        };
+        let fits = |k: i64| (0..i64::from(bits)).contains(&k);
+        if !self.overflow_checks || (high.is_none() && self.b.peek_imm(amt).is_some_and(fits)) {
+            return amt;
+        }
+        let mut bad = self.b.binop_imm(BinOp::Uge, amt, i64::from(bits));
+        if let Some(hi) = high {
+            let hi = self.b.binop_imm(BinOp::Ne, hi, 0);
+            bad = self.b.binop(BinOp::Or, bad, hi);
+        }
+        self.trap_if(bad, overflow_message(op));
+        amt
+    }
+
+    /// Whether `l op r` overflows for `op` addition, subtraction, or multiplication of an
+    /// integer type narrower than 128 bits; `wide` is the 64-bit result and `res` the result.
+    fn overflows(
+        &mut self,
+        op: BinOpKind,
+        (l, r): (ValueId, ValueId),
+        (wide, res): (ValueId, ValueId),
+        kind: IntKind,
+    ) -> ValueId {
+        if kind.bits() < 64 {
+            return self.b.binop(BinOp::Ne, wide, res);
+        }
+        match (op, kind.signed()) {
+            (BinOpKind::Add, false) => self.b.binop(BinOp::Ult, res, l),
+            (BinOpKind::Sub, false) => self.b.binop(BinOp::Ult, l, r),
+            (BinOpKind::Mul, false) => {
+                let high = self.b.binop(BinOp::Mulhu, l, r);
+                self.b.binop_imm(BinOp::Ne, high, 0)
+            }
+            (BinOpKind::Mul, true) => {
+                let high = self.b.binop(BinOp::Mulh, l, r);
+                let sign = self.b.binop_imm(BinOp::Shr, res, 63);
+                self.b.binop(BinOp::Ne, high, sign)
+            }
+            (_, true) => self.sign_overflows(op, l, r, res),
+            _ => unreachable!("not a checked operator"),
+        }
+    }
+
+    /// Whether the signs of the operands and the result show an overflow of an addition or
+    /// subtraction; the arguments are the most significant words.
+    fn sign_overflows(&mut self, op: BinOpKind, l: ValueId, r: ValueId, res: ValueId) -> ValueId {
+        let other = if op == BinOpKind::Add { res } else { l };
+        let a = self.b.binop(BinOp::Xor, l, res);
+        let b = self.b.binop(BinOp::Xor, r, other);
+        let both = self.b.binop(BinOp::And, a, b);
+        self.b.binop_imm(BinOp::Lt, both, 0)
+    }
+
+    /// Traps for a zero divisor and for `MIN / -1`, whose quotient is not representable.
+    fn check_division(&mut self, op: BinOpKind, l: ValueId, r: ValueId, kind: IntKind) {
+        let known = self.b.peek_imm(r);
+        if known.is_none_or(|k| k == 0) {
+            let zero = self.b.binop_imm(BinOp::Eq, r, 0);
+            self.trap_if(zero, zero_divisor_message(op));
+        }
+        if kind.signed() && known.is_none_or(|k| k == -1) {
+            let minus_one = self.b.binop_imm(BinOp::Eq, r, -1);
+            let min = self.b.binop_imm(BinOp::Eq, l, kind.min_val() as i64);
+            let bad = self.b.binop(BinOp::And, minus_one, min);
+            self.trap_if(bad, overflow_message(op));
+        }
+    }
+
+    /// The checks of `eval_binary_values` for 128-bit integers.
+    fn check_binary128(
+        &mut self,
+        op: BinOpKind,
+        (alo, ahi): (ValueId, ValueId),
+        (blo, bhi): (ValueId, ValueId),
+        (rlo, rhi): (ValueId, ValueId),
+        signed: bool,
+    ) {
+        let bad = match op {
+            BinOpKind::Mul => mul128_overflows(&mut self.b, alo, ahi, blo, bhi, signed),
+            BinOpKind::Add | BinOpKind::Sub if signed => self.sign_overflows(op, ahi, bhi, rhi),
+            BinOpKind::Add => cmp128(&mut self.b, BinOpKind::Lt, rlo, rhi, alo, ahi, false),
+            BinOpKind::Sub => cmp128(&mut self.b, BinOpKind::Lt, alo, ahi, blo, bhi, false),
+            _ => return,
+        };
+        self.trap_if(bad, overflow_message(op));
     }
 
     pub(crate) fn eval_binary_values(
@@ -680,7 +800,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let la = self.materialize_addr(lv, lty);
             let (alo, ahi) = load_i128(&mut self.b, la);
             if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
-                let amt = self.as_scalar(rv, rty);
+                let amt = self.shift_amount(op, rv, rty, 128);
                 let (rlo, rhi) = if op == BinOpKind::Shl {
                     shl128(&mut self.b, alo, ahi, amt)
                 } else {
@@ -723,14 +843,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     if self.m.runtime_checks {
                         let dz = self.b.binop(BinOp::Or, blo, bhi);
                         let is_z = self.b.binop_imm(BinOp::Eq, dz, 0);
-                        let bb_f = self.b.new_block();
-                        let bb_ok = self.b.new_block();
-                        self.b.expect(Some(false));
-                        self.b.branch_nonzero(is_z, bb_f, bb_ok);
-                        self.b.switch_to(bb_f);
-                        self.emit_trap_with_msg("attempt to divide by zero");
-                        self.terminated = false;
-                        self.b.switch_to(bb_ok);
+                        self.trap_if(is_z, zero_divisor_message(op));
+                        if signed {
+                            let ones = self.b.binop(BinOp::And, blo, bhi);
+                            let minus_one = self.b.binop_imm(BinOp::Eq, ones, -1);
+                            let lo_zero = self.b.binop_imm(BinOp::Eq, alo, 0);
+                            let hi_min = self.b.binop_imm(BinOp::Eq, ahi, i64::MIN);
+                            let min = self.b.binop(BinOp::And, lo_zero, hi_min);
+                            let bad = self.b.binop(BinOp::And, minus_one, min);
+                            self.trap_if(bad, overflow_message(op));
+                        }
                     }
                     let (qlo, qhi, remlo, remhi) = if signed {
                         sdivmod128(&mut self.b, alo, ahi, blo, bhi)
@@ -743,8 +865,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         (remlo, remhi)
                     }
                 }
-                _ => (alo, ahi),
+                _ => unreachable!("not an operator on integers"),
             };
+            if self.overflow_checks {
+                self.check_binary128(op, (alo, ahi), (blo, bhi), (rlo, rhi), signed);
+            }
             let dst = self.alloc_temp_addr(out_ty);
             store_i128(&mut self.b, dst, rlo, rhi);
             return IrVal::Addr(dst);
@@ -803,34 +928,38 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
         // Scalar integer / bool / char / pointer / fieldless-enum operations.
         let l = self.as_scalar(lv, lty);
-        let r = self.as_scalar(rv, rty);
         let signed = self.types().is_signed_int(lty);
-        let bits = self.types().int_kind(lty).map_or(64u16, IntKind::bits);
+        let kind = self.types().int_kind(lty);
+        let bits = kind.map_or(64u16, IntKind::bits);
+        let r = if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
+            self.shift_amount(op, rv, rty, bits)
+        } else {
+            self.as_scalar(rv, rty)
+        };
 
-        if matches!(op, BinOpKind::Div | BinOpKind::Rem) && self.m.runtime_checks {
-            let is_z = self.b.binop_imm(BinOp::Eq, r, 0);
-            let bb_f = self.b.new_block();
-            let bb_ok = self.b.new_block();
-            self.b.expect(Some(false));
-            self.b.branch_nonzero(is_z, bb_f, bb_ok);
-            self.b.switch_to(bb_f);
-            self.emit_trap_with_msg("attempt to divide by zero");
-            self.terminated = false;
-            self.b.switch_to(bb_ok);
+        if matches!(op, BinOpKind::Div | BinOpKind::Rem)
+            && self.m.runtime_checks
+            && let Some(kind) = kind
+        {
+            self.check_division(op, l, r, kind);
         }
 
         let res = match op {
-            BinOpKind::Add => {
-                let v = self.b.binop(BinOp::Add, l, r);
-                self.normalize_int(v, out_ty)
-            }
-            BinOpKind::Sub => {
-                let v = self.b.binop(BinOp::Sub, l, r);
-                self.normalize_int(v, out_ty)
-            }
-            BinOpKind::Mul => {
-                let v = self.b.binop(BinOp::Mul, l, r);
-                self.normalize_int(v, out_ty)
+            BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul => {
+                let bop = match op {
+                    BinOpKind::Add => BinOp::Add,
+                    BinOpKind::Sub => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let wide = self.b.binop(bop, l, r);
+                let res = self.normalize_int(wide, out_ty);
+                if self.overflow_checks
+                    && let Some(kind) = kind
+                {
+                    let bad = self.overflows(op, (l, r), (wide, res), kind);
+                    self.trap_if(bad, overflow_message(op));
+                }
+                res
             }
             BinOpKind::Div => {
                 let bop = if signed { BinOp::Div } else { BinOp::Divu };
@@ -872,7 +1001,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             BinOpKind::Ge => self
                 .b
                 .binop(if signed { BinOp::Ge } else { BinOp::Uge }, l, r),
-            _ => l,
+            BinOpKind::LogAnd | BinOpKind::LogOr => unreachable!("evaluated lazily"),
         };
         IrVal::Scalar(res)
     }

@@ -635,7 +635,10 @@ impl<'a> BodyChecker<'a> {
                                     bargs,
                                     true,
                                 )
-                                .is_some()
+                                .is_some_and(|(_, _, fd, ..)| {
+                                    fd.params.len() == args.len() + 1
+                                        && fd.generics.len() >= ty_args.len()
+                                })
                         })
                     })
             {
@@ -843,7 +846,7 @@ impl<'a> BodyChecker<'a> {
             let mut local_generic_tids: Vec<TraitId> = Vec::new();
             if found_tr.is_none() {
                 let mut local_tids: Vec<TraitId> = Vec::new();
-                for &tid in self.sema.modules[self.mod_id].traits.values() {
+                for tid in self.sema.local_scope_traits(self.mod_id) {
                     let tr = &self.sema.traits[tid.0 as usize];
                     if tr.decl.items.iter().any(|it| {
                         matches!(
@@ -1648,7 +1651,7 @@ impl<'a> BodyChecker<'a> {
                 // Prefer non-generic traits explicitly in scope in the current module/block
                 // over foreign traits (e.g. `use crate::util::primitives::IteratorIndexExt`).
                 let mut local_tids: Vec<TraitId> = Vec::new();
-                for &tid in self.sema.modules[self.mod_id].traits.values() {
+                for tid in self.sema.local_scope_traits(self.mod_id) {
                     let tr = &self.sema.traits[tid.0 as usize];
                     if tr.decl.generics.is_empty()
                         && tr.decl.items.iter().any(|it| {
@@ -2763,7 +2766,7 @@ impl<'a> BodyChecker<'a> {
                             bind_slot(&mut impl_subst, bi, bty);
                         }
                     }
-                    if let Some(hint) = self.solved_call_hints.get(&self.current_expr_key)
+                    if let Some(hint) = self.solved_hint(self.current_expr_key)
                         && hint.span == span
                     {
                         for (k, &v) in &hint.generic_types {

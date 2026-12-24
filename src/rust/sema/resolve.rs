@@ -102,24 +102,10 @@ impl Sema {
                     Some(r) => self.resolve_type(r, mod_id, self_ty)?,
                     None => TY_UNIT,
                 };
-                let is_c_abi = abi.as_deref().is_some_and(|a| {
-                    matches!(
-                        a,
-                        "C" | "C-unwind"
-                            | "system"
-                            | "system-unwind"
-                            | "stdcall"
-                            | "stdcall-unwind"
-                            | "win64"
-                            | "win64-unwind"
-                            | "fastcall"
-                            | "sysv64"
-                    )
-                });
                 Ok(self.types.intern_fn_ptr(FnPtrType {
                     params: ptys,
                     ret: rty,
-                    is_c_abi,
+                    is_c_abi: is_c_abi(abi.as_deref()),
                     is_variadic: *is_variadic,
                 }))
             }
@@ -1053,6 +1039,30 @@ impl Sema {
         None
     }
 
+    /// The field of an `AssertUnwindSafe`, which is callable when the field is.
+    pub(crate) fn unwind_safe_inner_ty(&self, ty: TypeId) -> Option<TypeId> {
+        let (gid, args) = self.mono_type_origin.get(&ty)?;
+        let tpl = &self.generic_types[gid.0 as usize];
+        match args.first() {
+            Some(MonoArg::Type(inner))
+                if tpl.name == "AssertUnwindSafe" && self.is_in_core_module(tpl.mod_id) =>
+            {
+                Some(*inner)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the pointee of this standard library pointer can unsize, as `CoerceUnsized`
+    /// defines; that of `Pin` unsizes inside the pinned pointer.
+    pub(crate) fn is_unsizing_pointer(&self, gid: GenericTypeId) -> bool {
+        let tpl = &self.generic_types[gid.0 as usize];
+        matches!(
+            tpl.name.as_str(),
+            "Box" | "Rc" | "Arc" | "Weak" | "Pin" | "NonNull"
+        ) && self.is_in_core_module(tpl.mod_id)
+    }
+
     pub(crate) fn weak_inner_ty(&self, ty: TypeId) -> Option<TypeId> {
         let (gid, args) = self.mono_type_origin.get(&ty)?;
         let tpl = &self.generic_types[gid.0 as usize];
@@ -1068,6 +1078,22 @@ impl Sema {
     #[inline]
     pub(crate) fn core_string_ty(&self) -> Option<TypeId> {
         self.core_ids.string_ty
+    }
+
+    /// The type of a C string literal, `&CStr`.
+    pub(crate) fn c_str_ref_ty(&mut self, span: Span) -> Result<TypeId, RustError> {
+        let c_str = self
+            .core_mod_id
+            .and_then(|cm| self.modules[cm].submodules.get("ffi").copied())
+            .and_then(|fm| self.modules[fm].types.get("CStr").copied())
+            .ok_or_else(|| {
+                RustError::new(
+                    Phase::Sema,
+                    span,
+                    "a C string literal needs `core::ffi::CStr`",
+                )
+            })?;
+        Ok(self.types.intern_ref(false, c_str))
     }
 
     #[inline]
@@ -1162,6 +1188,29 @@ impl Sema {
             return Some((enum_ty, idx));
         }
         None
+    }
+
+    /// As [`Self::resolve_enum_variant_path`], with the enum also named through an
+    /// associated type (`Self::Assoc::Variant`).
+    pub(crate) fn resolve_enum_variant_path_or_assoc(
+        &mut self,
+        segs: &[String],
+        mod_id: usize,
+        self_ty: Option<TypeId>,
+    ) -> Option<(TypeId, usize)> {
+        if let Some(found) = self.resolve_enum_variant_path(segs, mod_id, self_ty) {
+            return Some(found);
+        }
+        let (vname, owner) = segs.split_last()?;
+        if owner.is_empty() {
+            return None;
+        }
+        let enum_ty = self.resolve_type_path_or_assoc(owner, mod_id, self_ty)?;
+        let TypeKind::Enum(e) = self.types.get(enum_ty) else {
+            return None;
+        };
+        let idx = e.variants.iter().position(|v| v.name == *vname)?;
+        Some((enum_ty, idx))
     }
 
     /// Zero-clone lookup for module/inherent `const` items stored in `Sema`.

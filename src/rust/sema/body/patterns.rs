@@ -47,25 +47,11 @@ impl<'a> BodyChecker<'a> {
         segs: &[String],
         expected_ty: TypeId,
     ) -> Option<(TypeId, usize)> {
-        if let Some((enum_ty, v_idx)) =
+        if let Some(found) =
             self.sema
-                .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                .resolve_enum_variant_path_or_assoc(segs, self.mod_id, self.self_ty)
         {
-            return Some((enum_ty, v_idx));
-        }
-        if segs.len() >= 2
-            && let Some(enum_ty) = self.sema.resolve_type_path_or_assoc(
-                &segs[..segs.len() - 1],
-                self.mod_id,
-                self.self_ty,
-            )
-            && let TypeKind::Enum(et) = self.sema.types.get(enum_ty)
-            && let Some(v_idx) = et
-                .variants
-                .iter()
-                .position(|v| v.name == *segs.last().unwrap())
-        {
-            return Some((enum_ty, v_idx));
+            return Some(found);
         }
         if let Some((gid, v_idx)) = self
             .sema

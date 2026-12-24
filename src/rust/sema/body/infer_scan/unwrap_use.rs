@@ -576,7 +576,9 @@ impl<'a> BodyChecker<'a> {
                     args,
                     ..
                 } = __mc.as_ref()
-                    && ((method == "clone" && args.is_empty())
+                    && ((method == "clone"
+                        && args.is_empty()
+                        && self.hint_target_gid.is_some())
                         || (matches!(method.as_str(), "map_addr" | "with_addr")
                             && args.len() == 1)
                         || (method == "or"

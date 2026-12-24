@@ -33,7 +33,6 @@ pub(crate) enum ConstVal {
     Char(u32),
     Str(String),
     Bytes(Vec<u8>),
-    CStr(Vec<u8>),
     FnRef(FnId),
     ExternFnRef(ExternFnId),
     GlobalRef(GlobalId),
@@ -140,20 +139,6 @@ impl ConstVal {
                     });
                 } else if b.len() <= sz {
                     out[..b.len()].copy_from_slice(b);
-                }
-            }
-            ConstVal::CStr(b) => {
-                let mut nul = b.clone();
-                nul.push(0);
-                if sz == 8 {
-                    relocs.push(HirReloc::Bytes {
-                        offset: base_offset,
-                        bytes: Rc::new(nul),
-                        align: 1,
-                        addend: 0,
-                        mutable: false,
-                        sub_relocs: Rc::new(Vec::new()),
-                    });
                 }
             }
             ConstVal::FnRef(fid) => {

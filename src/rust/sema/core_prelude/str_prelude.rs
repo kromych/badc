@@ -53,6 +53,127 @@ impl str {
     }
 }
 
+const fn __positive_log(log: crate::option::Option<u32>) -> u32 {
+    match log {
+        crate::option::Option::Some(n) => n,
+        crate::option::Option::None => panic!("argument of integer logarithm must be positive"),
+    }
+}
+
+macro_rules! impl_int_pow {
+    ($($t:ty)*) => {$(
+        impl $t {
+            #[rustc_inherit_overflow_checks]
+            pub const fn pow(self, mut exp: u32) -> $t {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        acc = acc * base;
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        base = base * base;
+                    }
+                }
+                acc
+            }
+            pub const fn overflowing_pow(self, mut exp: u32) -> ($t, bool) {
+                let mut base = self;
+                let mut acc: $t = 1;
+                let mut overflowed = false;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        let (r, o) = acc.overflowing_mul(base);
+                        acc = r;
+                        overflowed = overflowed | o;
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        let (r, o) = base.overflowing_mul(base);
+                        base = r;
+                        overflowed = overflowed | o;
+                    }
+                }
+                (acc, overflowed)
+            }
+            pub const fn wrapping_pow(self, exp: u32) -> $t {
+                self.overflowing_pow(exp).0
+            }
+            pub const fn checked_pow(self, exp: u32) -> crate::option::Option<$t> {
+                let (r, overflowed) = self.overflowing_pow(exp);
+                if overflowed { crate::option::Option::None } else { crate::option::Option::Some(r) }
+            }
+            pub const fn strict_add(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_add(rhs);
+                if overflowed { panic!("attempt to add with overflow") }
+                r
+            }
+            pub const fn strict_sub(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_sub(rhs);
+                if overflowed { panic!("attempt to subtract with overflow") }
+                r
+            }
+            pub const fn strict_mul(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_mul(rhs);
+                if overflowed { panic!("attempt to multiply with overflow") }
+                r
+            }
+            pub const fn strict_div(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_div(rhs);
+                if overflowed { panic!("attempt to divide with overflow") }
+                r
+            }
+            pub const fn strict_rem(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_rem(rhs);
+                if overflowed { panic!("attempt to calculate the remainder with overflow") }
+                r
+            }
+            pub const fn strict_shl(self, rhs: u32) -> $t {
+                let (r, overflowed) = self.overflowing_shl(rhs);
+                if overflowed { panic!("attempt to shift left with overflow") }
+                r
+            }
+            pub const fn strict_shr(self, rhs: u32) -> $t {
+                let (r, overflowed) = self.overflowing_shr(rhs);
+                if overflowed { panic!("attempt to shift right with overflow") }
+                r
+            }
+            pub const fn strict_neg(self) -> $t {
+                let (r, overflowed) = self.overflowing_neg();
+                if overflowed { panic!("attempt to negate with overflow") }
+                r
+            }
+            pub const fn strict_pow(self, exp: u32) -> $t {
+                let (r, overflowed) = self.overflowing_pow(exp);
+                if overflowed { panic!("attempt to multiply with overflow") }
+                r
+            }
+            pub const fn strict_div_euclid(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_div_euclid(rhs);
+                if overflowed { panic!("attempt to divide with overflow") }
+                r
+            }
+            pub const fn strict_rem_euclid(self, rhs: $t) -> $t {
+                let (r, overflowed) = self.overflowing_rem_euclid(rhs);
+                if overflowed { panic!("attempt to calculate the remainder with overflow") }
+                r
+            }
+            pub const fn ilog2(self) -> u32 {
+                __positive_log(self.checked_ilog2())
+            }
+            pub const fn ilog10(self) -> u32 {
+                __positive_log(self.checked_ilog10())
+            }
+            pub const fn ilog(self, base: $t) -> u32 {
+                assert!(base >= 2, "base of integer logarithm must be at least 2");
+                __positive_log(self.checked_ilog(base))
+            }
+        }
+    )*};
+}
+impl_int_pow!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
+
 macro_rules! impl_uint_ext {
     ($t:ty, $s:ty, $bits:expr, $bytes:expr) => {
         impl $t {
@@ -116,6 +237,16 @@ macro_rules! impl_uint_ext {
                     crate::option::Option::None => panic!("attempt to subtract with overflow"),
                 }
             }
+            pub const fn checked_signed_diff(self, rhs: $t) -> crate::option::Option<$s> {
+                let res = self.wrapping_sub(rhs) as $s;
+                let overflow = (self >= rhs) == (res < 0);
+                if overflow {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(res)
+                }
+            }
+            #[rustc_inherit_overflow_checks]
             pub const fn next_multiple_of(self, rhs: $t) -> $t {
                 let r = self % rhs;
                 if r == 0 { self } else { self + (rhs - r) }
@@ -220,43 +351,6 @@ macro_rules! impl_uint_ext {
             pub const fn unbounded_shr(self, rhs: u32) -> $t {
                 if rhs < <$t>::BITS { self >> rhs } else { 0 }
             }
-            pub const fn pow(self, mut exp: u32) -> $t {
-                let mut base = self;
-                let mut acc: $t = 1;
-                while exp > 0 {
-                    if (exp & 1) == 1 {
-                        acc = acc.wrapping_mul(base);
-                    }
-                    exp >>= 1;
-                    if exp > 0 {
-                        base = base.wrapping_mul(base);
-                    }
-                }
-                acc
-            }
-            pub const fn wrapping_pow(self, exp: u32) -> $t {
-                self.pow(exp)
-            }
-            pub const fn checked_pow(self, mut exp: u32) -> crate::option::Option<$t> {
-                let mut base = self;
-                let mut acc: $t = 1;
-                while exp > 0 {
-                    if (exp & 1) == 1 {
-                        match acc.checked_mul(base) {
-                            crate::option::Option::Some(v) => acc = v,
-                            crate::option::Option::None => return crate::option::Option::None,
-                        }
-                    }
-                    exp >>= 1;
-                    if exp > 0 {
-                        match base.checked_mul(base) {
-                            crate::option::Option::Some(v) => base = v,
-                            crate::option::Option::None => return crate::option::Option::None,
-                        }
-                    }
-                }
-                crate::option::Option::Some(acc)
-            }
             pub const fn saturating_pow(self, exp: u32) -> $t {
                 match self.checked_pow(exp) {
                     crate::option::Option::Some(v) => v,
@@ -304,25 +398,16 @@ macro_rules! impl_uint_ext {
                     (self % rhs) == 0
                 }
             }
+            /// `2^n - 1` for the least power of two not below `self`.
+            const fn __below_next_power_of_two(self) -> $t {
+                if self <= 1 { 0 } else { <$t>::MAX >> (self - 1).leading_zeros() }
+            }
+            #[rustc_inherit_overflow_checks]
             pub const fn next_power_of_two(self) -> $t {
-                if self <= 1 {
-                    1
-                } else {
-                    let shift = ($bits as u32) - (self - 1).leading_zeros();
-                    (1 as $t) << shift
-                }
+                self.__below_next_power_of_two() + 1
             }
             pub const fn checked_next_power_of_two(self) -> crate::option::Option<$t> {
-                if self <= 1 {
-                    crate::option::Option::Some(1)
-                } else {
-                    let shift = ($bits as u32) - (self - 1).leading_zeros();
-                    if shift >= ($bits as u32) {
-                        crate::option::Option::None
-                    } else {
-                        crate::option::Option::Some((1 as $t) << shift)
-                    }
-                }
+                self.__below_next_power_of_two().checked_add(1)
             }
             pub const fn to_le(self) -> $t { self }
             pub const fn from_le(x: $t) -> $t { x }
@@ -358,46 +443,39 @@ macro_rules! impl_uint_ext {
             pub const fn cast_signed(self) -> $s {
                 self as $s
             }
-            pub const fn ilog2(self) -> u32 {
-                (($bits as u32) - 1) - self.leading_zeros()
-            }
-            pub const fn ilog10(self) -> u32 {
-                let mut v = self;
-                let mut n: u32 = 0;
-                while v >= 10 {
-                    v /= 10;
-                    n += 1;
-                }
-                n
-            }
-            pub const fn ilog(self, base: $t) -> u32 {
-                let mut v = self;
-                let mut n: u32 = 0;
-                while v >= base {
-                    v /= base;
-                    n += 1;
-                }
-                n
-            }
             pub const fn checked_ilog2(self) -> crate::option::Option<u32> {
                 if self == 0 {
                     crate::option::Option::None
                 } else {
-                    crate::option::Option::Some(self.ilog2())
+                    crate::option::Option::Some(<$t>::BITS - 1 - self.leading_zeros())
                 }
             }
             pub const fn checked_ilog10(self) -> crate::option::Option<u32> {
-                if self == 0 {
-                    crate::option::Option::None
-                } else {
-                    crate::option::Option::Some(self.ilog10())
-                }
+                self.checked_ilog(10)
             }
             pub const fn checked_ilog(self, base: $t) -> crate::option::Option<u32> {
                 if self == 0 || base < 2 {
-                    crate::option::Option::None
-                } else {
-                    crate::option::Option::Some(self.ilog(base))
+                    return crate::option::Option::None;
+                }
+                let mut rest = self;
+                let mut n: u32 = 0;
+                while rest >= base {
+                    rest /= base;
+                    n += 1;
+                }
+                crate::option::Option::Some(n)
+            }
+            pub const fn isqrt(self) -> $t {
+                if self < 2 {
+                    return self;
+                }
+                let mut x = (1 as $t) << ((self.ilog2() >> 1) + 1);
+                loop {
+                    let next = (x + self / x) >> 1;
+                    if next >= x {
+                        return x;
+                    }
+                    x = next;
                 }
             }
             pub const fn count_zeros(self) -> u32 {
@@ -408,6 +486,20 @@ macro_rules! impl_uint_ext {
             }
             pub const fn trailing_ones(self) -> u32 {
                 (!self).trailing_zeros()
+            }
+            pub const fn isolate_highest_one(self) -> $t {
+                self & (((1 as $t) << (($bits as u32) - 1)).wrapping_shr(self.leading_zeros()))
+            }
+            pub const fn carryless_mul(self, rhs: $t) -> $t {
+                let mut acc: $t = 0;
+                let mut i: u32 = 0;
+                while i < ($bits as u32) {
+                    if (rhs >> i) & 1 == 1 {
+                        acc ^= self << i;
+                    }
+                    i += 1;
+                }
+                acc
             }
             pub const fn isolate_lowest_one(self) -> $t {
                 self & self.wrapping_neg()
@@ -501,6 +593,16 @@ macro_rules! impl_sint_ext {
                     crate::option::Option::None => <$t>::MIN,
                 }
             }
+            pub const fn overflowing_add_unsigned(self, rhs: $u) -> ($t, bool) {
+                let rhs = rhs as $t;
+                let (r, overflowed) = self.overflowing_add(rhs);
+                (r, overflowed ^ (rhs < 0))
+            }
+            pub const fn overflowing_sub_unsigned(self, rhs: $u) -> ($t, bool) {
+                let rhs = rhs as $t;
+                let (r, overflowed) = self.overflowing_sub(rhs);
+                (r, overflowed ^ (rhs < 0))
+            }
             pub const fn strict_add_unsigned(self, rhs: $u) -> $t {
                 match self.checked_add_unsigned(rhs) {
                     crate::option::Option::Some(v) => v,
@@ -513,6 +615,7 @@ macro_rules! impl_sint_ext {
                     crate::option::Option::None => panic!("attempt to subtract with overflow"),
                 }
             }
+            #[rustc_inherit_overflow_checks]
             pub const fn next_multiple_of(self, rhs: $t) -> $t {
                 let r = self % rhs;
                 if r == 0 {
@@ -550,9 +653,6 @@ macro_rules! impl_sint_ext {
             }
             pub const fn checked_neg(self) -> crate::option::Option<$t> {
                 if self == <$t>::MIN { crate::option::Option::None } else { crate::option::Option::Some(-self) }
-            }
-            pub const fn overflowing_neg(self) -> ($t, bool) {
-                (self.wrapping_neg(), self == <$t>::MIN)
             }
             pub const fn saturating_neg(self) -> $t {
                 if self == <$t>::MIN { <$t>::MAX } else { -self }
@@ -684,43 +784,6 @@ macro_rules! impl_sint_ext {
                 }
                 t
             }
-            pub const fn pow(self, mut exp: u32) -> $t {
-                let mut base = self;
-                let mut acc: $t = 1;
-                while exp > 0 {
-                    if (exp & 1) == 1 {
-                        acc = acc.wrapping_mul(base);
-                    }
-                    exp >>= 1;
-                    if exp > 0 {
-                        base = base.wrapping_mul(base);
-                    }
-                }
-                acc
-            }
-            pub const fn wrapping_pow(self, exp: u32) -> $t {
-                self.pow(exp)
-            }
-            pub const fn checked_pow(self, mut exp: u32) -> crate::option::Option<$t> {
-                let mut base = self;
-                let mut acc: $t = 1;
-                while exp > 0 {
-                    if (exp & 1) == 1 {
-                        match acc.checked_mul(base) {
-                            crate::option::Option::Some(v) => acc = v,
-                            crate::option::Option::None => return crate::option::Option::None,
-                        }
-                    }
-                    exp >>= 1;
-                    if exp > 0 {
-                        match base.checked_mul(base) {
-                            crate::option::Option::Some(v) => base = v,
-                            crate::option::Option::None => return crate::option::Option::None,
-                        }
-                    }
-                }
-                crate::option::Option::Some(acc)
-            }
             pub const fn saturating_pow(self, exp: u32) -> $t {
                 match self.checked_pow(exp) {
                     crate::option::Option::Some(v) => v,
@@ -757,6 +820,9 @@ macro_rules! impl_sint_ext {
             }
             pub const fn trailing_ones(self) -> u32 {
                 (!self).trailing_zeros()
+            }
+            pub const fn isolate_highest_one(self) -> $t {
+                (self as $u).isolate_highest_one() as $t
             }
             pub const fn isolate_lowest_one(self) -> $t {
                 self & self.wrapping_neg()
@@ -828,39 +894,44 @@ macro_rules! impl_sint_ext {
                     crate::option::Option::Some(self.rem_euclid(rhs))
                 }
             }
+            #[rustc_inherit_overflow_checks]
+            pub const fn abs(self) -> $t {
+                if self < 0 { -self } else { self }
+            }
+            pub const fn strict_abs(self) -> $t {
+                let (r, overflowed) = self.overflowing_abs();
+                if overflowed { panic!("attempt to negate with overflow") }
+                r
+            }
             pub const fn is_positive(self) -> bool { self > 0 }
             pub const fn is_negative(self) -> bool { self < 0 }
             pub const fn signum(self) -> $t {
                 if self > 0 { 1 } else if self < 0 { -1 } else { 0 }
             }
-            pub const fn ilog2(self) -> u32 {
-                (self as $u).ilog2()
-            }
-            pub const fn ilog10(self) -> u32 {
-                (self as $u).ilog10()
-            }
-            pub const fn ilog(self, base: $t) -> u32 {
-                (self as $u).ilog(base as $u)
-            }
             pub const fn checked_ilog2(self) -> crate::option::Option<u32> {
-                if self <= 0 {
-                    crate::option::Option::None
-                } else {
-                    crate::option::Option::Some(self.ilog2())
-                }
+                if self <= 0 { crate::option::Option::None } else { (self as $u).checked_ilog2() }
             }
             pub const fn checked_ilog10(self) -> crate::option::Option<u32> {
-                if self <= 0 {
-                    crate::option::Option::None
-                } else {
-                    crate::option::Option::Some(self.ilog10())
-                }
+                if self <= 0 { crate::option::Option::None } else { (self as $u).checked_ilog10() }
             }
             pub const fn checked_ilog(self, base: $t) -> crate::option::Option<u32> {
                 if self <= 0 || base < 2 {
                     crate::option::Option::None
                 } else {
-                    crate::option::Option::Some(self.ilog(base))
+                    (self as $u).checked_ilog(base as $u)
+                }
+            }
+            pub const fn isqrt(self) -> $t {
+                if self < 0 {
+                    panic!("argument of integer square root cannot be negative");
+                }
+                (self as $u).isqrt() as $t
+            }
+            pub const fn checked_isqrt(self) -> crate::option::Option<$t> {
+                if self < 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some((self as $u).isqrt() as $t)
                 }
             }
         }

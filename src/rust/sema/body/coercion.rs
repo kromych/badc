@@ -645,22 +645,6 @@ impl<'a> BodyChecker<'a> {
                     span,
                 });
             }
-            // C-string literal `*const i8` <-> `*const u8` convenience for C FFI (`c"..."`).
-            (
-                TypeKind::Ptr {
-                    mutable: false,
-                    inner: TY_I8 | TY_U8,
-                },
-                _,
-            ) if matches!(expr.kind, HirExprKind::CStrLit(_)) => {
-                return Ok(HirExpr {
-                    kind: HirExprKind::Cast {
-                        expr: Box::new(expr),
-                    },
-                    ty: target,
-                    span,
-                });
-            }
             _ => {}
         }
 
@@ -1846,7 +1830,6 @@ impl<'a> BodyChecker<'a> {
             HirExprKind::FloatLit(f) => Some(ConstVal::Float(*f)),
             HirExprKind::StrLit(s) => Some(ConstVal::Str(s.clone())),
             HirExprKind::ByteStrLit(b) => Some(ConstVal::Bytes(b.clone())),
-            HirExprKind::CStrLit(b) => Some(ConstVal::CStr(b.clone())),
             HirExprKind::FnRef(fid) => Some(ConstVal::FnRef(*fid)),
             HirExprKind::ExternFnRef(eid) => Some(ConstVal::ExternFnRef(*eid)),
             HirExprKind::ConstBytes(cb) => Some(ConstVal::Aggregate {

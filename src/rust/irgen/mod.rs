@@ -2521,7 +2521,6 @@ impl ReachState {
             | HirExprKind::AlignOf(_)
             | HirExprKind::StrLit(_)
             | HirExprKind::ByteStrLit(_)
-            | HirExprKind::CStrLit(_)
             | HirExprKind::Local(_)
             | HirExprKind::Continue { .. } => {}
         }

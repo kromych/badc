@@ -2,6 +2,7 @@
 //! consumed by SSA lowering (`irgen`).
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -62,6 +63,8 @@ pub struct HirProgram {
     pub file_asm: Vec<HirGlobalAsm>,
     pub tests: Vec<HirTest>,
     pub debug_sources: Vec<(String, LineMap)>,
+    /// Functions whose integer arithmetic panics on overflow.
+    pub overflow_checked: BTreeSet<FnId>,
     pub native_links: Vec<(String, Option<String>)>,
 }
 
@@ -299,7 +302,6 @@ pub enum BuiltinIntOp {
     WrappingNeg,
     SaturatingAdd,
     SaturatingSub,
-    Abs,
     Min,
     Max,
     CountOnes,
@@ -353,6 +355,100 @@ pub struct HirExpr {
     pub kind: HirExprKind,
     pub ty: TypeId,
     pub span: Span,
+}
+
+impl HirExpr {
+    pub fn int(value: i128, ty: TypeId, span: Span) -> HirExpr {
+        HirExpr {
+            kind: HirExprKind::IntLit(value),
+            ty,
+            span,
+        }
+    }
+
+    /// Address and size arithmetic: `lhs op rhs` with a wrapping `op`.
+    pub fn wrapping(op: BuiltinIntOp, lhs: HirExpr, rhs: HirExpr) -> HirExpr {
+        let (ty, span) = (lhs.ty, lhs.span);
+        HirExpr {
+            kind: HirExprKind::BuiltinInt {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Some(Box::new(rhs)),
+            },
+            ty,
+            span,
+        }
+    }
+
+    /// Whether the evaluation may write to memory that existed before it.
+    pub fn may_write(&self) -> bool {
+        use HirExprKind as K;
+        match &self.kind {
+            K::Unit
+            | K::IntLit(_)
+            | K::FloatLit(_)
+            | K::BoolLit(_)
+            | K::CharLit(_)
+            | K::SizeOf(_)
+            | K::AlignOf(_)
+            | K::StrLit(_)
+            | K::ByteStrLit(_)
+            | K::Local(_)
+            | K::Global(_)
+            | K::FnRef(_)
+            | K::ExternFnRef(_)
+            | K::ConstBytes(_) => false,
+            K::Unary { expr, .. }
+            | K::Cast { expr }
+            | K::Transmute(expr)
+            | K::UnsizeToDyn { expr, .. }
+            | K::DynUpcast { expr, .. }
+            | K::Field { base: expr, .. }
+            | K::UnionField { base: expr, .. }
+            | K::UnionInit { value: expr, .. }
+            | K::ArrayRepeat { value: expr, .. }
+            | K::ArrayToSlice {
+                array_ptr: expr, ..
+            }
+            | K::SliceLen(expr)
+            | K::SlicePtr(expr) => expr.may_write(),
+            K::Binary { lhs, rhs, .. }
+            | K::Index {
+                base: lhs,
+                index: rhs,
+            }
+            | K::MakeSlice { ptr: lhs, len: rhs } => lhs.may_write() || rhs.may_write(),
+            K::BuiltinInt { lhs, rhs, .. } | K::BuiltinFloat { lhs, rhs, .. } => {
+                lhs.may_write() || rhs.as_ref().is_some_and(|e| e.may_write())
+            }
+            K::Slice {
+                base, start, end, ..
+            } => base.may_write() || [start, end].into_iter().flatten().any(|e| e.may_write()),
+            K::TupleInit(elems) | K::ArrayInit(elems) => elems.iter().any(HirExpr::may_write),
+            K::StructInit { fields } => fields.iter().any(|(_, e)| e.may_write()),
+            K::EnumInit(init) => init.fields.iter().any(|(_, e)| e.may_write()),
+            _ => true,
+        }
+    }
+
+    /// Whether the value may be read from a place instead of being a new temporary.
+    pub fn reads_place(&self) -> bool {
+        match &self.kind {
+            HirExprKind::Local(_)
+            | HirExprKind::Global(_)
+            | HirExprKind::Field { .. }
+            | HirExprKind::UnionField { .. }
+            | HirExprKind::Index { .. }
+            | HirExprKind::Unary {
+                op: UnaryOp::Deref, ..
+            } => true,
+            HirExprKind::Cast { expr } | HirExprKind::Transmute(expr) => expr.reads_place(),
+            HirExprKind::Block { block, .. } => {
+                block.tail.as_ref().is_some_and(|e| e.reads_place())
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -466,7 +562,6 @@ pub enum HirExprKind {
     AlignOf(TypeId),
     StrLit(String),
     ByteStrLit(Vec<u8>),
-    CStrLit(Vec<u8>),
     Local(LocalId),
     Global(GlobalId),
     FnRef(FnId),

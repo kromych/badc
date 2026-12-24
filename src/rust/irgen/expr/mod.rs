@@ -60,6 +60,7 @@ pub(super) struct FnIrGen<'a, 'b> {
     pub(super) ret_ty: TypeId,
     pub(super) targets: BTreeMap<u32, ControlTarget>,
     pub(super) terminated: bool,
+    pub(super) overflow_checks: bool,
     pub(super) eq_stack: Vec<TypeId>,
     pub(super) scopes: Vec<Vec<i64>>,
     pub(super) let_extend_scope: Option<usize>,
@@ -300,6 +301,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         async_start_and_poison = Some((bb_start, bb_poison));
     }
 
+    let overflow_checks = m.hir.overflow_checked.contains(&f.id);
     let mut ir = FnIrGen {
         m,
         f,
@@ -312,6 +314,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
         ret_ty: f.ret,
         targets: BTreeMap::new(),
         terminated: false,
+        overflow_checks,
         eq_stack: Vec::new(),
         scopes: vec![Vec::new()],
         let_extend_scope: None,
@@ -718,6 +721,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
+    /// Evaluates an operand. With `keep` its value does not refer to the place it was read
+    /// from, which an operand evaluated later may change.
+    pub(super) fn eval_operand(&mut self, e: &HirExpr, keep: bool) -> IrVal {
+        let val = self.eval_expr(e);
+        if keep && !self.terminated && matches!(val, IrVal::Addr(_)) && e.reads_place() {
+            IrVal::Addr(self.materialize_fresh_temp_addr(val, e.ty))
+        } else {
+            val
+        }
+    }
+
     pub(super) fn materialize_addr(&mut self, val: IrVal, ty: TypeId) -> ValueId {
         match val {
             IrVal::Addr(a) => a,
@@ -909,6 +923,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let _ = self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
         self.b.unreachable();
         self.terminated = true;
+    }
+
+    /// Traps if the byte at `at` of the string at `ptr` continues a character.
+    fn check_char_boundary(&mut self, ptr: ValueId, len: ValueId, at: ValueId) {
+        let (bb_load, bb_ok) = (self.b.new_block(), self.b.new_block());
+        let inside = self.b.binop(BinOp::Ult, at, len);
+        self.b.branch_nonzero(inside, bb_load, bb_ok);
+        self.b.switch_to(bb_load);
+        let addr = self.b.binop(BinOp::Add, ptr, at);
+        let byte = self.b.load(addr, LoadKind::U8);
+        let top = self.b.binop_imm(BinOp::And, byte, 0xc0);
+        let continues = self.b.binop_imm(BinOp::Eq, top, 0x80);
+        self.trap_if(continues, "string index is not on a character boundary");
+        self.b.jmp(bb_ok);
+        self.b.switch_to(bb_ok);
+    }
+
+    /// Traps with `msg` if `bad` is nonzero.
+    pub(super) fn trap_if(&mut self, bad: ValueId, msg: &str) {
+        let (bb_fail, bb_ok) = (self.b.new_block(), self.b.new_block());
+        self.b.expect(Some(false));
+        self.b.branch_nonzero(bad, bb_fail, bb_ok);
+        self.b.switch_to(bb_fail);
+        self.emit_trap_with_msg(msg);
+        self.terminated = false;
+        self.b.switch_to(bb_ok);
     }
 
     pub(super) fn emit_trap_with_msg(&mut self, msg: &str) {
@@ -1184,14 +1224,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     && let Some(lv) = len_val
                 {
                     let oob = self.b.binop(BinOp::Uge, idx, lv);
-                    let bb_fail = self.b.new_block();
-                    let bb_ok = self.b.new_block();
-                    self.b.expect(Some(false));
-                    self.b.branch_nonzero(oob, bb_fail, bb_ok);
-                    self.b.switch_to(bb_fail);
-                    self.emit_trap_with_msg("index out of bounds");
-                    self.terminated = false;
-                    self.b.switch_to(bb_ok);
+                    self.trap_if(oob, "index out of bounds");
                 }
                 let esz = self.types().size_of(expr.ty) as i64;
                 let off = if esz == 1 {
@@ -1478,10 +1511,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     IrVal::Scalar(ptr)
                 }
             }
-            HirExprKind::CStrLit(bytes) => {
-                let off = self.m.intern_bytes(bytes, true);
-                IrVal::Scalar(self.b.imm_data(off))
-            }
             HirExprKind::Local(lid) => self.load_local_val(*lid, ty),
             HirExprKind::Global(_) => {
                 let (addr, _) = self.eval_lvalue_addr(expr);
@@ -1660,6 +1689,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             HirExprKind::Unary { op, expr: inner } => match op {
                 UnaryOp::Neg => {
+                    // A negated literal is a single value.
+                    let checked =
+                        self.overflow_checks && !matches!(inner.kind, HirExprKind::IntLit(_));
                     let v = self.eval_expr(inner);
                     if self.terminated {
                         return IrVal::Void;
@@ -1670,6 +1702,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     ) {
                         let a = self.materialize_addr(v, ty);
                         let (lo, hi) = load_i128(&mut self.b, a);
+                        if checked {
+                            let lo_zero = self.b.binop_imm(BinOp::Eq, lo, 0);
+                            let hi_min = self.b.binop_imm(BinOp::Eq, hi, i64::MIN);
+                            let min = self.b.binop(BinOp::And, lo_zero, hi_min);
+                            self.trap_if(min, "attempt to negate with overflow");
+                        }
                         let (nlo, nhi) = neg128(&mut self.b, lo, hi);
                         let dst = self.alloc_temp_addr(ty);
                         store_i128(&mut self.b, dst, nlo, nhi);
@@ -1680,6 +1718,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         IrVal::Scalar(if ty == TY_F32 { self.b.mark_f32(r) } else { r })
                     } else {
                         let s = self.as_scalar(v, ty);
+                        if checked && let Some(kind) = self.types().int_kind(ty) {
+                            let min = self.b.binop_imm(BinOp::Eq, s, kind.min_val() as i64);
+                            self.trap_if(min, "attempt to negate with overflow");
+                        }
                         let r = self.b.neg(s);
                         IrVal::Scalar(self.normalize_int(r, ty))
                     }
@@ -1747,7 +1789,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             },
             HirExprKind::Binary { op, lhs, rhs } => self.eval_binary(*op, lhs, rhs, ty),
             HirExprKind::Assign { lhs, rhs } => {
-                let rv = self.eval_expr(rhs);
+                let rv = self.eval_operand(rhs, lhs.may_write());
                 if self.terminated {
                     return IrVal::Void;
                 }
@@ -1756,15 +1798,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
             HirExprKind::CompoundAssign { op, lhs, rhs } => {
+                // Both operands have primitive types: the value comes before the place.
+                let rv = self.eval_operand(rhs, lhs.may_write());
+                if self.terminated {
+                    return IrVal::Void;
+                }
                 let (laddr, packed) = self.eval_lvalue_addr(lhs);
                 if self.terminated {
                     return IrVal::Void;
                 }
                 let cur = self.load_irval_from_addr(laddr, lhs.ty, packed);
-                let rv = self.eval_expr(rhs);
-                if self.terminated {
-                    return IrVal::Void;
-                }
                 let res = self.eval_binary_values(*op, cur, lhs.ty, rv, rhs.ty, lhs.ty);
                 self.store_irval_to_addr(laddr, res, lhs.ty, packed);
                 IrVal::Void
@@ -2040,15 +2083,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 if self.m.runtime_checks {
                     let bad1 = self.b.binop(BinOp::Ugt, s_val, e_val);
                     let bad2 = self.b.binop(BinOp::Ugt, e_val, total_len);
-                    let bad = self.b.binop(BinOp::Or, bad1, bad2);
-                    let bb_f = self.b.new_block();
-                    let bb_ok = self.b.new_block();
-                    self.b.expect(Some(false));
-                    self.b.branch_nonzero(bad, bb_f, bb_ok);
-                    self.b.switch_to(bb_f);
-                    self.emit_trap_with_msg("slice index out of bounds");
-                    self.terminated = false;
-                    self.b.switch_to(bb_ok);
+                    let mut bad = self.b.binop(BinOp::Or, bad1, bad2);
+                    if *inclusive && end.is_some() {
+                        // `..=usize::MAX` has no exclusive end.
+                        let wrapped = self.b.binop_imm(BinOp::Eq, e_val, 0);
+                        bad = self.b.binop(BinOp::Or, bad, wrapped);
+                    }
+                    self.trap_if(bad, "slice index out of bounds");
+                    if self.types().is_str_ref(ty) {
+                        for (_, at) in [(start, s_val), (end, e_val)]
+                            .iter()
+                            .filter(|v| v.0.is_some())
+                        {
+                            self.check_char_boundary(data_ptr, total_len, *at);
+                        }
+                    }
                 }
                 let elem_ty = self.types().fat_ptr_elem(ty).unwrap_or(TY_U8);
                 let esz = self.types().size_of(elem_ty) as i64;

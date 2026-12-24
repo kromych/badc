@@ -1,4 +1,5 @@
 pub mod option {
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
     pub enum Option<T> {
         None,
         Some(T),
@@ -586,6 +587,7 @@ pub mod option {
 }
 
 pub mod result {
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
     pub enum Result<T, E> {
         Ok(T),
         Err(E),
@@ -817,33 +819,6 @@ pub mod result {
         }
     }
 
-    impl<T, E> crate::iter::IntoIterator for Result<T, E> {
-        type Item = T;
-        type IntoIter = crate::option::IntoIter<T>;
-        fn into_iter(self) -> crate::option::IntoIter<T> {
-            self.ok().into_iter()
-        }
-    }
-    impl<T, E> crate::iter::IntoIterator for &Result<T, E> {
-        type Item = &T;
-        type IntoIter = crate::option::IntoIter<&T>;
-        fn into_iter(self) -> crate::option::IntoIter<&T> {
-            match self {
-                Result::Ok(v) => crate::option::Option::Some(v).into_iter(),
-                Result::Err(_) => crate::option::Option::None.into_iter(),
-            }
-        }
-    }
-    impl<T, E> crate::iter::IntoIterator for &mut Result<T, E> {
-        type Item = &mut T;
-        type IntoIter = crate::option::IntoIter<&mut T>;
-        fn into_iter(self) -> crate::option::IntoIter<&mut T> {
-            match self {
-                Result::Ok(v) => crate::option::Option::Some(v).into_iter(),
-                Result::Err(_) => crate::option::Option::None.into_iter(),
-            }
-        }
-    }
 
     impl<T: crate::ops::Deref, E> Result<T, E> {
         pub fn as_deref(&self) -> Result<&T::Target, &E> {
@@ -982,33 +957,5 @@ pub mod result {
         }
     }
 
-    impl<T: crate::cmp::PartialOrd, E: crate::cmp::PartialOrd> crate::cmp::PartialOrd
-        for Result<T, E>
-    {
-        #[inline]
-        fn partial_cmp(&self, other: &Result<T, E>) -> crate::option::Option<crate::cmp::Ordering> {
-            match (self, other) {
-                (Result::Ok(a), Result::Ok(b)) => a.partial_cmp(b),
-                (Result::Err(a), Result::Err(b)) => a.partial_cmp(b),
-                (Result::Ok(_), Result::Err(_)) => {
-                    crate::option::Option::Some(crate::cmp::Ordering::Less)
-                }
-                (Result::Err(_), Result::Ok(_)) => {
-                    crate::option::Option::Some(crate::cmp::Ordering::Greater)
-                }
-            }
-        }
-    }
-    impl<T: crate::cmp::Ord, E: crate::cmp::Ord> crate::cmp::Ord for Result<T, E> {
-        #[inline]
-        fn cmp(&self, other: &Result<T, E>) -> crate::cmp::Ordering {
-            match (self, other) {
-                (Result::Ok(a), Result::Ok(b)) => a.cmp(b),
-                (Result::Err(a), Result::Err(b)) => a.cmp(b),
-                (Result::Ok(_), Result::Err(_)) => crate::cmp::Ordering::Less,
-                (Result::Err(_), Result::Ok(_)) => crate::cmp::Ordering::Greater,
-            }
-        }
-    }
 }
 

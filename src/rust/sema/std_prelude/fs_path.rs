@@ -805,65 +805,14 @@ pub mod path {
         type IntoIter = Iter<'a>;
         fn into_iter(self) -> Iter<'a> { self.iter() }
     }
-    impl crate::convert::AsRef<Path> for &Path {
-        fn as_ref(&self) -> &Path { *self }
-    }
-    impl crate::convert::AsRef<Path> for str {
-        fn as_ref(&self) -> &Path { Path::from_str(self) }
-    }
-    impl crate::convert::AsRef<Path> for &str {
-        fn as_ref(&self) -> &Path { Path::from_str(*self) }
-    }
-    impl crate::convert::AsRef<Path> for &&str {
-        fn as_ref(&self) -> &Path { Path::from_str(**self) }
-    }
-    impl crate::convert::AsRef<Path> for String {
-        fn as_ref(&self) -> &Path { Path::from_str(self.as_str()) }
-    }
-    impl crate::convert::AsRef<Path> for &String {
-        fn as_ref(&self) -> &Path { Path::from_str((*self).as_str()) }
-    }
-    impl crate::convert::AsRef<Path> for OsStr {
-        fn as_ref(&self) -> &Path { Path::new(&self) }
-    }
-    impl crate::convert::AsRef<Path> for &OsStr {
-        fn as_ref(&self) -> &Path { Path::new(*self) }
-    }
-    impl crate::convert::AsRef<Path> for OsString {
-        fn as_ref(&self) -> &Path { Path::from_str(self.inner.as_str()) }
-    }
-    impl crate::convert::AsRef<Path> for &OsString {
-        fn as_ref(&self) -> &Path { Path::from_str((*self).inner.as_str()) }
-    }
-    impl crate::convert::AsRef<Path> for &&OsString {
-        fn as_ref(&self) -> &Path { Path::from_str((**self).inner.as_str()) }
-    }
-    impl crate::convert::AsRef<Path> for crate::borrow::Cow<OsStr> {
-        fn as_ref(&self) -> &Path {
-            let s: &OsStr = match self {
-                crate::borrow::Cow::Borrowed(b) => b,
-                crate::borrow::Cow::Owned(o) => o.as_os_str(),
-            };
-            Path::new(&s)
-        }
-    }
-    impl crate::convert::AsRef<Path> for crate::borrow::Cow<Path> {
-        fn as_ref(&self) -> &Path {
-            match self {
-                crate::borrow::Cow::Borrowed(b) => b,
-                crate::borrow::Cow::Owned(o) => o.as_path(),
+    macro_rules! __as_path {
+        ($($t:ty)*) => { $(
+            impl AsRef<Path> for $t {
+                fn as_ref(&self) -> &Path { Path::new(self) }
             }
-        }
+        )* };
     }
-    impl crate::convert::AsRef<Path> for crate::borrow::Cow<str> {
-        fn as_ref(&self) -> &Path {
-            let s: &str = match self {
-                crate::borrow::Cow::Borrowed(b) => b,
-                crate::borrow::Cow::Owned(o) => o.as_str(),
-            };
-            Path::from_str(s)
-        }
-    }
+    __as_path!(str String OsStr OsString crate::borrow::Cow<'_, OsStr>);
 
     #[repr(transparent)]
     #[derive(Clone, Default)]
@@ -1005,26 +954,11 @@ pub mod path {
     impl crate::convert::AsRef<OsStr> for PathBuf {
         fn as_ref(&self) -> &OsStr { self.as_path().as_os_str() }
     }
-    impl crate::convert::AsRef<OsStr> for &PathBuf {
-        fn as_ref(&self) -> &OsStr { self.as_path().as_os_str() }
-    }
-    impl crate::convert::AsRef<OsStr> for &&PathBuf {
-        fn as_ref(&self) -> &OsStr { (*self).as_path().as_os_str() }
-    }
     impl crate::convert::AsRef<OsStr> for Path {
         fn as_ref(&self) -> &OsStr { self.as_os_str() }
     }
-    impl crate::convert::AsRef<OsStr> for &Path {
-        fn as_ref(&self) -> &OsStr { self.as_os_str() }
-    }
-    impl crate::convert::AsRef<OsStr> for &&Path {
-        fn as_ref(&self) -> &OsStr { (*self).as_os_str() }
-    }
     impl crate::convert::From<String> for PathBuf {
         fn from(s: String) -> PathBuf { PathBuf { inner: s } }
-    }
-    impl crate::convert::From<&str> for PathBuf {
-        fn from(s: &str) -> PathBuf { PathBuf { inner: String::from(s) } }
     }
     impl crate::str::FromStr for PathBuf {
         type Err = crate::convert::Infallible;
@@ -1032,232 +966,13 @@ pub mod path {
             Result::Ok(PathBuf { inner: String::from(s) })
         }
     }
-    impl crate::str::FromStr for OsString {
-        type Err = crate::convert::Infallible;
-        fn from_str(s: &str) -> Result<OsString, crate::convert::Infallible> {
-            Result::Ok(OsString { inner: String::from(s) })
-        }
-    }
     impl crate::convert::From<OsString> for PathBuf {
         fn from(s: OsString) -> PathBuf { PathBuf { inner: s.inner } }
-    }
-    impl crate::convert::From<&OsStr> for PathBuf {
-        fn from(s: &OsStr) -> PathBuf { PathBuf { inner: s.to_os_string().inner } }
-    }
-    impl crate::convert::From<&Path> for PathBuf {
-        fn from(p: &Path) -> PathBuf { p.to_path_buf() }
-    }
-    impl crate::convert::From<&PathBuf> for PathBuf {
-        fn from(p: &PathBuf) -> PathBuf { p.clone() }
-    }
-    impl crate::convert::From<crate::sync::Arc<OsStr>> for PathBuf {
-        fn from(s: crate::sync::Arc<OsStr>) -> PathBuf {
-            PathBuf { inner: (*s).to_os_string().inner }
-        }
-    }
-    impl crate::convert::From<&crate::sync::Arc<OsStr>> for PathBuf {
-        fn from(s: &crate::sync::Arc<OsStr>) -> PathBuf {
-            PathBuf { inner: (**s).to_os_string().inner }
-        }
     }
     impl<T: crate::convert::AsRef<OsStr> + ?Sized> crate::convert::From<&T> for PathBuf {
         fn from(s: &T) -> PathBuf {
             let os = <T as crate::convert::AsRef<OsStr>>::as_ref(s);
             PathBuf { inner: os.to_os_string().inner }
-        }
-    }
-    impl crate::convert::AsRef<Path> for crate::borrow::Cow<Path> {
-        fn as_ref(&self) -> &Path {
-            match self {
-                crate::borrow::Cow::Borrowed(p) => p,
-                crate::borrow::Cow::Owned(p) => p.as_path(),
-            }
-        }
-    }
-    impl crate::convert::AsRef<OsStr> for crate::borrow::Cow<Path> {
-        fn as_ref(&self) -> &OsStr {
-            match self {
-                crate::borrow::Cow::Borrowed(p) => p.as_os_str(),
-                crate::borrow::Cow::Owned(p) => p.as_os_str(),
-            }
-        }
-    }
-    impl crate::convert::From<&Path> for crate::boxed::Box<Path> {
-        fn from(p: &Path) -> crate::boxed::Box<Path> {
-            let bs = p.as_str().as_bytes();
-            let len = bs.len();
-            let raw = unsafe { crate::alloc::malloc(if len == 0 { 1 } else { len }) };
-            unsafe {
-                if len > 0 {
-                    crate::alloc::memcpy(raw, bs.as_ptr(), len);
-                }
-                let fat = crate::ptr::slice_from_raw_parts_mut(raw, len);
-                crate::boxed::Box { __ptr: crate::mem::transmute::<*mut [u8], *mut Path>(fat) }
-            }
-        }
-    }
-    impl crate::convert::From<PathBuf> for crate::boxed::Box<Path> {
-        fn from(p: PathBuf) -> crate::boxed::Box<Path> {
-            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(p.as_path())
-        }
-    }
-    impl crate::default::Default for &Path {
-        fn default() -> &'static Path { Path::new("") }
-    }
-    impl crate::cmp::PartialEq<Path> for PathBuf {
-        fn eq(&self, other: &Path) -> bool { self.as_path() == other }
-    }
-    impl crate::cmp::PartialEq<&Path> for PathBuf {
-        fn eq(&self, other: &&Path) -> bool { self.as_path() == *other }
-    }
-    impl crate::cmp::PartialEq<PathBuf> for Path {
-        fn eq(&self, other: &PathBuf) -> bool { self == other.as_path() }
-    }
-    impl crate::cmp::PartialEq<PathBuf> for &Path {
-        fn eq(&self, other: &PathBuf) -> bool { *self == other.as_path() }
-    }
-    impl crate::cmp::PartialOrd<Path> for PathBuf {
-        fn partial_cmp(&self, other: &Path) -> Option<crate::cmp::Ordering> {
-            crate::cmp::PartialOrd::partial_cmp(self.as_path(), other)
-        }
-    }
-    impl crate::cmp::PartialOrd<&Path> for PathBuf {
-        fn partial_cmp(&self, other: &&Path) -> Option<crate::cmp::Ordering> {
-            crate::cmp::PartialOrd::partial_cmp(self.as_path(), *other)
-        }
-    }
-    impl crate::cmp::PartialOrd<PathBuf> for Path {
-        fn partial_cmp(&self, other: &PathBuf) -> Option<crate::cmp::Ordering> {
-            crate::cmp::PartialOrd::partial_cmp(self, other.as_path())
-        }
-    }
-    impl crate::cmp::PartialOrd<PathBuf> for &Path {
-        fn partial_cmp(&self, other: &PathBuf) -> Option<crate::cmp::Ordering> {
-            crate::cmp::PartialOrd::partial_cmp(*self, other.as_path())
-        }
-    }
-    impl crate::cmp::PartialEq<OsStr> for PathBuf {
-        fn eq(&self, other: &OsStr) -> bool { self.as_path() == Path::new(other) }
-    }
-    impl crate::cmp::PartialEq<&OsStr> for PathBuf {
-        fn eq(&self, other: &&OsStr) -> bool { self.as_path() == Path::new(*other) }
-    }
-    impl crate::cmp::PartialEq<OsString> for PathBuf {
-        fn eq(&self, other: &OsString) -> bool { self.as_path() == Path::new(other.as_os_str()) }
-    }
-    impl crate::cmp::PartialEq<PathBuf> for OsStr {
-        fn eq(&self, other: &PathBuf) -> bool { Path::new(self) == other.as_path() }
-    }
-    impl crate::cmp::PartialEq<PathBuf> for &OsStr {
-        fn eq(&self, other: &PathBuf) -> bool { Path::new(*self) == other.as_path() }
-    }
-    impl crate::cmp::PartialEq<PathBuf> for OsString {
-        fn eq(&self, other: &PathBuf) -> bool { Path::new(self.as_os_str()) == other.as_path() }
-    }
-    impl crate::cmp::PartialEq<OsStr> for Path {
-        fn eq(&self, other: &OsStr) -> bool { self == Path::new(other) }
-    }
-    impl crate::cmp::PartialEq<&OsStr> for Path {
-        fn eq(&self, other: &&OsStr) -> bool { self == Path::new(*other) }
-    }
-    impl crate::cmp::PartialEq<OsString> for Path {
-        fn eq(&self, other: &OsString) -> bool { self == Path::new(other.as_os_str()) }
-    }
-    impl crate::cmp::PartialEq<Path> for OsStr {
-        fn eq(&self, other: &Path) -> bool { Path::new(self) == other }
-    }
-    impl crate::cmp::PartialEq<Path> for &OsStr {
-        fn eq(&self, other: &Path) -> bool { Path::new(*self) == other }
-    }
-    impl crate::cmp::PartialEq<Path> for OsString {
-        fn eq(&self, other: &Path) -> bool { Path::new(self.as_os_str()) == other }
-    }
-    impl<'a> crate::cmp::PartialEq<PathBuf> for crate::borrow::Cow<'a, OsStr> {
-        fn eq(&self, other: &PathBuf) -> bool { Path::new(self.as_ref()) == other.as_path() }
-    }
-    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for PathBuf {
-        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self.as_path() == Path::new(other.as_ref()) }
-    }
-    impl<'a> crate::cmp::PartialEq<Path> for crate::borrow::Cow<'a, OsStr> {
-        fn eq(&self, other: &Path) -> bool { Path::new(self.as_ref()) == other }
-    }
-    impl<'a> crate::cmp::PartialEq<&Path> for crate::borrow::Cow<'a, OsStr> {
-        fn eq(&self, other: &&Path) -> bool { Path::new(self.as_ref()) == *other }
-    }
-    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self == Path::new(other.as_ref()) }
-    }
-    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for &Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { *self == Path::new(other.as_ref()) }
-    }
-    impl<'a> crate::cmp::PartialEq<PathBuf> for crate::borrow::Cow<'a, Path> {
-        fn eq(&self, other: &PathBuf) -> bool { self.as_ref() == other.as_path() }
-    }
-    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for PathBuf {
-        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self.as_path() == other.as_ref() }
-    }
-    impl<'a> crate::cmp::PartialEq<Path> for crate::borrow::Cow<'a, Path> {
-        fn eq(&self, other: &Path) -> bool { self.as_ref() == other }
-    }
-    impl<'a> crate::cmp::PartialEq<&Path> for crate::borrow::Cow<'a, Path> {
-        fn eq(&self, other: &&Path) -> bool { self.as_ref() == *other }
-    }
-    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self == other.as_ref() }
-    }
-    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for &Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { *self == other.as_ref() }
-    }
-    impl crate::default::Default for crate::borrow::Cow<Path> {
-        fn default() -> crate::borrow::Cow<Path> { crate::borrow::Cow::Borrowed(Path::new("")) }
-    }
-    impl crate::default::Default for crate::boxed::Box<Path> {
-        fn default() -> crate::boxed::Box<Path> {
-            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(Path::new(""))
-        }
-    }
-    impl crate::clone::Clone for crate::boxed::Box<Path> {
-        fn clone(&self) -> crate::boxed::Box<Path> {
-            <crate::boxed::Box<Path> as crate::convert::From<&Path>>::from(&**self)
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<Path>> for PathBuf {
-        fn from(p: crate::boxed::Box<Path>) -> PathBuf { (*p).to_path_buf() }
-    }
-    impl crate::convert::From<crate::sync::Arc<Path>> for PathBuf {
-        fn from(p: crate::sync::Arc<Path>) -> PathBuf { (*p).to_path_buf() }
-    }
-    impl crate::convert::From<&crate::sync::Arc<Path>> for PathBuf {
-        fn from(p: &crate::sync::Arc<Path>) -> PathBuf { (**p).to_path_buf() }
-    }
-    impl crate::convert::From<crate::borrow::Cow<Path>> for PathBuf {
-        fn from(p: crate::borrow::Cow<Path>) -> PathBuf {
-            match p {
-                crate::borrow::Cow::Borrowed(b) => b.to_path_buf(),
-                crate::borrow::Cow::Owned(o) => o,
-            }
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<OsStr>> for PathBuf {
-        fn from(s: crate::boxed::Box<OsStr>) -> PathBuf { Path::new(&*s).to_path_buf() }
-    }
-    impl crate::convert::From<crate::borrow::Cow<OsStr>> for PathBuf {
-        fn from(s: crate::borrow::Cow<OsStr>) -> PathBuf {
-            match s {
-                crate::borrow::Cow::Borrowed(b) => Path::new(b).to_path_buf(),
-                crate::borrow::Cow::Owned(o) => PathBuf::from(o),
-            }
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<str>> for PathBuf {
-        fn from(s: crate::boxed::Box<str>) -> PathBuf { PathBuf::from(&*s) }
-    }
-    impl crate::convert::From<crate::borrow::Cow<str>> for PathBuf {
-        fn from(s: crate::borrow::Cow<str>) -> PathBuf {
-            match s {
-                crate::borrow::Cow::Borrowed(b) => PathBuf::from(b),
-                crate::borrow::Cow::Owned(o) => PathBuf::from(o),
-            }
         }
     }
     impl<P: crate::convert::AsRef<Path>> crate::iter::FromIterator<P> for PathBuf {
@@ -1280,107 +995,6 @@ pub mod path {
     }
     impl crate::convert::From<PathBuf> for OsString {
         fn from(p: PathBuf) -> OsString { p.into_os_string() }
-    }
-    impl crate::convert::From<&Path> for OsString {
-        fn from(p: &Path) -> OsString { p.as_os_str().to_os_string() }
-    }
-    impl crate::convert::From<crate::boxed::Box<Path>> for OsString {
-        fn from(p: crate::boxed::Box<Path>) -> OsString { (*p).as_os_str().to_os_string() }
-    }
-    impl crate::convert::From<crate::sync::Arc<Path>> for OsString {
-        fn from(p: crate::sync::Arc<Path>) -> OsString { (*p).as_os_str().to_os_string() }
-    }
-    impl crate::convert::From<crate::borrow::Cow<Path>> for OsString {
-        fn from(p: crate::borrow::Cow<Path>) -> OsString {
-            match p {
-                crate::borrow::Cow::Borrowed(b) => b.as_os_str().to_os_string(),
-                crate::borrow::Cow::Owned(o) => o.into_os_string(),
-            }
-        }
-    }
-    impl<'a> crate::convert::From<&'a Path> for crate::borrow::Cow<'a, Path> {
-        fn from(p: &'a Path) -> crate::borrow::Cow<'a, Path> {
-            crate::borrow::Cow::Borrowed(p)
-        }
-    }
-    impl<'a> crate::convert::From<PathBuf> for crate::borrow::Cow<'a, Path> {
-        fn from(p: PathBuf) -> crate::borrow::Cow<'a, Path> {
-            crate::borrow::Cow::Owned(p)
-        }
-    }
-    impl<'a> crate::convert::From<&'a PathBuf> for crate::borrow::Cow<'a, Path> {
-        fn from(p: &'a PathBuf) -> crate::borrow::Cow<'a, Path> {
-            crate::borrow::Cow::Borrowed(p.as_path())
-        }
-    }
-    impl<'a> crate::convert::From<&'a OsStr> for crate::borrow::Cow<'a, OsStr> {
-        fn from(s: &'a OsStr) -> crate::borrow::Cow<'a, OsStr> {
-            crate::borrow::Cow::Borrowed(s)
-        }
-    }
-    impl<'a> crate::convert::From<OsString> for crate::borrow::Cow<'a, OsStr> {
-        fn from(s: OsString) -> crate::borrow::Cow<'a, OsStr> {
-            crate::borrow::Cow::Owned(s)
-        }
-    }
-    impl<'a> crate::convert::From<&'a OsString> for crate::borrow::Cow<'a, OsStr> {
-        fn from(s: &'a OsString) -> crate::borrow::Cow<'a, OsStr> {
-            crate::borrow::Cow::Borrowed(s.as_os_str())
-        }
-    }
-    impl crate::convert::From<&Path> for crate::sync::Arc<Path> {
-        fn from(p: &Path) -> crate::sync::Arc<Path> {
-            let bs = p.as_str().as_bytes();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + len) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
-                }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
-                crate::sync::Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut crate::sync::ArcInner<Path>>(fat) }
-            }
-        }
-    }
-    impl crate::convert::From<PathBuf> for crate::sync::Arc<Path> {
-        fn from(p: PathBuf) -> crate::sync::Arc<Path> {
-            <crate::sync::Arc<Path> as crate::convert::From<&Path>>::from(p.as_path())
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<Path>> for crate::sync::Arc<Path> {
-        fn from(p: crate::boxed::Box<Path>) -> crate::sync::Arc<Path> {
-            <crate::sync::Arc<Path> as crate::convert::From<&Path>>::from(&*p)
-        }
-    }
-    impl crate::convert::From<&Path> for crate::rc::Rc<Path> {
-        fn from(p: &Path) -> crate::rc::Rc<Path> {
-            let bs = p.as_str().as_bytes();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + len) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
-                }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
-                crate::rc::Rc { __rc_ptr: crate::mem::transmute::<*const [u8], *mut crate::rc::RcInner<Path>>(fat) }
-            }
-        }
-    }
-    impl crate::convert::From<PathBuf> for crate::rc::Rc<Path> {
-        fn from(p: PathBuf) -> crate::rc::Rc<Path> {
-            <crate::rc::Rc<Path> as crate::convert::From<&Path>>::from(p.as_path())
-        }
-    }
-    impl crate::convert::From<crate::boxed::Box<Path>> for crate::rc::Rc<Path> {
-        fn from(p: crate::boxed::Box<Path>) -> crate::rc::Rc<Path> {
-            <crate::rc::Rc<Path> as crate::convert::From<&Path>>::from(&*p)
-        }
     }
     impl crate::fmt::Debug for PathBuf {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {

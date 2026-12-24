@@ -1043,11 +1043,9 @@ impl<'a> BodyChecker<'a> {
                             )
                     })
             })
-            && self.sema.modules[self.mod_id]
-                .traits
-                .values()
-                .copied()
-                .collect::<Vec<_>>()
+            && self
+                .sema
+                .local_scope_traits(self.mod_id)
                 .into_iter()
                 .any(|tid| {
                     tid.0 as usize != dt.trait_id
@@ -1059,11 +1057,23 @@ impl<'a> BodyChecker<'a> {
         {
             return Ok(None);
         }
-        let mut hargs = Vec::with_capacity(args.len());
-        for (a, &pt) in args.iter().zip(param_tys.iter()) {
-            let ha = self.check_expr(a, Some(pt))?;
-            hargs.push(self.coerce_expr(ha, pt)?);
-        }
+        let saved_rfo = self.arg_future_output.take();
+        let saved_tok = self.try_ok_hint.take();
+        let saved_terr = self.try_err_hint.take();
+        let saved_csig = self.expected_closure_sig.take();
+        let hargs_res: Result<Vec<HirExpr>, RustError> = (|| {
+            let mut hargs = Vec::with_capacity(args.len());
+            for (a, &pt) in args.iter().zip(param_tys.iter()) {
+                let ha = self.check_expr(a, Some(pt))?;
+                hargs.push(self.coerce_expr(ha, pt)?);
+            }
+            Ok(hargs)
+        })();
+        self.arg_future_output = saved_rfo;
+        self.try_ok_hint = saved_tok;
+        self.try_err_hint = saved_terr;
+        self.expected_closure_sig = saved_csig;
+        let hargs = hargs_res?;
         #[derive(Clone, Copy)]
         enum DynSelfKind {
             Borrow,

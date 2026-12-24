@@ -2044,7 +2044,7 @@ impl<'a> BodyChecker<'a> {
         if ty_args.is_empty()
             && let Some((enum_ty, v_idx)) =
                 self.sema
-                    .resolve_enum_variant_path(path, self.mod_id, self.self_ty)
+                    .resolve_enum_variant_path_or_assoc(path, self.mod_id, self.self_ty)
         {
             return self.check_concrete_enum_struct_variant_lit(enum_ty, v_idx, fields, span);
         }

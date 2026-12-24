@@ -2214,6 +2214,8 @@ impl<'a> BodyChecker<'a> {
             cur = inner;
         }
         for target in candidates {
+            // A by-value receiver behind a reference would move out of the borrow.
+            let through_ref = target != hrecv.ty;
             if let Some(&fid) =
                 self.sema
                     .local_trait_impl_methods
@@ -2222,6 +2224,7 @@ impl<'a> BodyChecker<'a> {
                 let sig = self.sema.fn_sigs[fid.0 as usize].clone();
                 if let Some((want_ref, want_mut)) = sig.self_param
                     && sig.params.len() == 1
+                    && (want_ref || !through_ref)
                 {
                     let self_arg = match self.coerce_self_receiver(
                         hrecv,
@@ -2247,7 +2250,10 @@ impl<'a> BodyChecker<'a> {
             if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
                 .sema
                 .find_trait_impl_method(target, method, Some(trait_id))
-                && matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                && matches!(
+                    fdecl.params.first(),
+                    Some(FnParam::SelfParam { is_ref, .. }) if *is_ref || !through_ref
+                )
             {
                 let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
                 return Some(self.call_generic_fn_or_method(

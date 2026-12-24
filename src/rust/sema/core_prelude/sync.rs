@@ -1,3 +1,469 @@
+/// Defines the pointer `$Rc` to a shared value and its `Weak`. `$Count` is the counter type.
+macro_rules! __shared_pointer {
+    ($Rc:ident, $Inner:ident, $ptr:ident, $Count:ident) => {
+        use crate::alloc::Layout;
+        use crate::borrow::{Borrow, Cow, ToOwned};
+        use crate::boxed::Box;
+        use crate::clone::CloneToUninit;
+        use crate::fmt;
+        use crate::mem::{self, MaybeUninit};
+        use crate::vec::Vec;
+
+        #[repr(C)]
+        pub struct $Inner<T: ?Sized> {
+            strong: $Count,
+            /// The number of `Weak` pointers, plus one while a strong pointer exists.
+            weak: $Count,
+            value: T,
+        }
+
+        #[repr(transparent)]
+        pub struct $Rc<T: ?Sized> {
+            $ptr: *mut $Inner<T>,
+        }
+
+        /// `Weak::new` has no allocation; its address is `usize::MAX`.
+        #[repr(transparent)]
+        pub struct Weak<T: ?Sized> {
+            $ptr: *mut $Inner<T>,
+        }
+
+        /// Memory for a value of the given layout, owned by one strong pointer. The value has
+        /// the metadata of `like` and is not initialized.
+        unsafe fn __allocate<T: ?Sized>(value: Layout, like: *const T) -> *mut $Inner<T> {
+            let layout = match Layout::new::<[$Count; 2]>().extend(value) {
+                Ok((layout, _)) => layout.pad_to_align(),
+                Err(_) => panic!("capacity overflow"),
+            };
+            unsafe {
+                let data = crate::alloc::__allocate(layout);
+                let counts = data as *mut $Count;
+                counts.write($Count::new(1));
+                counts.add(1).write($Count::new(1));
+                crate::ptr::__with_metadata_of(data, like as *const $Inner<T>)
+            }
+        }
+
+        /// The allocation whose value is at `ptr`.
+        unsafe fn __inner_of<T: ?Sized>(ptr: *const T) -> *mut $Inner<T> {
+            unsafe {
+                let counts = mem::size_of::<[$Count; 2]>();
+                let align = mem::align_of_val_raw(ptr);
+                let offset = (counts + align - 1) & !(align - 1);
+                let data = (ptr as *mut u8).sub(offset);
+                crate::ptr::__with_metadata_of(data, ptr as *const $Inner<T>)
+            }
+        }
+
+        impl<T> $Rc<T> {
+            pub fn new(value: T) -> $Rc<T> {
+                let inner = $Inner { strong: $Count::new(1), weak: $Count::new(1), value };
+                $Rc { $ptr: Box::into_raw(Box::new(inner)) }
+            }
+            pub fn new_cyclic<F: FnOnce(&Weak<T>) -> T>(data_fn: F) -> $Rc<T> {
+                unsafe {
+                    let ptr = __allocate(Layout::new::<T>(), crate::ptr::null::<T>());
+                    (*ptr).strong.set(0);
+                    let weak = Weak { $ptr: ptr };
+                    let value = data_fn(&weak);
+                    (&raw mut (*ptr).value).write(value);
+                    (*ptr).strong.set(1);
+                    // The strong pointer takes over the count that `weak` held.
+                    mem::forget(weak);
+                    $Rc { $ptr: ptr }
+                }
+            }
+            pub fn new_uninit() -> $Rc<MaybeUninit<T>> {
+                $Rc::new(MaybeUninit::uninit())
+            }
+            pub fn new_zeroed() -> $Rc<MaybeUninit<T>> {
+                $Rc::new(MaybeUninit::zeroed())
+            }
+            pub fn pin(value: T) -> crate::pin::Pin<$Rc<T>> {
+                unsafe { crate::pin::Pin::new_unchecked($Rc::new(value)) }
+            }
+            pub fn try_unwrap(this: $Rc<T>) -> Result<T, $Rc<T>> {
+                unsafe {
+                    let ptr = this.$ptr;
+                    if !(*ptr).strong.swap_if_one(0) {
+                        return Err(this);
+                    }
+                    mem::forget(this);
+                    let _weak = Weak { $ptr: ptr };
+                    Ok((&raw const (*ptr).value).read())
+                }
+            }
+            /// The value, if `this` was the last strong pointer.
+            pub fn into_inner(this: $Rc<T>) -> Option<T> {
+                unsafe {
+                    let ptr = this.$ptr;
+                    mem::forget(this);
+                    if !(*ptr).strong.decrement() {
+                        return None;
+                    }
+                    let _weak = Weak { $ptr: ptr };
+                    Some((&raw const (*ptr).value).read())
+                }
+            }
+            pub fn unwrap_or_clone(this: $Rc<T>) -> T
+            where
+                T: Clone,
+            {
+                match $Rc::try_unwrap(this) {
+                    Ok(value) => value,
+                    Err(shared) => T::clone(&*shared),
+                }
+            }
+        }
+
+        impl<T: ?Sized> $Rc<T> {
+            /// Moves `*value` out of its place.
+            unsafe fn __move_from(value: *const T) -> $Rc<T> {
+                unsafe {
+                    let layout = Layout::for_value_raw(value);
+                    let ptr = __allocate(layout, value);
+                    let dst = &raw mut (*ptr).value as *mut u8;
+                    crate::ptr::copy_nonoverlapping(value as *const u8, dst, layout.size());
+                    $Rc { $ptr: ptr }
+                }
+            }
+            fn is_unique(this: &$Rc<T>) -> bool {
+                let inner = unsafe { &*this.$ptr };
+                // No `Weak` can be made from another strong pointer while the count is locked.
+                if !inner.weak.swap_if_one(usize::MAX) {
+                    return false;
+                }
+                let unique = inner.strong.get() == 1;
+                inner.weak.set(1);
+                unique
+            }
+            pub fn get_mut(this: &mut $Rc<T>) -> Option<&mut T> {
+                if $Rc::is_unique(this) { unsafe { Some(&mut (*this.$ptr).value) } } else { None }
+            }
+            pub unsafe fn get_mut_unchecked(this: &mut $Rc<T>) -> &mut T {
+                unsafe { &mut (*this.$ptr).value }
+            }
+            pub fn as_ptr(this: &$Rc<T>) -> *const T {
+                unsafe { &raw const (*this.$ptr).value }
+            }
+            pub fn into_raw(this: $Rc<T>) -> *const T {
+                let ptr = $Rc::as_ptr(&this);
+                mem::forget(this);
+                ptr
+            }
+            pub unsafe fn from_raw(ptr: *const T) -> $Rc<T> {
+                unsafe { $Rc { $ptr: __inner_of(ptr) } }
+            }
+            pub unsafe fn increment_strong_count(ptr: *const T) {
+                unsafe { (*__inner_of(ptr)).strong.increment() }
+            }
+            pub unsafe fn decrement_strong_count(ptr: *const T) {
+                unsafe { mem::drop($Rc::from_raw(ptr)) }
+            }
+            pub fn strong_count(this: &$Rc<T>) -> usize {
+                unsafe { (*this.$ptr).strong.get() }
+            }
+            pub fn weak_count(this: &$Rc<T>) -> usize {
+                let count = unsafe { (*this.$ptr).weak.get() };
+                if count == usize::MAX { 0 } else { count - 1 }
+            }
+            pub fn downgrade(this: &$Rc<T>) -> Weak<T> {
+                unsafe { (*this.$ptr).weak.increment_when_unlocked() };
+                Weak { $ptr: this.$ptr }
+            }
+            pub fn ptr_eq(this: &$Rc<T>, other: &$Rc<T>) -> bool {
+                crate::ptr::addr_eq(this.$ptr, other.$ptr)
+            }
+        }
+
+        impl<T: ?Sized + CloneToUninit> $Rc<T> {
+            pub fn clone_from_ref(value: &T) -> $Rc<T> {
+                unsafe {
+                    let ptr = __allocate(Layout::for_value(value), value as *const T);
+                    value.clone_to_uninit(&raw mut (*ptr).value as *mut u8);
+                    $Rc { $ptr: ptr }
+                }
+            }
+            pub fn make_mut(this: &mut $Rc<T>) -> &mut T {
+                unsafe {
+                    let ptr = this.$ptr;
+                    if !(*ptr).strong.swap_if_one(0) {
+                        *this = $Rc::clone_from_ref(&**this);
+                    } else if (*ptr).weak.get() != 1 {
+                        // Only `Weak` pointers are left besides `this`; they lose the value.
+                        let _weak = Weak { $ptr: ptr };
+                        let moved = $Rc::__move_from(&raw const (*ptr).value);
+                        crate::ptr::write(this, moved);
+                    } else {
+                        (*ptr).strong.set(1);
+                    }
+                    &mut (*this.$ptr).value
+                }
+            }
+        }
+
+        impl<T> $Rc<MaybeUninit<T>> {
+            pub unsafe fn assume_init(self) -> $Rc<T> {
+                unsafe { $Rc::from_raw($Rc::into_raw(self) as *const T) }
+            }
+        }
+
+        impl<T> $Rc<[T]> {
+            pub fn new_uninit_slice(len: usize) -> $Rc<[MaybeUninit<T>]> {
+                let Ok(layout) = Layout::array::<T>(len) else { panic!("capacity overflow") };
+                let like = crate::ptr::slice_from_raw_parts(crate::ptr::null::<MaybeUninit<T>>(), len);
+                unsafe { $Rc { $ptr: __allocate(layout, like) } }
+            }
+            pub fn new_zeroed_slice(len: usize) -> $Rc<[MaybeUninit<T>]> {
+                let mut slice = $Rc::<[T]>::new_uninit_slice(len);
+                unsafe {
+                    let values = $Rc::get_mut_unchecked(&mut slice);
+                    crate::ptr::write_bytes(values.as_mut_ptr(), 0, len);
+                }
+                slice
+            }
+        }
+
+        impl<T> $Rc<[MaybeUninit<T>]> {
+            pub unsafe fn assume_init(self) -> $Rc<[T]> {
+                unsafe { $Rc::from_raw($Rc::into_raw(self) as *const [T]) }
+            }
+        }
+
+        impl $Rc<dyn crate::any::Any> {
+            pub fn downcast<T: crate::any::Any>(self) -> Result<$Rc<T>, $Rc<dyn crate::any::Any>> {
+                if (*self).is::<T>() {
+                    unsafe { Ok($Rc::from_raw($Rc::into_raw(self) as *const T)) }
+                } else {
+                    Err(self)
+                }
+            }
+        }
+
+        impl<T: ?Sized> Clone for $Rc<T> {
+            #[inline]
+            fn clone(&self) -> $Rc<T> {
+                unsafe { (*self.$ptr).strong.increment() };
+                $Rc { $ptr: self.$ptr }
+            }
+        }
+        impl<T: ?Sized> crate::ops::Deref for $Rc<T> {
+            type Target = T;
+            #[inline]
+            fn deref(&self) -> &T {
+                unsafe { &(*self.$ptr).value }
+            }
+        }
+        impl<T: ?Sized> Drop for $Rc<T> {
+            #[inline]
+            fn drop(&mut self) {
+                unsafe {
+                    if (*self.$ptr).strong.decrement() {
+                        let _weak = Weak { $ptr: self.$ptr };
+                        crate::ptr::drop_in_place(&raw mut (*self.$ptr).value);
+                    }
+                }
+            }
+        }
+        impl<T: ?Sized> crate::marker::Unpin for $Rc<T> {}
+        impl<T: ?Sized> AsRef<T> for $Rc<T> {
+            fn as_ref(&self) -> &T { &**self }
+        }
+        impl<T: ?Sized> Borrow<T> for $Rc<T> {
+            fn borrow(&self) -> &T { &**self }
+        }
+
+        impl<T: crate::hash::Hash + ?Sized> crate::hash::Hash for $Rc<T> {
+            fn hash<H: crate::hash::Hasher>(&self, state: &mut H) { (**self).hash(state) }
+        }
+        impl<T: PartialEq + ?Sized> PartialEq for $Rc<T> {
+            fn eq(&self, other: &$Rc<T>) -> bool { **self == **other }
+        }
+        impl<T: Eq + ?Sized> Eq for $Rc<T> {}
+        impl<T: PartialOrd + ?Sized> PartialOrd for $Rc<T> {
+            fn partial_cmp(&self, other: &$Rc<T>) -> Option<crate::cmp::Ordering> {
+                (**self).partial_cmp(&**other)
+            }
+        }
+        impl<T: Ord + ?Sized> Ord for $Rc<T> {
+            fn cmp(&self, other: &$Rc<T>) -> crate::cmp::Ordering { (**self).cmp(&**other) }
+        }
+        impl<T: fmt::Debug + ?Sized> fmt::Debug for $Rc<T> {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Debug::fmt(&**self, f) }
+        }
+        impl<T: fmt::Display + ?Sized> fmt::Display for $Rc<T> {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Display::fmt(&**self, f) }
+        }
+        impl<T: ?Sized> fmt::Pointer for $Rc<T> {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                fmt::Pointer::fmt(&($Rc::as_ptr(self) as *const u8), f)
+            }
+        }
+
+        impl<T: Default> Default for $Rc<T> {
+            fn default() -> $Rc<T> { $Rc::new(T::default()) }
+        }
+        impl Default for $Rc<str> {
+            fn default() -> $Rc<str> { $Rc::clone_from_ref("") }
+        }
+        impl<T> Default for $Rc<[T]> {
+            fn default() -> $Rc<[T]> { $Rc::from(Vec::new()) }
+        }
+
+        impl<T> From<T> for $Rc<T> {
+            fn from(value: T) -> $Rc<T> { $Rc::new(value) }
+        }
+        impl<T: ?Sized> From<Box<T>> for $Rc<T> {
+            fn from(value: Box<T>) -> $Rc<T> {
+                unsafe {
+                    let ptr = Box::into_raw(value);
+                    let shared = $Rc::__move_from(ptr);
+                    crate::boxed::__free(ptr);
+                    shared
+                }
+            }
+        }
+        impl<T> From<Vec<T>> for $Rc<[T]> {
+            fn from(mut value: Vec<T>) -> $Rc<[T]> {
+                unsafe {
+                    let shared = $Rc::__move_from(value.as_slice() as *const [T]);
+                    value.set_len(0);
+                    shared
+                }
+            }
+        }
+        impl<T, const N: usize> From<[T; N]> for $Rc<[T]> {
+            fn from(value: [T; N]) -> $Rc<[T]> {
+                let shared: $Rc<[T; N]> = $Rc::new(value);
+                shared
+            }
+        }
+        impl<T: Clone> From<&[T]> for $Rc<[T]> {
+            fn from(value: &[T]) -> $Rc<[T]> { $Rc::clone_from_ref(value) }
+        }
+        impl<T: Clone> From<&mut [T]> for $Rc<[T]> {
+            fn from(value: &mut [T]) -> $Rc<[T]> { $Rc::clone_from_ref(value) }
+        }
+        impl From<&str> for $Rc<str> {
+            fn from(value: &str) -> $Rc<str> { $Rc::clone_from_ref(value) }
+        }
+        impl From<&mut str> for $Rc<str> {
+            fn from(value: &mut str) -> $Rc<str> { $Rc::clone_from_ref(value) }
+        }
+        impl From<crate::string::String> for $Rc<str> {
+            fn from(value: crate::string::String) -> $Rc<str> { $Rc::clone_from_ref(value.as_str()) }
+        }
+        impl<'a, B: ToOwned + ?Sized> From<Cow<'a, B>> for $Rc<B>
+        where
+            $Rc<B>: From<&'a B> + From<B::Owned>,
+        {
+            fn from(value: Cow<'a, B>) -> $Rc<B> {
+                match value {
+                    Cow::Borrowed(value) => $Rc::from(value),
+                    Cow::Owned(value) => $Rc::from(value),
+                }
+            }
+        }
+        impl From<$Rc<str>> for $Rc<[u8]> {
+            fn from(value: $Rc<str>) -> $Rc<[u8]> {
+                unsafe { $Rc::from_raw($Rc::into_raw(value) as *const [u8]) }
+            }
+        }
+        impl<T, const N: usize> TryFrom<$Rc<[T]>> for $Rc<[T; N]> {
+            type Error = $Rc<[T]>;
+            fn try_from(value: $Rc<[T]>) -> Result<$Rc<[T; N]>, $Rc<[T]>> {
+                if value.len() == N {
+                    unsafe { Ok($Rc::from_raw($Rc::into_raw(value) as *const [T; N])) }
+                } else {
+                    Err(value)
+                }
+            }
+        }
+        impl<T> crate::iter::FromIterator<T> for $Rc<[T]> {
+            fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> $Rc<[T]> {
+                let values: Vec<T> = iter.into_iter().collect();
+                $Rc::from(values)
+            }
+        }
+
+        impl<T> Weak<T> {
+            pub const fn new() -> Weak<T> {
+                Weak { $ptr: usize::MAX as *mut $Inner<T> }
+            }
+        }
+        impl<T: ?Sized> Weak<T> {
+            #[inline]
+            fn is_dangling(&self) -> bool {
+                self.$ptr as *const u8 as usize == usize::MAX
+            }
+            pub fn upgrade(&self) -> Option<$Rc<T>> {
+                if self.is_dangling() || !unsafe { (*self.$ptr).strong.increment_if_nonzero() } {
+                    return None;
+                }
+                Some($Rc { $ptr: self.$ptr })
+            }
+            pub fn strong_count(&self) -> usize {
+                if self.is_dangling() { 0 } else { unsafe { (*self.$ptr).strong.get() } }
+            }
+            pub fn weak_count(&self) -> usize {
+                if self.is_dangling() {
+                    return 0;
+                }
+                let inner = unsafe { &*self.$ptr };
+                let count = inner.weak.get();
+                if inner.strong.get() == 0 { 0 } else { count - 1 }
+            }
+            pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
+                crate::ptr::addr_eq(self.$ptr, other.$ptr)
+            }
+            pub fn as_ptr(&self) -> *const T {
+                if self.is_dangling() {
+                    self.$ptr as *const T
+                } else {
+                    unsafe { &raw const (*self.$ptr).value }
+                }
+            }
+            pub fn into_raw(self) -> *const T {
+                let ptr = self.as_ptr();
+                mem::forget(self);
+                ptr
+            }
+            pub unsafe fn from_raw(ptr: *const T) -> Weak<T> {
+                if ptr as *const u8 as usize == usize::MAX {
+                    Weak { $ptr: ptr as *mut $Inner<T> }
+                } else {
+                    unsafe { Weak { $ptr: __inner_of(ptr) } }
+                }
+            }
+        }
+        impl<T> Default for Weak<T> {
+            fn default() -> Weak<T> { Weak::new() }
+        }
+        impl<T: ?Sized> fmt::Debug for Weak<T> {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("(Weak)") }
+        }
+        impl<T: ?Sized> Clone for Weak<T> {
+            #[inline]
+            fn clone(&self) -> Weak<T> {
+                if !self.is_dangling() {
+                    unsafe { (*self.$ptr).weak.increment() };
+                }
+                Weak { $ptr: self.$ptr }
+            }
+        }
+        impl<T: ?Sized> Drop for Weak<T> {
+            #[inline]
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.is_dangling() && (*self.$ptr).weak.decrement() {
+                        crate::alloc::dealloc(self.$ptr as *mut u8, Layout::for_value_raw(self.$ptr));
+                    }
+                }
+            }
+        }
+    };
+}
+
 pub mod sync {
     pub mod atomic {
         use crate::cell::UnsafeCell;
@@ -881,700 +1347,59 @@ pub mod sync {
         lock.store(0, atomic::Ordering::Release);
     }
 
-    #[repr(C)]
-    pub struct ArcInner<T: ?Sized> {
-        pub strong: atomic::AtomicUsize,
-        pub weak: atomic::AtomicUsize,
-        pub value: T,
-    }
-
-    #[repr(transparent)]
-    pub struct Arc<T: ?Sized> {
-        pub __arc_ptr: *mut ArcInner<T>,
-    }
-
-    impl<T> Arc<T> {
-        pub fn new(value: T) -> Arc<T> {
-            let sz = crate::mem::size_of::<ArcInner<T>>();
-            let raw = unsafe {
-                if sz == 0 {
-                    crate::alloc::malloc(1)
-                } else {
-                    crate::alloc::alloc(crate::alloc::Layout::new::<ArcInner<T>>())
-                }
-            } as *mut ArcInner<T>;
-            unsafe {
-                crate::ptr::write(
-                    raw,
-                    ArcInner {
-                        strong: atomic::AtomicUsize::new(1),
-                        weak: atomic::AtomicUsize::new(1),
-                        value,
-                    },
-                );
-            }
-            Arc { __arc_ptr: raw }
-        }
-        pub fn new_cyclic<F: crate::ops::FnOnce(&Weak<T>) -> T>(data_fn: F) -> Arc<T> {
-            let raw = unsafe {
-                crate::alloc::alloc(crate::alloc::Layout::new::<ArcInner<T>>()) as *mut ArcInner<T>
-            };
-            unsafe {
-                crate::ptr::write(&mut (*raw).strong, atomic::AtomicUsize::new(0));
-                crate::ptr::write(&mut (*raw).weak, atomic::AtomicUsize::new(2));
-            }
-            let weak: Weak<T> = Weak { __arc_ptr: raw };
-            let value = data_fn(&weak);
-            unsafe {
-                crate::ptr::write(&mut (*raw).value, value);
-                (*raw).strong.store(1, atomic::Ordering::Release);
-            }
-            crate::mem::drop(weak);
-            Arc { __arc_ptr: raw }
-        }
-        pub fn new_uninit() -> Arc<crate::mem::MaybeUninit<T>> {
-            Arc::new(crate::mem::MaybeUninit::uninit())
-        }
-        pub fn new_uninit_slice(len: usize) -> Arc<[crate::mem::MaybeUninit<T>]> {
-            let elem_size = crate::mem::size_of::<T>();
-            let elem_align = crate::mem::align_of::<T>();
-            let min_hdr = 2 * crate::mem::size_of::<usize>();
-            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
-            let raw = unsafe {
-                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                    header + len * elem_size,
-                    header,
-                ))
-            };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                let fat = crate::ptr::slice_from_raw_parts(
-                    raw as *const crate::mem::MaybeUninit<T>,
-                    len,
-                );
-                Arc {
-                    __arc_ptr: crate::mem::transmute::<
-                        *const [crate::mem::MaybeUninit<T>],
-                        *mut ArcInner<[crate::mem::MaybeUninit<T>]>,
-                    >(fat),
-                }
-            }
-        }
-        pub fn new_zeroed_slice(len: usize) -> Arc<[crate::mem::MaybeUninit<T>]> {
-            let mut a = Arc::<T>::new_uninit_slice(len);
-            let elem_size = crate::mem::size_of::<T>();
-            if len > 0 && elem_size > 0 {
-                if let crate::option::Option::Some(sl) = Arc::get_mut(&mut a) {
-                    unsafe {
-                        crate::ptr::write_bytes(sl.as_mut_ptr() as *mut u8, 0, len * elem_size);
-                    }
-                }
-            }
-            a
-        }
-        pub fn pin(value: T) -> crate::pin::Pin<Arc<T>> {
-            crate::pin::Pin { pointer: Arc::new(value) }
-        }
-        pub fn make_mut(this: &mut Arc<T>) -> &mut T where T: crate::clone::Clone {
-            unsafe {
-                if (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) > 1 {
-                    let cloned = crate::clone::Clone::clone(&(*this.__arc_ptr).value);
-                    *this = Arc::new(cloned);
-                }
-                &mut (*this.__arc_ptr).value
-            }
-        }
-        pub fn try_unwrap(this: Arc<T>) -> crate::result::Result<T, Arc<T>> {
-            unsafe {
-                if (*this.__arc_ptr)
-                    .strong
-                    .compare_exchange(
-                        1,
-                        0,
-                        atomic::Ordering::Acquire,
-                        atomic::Ordering::Relaxed,
-                    )
-                    .is_ok()
-                {
-                    let p = this.__arc_ptr;
-                    let val = crate::ptr::read(&(*p).value as *const T);
-                    if (*p).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
-                        atomic::fence(atomic::Ordering::Acquire);
-                        crate::alloc::__dealloc_aligned(
-                            p as *mut u8,
-                            crate::mem::align_of::<ArcInner<T>>(),
-                        );
-                    }
-                    crate::mem::forget(this);
-                    crate::result::Result::Ok(val)
-                } else {
-                    crate::result::Result::Err(this)
-                }
-            }
-        }
-        pub fn into_inner(this: Arc<T>) -> crate::option::Option<T> {
-            match Arc::try_unwrap(this) {
-                crate::result::Result::Ok(v) => crate::option::Option::Some(v),
-                crate::result::Result::Err(_) => crate::option::Option::None,
-            }
-        }
-        pub fn unwrap_or_clone(this: Arc<T>) -> T where T: crate::clone::Clone {
-            match Arc::try_unwrap(this) {
-                crate::result::Result::Ok(v) => v,
-                crate::result::Result::Err(a) => crate::clone::Clone::clone(&*a),
-            }
-        }
-    }
-
-    impl<T: ?Sized> Arc<T> {
-        pub fn into_raw(this: Arc<T>) -> *const T {
-            let p = unsafe { &(*this.__arc_ptr).value as *const T };
-            crate::mem::forget(this);
-            p
-        }
-        pub fn as_ptr(this: &Arc<T>) -> *const T {
-            unsafe { &(*this.__arc_ptr).value as *const T }
-        }
-        pub unsafe fn from_raw(ptr: *const T) -> Arc<T> {
-            let a = crate::mem::align_of::<T>();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let off = if a > hdr { a } else { hdr };
-            let mut raw = ptr as *mut ArcInner<T>;
-            unsafe {
-                let data_slot = &mut raw as *mut *mut ArcInner<T> as *mut usize;
-                *data_slot = (*data_slot) - off;
-            }
-            Arc { __arc_ptr: raw }
-        }
-        pub unsafe fn increment_strong_count(ptr: *const T) {
-            let a = crate::mem::align_of::<T>();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let off = if a > hdr { a } else { hdr };
-            let mut raw = ptr as *mut ArcInner<T>;
-            unsafe {
-                let data_slot = &mut raw as *mut *mut ArcInner<T> as *mut usize;
-                *data_slot = (*data_slot) - off;
-                (*raw).strong.fetch_add(1, atomic::Ordering::Relaxed);
-            }
-        }
-        pub unsafe fn decrement_strong_count(ptr: *const T) {
-            let _ = unsafe { Arc::from_raw(ptr) };
-        }
+    /// A reference count of `Arc`. The value `usize::MAX` locks the count of `Weak` pointers.
+    pub struct __ArcCount(atomic::AtomicUsize);
+    impl __ArcCount {
+        const fn new(count: usize) -> __ArcCount { __ArcCount(atomic::AtomicUsize::new(count)) }
         #[inline]
-        pub fn strong_count(this: &Arc<T>) -> usize {
-            unsafe { (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) as usize }
-        }
+        fn get(&self) -> usize { self.0.load(atomic::Ordering::Acquire) }
         #[inline]
-        pub fn weak_count(this: &Arc<T>) -> usize {
-            unsafe {
-                let w = (*this.__arc_ptr).weak.load(atomic::Ordering::Acquire) as usize;
-                if w > 0 { w - 1 } else { 0 }
+        fn set(&self, count: usize) { self.0.store(count, atomic::Ordering::Release) }
+        #[inline]
+        fn increment(&self) {
+            if self.0.fetch_add(1, atomic::Ordering::Relaxed) > isize::MAX as usize {
+                crate::process::abort();
             }
         }
-        #[inline]
-        pub fn downgrade(this: &Arc<T>) -> Weak<T> {
-            unsafe {
-                (*this.__arc_ptr).weak.fetch_add(1, atomic::Ordering::Relaxed);
-            }
-            Weak { __arc_ptr: this.__arc_ptr }
-        }
-        #[inline]
-        pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
-            (this.__arc_ptr as *const u8 as usize) == (other.__arc_ptr as *const u8 as usize)
-        }
-        #[inline]
-        pub fn clone(this: &Arc<T>) -> Arc<T> {
-            unsafe {
-                (*this.__arc_ptr).strong.fetch_add(1, atomic::Ordering::Relaxed);
-            }
-            Arc { __arc_ptr: this.__arc_ptr }
-        }
-        pub fn get_mut(this: &mut Arc<T>) -> crate::option::Option<&mut T> {
-            unsafe {
-                if (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) == 1
-                    && (*this.__arc_ptr).weak.load(atomic::Ordering::Acquire) == 1
-                {
-                    crate::option::Option::Some(&mut (*this.__arc_ptr).value)
-                } else {
-                    crate::option::Option::None
+        /// Adds 1 unless the count is `excluded`; returns whether it did.
+        fn increment_unless(&self, excluded: usize) -> bool {
+            let mut count = self.0.load(atomic::Ordering::Relaxed);
+            while count != excluded {
+                let (acquire, relaxed) = (atomic::Ordering::Acquire, atomic::Ordering::Relaxed);
+                match self.0.compare_exchange_weak(count, count + 1, acquire, relaxed) {
+                    Ok(_) => return true,
+                    Err(now) => count = now,
                 }
             }
+            false
         }
-    }
-
-    impl<T: ?Sized> crate::clone::Clone for Arc<T> {
-        fn clone(&self) -> Arc<T> {
-            Arc::clone(self)
+        fn increment_when_unlocked(&self) {
+            while !self.increment_unless(usize::MAX) {
+                crate::hint::spin_loop();
+            }
         }
-    }
-
-    impl<T: ?Sized> crate::ops::Deref for Arc<T> {
-        type Target = T;
+        fn increment_if_nonzero(&self) -> bool { self.increment_unless(0) }
+        /// Whether the count is 0 now.
         #[inline]
-        fn deref(&self) -> &T {
-            unsafe { &(*self.__arc_ptr).value }
-        }
-    }
-
-    impl<T: crate::hash::Hash + ?Sized> crate::hash::Hash for Arc<T> {
-        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            crate::hash::Hash::hash(unsafe { &(*self.__arc_ptr).value }, state);
-        }
-    }
-
-    impl<T: crate::cmp::PartialEq + ?Sized> crate::cmp::PartialEq for Arc<T> {
-        fn eq(&self, other: &Arc<T>) -> bool {
-            unsafe { crate::cmp::PartialEq::eq(&(*self.__arc_ptr).value, &(*other.__arc_ptr).value) }
-        }
-    }
-
-    impl<T: crate::cmp::Eq + ?Sized> crate::cmp::Eq for Arc<T> {}
-
-    impl<T: crate::cmp::PartialOrd + ?Sized> crate::cmp::PartialOrd for Arc<T> {
-        fn partial_cmp(&self, other: &Arc<T>) -> crate::option::Option<crate::cmp::Ordering> {
-            unsafe { crate::cmp::PartialOrd::partial_cmp(&(*self.__arc_ptr).value, &(*other.__arc_ptr).value) }
-        }
-    }
-
-    impl<T: crate::cmp::Ord + ?Sized> crate::cmp::Ord for Arc<T> {
-        fn cmp(&self, other: &Arc<T>) -> crate::cmp::Ordering {
-            unsafe { crate::cmp::Ord::cmp(&(*self.__arc_ptr).value, &(*other.__arc_ptr).value) }
-        }
-    }
-
-    impl crate::convert::From<&str> for Arc<str> {
-        fn from(s: &str) -> Arc<str> {
-            let bs = s.as_bytes();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + len) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
-                }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
-                Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut ArcInner<str>>(fat) }
+        fn decrement(&self) -> bool {
+            if self.0.fetch_sub(1, atomic::Ordering::Release) != 1 {
+                return false;
             }
+            atomic::fence(atomic::Ordering::Acquire);
+            true
+        }
+        /// Replaces the count 1 by `count`; `false` for another count.
+        #[inline]
+        fn swap_if_one(&self, count: usize) -> bool {
+            let (acquire, relaxed) = (atomic::Ordering::Acquire, atomic::Ordering::Relaxed);
+            self.0.compare_exchange(1, count, acquire, relaxed).is_ok()
         }
     }
 
-    impl crate::convert::From<crate::string::String> for Arc<str> {
-        fn from(s: crate::string::String) -> Arc<str> {
-            <Arc<str> as crate::convert::From<&str>>::from(s.as_str())
-        }
-    }
-
-    impl crate::convert::From<&crate::ffi::OsStr> for Arc<crate::ffi::OsStr> {
-        fn from(s: &crate::ffi::OsStr) -> Arc<crate::ffi::OsStr> {
-            let bs = s.as_encoded_bytes();
-            let len = bs.len();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let raw = unsafe { crate::alloc::malloc(hdr + len) };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                if len > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, bs.as_ptr(), len);
-                }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const u8, len);
-                Arc { __arc_ptr: crate::mem::transmute::<*const [u8], *mut ArcInner<crate::ffi::OsStr>>(fat) }
-            }
-        }
-    }
-
-    impl crate::convert::From<crate::ffi::OsString> for Arc<crate::ffi::OsStr> {
-        fn from(s: crate::ffi::OsString) -> Arc<crate::ffi::OsStr> {
-            <Arc<crate::ffi::OsStr> as crate::convert::From<&crate::ffi::OsStr>>::from(s.as_os_str())
-        }
-    }
-
-    impl<T: ?Sized> crate::convert::AsRef<T> for Arc<T> {
-        fn as_ref(&self) -> &T {
-            unsafe { &(*self.__arc_ptr).value }
-        }
-    }
-
-    impl<T: crate::fmt::Debug + ?Sized> crate::fmt::Debug for Arc<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            unsafe { crate::fmt::Debug::fmt(&(*self.__arc_ptr).value, f) }
-        }
-    }
-
-    impl<T> Arc<crate::mem::MaybeUninit<T>> {
-        pub unsafe fn assume_init(self) -> Arc<T> {
-            unsafe { Arc::from_raw(Arc::into_raw(self) as *const T) }
-        }
-    }
-
-    impl<T> Arc<[crate::mem::MaybeUninit<T>]> {
-        pub unsafe fn assume_init(self) -> Arc<[T]> {
-            let ptr = self.__arc_ptr;
-            crate::mem::forget(self);
-            Arc {
-                __arc_ptr: unsafe {
-                    crate::mem::transmute::<
-                        *mut ArcInner<[crate::mem::MaybeUninit<T>]>,
-                        *mut ArcInner<[T]>,
-                    >(ptr)
-                },
-            }
-        }
-    }
-
-    impl<T: ?Sized> crate::fmt::Pointer for Arc<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            let p: *const u8 = unsafe { &(*self.__arc_ptr).value as *const T as *const u8 };
-            crate::fmt::Pointer::fmt(&p, f)
-        }
-    }
-
-    impl<T: crate::fmt::Display + ?Sized> crate::fmt::Display for Arc<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            unsafe { crate::fmt::Display::fmt(&(*self.__arc_ptr).value, f) }
-        }
-    }
+    __shared_pointer!(Arc, ArcInner, __arc_ptr, __ArcCount);
 
     impl<T: ?Sized + crate::error::Error> crate::error::Error for Arc<T> {
-        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
-            unsafe { crate::error::Error::source(&(*self.__arc_ptr).value) }
-        }
-    }
-
-    impl<T: crate::clone::Clone> crate::convert::From<&[T]> for Arc<[T]> {
-        fn from(s: &[T]) -> Arc<[T]> {
-            let len = s.len();
-            let elem_size = crate::mem::size_of::<T>();
-            let elem_align = crate::mem::align_of::<T>();
-            let min_hdr = 2 * crate::mem::size_of::<usize>();
-            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
-            let raw = unsafe {
-                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                    header + len * elem_size,
-                    header,
-                ))
-            };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                let dst = ((raw as usize) + header) as *mut T;
-                let mut i: usize = 0;
-                while i < len {
-                    crate::ptr::write(dst.add(i), crate::clone::Clone::clone(&s[i]));
-                    i += 1;
-                }
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
-                Arc { __arc_ptr: crate::mem::transmute::<*const [T], *mut ArcInner<[T]>>(fat) }
-            }
-        }
-    }
-
-    impl<T: crate::clone::Clone> crate::convert::From<&mut [T]> for Arc<[T]> {
-        fn from(s: &mut [T]) -> Arc<[T]> {
-            <Arc<[T]> as crate::convert::From<&[T]>>::from(&*s)
-        }
-    }
-
-    impl<T, const N: usize> crate::convert::From<[T; N]> for Arc<[T]> {
-        fn from(arr: [T; N]) -> Arc<[T]> {
-            let elem_size = crate::mem::size_of::<T>();
-            let elem_align = crate::mem::align_of::<T>();
-            let min_hdr = 2 * crate::mem::size_of::<usize>();
-            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
-            let raw = unsafe {
-                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                    header + N * elem_size,
-                    header,
-                ))
-            };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                let dst = ((raw as usize) + header) as *mut T;
-                let arr = crate::mem::ManuallyDrop::new(arr);
-                crate::ptr::copy_nonoverlapping(arr.as_ptr(), dst, N);
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, N);
-                Arc { __arc_ptr: crate::mem::transmute::<*const [T], *mut ArcInner<[T]>>(fat) }
-            }
-        }
-    }
-
-    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&[T; N]> for Arc<[T]> {
-        fn from(s: &[T; N]) -> Arc<[T]> {
-            <Arc<[T]> as crate::convert::From<&[T]>>::from(&s[..])
-        }
-    }
-
-    impl<T: crate::clone::Clone, const N: usize> crate::convert::From<&mut [T; N]> for Arc<[T]> {
-        fn from(s: &mut [T; N]) -> Arc<[T]> {
-            <Arc<[T]> as crate::convert::From<&[T]>>::from(&s[..])
-        }
-    }
-
-    impl<T> crate::convert::From<crate::vec::Vec<T>> for Arc<[T]> {
-        fn from(mut v: crate::vec::Vec<T>) -> Arc<[T]> {
-            let len = v.len();
-            let elem_size = crate::mem::size_of::<T>();
-            let elem_align = crate::mem::align_of::<T>();
-            let min_hdr = 2 * crate::mem::size_of::<usize>();
-            let header = if elem_align > min_hdr { elem_align } else { min_hdr };
-            let raw = unsafe {
-                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
-                    header + len * elem_size,
-                    header,
-                ))
-            };
-            unsafe {
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                let dst = ((raw as usize) + header) as *mut T;
-                if len > 0 && elem_size > 0 {
-                    crate::alloc::memcpy(dst as *mut u8, v.as_ptr() as *const u8, len * elem_size);
-                }
-                v.__len = 0;
-                let fat = crate::ptr::slice_from_raw_parts(raw as *const T, len);
-                Arc { __arc_ptr: crate::mem::transmute::<*const [T], *mut ArcInner<[T]>>(fat) }
-            }
-        }
-    }
-
-    impl<T> crate::iter::FromIterator<T> for Arc<[T]> {
-        fn from_iter<I: crate::iter::IntoIterator<Item = T>>(iter: I) -> Arc<[T]> {
-            let v: crate::vec::Vec<T> = <crate::vec::Vec<T> as crate::iter::FromIterator<T>>::from_iter(iter);
-            <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(v)
-        }
-    }
-
-    impl<T> crate::convert::From<T> for Arc<T> {
-        fn from(v: T) -> Arc<T> {
-            Arc::new(v)
-        }
-    }
-
-    impl<T: ?Sized> crate::convert::From<crate::boxed::Box<T>> for Arc<T> {
-        fn from(b: crate::boxed::Box<T>) -> Arc<T> {
-            let mut p: *mut T = crate::boxed::Box::into_raw(b);
-            unsafe {
-                let sz = crate::mem::size_of_val_raw(p as *const T);
-                let align = crate::mem::align_of_val_raw(p as *const T);
-                let min_hdr = 2 * crate::mem::size_of::<usize>();
-                let hdr = if align > min_hdr { align } else { min_hdr };
-                let raw = crate::alloc::alloc(
-                    crate::alloc::Layout::from_size_align_unchecked(hdr + sz, hdr),
-                );
-                *(raw as *mut usize) = 1;
-                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
-                let src_data = *(&p as *const *mut T as *const *mut u8);
-                if sz > 0 {
-                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, src_data as *const u8, sz);
-                    crate::alloc::__dealloc_aligned(src_data, align);
-                }
-                *(&mut p as *mut *mut T as *mut *mut u8) = raw;
-                Arc { __arc_ptr: crate::mem::transmute_copy(&p) }
-            }
-        }
-    }
-
-    impl<T> crate::convert::From<crate::boxed::Box<[T]>> for Arc<[T]> {
-        fn from(b: crate::boxed::Box<[T]>) -> Arc<[T]> {
-            <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(b.into_vec())
-        }
-    }
-
-    impl crate::convert::From<crate::boxed::Box<str>> for Arc<str> {
-        fn from(b: crate::boxed::Box<str>) -> Arc<str> {
-            <Arc<str> as crate::convert::From<&str>>::from(&*b)
-        }
-    }
-
-    impl crate::convert::From<crate::borrow::Cow<str>> for Arc<str> {
-        fn from(c: crate::borrow::Cow<str>) -> Arc<str> {
-            <Arc<str> as crate::convert::From<&str>>::from(&*c)
-        }
-    }
-
-    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<[T]>> for Arc<[T]> {
-        fn from(c: crate::borrow::Cow<[T]>) -> Arc<[T]> {
-            match c {
-                crate::borrow::Cow::Borrowed(s) => <Arc<[T]> as crate::convert::From<&[T]>>::from(s),
-                crate::borrow::Cow::Owned(v) => <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(v),
-            }
-        }
-    }
-
-    impl crate::default::Default for Arc<str> {
-        fn default() -> Arc<str> {
-            <Arc<str> as crate::convert::From<&str>>::from("")
-        }
-    }
-
-    impl<T> crate::default::Default for Arc<[T]> {
-        fn default() -> Arc<[T]> {
-            <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(crate::vec::Vec::<T>::new())
-        }
-    }
-
-    impl<T: crate::default::Default> crate::default::Default for Arc<T> {
-        fn default() -> Arc<T> {
-            Arc::new(T::default())
-        }
-    }
-
-    impl Arc<dyn crate::any::Any> {
-        pub fn downcast<T: crate::any::Any>(
-            self,
-        ) -> crate::result::Result<Arc<T>, Arc<dyn crate::any::Any>> {
-            let tid = unsafe { (&(*self.__arc_ptr).value).type_id() };
-            if tid == crate::any::TypeId::of::<T>() {
-                let raw: *mut ArcInner<T> = self.__arc_ptr as *mut ArcInner<T>;
-                crate::mem::forget(self);
-                crate::result::Result::Ok(Arc { __arc_ptr: raw })
-            } else {
-                crate::result::Result::Err(self)
-            }
-        }
-    }
-
-    impl<T: ?Sized> crate::ops::Drop for Arc<T> {
-        fn drop(&mut self) {
-            unsafe {
-                if (*self.__arc_ptr).strong.fetch_sub(1, atomic::Ordering::Release) == 1 {
-                    atomic::fence(atomic::Ordering::Acquire);
-                    let align = crate::mem::align_of_val_raw(self.__arc_ptr as *const ArcInner<T>);
-                    crate::ptr::drop_in_place(&mut (*self.__arc_ptr).value as *mut T);
-                    if (*self.__arc_ptr).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
-                        atomic::fence(atomic::Ordering::Acquire);
-                        crate::alloc::__dealloc_aligned(self.__arc_ptr as *mut u8, align);
-                    }
-                }
-            }
-        }
-    }
-
-    pub struct Weak<T: ?Sized> {
-        pub __arc_ptr: *mut ArcInner<T>,
-    }
-
-    impl<T> Weak<T> {
-        pub const fn new() -> Weak<T> {
-            Weak {
-                __arc_ptr: 0 as *mut ArcInner<T>,
-            }
-        }
-        #[inline]
-        pub fn as_ptr(&self) -> *const T {
-            if (self.__arc_ptr as *const u8 as usize) == 0 {
-                0 as *const T
-            } else {
-                unsafe { &(*self.__arc_ptr).value as *const T }
-            }
-        }
-        pub fn into_raw(self) -> *const T {
-            let p = self.as_ptr();
-            crate::mem::forget(self);
-            p
-        }
-        pub unsafe fn from_raw(ptr: *const T) -> Weak<T> {
-            let a = crate::mem::align_of::<T>();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let off = if a > hdr { a } else { hdr };
-            if (ptr as usize) <= off {
-                Weak {
-                    __arc_ptr: 0 as *mut ArcInner<T>,
-                }
-            } else {
-                let raw = ((ptr as usize) - off) as *mut ArcInner<T>;
-                Weak { __arc_ptr: raw }
-            }
-        }
-    }
-
-    impl<T: ?Sized> Weak<T> {
-        pub fn upgrade(&self) -> crate::option::Option<Arc<T>> {
-            if (self.__arc_ptr as *const u8 as usize) == 0 {
-                return crate::option::Option::None;
-            }
-            unsafe {
-                let mut cur = (*self.__arc_ptr).strong.load(atomic::Ordering::Relaxed);
-                loop {
-                    if cur == 0 {
-                        return crate::option::Option::None;
-                    }
-                    match (*self.__arc_ptr).strong.compare_exchange_weak(
-                        cur,
-                        cur + 1,
-                        atomic::Ordering::Acquire,
-                        atomic::Ordering::Relaxed,
-                    ) {
-                        crate::result::Result::Ok(_) => {
-                            return crate::option::Option::Some(Arc {
-                                __arc_ptr: self.__arc_ptr,
-                            });
-                        }
-                        crate::result::Result::Err(obs) => cur = obs,
-                    }
-                }
-            }
-        }
-        pub fn strong_count(&self) -> usize {
-            if (self.__arc_ptr as *const u8 as usize) == 0 {
-                0
-            } else {
-                unsafe { (*self.__arc_ptr).strong.load(atomic::Ordering::Acquire) as usize }
-            }
-        }
-        pub fn weak_count(&self) -> usize {
-            if (self.__arc_ptr as *const u8 as usize) == 0 {
-                0
-            } else {
-                unsafe {
-                    let s = (*self.__arc_ptr).strong.load(atomic::Ordering::Acquire);
-                    let w = (*self.__arc_ptr).weak.load(atomic::Ordering::Acquire) as usize;
-                    if s == 0 { 0 } else if w > 0 { w - 1 } else { 0 }
-                }
-            }
-        }
-        pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
-            (self.__arc_ptr as *const u8 as usize) == (other.__arc_ptr as *const u8 as usize)
-        }
-    }
-
-    impl<T> crate::default::Default for Weak<T> {
-        fn default() -> Weak<T> {
-            Weak::new()
-        }
-    }
-    impl<T: ?Sized> crate::fmt::Debug for Weak<T> {
-        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-            f.write_str("(Weak)")
-        }
-    }
-    impl<T: ?Sized> crate::clone::Clone for Weak<T> {
-        fn clone(&self) -> Weak<T> {
-            if (self.__arc_ptr as *const u8 as usize) != 0 {
-                unsafe {
-                    (*self.__arc_ptr).weak.fetch_add(1, atomic::Ordering::Relaxed);
-                }
-            }
-            Weak {
-                __arc_ptr: self.__arc_ptr,
-            }
-        }
-    }
-    impl<T: ?Sized> crate::ops::Drop for Weak<T> {
-        fn drop(&mut self) {
-            if (self.__arc_ptr as *const u8 as usize) != 0 {
-                unsafe {
-                    if (*self.__arc_ptr).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
-                        atomic::fence(atomic::Ordering::Acquire);
-                        let align = crate::mem::align_of_val_raw(self.__arc_ptr as *const ArcInner<T>);
-                        crate::alloc::__dealloc_aligned(self.__arc_ptr as *mut u8, align);
-                    }
-                }
-            }
-        }
+        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).source() }
     }
 
     pub struct PoisonError<T> {
@@ -2155,13 +1980,6 @@ pub mod sync {
         init: crate::cell::UnsafeCell<crate::option::Option<F>>,
     }
     impl<T, F> LazyLock<T, F> {
-        pub const fn new(f: F) -> LazyLock<T, F> {
-            LazyLock {
-                state: atomic::AtomicU8::new(0),
-                val: crate::cell::UnsafeCell::new(crate::option::Option::None),
-                init: crate::cell::UnsafeCell::new(crate::option::Option::Some(f)),
-            }
-        }
         #[inline]
         pub fn get(this: &LazyLock<T, F>) -> crate::option::Option<&T> {
             if this.state.load(atomic::Ordering::Acquire) == 2 {
@@ -2180,6 +1998,13 @@ pub mod sync {
         }
     }
     impl<T, F: FnOnce() -> T> LazyLock<T, F> {
+        pub const fn new(f: F) -> LazyLock<T, F> {
+            LazyLock {
+                state: atomic::AtomicU8::new(0),
+                val: crate::cell::UnsafeCell::new(crate::option::Option::None),
+                init: crate::cell::UnsafeCell::new(crate::option::Option::Some(f)),
+            }
+        }
         #[cold]
         #[inline(never)]
         fn force_cold(this: &LazyLock<T, F>) -> &T {

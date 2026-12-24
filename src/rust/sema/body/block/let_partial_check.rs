@@ -1170,7 +1170,8 @@ impl<'a> BodyChecker<'a> {
             r?
         } else if ann_ty.is_none()
             && hint_ty.is_none()
-            && self.solved_call_hints.is_empty()
+            && !self.in_solved_tree
+            && self.body_types.is_none()
             && matches!(
                 ie.kind,
                 ExprKind::Call { .. }
@@ -1190,9 +1191,16 @@ impl<'a> BodyChecker<'a> {
             )
             && !solved.is_empty()
         {
-            self.solved_call_hints = solved;
+            let saved_hints = core::mem::take(&mut self.solved_call_hints);
+            let saved_in_tree = self.in_solved_tree;
+            self.solved_call_hints = saved_hints.clone();
+            for (k, v) in solved {
+                self.solved_call_hints.entry(k).or_insert(v);
+            }
+            self.in_solved_tree = true;
             let r = self.check_expr(ie, None);
-            self.solved_call_hints.clear();
+            self.solved_call_hints = saved_hints;
+            self.in_solved_tree = saved_in_tree;
             r?
         } else {
             self.check_expr(ie, ann_ty.or(hint_ty))?

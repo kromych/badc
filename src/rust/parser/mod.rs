@@ -1222,10 +1222,17 @@ impl<'a> Parser<'a> {
             && let Some(target) = self.proc_macro_aliases.get(&trimmed[0])
         {
             target.clone()
-        } else if trimmed.len() == 2
+        } else if trimmed.len() >= 2
             && (matches!(trimmed[0].as_str(), "crate" | "self" | "super")
                 || self.crate_name.is_some_and(|cn| cn == trimmed[0]))
-            && let Some(target) = self.proc_macro_aliases.get(&trimmed[1])
+            && let Some(target) = {
+                let qkey = trimmed[1..].join("::");
+                self.proc_macro_aliases.get(&qkey).or_else(|| {
+                    (trimmed.len() == 2)
+                        .then(|| self.proc_macro_aliases.get(&trimmed[1]))
+                        .flatten()
+                })
+            }
         {
             target.clone()
         } else if trimmed.len() >= 2
@@ -1238,16 +1245,53 @@ impl<'a> Parser<'a> {
         } else {
             trimmed.to_vec()
         };
+        let is_punct_str = |s: &str| -> bool {
+            !s.is_empty()
+                && s.bytes().all(|b| {
+                    matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'*'
+                            | b'+'
+                            | b','
+                            | b'-'
+                            | b'.'
+                            | b'/'
+                            | b':'
+                            | b';'
+                            | b'<'
+                            | b'='
+                            | b'>'
+                            | b'?'
+                            | b'@'
+                            | b'^'
+                            | b'|'
+                            | b'~'
+                    )
+                })
+        };
         let mut arg_src = String::new();
+        let mut prev_end: Option<u32> = None;
+        let mut prev_punct = false;
+        let mut prev_slash = false;
         for tok in arg_toks {
             match tok.kind {
                 TokenKind::Eof => continue,
                 TokenKind::FragOpen(_) => {
                     arg_src.push('\x02');
+                    prev_end = None;
+                    prev_punct = false;
+                    prev_slash = false;
                     continue;
                 }
                 TokenKind::FragClose(_) => {
                     arg_src.push('\x03');
+                    prev_end = None;
+                    prev_punct = false;
+                    prev_slash = false;
                     continue;
                 }
                 _ => {}
@@ -1278,10 +1322,19 @@ impl<'a> Parser<'a> {
             if s.is_empty() {
                 continue;
             }
-            if !arg_src.is_empty() {
+            let cur_punct = is_punct_str(&s);
+            let join_punct = prev_punct
+                && cur_punct
+                && prev_end == Some(tok.span.start)
+                && tok.span.start > 0
+                && !(prev_slash && (s.starts_with('/') || s.starts_with('*')));
+            if !arg_src.is_empty() && !join_punct {
                 arg_src.push(' ');
             }
             arg_src.push_str(&s);
+            prev_end = (tok.span.end > 0).then_some(tok.span.end);
+            prev_punct = cur_punct;
+            prev_slash = s.ends_with('/');
         }
         let Some(expanded_src) = expander(&resolved, &arg_src) else {
             return Ok(None);
@@ -1353,6 +1406,14 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn lookup_macro_path(&self, segs: &[String]) -> Option<MacroDef> {
+        self.lookup_macro_path_ex(segs, true)
+    }
+
+    pub(crate) fn lookup_macro_path_ex(
+        &self,
+        segs: &[String],
+        allow_unqual_submod_fallback: bool,
+    ) -> Option<MacroDef> {
         let trimmed: &[String] = if segs.first().is_some_and(String::is_empty) {
             &segs[1..]
         } else {
@@ -1474,16 +1535,6 @@ impl<'a> Parser<'a> {
             if is_reexported_std_builtin() {
                 return None;
             }
-            if let Some(def) = self.lookup_macro(last) {
-                return Some(def);
-            }
-            if let Some(cname) = self.crate_name
-                && let Some(ext) = self.extern_macros
-                && let Some(crate_macros) = ext.get(cname)
-                && let Some(def) = crate_macros.get(last)
-            {
-                return Some(def.clone());
-            }
             if let Some(ext) = self.extern_macros {
                 for mid in trimmed[1..trimmed.len() - 1].iter().rev() {
                     let eff_mid = self.crate_aliases.get(mid).unwrap_or(mid);
@@ -1493,6 +1544,19 @@ impl<'a> Parser<'a> {
                         return Some(def.clone());
                     }
                 }
+            }
+            if resolved.len() >= 2 && !allow_unqual_submod_fallback {
+                return None;
+            }
+            if let Some(def) = self.lookup_macro(last) {
+                return Some(def);
+            }
+            if let Some(cname) = self.crate_name
+                && let Some(ext) = self.extern_macros
+                && let Some(crate_macros) = ext.get(cname)
+                && let Some(def) = crate_macros.get(last)
+            {
+                return Some(def.clone());
             }
             return None;
         }
@@ -1522,6 +1586,9 @@ impl<'a> Parser<'a> {
                     return Some(def);
                 }
                 if is_reexported_std_builtin() {
+                    return None;
+                }
+                if trimmed.len() >= 3 && !allow_unqual_submod_fallback {
                     return None;
                 }
                 if let Some(def) = crate_macros.get(last) {
@@ -1583,6 +1650,16 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if let Some(cname) = self.crate_name
+            && let Some(ext) = self.extern_macros
+            && let Some(crate_macros) = ext.get(cname)
+            && let Some(def) = lookup_qualified(crate_macros, trimmed)
+        {
+            return Some(def);
+        }
+        if !allow_unqual_submod_fallback {
+            return None;
+        }
         // Submodule-reexported macro in the current crate (e.g. `log::warn!` via
         // `use crate::log; pub mod log { pub use std::eprintln as warn; }`).
         if let Some(def) = self.lookup_macro(last) {
@@ -1591,13 +1668,9 @@ impl<'a> Parser<'a> {
         if let Some(cname) = self.crate_name
             && let Some(ext) = self.extern_macros
             && let Some(crate_macros) = ext.get(cname)
+            && let Some(def) = crate_macros.get(last)
         {
-            if let Some(def) = lookup_qualified(crate_macros, trimmed) {
-                return Some(def);
-            }
-            if let Some(def) = crate_macros.get(last) {
-                return Some(def.clone());
-            }
+            return Some(def.clone());
         }
         None
     }

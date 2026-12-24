@@ -755,10 +755,7 @@ impl Sema {
         attrs: &[Attr],
     ) -> FnId {
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = f
-            .abi
-            .as_deref()
-            .is_some_and(|a| matches!(a, "C" | "C-unwind" | "system" | "system-unwind"));
+        let is_c_abi = is_c_abi(f.abi.as_deref());
         let is_exported = has_export_attr(attrs);
         let prefix = if let Some(st) = self_ty {
             let tn = self.types.type_name(st);
@@ -780,9 +777,7 @@ impl Sema {
         };
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
-        if has_attr(attrs, "track_caller") {
-            self.track_caller_fns.insert(fid);
-        }
+        self.record_fn_attrs(fid, attrs);
 
         self.fn_sigs.push(FnSig {
             name: f.name.clone(),
@@ -827,10 +822,7 @@ impl Sema {
         attrs: &[Attr],
     ) -> Result<FnId, RustError> {
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = f
-            .abi
-            .as_deref()
-            .is_some_and(|a| matches!(a, "C" | "C-unwind" | "system" | "system-unwind"));
+        let is_c_abi = is_c_abi(f.abi.as_deref());
         let is_exported = has_export_attr(attrs);
         let prefix = if let Some(st) = self_ty {
             let tn = self.types.type_name(st);
@@ -850,9 +842,7 @@ impl Sema {
         };
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
-        if has_attr(attrs, "track_caller") {
-            self.track_caller_fns.insert(fid);
-        }
+        self.record_fn_attrs(fid, attrs);
 
         let mut param_tys = Vec::new();
         let mut self_param = None;
@@ -2167,6 +2157,7 @@ impl Sema {
                     ItemKind::Fn(f) => {
                         let fid =
                             self.reserve_fn(imp.mod_id, imp.file, Some(target_ty), f, &item.attrs);
+                        self.inherent_method_vis.insert(fid, (item.vis, imp.mod_id));
                         self.insert_inherent_method(target_ty, f.name.clone(), fid);
                     }
                     ItemKind::Const(c) => {

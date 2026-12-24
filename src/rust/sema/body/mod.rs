@@ -36,6 +36,8 @@ use crate::rust::types::*;
 use super::closures::CapturedEnv;
 use super::const_eval::ConstVal;
 use super::generics::*;
+use super::infer_cx::solve_body::solve_body_types;
+use super::infer_cx::solve_expr::{ExprKey, SolvedCallMap, SolvedExprHint, pat_key};
 use super::{PendingFn, Sema};
 
 pub(super) use ast_util::type_expr_has_infer;
@@ -45,9 +47,6 @@ use ast_util::{
 };
 use block::patch_provisional_either_block;
 pub(super) use block::patch_provisional_either_expr;
-
-pub(super) type LocalConstRestore = (String, Option<(ConstVal, TypeId)>);
-pub(super) type LocalStaticRestore = (String, Option<(GlobalId, TypeId)>);
 
 pub(super) struct LoopCtx {
     pub(super) label: Option<String>,
@@ -176,13 +175,6 @@ pub(super) struct BodyChecker<'a> {
     pub(super) uninit_locals: alloc::collections::BTreeSet<LocalId>,
     pub(super) scopes: Vec<BTreeMap<String, LocalId>>,
     pub(super) local_consts: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
-    pub(super) local_const_restores: Vec<Vec<LocalConstRestore>>,
-    pub(super) local_type_restores: Vec<Vec<(String, Option<TypeId>)>>,
-    pub(super) local_fn_restores: Vec<Vec<(String, Option<FnId>)>>,
-    pub(super) local_extern_fn_restores: Vec<Vec<(String, Option<ExternFnId>)>>,
-    pub(super) local_static_restores: Vec<Vec<LocalStaticRestore>>,
-    pub(super) local_submod_restores: Vec<Vec<(String, Option<usize>)>>,
-    pub(super) local_mod_restores: Vec<Option<super::ModuleScope>>,
     pub(super) or_pat_bindings: Option<BTreeMap<String, LocalId>>,
     pub(super) loops: Vec<LoopCtx>,
     pub(super) captured_env: Option<CapturedEnv>,
@@ -211,8 +203,11 @@ pub(super) struct BodyChecker<'a> {
     pub(super) rechecking_deferred_block: bool,
     pub(super) deferred_recheck_closures: BTreeMap<DeferredClosureKey, TypeId>,
     pub(super) cur_local_block_span: Span,
-    pub(super) solved_call_hints: crate::rust::sema::infer_cx::solve_expr::SolvedCallMap,
+    pub(super) solved_call_hints: SolvedCallMap,
+    /// The types of the whole function body, when they were solved before this check.
+    pub(super) body_types: Option<alloc::rc::Rc<SolvedCallMap>>,
     pub(super) current_expr_key: usize,
+    pub(super) in_solved_tree: bool,
 }
 
 pub(super) type DeferredClosureKey = (FileId, Span, Vec<TypeId>, Vec<(String, TypeId)>);
@@ -229,9 +224,50 @@ pub(super) struct DeferredEmptyVec {
 }
 
 impl Sema {
+    /// Checks a function body. When the types an expression needs come from elsewhere in the
+    /// body and the first pass fails, a second pass checks it with the types of the whole
+    /// body solved first.
     pub(super) fn check_fn_body(&mut self, pf: PendingFn) -> Result<HirFn, RustError> {
+        let queued = self.mono_worklist.len();
+        let solve_first = std::env::var_os("BADC_RUST_SOLVE_FIRST").is_some();
+        let debug = std::env::var_os("BADC_RUST_INFER_DEBUG").is_some();
+        let err = match self.check_fn_body_pass(&pf, solve_first) {
+            Ok(f) => return Ok(f),
+            Err(e) => e,
+        };
+        self.discard_mono_worklist_from(queued);
+        let second = self.check_fn_body_pass(&pf, !solve_first);
+        if debug {
+            let solved = if solve_first {
+                Some(&err)
+            } else {
+                second.as_ref().err()
+            };
+            let guessed_ok = if solve_first { second.is_ok() } else { false };
+            if let Some(e) = solved {
+                let path = &self.files[pf.file.0 as usize].path;
+                std::eprintln!(
+                    "infer-debug: guessed_ok={guessed_ok} `{}` {path}:{:?}: {}",
+                    pf.decl.name,
+                    e.span,
+                    e.message
+                );
+            }
+        }
+        if solve_first {
+            second
+        } else {
+            second.map_err(|_| err)
+        }
+    }
+
+    fn check_fn_body_pass(
+        &mut self,
+        pf: &PendingFn,
+        solve_first: bool,
+    ) -> Result<HirFn, RustError> {
         let sig = self.fn_sigs[pf.fn_id.0 as usize].clone();
-        let body_ast = pf.decl.body.ok_or_else(|| {
+        let body_ast = pf.decl.body.clone().ok_or_else(|| {
             RustError::new(
                 Phase::Sema,
                 pf.decl.span,
@@ -1868,13 +1904,6 @@ impl Sema {
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
             local_consts: vec![BTreeMap::new()],
-            local_const_restores: vec![Vec::new()],
-            local_type_restores: vec![Vec::new()],
-            local_fn_restores: vec![Vec::new()],
-            local_extern_fn_restores: vec![Vec::new()],
-            local_static_restores: vec![Vec::new()],
-            local_submod_restores: vec![Vec::new()],
-            local_mod_restores: vec![None],
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -1904,7 +1933,9 @@ impl Sema {
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
             solved_call_hints: BTreeMap::new(),
+            body_types: None,
             current_expr_key: 0,
+            in_solved_tree: false,
         };
 
         // Bind parameters (including pattern destructuring in parameter lists).
@@ -1958,6 +1989,12 @@ impl Sema {
             None
         };
         let exp_body = if is_rpit { None } else { Some(sig.ret) };
+        if solve_first {
+            let queued = bc.sema.mono_worklist.len();
+            let types = solve_body_types(&mut bc, &body_ast, exp_body);
+            bc.sema.discard_mono_worklist_from(queued);
+            bc.body_types = Some(alloc::rc::Rc::new(types));
+        }
         let pre_rpit_wl = bc.sema.mono_worklist.len();
         let mut body = bc.check_block(&body_ast, exp_body)?;
         let final_ret = if is_rpit {
@@ -2128,13 +2165,6 @@ impl<'a> BodyChecker<'a> {
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
             local_consts: vec![BTreeMap::new()],
-            local_const_restores: vec![Vec::new()],
-            local_type_restores: vec![Vec::new()],
-            local_fn_restores: vec![Vec::new()],
-            local_extern_fn_restores: vec![Vec::new()],
-            local_static_restores: vec![Vec::new()],
-            local_submod_restores: vec![Vec::new()],
-            local_mod_restores: vec![None],
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -2164,7 +2194,9 @@ impl<'a> BodyChecker<'a> {
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
             solved_call_hints: BTreeMap::new(),
+            body_types: None,
             current_expr_key: 0,
+            in_solved_tree: false,
         }
     }
 
@@ -2212,100 +2244,32 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
+    /// What inference found for the expression or pattern at `key`.
+    pub(super) fn solved_hint(&self, key: ExprKey) -> Option<&SolvedExprHint> {
+        let body = self.body_types.as_ref().and_then(|m| m.get(&key));
+        body.or_else(|| self.solved_call_hints.get(&key))
+    }
+
+    /// The type of the expression or pattern at `key` when the whole body was solved. That of
+    /// one that diverges says nothing about the value wanted there.
+    pub(super) fn body_type(&self, key: ExprKey) -> Option<TypeId> {
+        let hint = self.body_types.as_ref()?.get(&key)?;
+        hint.expected_ty.filter(|&t| t != TY_NEVER)
+    }
+
+    /// Whether a statement or expression is to be solved on its own.
+    pub(super) fn solves_locally(&self) -> bool {
+        self.body_types.is_none() && self.solved_call_hints.is_empty()
+    }
+
     fn push_scope(&mut self) {
         self.scopes.push(BTreeMap::new());
         self.local_consts.push(BTreeMap::new());
-        self.local_const_restores.push(Vec::new());
-        self.local_type_restores.push(Vec::new());
-        self.local_fn_restores.push(Vec::new());
-        self.local_extern_fn_restores.push(Vec::new());
-        self.local_static_restores.push(Vec::new());
-        self.local_submod_restores.push(Vec::new());
-        self.local_mod_restores.push(None);
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
         self.local_consts.pop();
-        if let Some(Some(saved_mod)) = self.local_mod_restores.pop() {
-            self.sema.modules[self.mod_id] = saved_mod;
-            self.sema.invalidate_mod_in_scope_traits(self.mod_id);
-            self.sema
-                .glob_sync_lens
-                .retain(|&(m, _, _), _| m != self.mod_id);
-        }
-        if let Some(restores) = self.local_const_restores.pop() {
-            for (name, prev) in restores.into_iter().rev() {
-                match prev {
-                    Some(c) => {
-                        self.sema.modules[self.mod_id].consts.insert(name, c);
-                    }
-                    None => {
-                        self.sema.modules[self.mod_id].consts.remove(&name);
-                    }
-                }
-            }
-        }
-        if let Some(restores) = self.local_type_restores.pop() {
-            for (name, prev) in restores.into_iter().rev() {
-                match prev {
-                    Some(tid) => {
-                        self.sema.modules[self.mod_id].types.insert(name, tid);
-                    }
-                    None => {
-                        self.sema.modules[self.mod_id].types.remove(&name);
-                    }
-                }
-            }
-        }
-        if let Some(restores) = self.local_fn_restores.pop() {
-            for (name, prev) in restores.into_iter().rev() {
-                match prev {
-                    Some(fid) => {
-                        self.sema.modules[self.mod_id].fns.insert(name, fid);
-                    }
-                    None => {
-                        self.sema.modules[self.mod_id].fns.remove(&name);
-                    }
-                }
-            }
-        }
-        if let Some(restores) = self.local_extern_fn_restores.pop() {
-            for (name, prev) in restores.into_iter().rev() {
-                match prev {
-                    Some(eid) => {
-                        self.sema.modules[self.mod_id].extern_fns.insert(name, eid);
-                    }
-                    None => {
-                        self.sema.modules[self.mod_id].extern_fns.remove(&name);
-                    }
-                }
-            }
-        }
-        if let Some(restores) = self.local_static_restores.pop() {
-            for (name, prev) in restores.into_iter().rev() {
-                match prev {
-                    Some(st) => {
-                        self.sema.modules[self.mod_id].statics.insert(name, st);
-                    }
-                    None => {
-                        self.sema.modules[self.mod_id].statics.remove(&name);
-                    }
-                }
-            }
-        }
-        if let Some(restores) = self.local_submod_restores.pop() {
-            for (name, prev) in restores.into_iter().rev() {
-                match prev {
-                    Some(mid) => {
-                        self.sema.modules[self.mod_id].submodules.insert(name, mid);
-                    }
-                    None => {
-                        self.sema.modules[self.mod_id].submodules.remove(&name);
-                    }
-                }
-            }
-        }
     }
 
     pub(super) fn check_block(

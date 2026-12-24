@@ -581,19 +581,11 @@ impl<'a> BodyChecker<'a> {
                 {
                     let ptr_usize_ty = self.sema.types.intern_ptr(false, TY_USIZE);
                     let load_vt_word = |vt_expr: HirExpr, field_off: i128| -> HirExpr {
-                        let addr_usize = HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOpKind::Add,
-                                lhs: Box::new(vt_expr),
-                                rhs: Box::new(HirExpr {
-                                    kind: HirExprKind::IntLit(field_off),
-                                    ty: TY_USIZE,
-                                    span,
-                                }),
-                            },
-                            ty: TY_USIZE,
-                            span,
-                        };
+                        let addr_usize = HirExpr::wrapping(
+                            BuiltinIntOp::WrappingAdd,
+                            vt_expr,
+                            HirExpr::int(field_off, TY_USIZE, span),
+                        );
                         let ptr_e = HirExpr {
                             kind: HirExprKind::Cast {
                                 expr: Box::new(addr_usize),
@@ -747,28 +739,13 @@ impl<'a> BodyChecker<'a> {
                         stmts.push(mk_let(da_lid, dyn_align_expr));
                         stmts.push(mk_let(vs_lid, load_vt_word(mk_local(vt_lid), 8)));
                         let align_up_expr = |val: HirExpr, align: HirExpr| -> HirExpr {
-                            let mask = HirExpr {
-                                kind: HirExprKind::Binary {
-                                    op: BinOpKind::Sub,
-                                    lhs: Box::new(align),
-                                    rhs: Box::new(HirExpr {
-                                        kind: HirExprKind::IntLit(1),
-                                        ty: TY_USIZE,
-                                        span,
-                                    }),
-                                },
-                                ty: TY_USIZE,
-                                span,
-                            };
-                            let added = HirExpr {
-                                kind: HirExprKind::Binary {
-                                    op: BinOpKind::Add,
-                                    lhs: Box::new(val),
-                                    rhs: Box::new(mask.clone()),
-                                },
-                                ty: TY_USIZE,
-                                span,
-                            };
+                            let mask = HirExpr::wrapping(
+                                BuiltinIntOp::WrappingSub,
+                                align,
+                                HirExpr::int(1, TY_USIZE, span),
+                            );
+                            let added =
+                                HirExpr::wrapping(BuiltinIntOp::WrappingAdd, val, mask.clone());
                             let not_mask = HirExpr {
                                 kind: HirExprKind::Unary {
                                     op: UnaryOp::Not,
@@ -795,15 +772,11 @@ impl<'a> BodyChecker<'a> {
                             },
                             mk_local(va_lid),
                         );
-                        let unaligned_total = HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOpKind::Add,
-                                lhs: Box::new(tail_off),
-                                rhs: Box::new(mk_local(vs_lid)),
-                            },
-                            ty: TY_USIZE,
-                            span,
-                        };
+                        let unaligned_total = HirExpr::wrapping(
+                            BuiltinIntOp::WrappingAdd,
+                            tail_off,
+                            mk_local(vs_lid),
+                        );
                         align_up_expr(unaligned_total, mk_local(da_lid))
                     };
                     return Ok(Some(HirExpr {
@@ -829,56 +802,36 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_USIZE,
                         span,
                     };
-                    let tail_bytes = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: BinOpKind::Mul,
-                            lhs: Box::new(len_e),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::SizeOf(elem),
-                                ty: TY_USIZE,
-                                span,
-                            }),
+                    let tail_bytes = HirExpr::wrapping(
+                        BuiltinIntOp::WrappingMul,
+                        len_e,
+                        HirExpr {
+                            kind: HirExprKind::SizeOf(elem),
+                            ty: TY_USIZE,
+                            span,
                         },
-                        ty: TY_USIZE,
-                        span,
-                    };
+                    );
                     if prefix_off == 0 && outer_align <= 1 {
                         return Ok(Some(tail_bytes));
                     }
                     let unaligned = if prefix_off == 0 {
                         tail_bytes
                     } else {
-                        HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: BinOpKind::Add,
-                                lhs: Box::new(HirExpr {
-                                    kind: HirExprKind::IntLit(prefix_off as i128),
-                                    ty: TY_USIZE,
-                                    span,
-                                }),
-                                rhs: Box::new(tail_bytes),
-                            },
-                            ty: TY_USIZE,
-                            span,
-                        }
+                        HirExpr::wrapping(
+                            BuiltinIntOp::WrappingAdd,
+                            HirExpr::int(prefix_off as i128, TY_USIZE, span),
+                            tail_bytes,
+                        )
                     };
                     if outer_align <= 1 || prefix_off == 0 {
                         return Ok(Some(unaligned));
                     }
                     let mask_u64 = outer_align - 1;
-                    let bumped = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: BinOpKind::Add,
-                            lhs: Box::new(unaligned),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::IntLit(mask_u64 as i128),
-                                ty: TY_USIZE,
-                                span,
-                            }),
-                        },
-                        ty: TY_USIZE,
-                        span,
-                    };
+                    let bumped = HirExpr::wrapping(
+                        BuiltinIntOp::WrappingAdd,
+                        unaligned,
+                        HirExpr::int(mask_u64 as i128, TY_USIZE, span),
+                    );
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::Binary {
                             op: BinOpKind::BitAnd,

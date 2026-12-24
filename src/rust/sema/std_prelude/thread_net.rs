@@ -311,15 +311,29 @@ pub mod thread {
         }
     }
 
-    #[derive(Clone, Debug)]
-    pub struct Thread {
+    struct __ThreadInner {
         id: ThreadId,
         name: Option<String>,
     }
+
+    #[derive(Clone)]
+    pub struct Thread {
+        inner: crate::sync::Arc<__ThreadInner>,
+    }
+    impl crate::fmt::Debug for Thread {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            f.write_str("Thread { .. }")
+        }
+    }
     impl Thread {
-        pub fn id(&self) -> ThreadId { self.id }
+        fn __new(id: ThreadId, name: Option<String>) -> Thread {
+            Thread {
+                inner: crate::sync::Arc::new(__ThreadInner { id, name }),
+            }
+        }
+        pub fn id(&self) -> ThreadId { self.inner.id }
         pub fn name(&self) -> Option<&str> {
-            match &self.name {
+            match &self.inner.name {
                 Option::Some(s) => Option::Some(s.as_str()),
                 Option::None => Option::None,
             }
@@ -342,9 +356,9 @@ pub mod thread {
             __current_os_tid() == __MT_MAIN_TID.load(crate::sync::atomic::Ordering::Acquire)
         };
         let th = if is_main {
-            Thread { id: ThreadId(1), name: Option::Some(String::from("main")) }
+            Thread::__new(ThreadId(1), Option::Some(String::from("main")))
         } else {
-            Thread { id: __next_thread_id(), name: Option::None }
+            Thread::__new(__next_thread_id(), Option::None)
         };
         crate::cell::RefCell::new(th)
     }
@@ -577,7 +591,7 @@ pub mod thread {
             } else {
                 (req_stack + 16383) & !16383usize
             };
-            let thread = Thread { id: __next_thread_id(), name: self.name };
+            let thread = Thread::__new(__next_thread_id(), self.name);
             let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
                 func: Option::Some(f),
                 result: Option::None,
@@ -622,7 +636,7 @@ pub mod thread {
             } else {
                 (req_stack + 16383) & !16383usize
             };
-            let thread = Thread { id: __next_thread_id(), name: self.name };
+            let thread = Thread::__new(__next_thread_id(), self.name);
             let boxed = crate::boxed::Box::new(__ThreadState::<F, T> {
                 func: Option::Some(f),
                 result: Option::None,
@@ -1356,17 +1370,8 @@ pub mod net {
     impl crate::convert::From<[u16; 8]> for IpAddr {
         fn from(segments: [u16; 8]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(segments)) }
     }
-    impl crate::convert::From<Ipv4Addr> for u32 {
-        fn from(ip: Ipv4Addr) -> u32 { ip.to_bits() }
-    }
-    impl crate::convert::From<u32> for Ipv4Addr {
-        fn from(bits: u32) -> Ipv4Addr { Ipv4Addr::from_bits(bits) }
-    }
     impl crate::convert::From<Ipv6Addr> for u128 {
         fn from(ip: Ipv6Addr) -> u128 { ip.to_bits() }
-    }
-    impl crate::convert::From<u128> for Ipv6Addr {
-        fn from(bits: u128) -> Ipv6Addr { Ipv6Addr::from_bits(bits) }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -1586,6 +1591,18 @@ pub mod net {
             }
         }
     }
+    impl ToSocketAddrs for (crate::string::String, u16) {
+        type Iter = crate::vec::IntoIter<SocketAddr>;
+        fn to_socket_addrs(&self) -> crate::io::Result<crate::vec::IntoIter<SocketAddr>> {
+            (self.0.as_str(), self.1).to_socket_addrs()
+        }
+    }
+    impl ToSocketAddrs for (&crate::string::String, u16) {
+        type Iter = crate::vec::IntoIter<SocketAddr>;
+        fn to_socket_addrs(&self) -> crate::io::Result<crate::vec::IntoIter<SocketAddr>> {
+            (self.0.as_str(), self.1).to_socket_addrs()
+        }
+    }
     impl ToSocketAddrs for str {
         type Iter = crate::vec::IntoIter<SocketAddr>;
         fn to_socket_addrs(&self) -> crate::io::Result<crate::vec::IntoIter<SocketAddr>> {
@@ -1593,12 +1610,6 @@ pub mod net {
                 crate::result::Result::Ok(a) => a.to_socket_addrs(),
                 crate::result::Result::Err(_) => crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput)),
             }
-        }
-    }
-    impl ToSocketAddrs for &str {
-        type Iter = crate::vec::IntoIter<SocketAddr>;
-        fn to_socket_addrs(&self) -> crate::io::Result<crate::vec::IntoIter<SocketAddr>> {
-            (*self).to_socket_addrs()
         }
     }
     impl ToSocketAddrs for crate::string::String {
@@ -2107,10 +2118,24 @@ pub mod net {
     }
 
     #[derive(Debug)]
+    pub struct Incoming<'a> {
+        listener: &'a TcpListener,
+    }
+    impl<'a> crate::iter::Iterator for Incoming<'a> {
+        type Item = crate::io::Result<TcpStream>;
+        fn next(&mut self) -> crate::option::Option<crate::io::Result<TcpStream>> {
+            crate::option::Option::Some(self.listener.accept().map(|p| p.0))
+        }
+    }
+
+    #[derive(Debug)]
     pub struct TcpListener {
         fd: RawNetSock,
     }
     impl TcpListener {
+        pub fn incoming(&self) -> Incoming<'_> {
+            Incoming { listener: self }
+        }
         #[cfg(windows)]
         pub fn __as_raw_socket(&self) -> usize { self.fd }
         #[cfg(windows)]

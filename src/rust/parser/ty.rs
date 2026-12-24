@@ -454,6 +454,15 @@ impl<'a> Parser<'a> {
                     });
                 }
                 if Self::is_builtin_macro_path(&segs)
+                    && segs.last().map(String::as_str) == Some("compile_error")
+                {
+                    let _ = self.eval_builtin_macro_expr("compile_error", arg_toks, full_span)?;
+                    return Ok(TypeExpr {
+                        kind: TypeExprKind::Never,
+                        span: full_span,
+                    });
+                }
+                if Self::is_builtin_macro_path(&segs)
                     && segs.last().map(String::as_str) == Some("cfg_select")
                 {
                     let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
@@ -465,7 +474,7 @@ impl<'a> Parser<'a> {
                     let mut sub = self.sub_parser(arg_toks, self.macro_depth + 1);
                     return sub.parse_type();
                 }
-                if let Some(def) = self.lookup_macro_path(&segs) {
+                if let Some(def) = self.lookup_macro_path_ex(&segs, false) {
                     let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
                     let mut sub = self.sub_parser_for_macro(expanded, &def);
                     return sub.parse_type();
@@ -474,6 +483,11 @@ impl<'a> Parser<'a> {
                     self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                 {
                     let mut sub = self.sub_parser_for_proc_macro(expanded);
+                    return sub.parse_type();
+                }
+                if let Some(def) = self.lookup_macro_path_ex(&segs, true) {
+                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                    let mut sub = self.sub_parser_for_macro(expanded, &def);
                     return sub.parse_type();
                 }
                 return Err(RustError::new(

@@ -1471,7 +1471,11 @@ impl<'a> BodyChecker<'a> {
             )
             && self.expr_has_unbound_generic_ret(receiver)
         {
-            recv_exp = Some(exp_ty);
+            recv_exp = Some(
+                self.solved_hint(crate::rust::sema::infer_cx::solve_expr::expr_key(receiver))
+                    .and_then(|h| h.expected_ty)
+                    .unwrap_or(exp_ty),
+            );
         }
         if recv_exp.is_none()
             && matches!(method, "as_ptr" | "as_mut_ptr")

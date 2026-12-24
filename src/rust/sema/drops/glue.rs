@@ -156,23 +156,15 @@ impl Sema {
                                             ty: TY_USIZE,
                                             span,
                                         }),
-                                        rhs: Box::new(HirExpr {
-                                            kind: HirExprKind::Binary {
-                                                op: BinOpKind::Add,
-                                                lhs: Box::new(HirExpr {
-                                                    kind: HirExprKind::Local(idx_lid),
-                                                    ty: TY_USIZE,
-                                                    span,
-                                                }),
-                                                rhs: Box::new(HirExpr {
-                                                    kind: HirExprKind::IntLit(1),
-                                                    ty: TY_USIZE,
-                                                    span,
-                                                }),
+                                        rhs: Box::new(HirExpr::wrapping(
+                                            BuiltinIntOp::WrappingAdd,
+                                            HirExpr {
+                                                kind: HirExprKind::Local(idx_lid),
+                                                ty: TY_USIZE,
+                                                span,
                                             },
-                                            ty: TY_USIZE,
-                                            span,
-                                        }),
+                                            HirExpr::int(1, TY_USIZE, span),
+                                        )),
                                     },
                                     ty: TY_UNIT,
                                     span,
@@ -849,25 +841,15 @@ impl Sema {
                                                             ty: TY_USIZE,
                                                             span,
                                                         }),
-                                                        rhs: Box::new(HirExpr {
-                                                            kind: HirExprKind::Binary {
-                                                                op: BinOpKind::Add,
-                                                                lhs: Box::new(HirExpr {
-                                                                    kind: HirExprKind::Local(
-                                                                        idx_lid,
-                                                                    ),
-                                                                    ty: TY_USIZE,
-                                                                    span,
-                                                                }),
-                                                                rhs: Box::new(HirExpr {
-                                                                    kind: HirExprKind::IntLit(1),
-                                                                    ty: TY_USIZE,
-                                                                    span,
-                                                                }),
+                                                        rhs: Box::new(HirExpr::wrapping(
+                                                            BuiltinIntOp::WrappingAdd,
+                                                            HirExpr {
+                                                                kind: HirExprKind::Local(idx_lid),
+                                                                ty: TY_USIZE,
+                                                                span,
                                                             },
-                                                            ty: TY_USIZE,
-                                                            span,
-                                                        }),
+                                                            HirExpr::int(1, TY_USIZE, span),
+                                                        )),
                                                     },
                                                     ty: TY_UNIT,
                                                     span,

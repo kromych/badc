@@ -133,7 +133,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(v_idx) = e.variants.iter().position(|v| v.name == *last)
             {
                 let v = &e.variants[v_idx];
-                if !v.fields.is_empty() {
+                if v.has_ctor() {
                     if let Some(ctor_fn) = self.synthesize_tuple_ctor_fn(tid, Some(v_idx), span) {
                         return Ok(ctor_fn);
                     }
@@ -398,14 +398,14 @@ impl<'a> BodyChecker<'a> {
                 }
             })
         {
-            let (disc, nfields, vname) = match self.sema.types.get(enum_ty) {
+            let (disc, nfields, has_ctor, vname) = match self.sema.types.get(enum_ty) {
                 TypeKind::Enum(e) => {
                     let v = &e.variants[v_idx];
-                    (v.discriminant, v.fields.len(), v.name.clone())
+                    (v.discriminant, v.fields.len(), v.has_ctor(), v.name.clone())
                 }
                 _ => unreachable!(),
             };
-            if nfields > 0 {
+            if has_ctor {
                 if let Some(ctor_fn) = self.synthesize_tuple_ctor_fn(enum_ty, Some(v_idx), span) {
                     return Ok(ctor_fn);
                 }
@@ -553,14 +553,14 @@ impl<'a> BodyChecker<'a> {
                     ),
                 ));
             };
-            let (disc, nfields, vname) = match self.sema.types.get(enum_ty) {
+            let (disc, nfields, has_ctor, vname) = match self.sema.types.get(enum_ty) {
                 TypeKind::Enum(e) => {
                     let v = &e.variants[v_idx];
-                    (v.discriminant, v.fields.len(), v.name.clone())
+                    (v.discriminant, v.fields.len(), v.has_ctor(), v.name.clone())
                 }
                 _ => unreachable!(),
             };
-            if nfields > 0 {
+            if has_ctor {
                 if let Some(ctor_fn) = self.synthesize_tuple_ctor_fn(enum_ty, Some(v_idx), span) {
                     return Ok(ctor_fn);
                 }
@@ -584,7 +584,7 @@ impl<'a> BodyChecker<'a> {
         if let Some(st_ty) = self.sema.resolve_type_path(segs, self.mod_id, self.self_ty)
             && let TypeKind::Struct(s) = self.sema.types.get(st_ty).clone()
         {
-            if s.fields.is_empty() {
+            if s.fields.is_empty() && !s.is_tuple {
                 return Ok(HirExpr {
                     kind: HirExprKind::StructInit { fields: Vec::new() },
                     ty: st_ty,
@@ -810,7 +810,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if let Some(hint) = self.solved_call_hints.get(&self.current_expr_key)
+            if let Some(hint) = self.solved_hint(self.current_expr_key)
                 && hint.span == span
             {
                 for (k, &v) in &hint.generic_types {
@@ -885,12 +885,27 @@ impl<'a> BodyChecker<'a> {
                 })
                 .or_else(|| self.expected_closure_sig.clone());
             if let Some((exp_params, exp_ret)) = fn_hint {
+                let method_takes_self = self
+                    .sema
+                    .find_generic_impl_for_type_template(target_gid, mname)
+                    .is_some_and(|(_, _, fd, _)| {
+                        matches!(fd.params.first(), Some(FnParam::SelfParam { .. }))
+                    });
                 let mut recv_cands = Vec::new();
-                if let Some(&p0) = exp_params.first() {
-                    recv_cands.push(p0);
-                }
-                if let Some(rt) = exp_ret {
-                    recv_cands.push(rt);
+                if method_takes_self {
+                    if let Some(&p0) = exp_params.first() {
+                        recv_cands.push(p0);
+                    }
+                    if let Some(rt) = exp_ret {
+                        recv_cands.push(rt);
+                    }
+                } else {
+                    if let Some(rt) = exp_ret {
+                        recv_cands.push(rt);
+                    }
+                    if let Some(&p0) = exp_params.first() {
+                        recv_cands.push(p0);
+                    }
                 }
                 let matched_recv = recv_cands.into_iter().find_map(|mut cur| {
                     while let Some(inner) = self.sema.types.deref_inner(cur) {
@@ -910,6 +925,25 @@ impl<'a> BodyChecker<'a> {
                         .is_some_and(|(og, _)| *og == target_gid)
                         .then_some(cur)
                 });
+                if let Some(recv_ty) = matched_recv
+                    && !(mname == "new"
+                        && !exp_params.is_empty()
+                        && self
+                            .sema
+                            .box_inner_ty(recv_ty)
+                            .is_some_and(|bi| self.sema.types.is_unsized(bi)))
+                    && let Some(hir) = self.resolve_type_method_as_fn_ref(
+                        recv_ty,
+                        mname,
+                        ty_args,
+                        expected,
+                        false,
+                        &[],
+                        span,
+                    )?
+                {
+                    return Ok(hir);
+                }
                 if let Some(recv_ty) = matched_recv
                     && !(mname == "new"
                         && !exp_params.is_empty()

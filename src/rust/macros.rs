@@ -2712,7 +2712,14 @@ fn transcribe_seq(
             TemplateItem::MetaVar(name, raw_kind, mspan) => {
                 if name == "crate" {
                     if let Some(cname) = origin_crate {
-                        out.push(Token::new(TokenKind::ColonColon, call_span));
+                        let standalone_macro_arg = in_macro_call
+                            && !matches!(
+                                template.get(ti + 1),
+                                Some(TemplateItem::Token(nt)) if nt.kind == TokenKind::ColonColon
+                            );
+                        if !standalone_macro_arg {
+                            out.push(Token::new(TokenKind::ColonColon, call_span));
+                        }
                         out.push(Token::new(TokenKind::Ident(String::from(cname)), call_span));
                     } else if in_nested_macro_rules {
                         out.push(Token::new(TokenKind::Dollar, call_span));

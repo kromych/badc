@@ -1,6 +1,7 @@
 //! Quick bottom-up expression type inference without emitting HIR or diagnostics.
 
 use super::*;
+use crate::rust::sema::infer_cx::solve_expr::expr_key;
 
 impl<'a> BodyChecker<'a> {
     pub(in super::super) fn quick_infer_expr_ty_ex(
@@ -10,6 +11,9 @@ impl<'a> BodyChecker<'a> {
     ) -> Option<TypeId> {
         if !default_nums {
             return self.quick_infer_expr_ty(expr);
+        }
+        if let Some(t) = self.body_type(expr_key(expr)) {
+            return Some(t);
         }
         match &expr.kind {
             ExprKind::IntLit { suffix: None, .. } => Some(TY_I32),
@@ -315,6 +319,9 @@ impl<'a> BodyChecker<'a> {
     }
 
     pub(in crate::rust::sema) fn quick_infer_expr_ty(&mut self, expr: &Expr) -> Option<TypeId> {
+        if let Some(t) = self.body_type(expr_key(expr)) {
+            return Some(t);
+        }
         match &expr.kind {
             ExprKind::IntLit {
                 suffix: Some(s), ..

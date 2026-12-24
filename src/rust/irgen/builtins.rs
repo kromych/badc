@@ -61,7 +61,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         rhs: Option<&HirExpr>,
         ty: TypeId,
     ) -> IrVal {
-        let lv = self.eval_expr(lhs);
+        let lv = self.eval_operand(lhs, rhs.is_some_and(HirExpr::may_write));
         let rv = rhs.map(|r| self.eval_expr(r));
         if self.terminated {
             return IrVal::Void;
@@ -160,22 +160,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.jmp(bb_ok);
                     self.b.switch_to(bb_ok);
                 }
-                self.b.load_local(out_slot, load_kind_for(self.types(), ty))
-            }
-            BuiltinIntOp::Abs => {
-                let is_neg = self.b.binop_imm(BinOp::Lt, l, 0);
-                let out_slot = self.b.alloc_synthetic_local();
-                let sk = store_kind_for(self.types(), ty);
-                self.b.store_local(out_slot, l, sk);
-                let bb_n = self.b.new_block();
-                let bb_d = self.b.new_block();
-                self.b.branch_nonzero(is_neg, bb_n, bb_d);
-                self.b.switch_to(bb_n);
-                let nv = self.b.neg(l);
-                let nv = self.normalize_int(nv, ty);
-                self.b.store_local(out_slot, nv, sk);
-                self.b.jmp(bb_d);
-                self.b.switch_to(bb_d);
                 self.b.load_local(out_slot, load_kind_for(self.types(), ty))
             }
             BuiltinIntOp::Min | BuiltinIntOp::Max => {
@@ -346,14 +330,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         choose_i64(&mut self.b, ov, sat_hi, whi),
                     )
                 }
-            }
-            BuiltinIntOp::Abs => {
-                let is_neg = self.b.binop_imm(BinOp::Lt, ahi, 0);
-                let (nlo, nhi) = neg128(&mut self.b, alo, ahi);
-                (
-                    choose_i64(&mut self.b, is_neg, nlo, alo),
-                    choose_i64(&mut self.b, is_neg, nhi, ahi),
-                )
             }
             BuiltinIntOp::Min | BuiltinIntOp::Max => {
                 let (blo, bhi) = load_rhs128(self);

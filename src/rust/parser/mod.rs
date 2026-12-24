@@ -906,6 +906,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) nesting: usize,
     /// The blocks with items that were parsed since the start of the current item.
     pub(crate) blocks: alloc::rc::Rc<core::cell::RefCell<Vec<BlockItems>>>,
+    /// The bounds of associated types inside the generics that the next where clause completes.
+    pub(crate) implied_bounds: WhereBounds,
 }
 
 const MAX_NESTING: usize = 256;
@@ -978,6 +980,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             nesting: 0,
             blocks: Default::default(),
+            implied_bounds: WhereBounds::default(),
         }
     }
 
@@ -1113,6 +1116,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             nesting: self.nesting,
             blocks: self.blocks.clone(),
+            implied_bounds: WhereBounds::default(),
         }
     }
 
@@ -1153,6 +1157,7 @@ impl<'a> Parser<'a> {
             errors: Vec::new(),
             nesting: self.nesting,
             blocks: Default::default(),
+            implied_bounds: WhereBounds::default(),
         }
     }
 
@@ -1989,7 +1994,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.at(&TokenKind::Lt) {
-                let _ = self.parse_type_generic_args_with_assoc()?;
+                let _ = self.parse_type_generic_args()?;
                 if self.at(&TokenKind::ColonColon)
                     && matches!(
                         self.peek(1).kind,

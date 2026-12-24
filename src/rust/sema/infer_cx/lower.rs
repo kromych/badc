@@ -674,7 +674,7 @@ impl InferCx {
                 continue;
             }
             let mut found = TraitPredicate::new(bound.self_ty, trait_id, args);
-            for (name, te) in &fixed {
+            for (_, name, te) in &fixed {
                 if sema.declares_assoc_type(trait_id, name) {
                     let ty = self.lower_ty(sema, te, scope);
                     found.assoc_eqs.push((name.clone(), ty));

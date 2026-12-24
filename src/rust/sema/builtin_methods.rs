@@ -7,7 +7,7 @@ use super::Sema;
 use crate::rust::ast::{FnDecl, GenericParam, ItemKind, TraitDecl, TraitItem};
 
 /// The primitive types that share a set of builtin methods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinClass {
     Int,
     Float,
@@ -209,7 +209,28 @@ impl Sema {
         })
     }
 
-    fn builtin_decls(&mut self) -> Rc<Vec<TraitDecl>> {
+    pub(crate) fn builtin_decl(&mut self, class: BuiltinClass) -> Rc<TraitDecl> {
+        Rc::clone(&self.builtin_decls()[class as usize])
+    }
+
+    /// The class and the index of the builtin method `name` of a type of `class`.
+    pub(crate) fn builtin_item(
+        &mut self,
+        class: BuiltinClass,
+        name: &str,
+    ) -> Option<(BuiltinClass, u32)> {
+        let decl = self.builtin_decl(class);
+        let is_it = |it: &TraitItem| matches!(it, TraitItem::Fn(f) if f.name == name);
+        match decl.items.iter().position(is_it) {
+            Some(i) => Some((class, i as u32)),
+            None if class == BuiltinClass::MutPtr => {
+                self.builtin_item(BuiltinClass::ConstPtr, name)
+            }
+            None => None,
+        }
+    }
+
+    fn builtin_decls(&mut self) -> Rc<Vec<Rc<TraitDecl>>> {
         if let Some(d) = &self.builtin_method_decls {
             return Rc::clone(d);
         }
@@ -219,7 +240,7 @@ impl Sema {
                 .items
                 .into_iter()
                 .filter_map(|it| match it.kind {
-                    ItemKind::Trait(t) => Some(t.as_ref().clone()),
+                    ItemKind::Trait(t) => Some(Rc::new(*t)),
                     _ => None,
                 })
                 .collect(),

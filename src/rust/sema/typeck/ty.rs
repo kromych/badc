@@ -1,0 +1,551 @@
+//! The types that the checker works with. A generic body is checked once, so they include type
+//! parameters, projections of them, and the unnamed types of functions, closures, and opaque
+//! types. Types are interned: equal types have equal ids.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use hashbrown::HashMap;
+
+use super::super::TraitId;
+use super::super::generics::GenericTypeId;
+use super::defs::DefId;
+use crate::rust::ast::FnKind;
+use crate::rust::types::{FloatKind, IntKind, TypeId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Ty(u32);
+
+/// An interned name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Symbol(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AdtId {
+    /// A type without generic parameters.
+    Plain(TypeId),
+    Generic(GenericTypeId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Const {
+    Value(i128),
+    Param(u32, Symbol),
+    Var(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Arg {
+    Ty(Ty),
+    Const(Const),
+}
+
+pub(crate) type Args = Rc<[Arg]>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FnPtrTy {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub is_c_abi: bool,
+    pub is_variadic: bool,
+}
+
+/// The principal trait of a trait object.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Principal {
+    /// With the arguments after `Self`.
+    Trait(TraitId, Vec<Arg>),
+    Fn(FnKind, Vec<Ty>, Ty),
+    /// Only auto traits.
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DynTy {
+    pub principal: Principal,
+    pub assocs: Vec<(Symbol, Ty)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TyKind {
+    Never,
+    Bool,
+    Char,
+    Int(IntKind),
+    Float(FloatKind),
+    Str,
+    Slice(Ty),
+    Array(Ty, Const),
+    Ptr(bool, Ty),
+    Ref(bool, Ty),
+    Tuple(Rc<[Ty]>),
+    FnPtr(Rc<FnPtrTy>),
+    Adt(AdtId, Args),
+    /// The parameter with this index among those of the item and what encloses it.
+    Param(u32, Symbol),
+    /// `<Args[0] as Trait<Args[1..]>>::Name`.
+    Proj(TraitId, Symbol, Args),
+    FnDef(DefId, Args),
+    /// Closures and coroutines have an id in the body that they belong to.
+    Closure(u32),
+    Coroutine(u32),
+    /// The `impl Trait` type with this index in the signature of a function.
+    Opaque(DefId, u32, Args),
+    Dyn(Rc<DynTy>),
+    Var(u32),
+    Error,
+}
+
+pub(crate) const HAS_VAR: u8 = 1;
+pub(crate) const HAS_PARAM: u8 = 2;
+pub(crate) const HAS_PROJ: u8 = 4;
+/// Closures, coroutines, and opaque types, which only an instance makes concrete.
+pub(crate) const HAS_LOCAL: u8 = 8;
+pub(crate) const HAS_ERROR: u8 = 16;
+
+struct Entry {
+    kind: TyKind,
+    flags: u8,
+}
+
+pub(crate) struct TyTable {
+    entries: Vec<Entry>,
+    ids: HashMap<TyKind, Ty>,
+    names: Vec<Rc<str>>,
+    name_ids: HashMap<Rc<str>, Symbol>,
+    pub unit: Ty,
+    pub never: Ty,
+    pub bool: Ty,
+    pub char: Ty,
+    pub str: Ty,
+    pub error: Ty,
+}
+
+/// Replaces parts of a type. `ty` sees every type before its parts.
+pub(crate) trait Folder {
+    fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty>;
+    fn konst(&mut self, c: Const) -> Const {
+        c
+    }
+    /// The flags of the types that the folder can change.
+    fn flags(&self) -> u8;
+    fn memo(&mut self) -> &mut HashMap<Ty, Ty>;
+}
+
+/// Replaces parameters by arguments.
+pub(crate) struct Subst<'a> {
+    pub args: &'a [Arg],
+    pub memo: HashMap<Ty, Ty>,
+}
+
+impl Folder for Subst<'_> {
+    fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty> {
+        match *table.kind(ty) {
+            TyKind::Param(i, _) => match self.args.get(i as usize) {
+                Some(Arg::Ty(t)) => Some(*t),
+                _ => Some(table.error),
+            },
+            _ => None,
+        }
+    }
+
+    fn konst(&mut self, c: Const) -> Const {
+        match c {
+            Const::Param(i, _) => match self.args.get(i as usize) {
+                Some(Arg::Const(c)) => *c,
+                _ => c,
+            },
+            _ => c,
+        }
+    }
+
+    fn flags(&self) -> u8 {
+        HAS_PARAM
+    }
+
+    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+        &mut self.memo
+    }
+}
+
+impl TyTable {
+    pub fn new() -> Self {
+        let none = Ty(0);
+        let mut t = Self {
+            entries: Vec::new(),
+            ids: HashMap::new(),
+            names: Vec::new(),
+            name_ids: HashMap::new(),
+            unit: none,
+            never: none,
+            bool: none,
+            char: none,
+            str: none,
+            error: none,
+        };
+        t.unit = t.mk(TyKind::Tuple(Rc::new([])));
+        t.never = t.mk(TyKind::Never);
+        t.bool = t.mk(TyKind::Bool);
+        t.char = t.mk(TyKind::Char);
+        t.str = t.mk(TyKind::Str);
+        t.error = t.mk(TyKind::Error);
+        t
+    }
+
+    pub fn symbol(&mut self, name: &str) -> Symbol {
+        if let Some(&s) = self.name_ids.get(name) {
+            return s;
+        }
+        let s = Symbol(self.names.len() as u32);
+        let name: Rc<str> = Rc::from(name);
+        self.names.push(Rc::clone(&name));
+        self.name_ids.insert(name, s);
+        s
+    }
+
+    pub fn name(&self, s: Symbol) -> &str {
+        &self.names[s.0 as usize]
+    }
+
+    pub fn kind(&self, ty: Ty) -> &TyKind {
+        &self.entries[ty.0 as usize].kind
+    }
+
+    pub fn has(&self, ty: Ty, flags: u8) -> bool {
+        self.entries[ty.0 as usize].flags & flags != 0
+    }
+
+    pub fn arg_has(&self, arg: &Arg, flags: u8) -> bool {
+        match arg {
+            Arg::Ty(t) => self.has(*t, flags),
+            Arg::Const(c) => const_flags(*c) & flags != 0,
+        }
+    }
+
+    pub fn args_have(&self, args: &[Arg], flags: u8) -> bool {
+        args.iter().any(|a| self.arg_has(a, flags))
+    }
+
+    pub fn mk(&mut self, kind: TyKind) -> Ty {
+        if let Some(&t) = self.ids.get(&kind) {
+            return t;
+        }
+        let flags = self.flags_of(&kind);
+        let ty = Ty(self.entries.len() as u32);
+        self.entries.push(Entry {
+            kind: kind.clone(),
+            flags,
+        });
+        self.ids.insert(kind, ty);
+        ty
+    }
+
+    fn flags_of(&self, kind: &TyKind) -> u8 {
+        let of = |t: &Ty| self.entries[t.0 as usize].flags;
+        let all = |ts: &[Ty]| ts.iter().fold(0, |f, t| f | of(t));
+        let args = |args: &[Arg]| {
+            args.iter().fold(0, |f, a| {
+                f | match a {
+                    Arg::Ty(t) => of(t),
+                    Arg::Const(c) => const_flags(*c),
+                }
+            })
+        };
+        match kind {
+            TyKind::Never
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Str => 0,
+            TyKind::Slice(t) | TyKind::Ptr(_, t) | TyKind::Ref(_, t) => of(t),
+            TyKind::Array(t, c) => of(t) | const_flags(*c),
+            TyKind::Tuple(ts) => all(ts),
+            TyKind::FnPtr(f) => all(&f.params) | of(&f.ret),
+            TyKind::Adt(_, a) => args(a),
+            TyKind::FnDef(_, a) => args(a),
+            TyKind::Param(..) => HAS_PARAM,
+            TyKind::Proj(_, _, a) => args(a) | HAS_PROJ,
+            TyKind::Closure(_) | TyKind::Coroutine(_) => HAS_LOCAL,
+            TyKind::Opaque(_, _, a) => args(a) | HAS_LOCAL,
+            TyKind::Dyn(d) => {
+                let principal = match &d.principal {
+                    Principal::Trait(_, a) => args(a),
+                    Principal::Fn(_, params, ret) => all(params) | of(ret),
+                    Principal::None => 0,
+                };
+                d.assocs.iter().fold(principal, |f, (_, t)| f | of(t))
+            }
+            TyKind::Var(_) => HAS_VAR,
+            TyKind::Error => HAS_ERROR,
+        }
+    }
+
+    pub fn int(&mut self, k: IntKind) -> Ty {
+        self.mk(TyKind::Int(k))
+    }
+
+    pub fn usize(&mut self) -> Ty {
+        self.int(IntKind::Usize)
+    }
+
+    pub fn reference(&mut self, mutable: bool, t: Ty) -> Ty {
+        self.mk(TyKind::Ref(mutable, t))
+    }
+
+    pub fn tuple(&mut self, ts: Vec<Ty>) -> Ty {
+        self.mk(TyKind::Tuple(ts.into()))
+    }
+
+    pub fn adt(&mut self, id: AdtId, args: Vec<Arg>) -> Ty {
+        self.mk(TyKind::Adt(id, args.into()))
+    }
+
+    /// `ty` with the parts that `f` replaces.
+    pub fn fold(&mut self, ty: Ty, f: &mut dyn Folder) -> Ty {
+        if !self.has(ty, f.flags()) {
+            return ty;
+        }
+        if let Some(&t) = f.memo().get(&ty) {
+            return t;
+        }
+        let out = match f.ty(self, ty) {
+            Some(t) => t,
+            None => self.fold_parts(ty, f),
+        };
+        f.memo().insert(ty, out);
+        out
+    }
+
+    fn fold_list(&mut self, ts: &[Ty], f: &mut dyn Folder) -> Vec<Ty> {
+        ts.iter().map(|t| self.fold(*t, f)).collect()
+    }
+
+    pub fn fold_args(&mut self, args: &[Arg], f: &mut dyn Folder) -> Vec<Arg> {
+        args.iter()
+            .map(|a| match a {
+                Arg::Ty(t) => Arg::Ty(self.fold(*t, f)),
+                Arg::Const(c) => Arg::Const(f.konst(*c)),
+            })
+            .collect()
+    }
+
+    /// `ty` with `f` applied to its parts.
+    pub fn fold_parts(&mut self, ty: Ty, f: &mut dyn Folder) -> Ty {
+        let kind = match self.kind(ty).clone() {
+            TyKind::Slice(t) => TyKind::Slice(self.fold(t, f)),
+            TyKind::Array(t, c) => TyKind::Array(self.fold(t, f), f.konst(c)),
+            TyKind::Ptr(m, t) => TyKind::Ptr(m, self.fold(t, f)),
+            TyKind::Ref(m, t) => TyKind::Ref(m, self.fold(t, f)),
+            TyKind::Tuple(ts) => TyKind::Tuple(self.fold_list(&ts, f).into()),
+            TyKind::FnPtr(p) => TyKind::FnPtr(Rc::new(FnPtrTy {
+                params: self.fold_list(&p.params, f),
+                ret: self.fold(p.ret, f),
+                is_c_abi: p.is_c_abi,
+                is_variadic: p.is_variadic,
+            })),
+            TyKind::Adt(id, a) => TyKind::Adt(id, self.fold_args(&a, f).into()),
+            TyKind::Proj(t, n, a) => TyKind::Proj(t, n, self.fold_args(&a, f).into()),
+            TyKind::FnDef(d, a) => TyKind::FnDef(d, self.fold_args(&a, f).into()),
+            TyKind::Opaque(d, i, a) => TyKind::Opaque(d, i, self.fold_args(&a, f).into()),
+            TyKind::Dyn(d) => {
+                let principal = match &d.principal {
+                    Principal::Trait(t, a) => Principal::Trait(*t, self.fold_args(a, f)),
+                    Principal::Fn(k, params, ret) => {
+                        Principal::Fn(*k, self.fold_list(params, f), self.fold(*ret, f))
+                    }
+                    Principal::None => Principal::None,
+                };
+                let assocs = d.assocs.iter();
+                let assocs = assocs.map(|(n, t)| (*n, self.fold(*t, f))).collect();
+                TyKind::Dyn(Rc::new(DynTy { principal, assocs }))
+            }
+            _ => return ty,
+        };
+        self.mk(kind)
+    }
+
+    pub fn subst(&mut self, ty: Ty, args: &[Arg]) -> Ty {
+        let memo = HashMap::new();
+        self.fold(ty, &mut Subst { args, memo })
+    }
+
+    pub fn subst_args(&mut self, list: &[Arg], args: &[Arg]) -> Vec<Arg> {
+        let memo = HashMap::new();
+        self.fold_args(list, &mut Subst { args, memo })
+    }
+}
+
+fn const_flags(c: Const) -> u8 {
+    match c {
+        Const::Value(_) => 0,
+        Const::Param(..) => HAS_PARAM,
+        Const::Var(_) => HAS_VAR,
+    }
+}
+
+impl Arg {
+    pub fn ty(&self) -> Option<Ty> {
+        match self {
+            Arg::Ty(t) => Some(*t),
+            Arg::Const(_) => None,
+        }
+    }
+}
+
+/// A trait with its arguments, `Self` first.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TraitRef {
+    pub trait_id: TraitId,
+    pub args: Args,
+}
+
+impl TraitRef {
+    pub fn self_ty(&self) -> Ty {
+        self.args[0].ty().expect("`Self` is a type")
+    }
+}
+
+/// What a bound demands.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Pred {
+    Trait(TraitRef),
+    /// The projection, a [`TyKind::Proj`], is the type.
+    Proj(Ty, Ty),
+    Fn(Box<FnPred>),
+}
+
+/// `callee: Fn(params) -> ret`, or one of the other function traits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FnPred {
+    pub kind: FnKind,
+    pub callee: Ty,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+impl Pred {
+    pub fn self_ty(&self, table: &TyTable) -> Ty {
+        match self {
+            Pred::Trait(t) => t.self_ty(),
+            Pred::Fn(f) => f.callee,
+            Pred::Proj(p, _) => match table.kind(*p) {
+                TyKind::Proj(_, _, args) => args[0].ty().unwrap_or(*p),
+                _ => *p,
+            },
+        }
+    }
+
+    pub fn fold(&self, table: &mut TyTable, f: &mut dyn Folder) -> Pred {
+        match self {
+            Pred::Trait(t) => Pred::Trait(TraitRef {
+                trait_id: t.trait_id,
+                args: table.fold_args(&t.args, f).into(),
+            }),
+            Pred::Proj(p, t) => Pred::Proj(table.fold(*p, f), table.fold(*t, f)),
+            Pred::Fn(p) => Pred::Fn(Box::new(FnPred {
+                kind: p.kind,
+                callee: table.fold(p.callee, f),
+                params: table.fold_list(&p.params, f),
+                ret: table.fold(p.ret, f),
+            })),
+        }
+    }
+
+    pub fn subst(&self, table: &mut TyTable, args: &[Arg]) -> Pred {
+        let memo = HashMap::new();
+        self.fold(table, &mut Subst { args, memo })
+    }
+}
+
+/// The types by which error messages and traces name `Ty`.
+impl TyTable {
+    pub fn show(&self, ty: Ty, names: &dyn Fn(Name) -> String) -> String {
+        let list = |ts: &[Ty]| {
+            let ts: Vec<String> = ts.iter().map(|t| self.show(*t, names)).collect();
+            ts.join(", ")
+        };
+        let mutable = |m: bool, other: &'static str| if m { "mut " } else { other };
+        match self.kind(ty) {
+            TyKind::Never => String::from("!"),
+            TyKind::Bool => String::from("bool"),
+            TyKind::Char => String::from("char"),
+            TyKind::Int(k) => names(Name::Int(*k)),
+            TyKind::Float(FloatKind::F32) => String::from("f32"),
+            TyKind::Float(FloatKind::F64) => String::from("f64"),
+            TyKind::Str => String::from("str"),
+            TyKind::Slice(t) => alloc::format!("[{}]", self.show(*t, names)),
+            TyKind::Array(t, c) => {
+                alloc::format!("[{}; {}]", self.show(*t, names), self.show_const(*c))
+            }
+            TyKind::Ptr(m, t) => {
+                alloc::format!("*{}{}", mutable(*m, "const "), self.show(*t, names))
+            }
+            TyKind::Ref(m, t) => alloc::format!("&{}{}", mutable(*m, ""), self.show(*t, names)),
+            TyKind::Tuple(ts) if ts.len() == 1 => {
+                alloc::format!("({},)", self.show(ts[0], names))
+            }
+            TyKind::Tuple(ts) => alloc::format!("({})", list(ts)),
+            TyKind::FnPtr(f) => {
+                alloc::format!("fn({}) -> {}", list(&f.params), self.show(f.ret, names))
+            }
+            TyKind::Adt(id, a) => names(Name::Adt(*id)) + &self.show_args(a, names),
+            TyKind::Param(_, n) => String::from(self.name(*n)),
+            TyKind::Proj(t, n, a) => {
+                let of = a[0].ty().map_or(String::new(), |t| self.show(t, names));
+                let tr = names(Name::Trait(*t)) + &self.show_args(&a[1..], names);
+                alloc::format!("<{of} as {tr}>::{}", self.name(*n))
+            }
+            TyKind::FnDef(d, a) => {
+                alloc::format!("fn {}{}", names(Name::Def(*d)), self.show_args(a, names))
+            }
+            TyKind::Closure(i) => alloc::format!("{{closure#{i}}}"),
+            TyKind::Coroutine(i) => alloc::format!("{{async block#{i}}}"),
+            TyKind::Opaque(d, i, _) => alloc::format!("impl#{i} of {}", names(Name::Def(*d))),
+            TyKind::Dyn(d) => match &d.principal {
+                Principal::Trait(t, a) => {
+                    alloc::format!("dyn {}{}", names(Name::Trait(*t)), self.show_args(a, names))
+                }
+                Principal::Fn(k, params, ret) => {
+                    let ret = self.show(*ret, names);
+                    alloc::format!("dyn {}({}) -> {ret}", k.trait_name(), list(params))
+                }
+                Principal::None => String::from("dyn"),
+            },
+            TyKind::Var(i) => alloc::format!("?{i}"),
+            TyKind::Error => String::from("{error}"),
+        }
+    }
+
+    fn show_const(&self, c: Const) -> String {
+        match c {
+            Const::Value(v) => alloc::format!("{v}"),
+            Const::Param(_, n) => String::from(self.name(n)),
+            Const::Var(i) => alloc::format!("?c{i}"),
+        }
+    }
+
+    pub fn show_args(&self, args: &[Arg], names: &dyn Fn(Name) -> String) -> String {
+        if args.is_empty() {
+            return String::new();
+        }
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| match a {
+                Arg::Ty(t) => self.show(*t, names),
+                Arg::Const(c) => self.show_const(*c),
+            })
+            .collect();
+        alloc::format!("<{}>", args.join(", "))
+    }
+}
+
+/// What only the item tables can name.
+pub(crate) enum Name {
+    Int(IntKind),
+    Adt(AdtId),
+    Trait(TraitId),
+    Def(DefId),
+}

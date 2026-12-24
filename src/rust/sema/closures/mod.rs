@@ -2926,6 +2926,7 @@ impl<'a> BodyChecker<'a> {
                             blocks: ThinVec::new(),
                             attrs: Vec::new(),
                             vis: Vis::Private,
+                            is_default: false,
                             kind: ItemKind::Fn(Box::new(clone_fn)),
                             span: Span::DUMMY,
                         }],

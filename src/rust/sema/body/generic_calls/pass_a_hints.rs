@@ -19,25 +19,26 @@ impl<'a> BodyChecker<'a> {
             span,
             ..
         } = *ctx;
-        if let Some(hint) = self.solved_call_hints.get(&self.current_expr_key)
+        if let Some(hint) = self.solved_hint(self.current_expr_key)
             && hint.span == span
         {
-            for (k, &v) in &hint.generic_types {
-                if decl
-                    .generics
-                    .iter()
-                    .any(|gp| matches!(gp, GenericParam::Type(tp) if tp.name == *k))
-                {
-                    state.inf_types.entry(k.clone()).or_insert(v);
-                }
-            }
-            for (k, &v) in &hint.generic_consts {
-                if decl
-                    .generics
-                    .iter()
-                    .any(|gp| matches!(gp, GenericParam::Const(cp) if cp.name == *k))
-                {
-                    state.inf_consts.entry(k.clone()).or_insert(v);
+            for (i, gp) in decl.generics.iter().enumerate() {
+                let by_position = hint.fn_args.get(i).and_then(Option::as_ref);
+                match gp {
+                    GenericParam::Type(tp) => {
+                        if let Some(&MonoArg::Type(t)) = by_position {
+                            state.inf_types.insert(tp.name.clone(), t);
+                        } else if let Some(&t) = hint.generic_types.get(&tp.name) {
+                            state.inf_types.entry(tp.name.clone()).or_insert(t);
+                        }
+                    }
+                    GenericParam::Const(cp) => {
+                        if let Some(&MonoArg::Const(v)) = by_position {
+                            state.inf_consts.insert(cp.name.clone(), (v, TY_USIZE));
+                        } else if let Some(&c) = hint.generic_consts.get(&cp.name) {
+                            state.inf_consts.entry(cp.name.clone()).or_insert(c);
+                        }
+                    }
                 }
             }
         }

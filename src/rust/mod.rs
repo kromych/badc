@@ -16,6 +16,7 @@ pub mod token;
 pub mod types;
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -44,6 +45,7 @@ pub struct CompileOptions {
     pub debug_assertions: bool,
     pub freestanding: bool,
     pub no_fp_regs: bool,
+    pub library: LibrarySources,
     pub cfg_flags: BTreeSet<String>,
     pub cfg_kvs: BTreeMap<String, Vec<String>>,
 }
@@ -57,6 +59,7 @@ impl Default for CompileOptions {
             debug_assertions: true,
             freestanding: false,
             no_fp_regs: false,
+            library: LibrarySources::default(),
             cfg_flags: BTreeSet::new(),
             cfg_kvs: BTreeMap::new(),
         }
@@ -91,6 +94,11 @@ impl CompileOptions {
 
     pub fn with_no_fp_regs(mut self, enabled: bool) -> Self {
         self.no_fp_regs = enabled;
+        self
+    }
+
+    pub fn with_library(mut self, sources: LibrarySources) -> Self {
+        self.library = sources;
         self
     }
 
@@ -152,6 +160,8 @@ pub fn analyze_graph(
         target: opts.target,
         test_mode: opts.test_mode,
         freestanding: opts.freestanding,
+        overflow_checks: opts.debug_assertions,
+        library: opts.library.clone(),
         child_files: graph.child_files,
         extern_crates: graph.extern_crates,
         extern_crate_deps: graph.extern_crate_deps,
@@ -201,13 +211,60 @@ pub fn compile_graph_with_links(
     ))
 }
 
-/// Return the embedded source text for virtual `<core>` / `<std>` diagnostic files.
-pub fn builtin_source(name: &str) -> Option<&'static str> {
-    match name {
-        "<core>" => Some(sema::core_prelude::CORE_LIB_SRC),
-        "<std>" => Some(sema::std_prelude::STD_LIB_SRC),
-        _ => None,
+/// The text of the bundled library's crates: `<core>` holds `core` and `alloc`.
+#[derive(Clone)]
+pub struct LibrarySources {
+    pub core: Rc<str>,
+    pub std: Rc<str>,
+}
+
+impl LibrarySources {
+    /// Assembles the crates from [`library_files`]; `replace` may give another text for a
+    /// file by its name.
+    pub fn assemble<E>(
+        mut replace: impl FnMut(&str) -> Result<Option<String>, E>,
+    ) -> Result<LibrarySources, E> {
+        let mut parts = [String::from("\n"), String::from("\n")];
+        for (name, body) in library_files() {
+            let text = replace(name)?;
+            parts[usize::from(name.starts_with("std/"))].push_str(text.as_deref().unwrap_or(body));
+        }
+        let [core, std] = parts;
+        Ok(LibrarySources {
+            core: core.into(),
+            std: std.into(),
+        })
     }
+
+    /// The text of the diagnostic file `<core>` or `<std>`.
+    pub fn text(&self, file: &str) -> Option<&str> {
+        match file {
+            "<core>" => Some(&self.core),
+            "<std>" => Some(&self.std),
+            _ => None,
+        }
+    }
+}
+
+impl Default for LibrarySources {
+    fn default() -> Self {
+        match Self::assemble(|_| Ok::<_, core::convert::Infallible>(None)) {
+            Ok(sources) => sources,
+            Err(e) => match e {},
+        }
+    }
+}
+
+impl core::fmt::Debug for LibrarySources {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("LibrarySources")
+    }
+}
+
+/// Name, under `core/` or `std/`, and text of each file of the bundled library.
+pub fn library_files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let files = [sema::core_prelude::FILES, sema::std_prelude::FILES];
+    files.into_iter().flatten().copied()
 }
 
 /// External `mod` declaration discovered in a parsed AST.

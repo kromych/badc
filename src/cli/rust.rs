@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use badc::rust::{
-    CfgContext, CompileOptions, FileId, HirProgram, LineMap, LowerOptions, MacroDef, ModuleGraph,
-    ParseEnv, RustError, SourceFile, analyze_graph, collect_mod_decls, parse_with_env,
-    prescan_exported_macros, prescan_local_macro_aliases,
+    CfgContext, CompileOptions, FileId, HirProgram, LibrarySources, LineMap, LowerOptions,
+    MacroDef, ModuleGraph, ParseEnv, RustError, SourceFile, analyze_graph, collect_mod_decls,
+    parse_with_env, prescan_exported_macros, prescan_local_macro_aliases,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -137,8 +137,29 @@ pub(crate) fn crate_recursion_limit(
     best
 }
 
+/// The bundled library: each file is read from `<badc-home>/lib/rust` if it is there, as the
+/// C runtime's sources are from `<badc-home>/lib`.
+fn library_sources(cli: &Cli) -> LibrarySources {
+    let dir = cli.badc_home.as_ref().map(|h| h.join("lib").join("rust"));
+    let sources = LibrarySources::assemble(|name| {
+        let Some(path) = dir.as_ref().map(|d| d.join(name)).filter(|p| p.is_file()) else {
+            return Ok(None);
+        };
+        std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    });
+    sources.unwrap_or_else(|e| {
+        eprint_diagnostic(format!(
+            "badc: error: cannot read the installed library: {e}"
+        ));
+        std::process::exit(1);
+    })
+}
+
 fn build_compile_options(cli: &Cli) -> CompileOptions {
     let mut opts = CompileOptions::default()
+        .with_library(library_sources(cli))
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.rust_no_checks)
         .with_test_mode(cli.front.rust_test)
@@ -1348,6 +1369,7 @@ fn analyze_rust_sources(
             fid
         };
         extern_crates.insert(crate_name.clone(), ext_id);
+        func_pm.register_crate(crate_name, ext_id, &files, &file_crates);
         drain_queue(
             &mut queue,
             &mut files,
@@ -1571,13 +1593,17 @@ fn analyze_rust_sources(
             (hir, opts)
         }
         Err(errs) => {
-            print_rust_errors(&errs, &file_meta);
+            print_rust_errors(&errs, &file_meta, &opts.library);
             std::process::exit(1);
         }
     }
 }
 
-fn print_rust_errors(errs: &[RustError], files: &[(String, Option<String>, LineMap)]) {
+fn print_rust_errors(
+    errs: &[RustError],
+    files: &[(String, Option<String>, LineMap)],
+    library: &LibrarySources,
+) {
     let mut disk_cache: BTreeMap<String, String> = BTreeMap::new();
     let load_src =
         |p: &str, inline: Option<&str>, cache: &mut BTreeMap<String, String>| -> String {
@@ -1598,7 +1624,7 @@ fn print_rust_errors(errs: &[RustError], files: &[(String, Option<String>, LineM
                 eprint_diagnostic(err.render_rich(p, &s, m));
                 continue;
             }
-            if let Some(src) = badc::rust::builtin_source(fname) {
+            if let Some(src) = library.text(fname) {
                 let map = LineMap::new(src);
                 eprint_diagnostic(err.render_rich(fname, src, &map));
                 continue;

@@ -93,11 +93,17 @@ impl<'a> BodyChecker<'a> {
         };
         let array_infer_len_expr = match &qself.kind {
             TypeExprKind::Array(inner, len_e) if matches!(inner.kind, TypeExprKind::Infer) => {
-                Some(len_e.as_ref())
+                Some((None, len_e.as_ref()))
+            }
+            TypeExprKind::Ref { mutable, inner }
+                if let TypeExprKind::Array(elem, len_e) = &inner.kind
+                    && matches!(elem.kind, TypeExprKind::Infer) =>
+            {
+                Some((Some(*mutable), len_e.as_ref()))
             }
             _ => None,
         };
-        let concrete = if let Some(len_e) = array_infer_len_expr
+        let concrete = if let Some((ref_mut_opt, len_e)) = array_infer_len_expr
             && !args.is_empty()
             && let Ok((cv, _)) =
                 self.sema
@@ -139,7 +145,11 @@ impl<'a> BodyChecker<'a> {
                 }
                 found
             } {
-            self.sema.types.intern_array(elem_ty, n as u64)
+            let arr_ty = self.sema.types.intern_array(elem_ty, n as u64);
+            match ref_mut_opt {
+                Some(m) => self.sema.types.intern_ref(m, arr_ty),
+                None => arr_ty,
+            }
         } else if is_slice_infer_qself && !args.is_empty() {
             let mut h0 = self.check_expr(&args[0], None)?;
             let mut inner = self.sema.types.deref_inner(h0.ty).unwrap_or(h0.ty);

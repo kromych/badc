@@ -189,7 +189,6 @@ impl Sema {
             | HirExprKind::AlignOf(_)
             | HirExprKind::StrLit(_)
             | HirExprKind::ByteStrLit(_)
-            | HirExprKind::CStrLit(_)
             | HirExprKind::Local(_)
             | HirExprKind::Global(_)
             | HirExprKind::FnRef(_)

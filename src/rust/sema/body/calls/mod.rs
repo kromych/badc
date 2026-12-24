@@ -21,6 +21,9 @@ use super::ast_util::{
     type_expr_has_infer,
 };
 
+/// Dereferences tried on a callee before it is not callable.
+const MAX_CALLEE_DEREFS: usize = 16;
+
 mod builtins;
 mod path_assoc;
 mod path_direct;
@@ -385,261 +388,177 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
-        let hcallee_res = self.check_expr(callee, callee_exp);
+        let hcallee = self.check_expr(callee, callee_exp);
         self.expected_closure_sig = prev_csig;
-        let mut hcallee = hcallee_res?;
-        if let Some(box_in) = self.sema.box_inner_ty(hcallee.ty)
-            && !self.sema.types.is_unsized(box_in)
-        {
-            let ptr_ty = self.sema.types.intern_ptr(true, box_in);
-            let pexpr = HirExpr {
-                kind: HirExprKind::Field {
-                    base: Box::new(hcallee),
-                    field_idx: 0,
-                    offset: 0,
-                    is_packed: false,
-                },
-                ty: ptr_ty,
-                span: callee.span,
-            };
-            hcallee = HirExpr {
-                kind: HirExprKind::Unary {
-                    op: UnaryOp::Deref,
-                    expr: Box::new(pexpr),
-                },
-                ty: box_in,
-                span: callee.span,
-            };
-        }
-        if !self.sema.closures.contains_key(&hcallee.ty)
-            && let TypeKind::Struct(st) = self.sema.types.get(hcallee.ty).clone()
-            && st.is_tuple
-            && st.fields.len() == 1
-            && {
-                let mut f0 = st.fields[0].ty;
-                for _ in 0..4 {
-                    if let Some(d) = self
-                        .sema
-                        .types
-                        .deref_inner(f0)
-                        .or_else(|| self.sema.box_inner_ty(f0))
-                        .or_else(|| self.sema.rc_inner_ty(f0))
-                    {
-                        f0 = d;
-                    } else {
-                        break;
-                    }
-                }
-                self.sema.closures.contains_key(&f0)
-                    || matches!(self.sema.types.get(f0), TypeKind::FnPtr(_))
-                    || self.sema.dyn_trait_has_fn_supertrait(f0)
-            }
-        {
-            hcallee = HirExpr {
-                kind: HirExprKind::Field {
-                    base: Box::new(hcallee),
-                    field_idx: 0,
-                    offset: st.fields[0].offset,
-                    is_packed: false,
-                },
-                ty: st.fields[0].ty,
-                span: callee.span,
-            };
-        }
-        if let Some(res) = self.try_emit_closure_call(hcallee.clone(), args, span)? {
-            return Ok(res);
-        }
-        if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(hcallee.clone())
-            && let TypeKind::DynTrait(dt) = self.sema.types.get(dyn_ty).clone()
-            && let Some((fparams, fret, is_fn_once, call_slot)) = if let Some((fp, fr)) = dt.fn_sig
-            {
-                Some((fp, fr, dt.name.rsplit("::").next() == Some("FnOnce"), 0))
-            } else {
-                self.sema
-                    .dyn_trait_supertrait_fn_sig(dyn_ty)
-                    .map(|(fp, fr, fo)| {
-                        let slot = self
-                            .sema
-                            .dyn_vtable_slots(dyn_ty)
-                            .iter()
-                            .position(|(t, m, _)| t.is_none() && m == "call")
-                            .unwrap_or(0);
-                        (fp, fr, fo, slot)
-                    })
-            }
-        {
-            if args.len() != fparams.len() {
-                return Err(RustError::new(
-                    Phase::Sema,
-                    span,
-                    format!("expected {} arguments, found {}", fparams.len(), args.len()),
-                ));
-            }
-            let mut hargs = Vec::with_capacity(args.len());
-            for (a, &pt) in args.iter().zip(fparams.iter()) {
-                let ha = self.check_expr(a, Some(pt))?;
-                hargs.push(self.coerce_expr(ha, pt)?);
-            }
-            let recv = if is_fn_once && self.sema.box_inner_ty(hcallee.ty).is_some() {
-                hcallee
-            } else {
-                dyn_recv
-            };
-            return Ok(HirExpr {
-                kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
-                    receiver: Box::new(recv),
-                    slot: call_slot,
-                    args: hargs,
-                    self_param_ty: TY_USIZE,
-                    param_tys: fparams,
-                    ret_ty: fret,
-                })),
-                ty: fret,
-                span,
-            });
-        }
-        while let TypeKind::Ref { inner, .. } = self.sema.types.get(hcallee.ty).clone() {
-            let mut probe = inner;
-            while let TypeKind::Ref { inner: ni, .. } = self.sema.types.get(probe) {
-                probe = *ni;
-            }
-            if matches!(self.sema.types.get(probe), TypeKind::FnPtr(_)) {
-                hcallee = HirExpr {
-                    kind: HirExprKind::Unary {
-                        op: UnaryOp::Deref,
-                        expr: Box::new(hcallee),
+        self.check_value_call(hcallee?, args, span)
+    }
+
+    /// Calls a value: the closure, `dyn Fn*`, or function pointer that it is or dereferences to.
+    fn check_value_call(
+        &mut self,
+        callee: HirExpr,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let (callee_ty, callee_span) = (callee.ty, callee.span);
+        let mut cur = callee;
+        for _ in 0..MAX_CALLEE_DEREFS {
+            // `AssertUnwindSafe<F>` is callable as its field is.
+            if let Some(inner) = self.sema.unwind_safe_inner_ty(cur.ty) {
+                cur = HirExpr {
+                    kind: HirExprKind::Field {
+                        base: Box::new(cur),
+                        field_idx: 0,
+                        offset: 0,
+                        is_packed: false,
                     },
                     ty: inner,
-                    span: callee.span,
+                    span: callee_span,
                 };
-            } else {
-                break;
+                continue;
             }
-        }
-        if !matches!(self.sema.types.get(hcallee.ty), TypeKind::FnPtr(_))
-            && let Some(rc_in) = self.sema.rc_inner_ty(hcallee.ty)
-            && matches!(self.sema.types.get(rc_in), TypeKind::FnPtr(_))
-        {
-            let dref_call = self.check_method_call_on_hir(
-                hcallee,
-                callee.span,
-                "deref",
-                &[],
-                &[],
-                None,
-                callee.span,
-                0,
-            )?;
-            hcallee = HirExpr {
-                kind: HirExprKind::Unary {
-                    op: UnaryOp::Deref,
-                    expr: Box::new(dref_call),
-                },
-                ty: rc_in,
-                span: callee.span,
-            };
-        }
-        if !matches!(self.sema.types.get(hcallee.ty), TypeKind::FnPtr(_)) {
-            let mut deref_cand = self.try_call_deref_trait(hcallee.clone(), false, callee.span)?;
-            if deref_cand.is_none()
-                && let TypeKind::Ref { inner, .. } = self.sema.types.get(hcallee.ty).clone()
-                && !matches!(
-                    self.sema.types.get(inner),
-                    TypeKind::FnPtr(_) | TypeKind::DynTrait(_)
-                )
-            {
-                let derefed = HirExpr {
-                    kind: HirExprKind::Unary {
-                        op: UnaryOp::Deref,
-                        expr: Box::new(hcallee.clone()),
-                    },
-                    ty: inner,
-                    span: callee.span,
-                };
-                deref_cand = self.try_call_deref_trait(derefed, false, callee.span)?;
+            if let Some(call) = self.try_emit_closure_call(cur.clone(), args, span)? {
+                return Ok(call);
             }
-            if let Some((dref_call, target_ty)) = deref_cand {
-                if matches!(self.sema.types.get(target_ty), TypeKind::FnPtr(_)) {
-                    hcallee = HirExpr {
+            if let Some(call) = self.try_dyn_fn_call(cur.clone(), args, span)? {
+                return Ok(call);
+            }
+            let next = match self.sema.types.get(cur.ty).clone() {
+                TypeKind::FnPtr(fp) => return self.call_fn_ptr(cur, &fp, args, span),
+                TypeKind::Ref { inner, .. } if !self.sema.types.is_unsized(inner) => {
+                    Some(HirExpr {
                         kind: HirExprKind::Unary {
                             op: UnaryOp::Deref,
-                            expr: Box::new(dref_call),
+                            expr: Box::new(cur),
                         },
-                        ty: target_ty,
-                        span: callee.span,
-                    };
-                } else if let TypeKind::DynTrait(dt) = self.sema.types.get(target_ty).clone()
-                    && let Some((fparams, fret)) = dt.fn_sig
-                {
-                    if args.len() != fparams.len() {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            span,
-                            format!("expected {} arguments, found {}", fparams.len(), args.len()),
-                        ));
-                    }
-                    let mut hargs = Vec::with_capacity(args.len());
-                    for (a, &pt) in args.iter().zip(fparams.iter()) {
-                        let ha = self.check_expr(a, Some(pt))?;
-                        hargs.push(self.coerce_expr(ha, pt)?);
-                    }
-                    return Ok(HirExpr {
-                        kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
-                            receiver: Box::new(dref_call),
-                            slot: 0,
-                            args: hargs,
-                            self_param_ty: TY_USIZE,
-                            param_tys: fparams,
-                            ret_ty: fret,
-                        })),
-                        ty: fret,
-                        span,
-                    });
+                        ty: inner,
+                        span: callee_span,
+                    })
                 }
+                _ => self.try_deref_smart_ptr_value(cur, callee_span)?,
+            };
+            match next {
+                Some(next) => cur = next,
+                None => break,
             }
         }
-        let TypeKind::FnPtr(fp) = self.sema.types.get(hcallee.ty).clone() else {
-            return Err(RustError::new(
-                Phase::Sema,
-                callee.span,
-                format!(
-                    "expected function, found `{}`",
-                    self.sema.types.type_name(hcallee.ty)
-                ),
-            ));
+        Err(RustError::new(
+            Phase::Sema,
+            callee_span,
+            format!(
+                "expected function, found `{}`",
+                self.sema.types.type_name(callee_ty)
+            ),
+        ))
+    }
+
+    /// Calls `callee` if it is a pointer to, or dereferences to, a `dyn` type with an `Fn*`
+    /// trait among its supertraits.
+    fn try_dyn_fn_call(
+        &mut self,
+        callee: HirExpr,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<HirExpr>, RustError> {
+        let (recv, dyn_ty) = match self.peel_to_dyn_ref(callee.clone()) {
+            Some(found) => found,
+            None => match self.try_call_deref_trait(callee.clone(), false, callee.span)? {
+                Some(found) if matches!(self.sema.types.get(found.1), TypeKind::DynTrait(_)) => {
+                    found
+                }
+                _ => return Ok(None),
+            },
         };
-        if (!fp.is_variadic && args.len() != fp.params.len())
-            || (fp.is_variadic && args.len() < fp.params.len())
-        {
-            return Err(RustError::new(
-                Phase::Sema,
-                span,
-                format!(
-                    "expected {} arguments, found {}",
-                    fp.params.len(),
-                    args.len()
-                ),
-            ));
-        }
-        let mut hargs = Vec::with_capacity(args.len());
-        for (i, a) in args.iter().enumerate() {
-            let pt = fp.params.get(i).copied();
-            let ha = self.check_expr(a, pt)?;
-            let ha = if let Some(t) = pt {
-                self.coerce_expr(ha, t)?
-            } else {
-                ha
-            };
-            hargs.push(ha);
-        }
+        let TypeKind::DynTrait(dt) = self.sema.types.get(dyn_ty).clone() else {
+            return Ok(None);
+        };
+        let (params, ret, is_once, slot) = match dt.fn_sig {
+            Some((ps, ret)) => (ps, ret, dt.name.rsplit("::").next() == Some("FnOnce"), 0),
+            None => {
+                let Some((ps, ret, is_once)) = self.sema.dyn_trait_supertrait_fn_sig(dyn_ty) else {
+                    return Ok(None);
+                };
+                let slots = self.sema.dyn_vtable_slots(dyn_ty);
+                let slot = slots
+                    .iter()
+                    .position(|(t, m, _)| t.is_none() && m == "call");
+                (ps, ret, is_once, slot.unwrap_or(0))
+            }
+        };
+        let hargs = self.check_value_args(args, &params, false, span)?;
+        let receiver = if is_once && self.sema.box_inner_ty(callee.ty).is_some() {
+            callee
+        } else {
+            recv
+        };
+        Ok(Some(HirExpr {
+            kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
+                receiver: Box::new(receiver),
+                slot,
+                args: hargs,
+                self_param_ty: TY_USIZE,
+                param_tys: params,
+                ret_ty: ret,
+            })),
+            ty: ret,
+            span,
+        }))
+    }
+
+    fn call_fn_ptr(
+        &mut self,
+        callee: HirExpr,
+        fp: &FnPtrType,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let args = self.check_value_args(args, &fp.params, fp.is_variadic, span)?;
         Ok(HirExpr {
             kind: HirExprKind::CallIndirect(Box::new(HirCallIndirect {
-                callee: Box::new(hcallee),
-                args: hargs,
+                callee: Box::new(callee),
+                args,
             })),
             ty: fp.ret,
             span,
         })
+    }
+
+    /// Checks call arguments against parameter types. The expectations of the enclosing
+    /// expression do not apply to them.
+    fn check_value_args(
+        &mut self,
+        args: &[Expr],
+        params: &[TypeId],
+        is_variadic: bool,
+        span: Span,
+    ) -> Result<Vec<HirExpr>, RustError> {
+        if args.len() < params.len() || (args.len() > params.len() && !is_variadic) {
+            return Err(RustError::new(
+                Phase::Sema,
+                span,
+                format!("expected {} arguments, found {}", params.len(), args.len()),
+            ));
+        }
+        let future_output = self.arg_future_output.take();
+        let try_ok = self.try_ok_hint.take();
+        let try_err = self.try_err_hint.take();
+        let closure_sig = self.expected_closure_sig.take();
+        let checked = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match params.get(i).copied() {
+                Some(pt) => {
+                    let ha = self.check_expr(a, Some(pt))?;
+                    self.coerce_expr(ha, pt)
+                }
+                None => self.check_expr(a, None),
+            })
+            .collect();
+        self.arg_future_output = future_output;
+        self.try_ok_hint = try_ok;
+        self.try_err_hint = try_err;
+        self.expected_closure_sig = closure_sig;
+        checked
     }
 
     fn call_concrete_fn(
@@ -662,11 +581,7 @@ impl<'a> BodyChecker<'a> {
                 ),
             ));
         }
-        let mut hargs = Vec::with_capacity(args.len());
-        for (a, &pt) in args.iter().zip(sig.params.iter()) {
-            let ha = self.check_expr(a, Some(pt))?;
-            hargs.push(self.coerce_expr(ha, pt)?);
-        }
+        let hargs = self.check_value_args(args, &sig.params, false, span)?;
         Ok(HirExpr {
             kind: HirExprKind::CallDirect {
                 callee: fid,

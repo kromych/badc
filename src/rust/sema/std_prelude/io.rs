@@ -1082,16 +1082,12 @@ pub mod io {
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
 
+    /// Reads come from the first contiguous part of the buffer.
     impl Read for crate::collections::VecDeque<u8> {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-            let n = if self.len() < buf.len() { self.len() } else { buf.len() };
-            let mut i: usize = 0;
-            while i < n {
-                if let crate::option::Option::Some(b) = self.pop_front() {
-                    buf[i] = b;
-                }
-                i += 1;
-            }
+            let mut front = self.as_slices().0;
+            let n = Read::read(&mut front, buf)?;
+            self.drain(..n);
             CoreResult::Ok(n)
         }
     }
@@ -1101,31 +1097,18 @@ pub mod io {
             CoreResult::Ok(self.as_slices().0)
         }
         fn consume(&mut self, amt: usize) {
-            let mut i: usize = 0;
-            while i < amt {
-                let _ = self.pop_front();
-                i += 1;
-            }
+            self.drain(..amt);
         }
     }
 
     impl Write for crate::collections::VecDeque<u8> {
         fn write(&mut self, buf: &[u8]) -> Result<usize> {
-            let mut i: usize = 0;
-            while i < buf.len() {
-                self.push_back(buf[i]);
-                i += 1;
-            }
+            self.extend(buf);
             CoreResult::Ok(buf.len())
         }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
 
-    impl<R: Read + ?Sized> Read for &mut R {
-        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-            (**self).read(buf)
-        }
-    }
 
     impl<B: BufRead + ?Sized> BufRead for &mut B {
         fn fill_buf(&mut self) -> Result<&[u8]> {
@@ -1136,14 +1119,6 @@ pub mod io {
         }
     }
 
-    impl<W: Write + ?Sized> Write for &mut W {
-        fn write(&mut self, buf: &[u8]) -> Result<usize> {
-            (**self).write(buf)
-        }
-        fn flush(&mut self) -> Result<()> {
-            (**self).flush()
-        }
-    }
 
     impl<R: Read + ?Sized> Read for crate::boxed::Box<R> {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {

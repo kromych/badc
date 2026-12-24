@@ -2013,10 +2013,19 @@ fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError
                 j += 1;
             }
             let inner = &raw_fmt[start_inner..j];
-            let (arg_part, spec_part) = match inner.find(':') {
+            let (raw_arg_part, raw_spec_part) = match inner.find(':') {
                 Some(colon) => (&inner[..colon], &inner[colon..]),
                 None => (inner, ""),
             };
+            let arg_part = raw_arg_part.trim_end_matches(char::is_whitespace);
+            if !arg_part.is_empty() && arg_part.starts_with(char::is_whitespace) {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    fmt_span,
+                    "invalid format string: unexpected whitespace before format argument",
+                ));
+            }
+            let spec_part = raw_spec_part.trim_end_matches(char::is_whitespace);
             let resolve_arg = |name: &str,
                                pos_args: &[Expr],
                                named_args: &BTreeMap<String, Expr>,

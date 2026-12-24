@@ -31,6 +31,36 @@ impl Sema {
         }
     }
 
+    /// Whether `tid` is an auto trait or one of the `marker` module, which the compiler
+    /// implements.
+    pub(crate) fn is_marker_trait(&self, tid: TraitId) -> bool {
+        let tr = &self.traits[tid.0 as usize];
+        let core = self.core_mod_id.map(|m| &self.modules[m].submodules);
+        tr.decl.is_auto || core.is_some_and(|m| m.get("marker") == Some(&tr.mod_id))
+    }
+
+    /// Whether `tid` is one of the traits of callable types.
+    pub(crate) fn is_callable_trait(&self, tid: TraitId) -> bool {
+        const NAMES: [&str; 6] = [
+            "Fn",
+            "FnMut",
+            "FnOnce",
+            "AsyncFn",
+            "AsyncFnMut",
+            "AsyncFnOnce",
+        ];
+        let is = |name: &&str| self.core_trait_id("ops", name) == Some(tid);
+        NAMES.iter().any(is)
+    }
+
+    pub(crate) fn declares_assoc_type(&self, tid: TraitId, assoc: &str) -> bool {
+        let items = self.traits.get(tid.0 as usize).map(|tr| &tr.decl.items[..]);
+        items
+            .unwrap_or_default()
+            .iter()
+            .any(|it| matches!(it, TraitItem::Type { name, .. } if name == assoc))
+    }
+
     /// Deterministic vtable method slot list for a `dyn Trait` type.
     /// Supertrait methods come first so single-inheritance upcasts share the vtable prefix.
     pub(crate) fn dyn_vtable_slots(&self, dyn_ty: TypeId) -> Vec<VtableSlot> {
@@ -64,26 +94,6 @@ impl Sema {
             slots.push((None, String::from("call"), None));
         }
         slots
-    }
-
-    pub(crate) fn dyn_trait_has_fn_supertrait(&self, ty: TypeId) -> bool {
-        let TypeKind::DynTrait(dt) = self.types.get(ty) else {
-            return false;
-        };
-        if dt.fn_sig.is_some() {
-            return true;
-        }
-        if dt.trait_id >= self.traits.len() {
-            return false;
-        }
-        self.collect_supertraits(TraitId(dt.trait_id as u32))
-            .iter()
-            .any(|&tid| {
-                self.traits[tid.0 as usize]
-                    .decl
-                    .supertrait_fn_bound
-                    .is_some()
-            })
     }
 
     pub(crate) fn dyn_trait_supertrait_fn_sig(

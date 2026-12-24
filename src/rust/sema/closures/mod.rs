@@ -526,60 +526,8 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     et
                 }
-            } else if let PatKind::Ident { name, .. } = &cp.pat.kind
-                && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
-            {
+            } else if let Some(inferred) = self.infer_closure_param_pat_concrete_ty(&cp.pat, body) {
                 inferred
-            } else if let PatKind::Ref { mutable, inner } = &cp.pat.kind
-                && let PatKind::Ident {
-                    name, subpat: None, ..
-                } = &inner.kind
-                && let Some(inferred) = self.scan_expr_for_var_hint(name, body)
-            {
-                self.sema.types.intern_ref(*mutable, inferred)
-            } else if let PatKind::Struct(__sp) = &cp.pat.kind
-                && let StructPat { path, ty_args, .. } = __sp.as_ref()
-                && let Some(sty) = if !ty_args.is_empty() {
-                    let te = TypeExpr {
-                        kind: TypeExprKind::Path {
-                            segs: path.clone(),
-                            args: ty_args.clone().into(),
-                        },
-                        span: cp.span,
-                    };
-                    self.sema.resolve_type(&te, self.mod_id, self.self_ty).ok()
-                } else {
-                    self.sema.resolve_type_path(path, self.mod_id, self.self_ty)
-                }
-            {
-                sty
-            } else if matches!(
-                &cp.pat.kind,
-                PatKind::Tuple { elems, .. } if elems.is_empty()
-            ) {
-                TY_UNIT
-            } else if let PatKind::Tuple {
-                elems: pelems,
-                rest_pos: None,
-            } = &cp.pat.kind
-                && !pelems.is_empty()
-                && let Some(tup_ty) = {
-                    let mut etys = Vec::with_capacity(pelems.len());
-                    let mut ok = true;
-                    for ep in pelems {
-                        if let PatKind::Ident { name, .. } = &ep.kind
-                            && let Some(et) = self.scan_expr_for_var_hint(name, body)
-                        {
-                            etys.push(et);
-                        } else {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    ok.then(|| self.sema.types.intern_tuple(etys))
-                }
-            {
-                tup_ty
             } else {
                 self.hint_env.truncate(param_hint_mark);
                 return Err(RustError::new(
@@ -1173,13 +1121,6 @@ impl<'a> BodyChecker<'a> {
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
             local_consts: self.local_consts.clone(),
-            local_const_restores: vec![Vec::new()],
-            local_type_restores: vec![Vec::new()],
-            local_fn_restores: vec![Vec::new()],
-            local_extern_fn_restores: vec![Vec::new()],
-            local_static_restores: vec![Vec::new()],
-            local_submod_restores: vec![Vec::new()],
-            local_mod_restores: vec![None],
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -1213,7 +1154,9 @@ impl<'a> BodyChecker<'a> {
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
             solved_call_hints: self.solved_call_hints.clone(),
+            body_types: self.body_types.clone(),
             current_expr_key: 0,
+            in_solved_tree: false,
         };
 
         let mut fn_params: Vec<(LocalId, TypeId)> = Vec::new();
@@ -3220,5 +3163,65 @@ impl<'a> BodyChecker<'a> {
             ty: cinfo.ret,
             span,
         }))
+    }
+
+    fn infer_closure_param_pat_concrete_ty(&mut self, pat: &Pat, body: &Expr) -> Option<TypeId> {
+        match &pat.kind {
+            PatKind::Ident { name, subpat, .. } => {
+                if subpat.is_none() {
+                    let segs = [name.clone()];
+                    if let Some(st) = self
+                        .sema
+                        .resolve_type_path(&segs, self.mod_id, self.self_ty)
+                        && matches!(self.sema.types.get(st), TypeKind::Struct(sd) if sd.fields.is_empty())
+                    {
+                        return Some(st);
+                    }
+                }
+                self.scan_expr_for_var_hint(name, body).or_else(|| {
+                    subpat
+                        .as_deref()
+                        .and_then(|sp| self.infer_closure_param_pat_concrete_ty(sp, body))
+                })
+            }
+            PatKind::Ref { mutable, inner } => {
+                let it = self.infer_closure_param_pat_concrete_ty(inner, body)?;
+                Some(self.sema.types.intern_ref(*mutable, it))
+            }
+            PatKind::Path(segs) => self.sema.resolve_type_path(segs, self.mod_id, self.self_ty),
+            PatKind::Struct(sp) => {
+                if !sp.ty_args.is_empty() {
+                    let te = TypeExpr {
+                        kind: TypeExprKind::Path {
+                            segs: sp.path.clone(),
+                            args: sp.ty_args.clone().into(),
+                        },
+                        span: pat.span,
+                    };
+                    self.sema.resolve_type(&te, self.mod_id, self.self_ty).ok()
+                } else {
+                    self.sema
+                        .resolve_type_path(&sp.path, self.mod_id, self.self_ty)
+                }
+            }
+            PatKind::TupleStruct(ts) => {
+                self.sema
+                    .resolve_type_path(&ts.path, self.mod_id, self.self_ty)
+            }
+            PatKind::Tuple {
+                elems,
+                rest_pos: None,
+            } => {
+                if elems.is_empty() {
+                    return Some(TY_UNIT);
+                }
+                let mut etys = Vec::with_capacity(elems.len());
+                for ep in elems {
+                    etys.push(self.infer_closure_param_pat_concrete_ty(ep, body)?);
+                }
+                Some(self.sema.types.intern_tuple(etys))
+            }
+            _ => None,
+        }
     }
 }

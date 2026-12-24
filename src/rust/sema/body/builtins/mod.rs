@@ -617,32 +617,8 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(None);
                     }
-                    let helper_name = if method == "join" && args.len() == 1 && {
-                        let arg_ty = self.quick_infer_expr_ty(&args[0]);
-                        let is_os = |t: TypeId| {
-                            let d = self.sema.types.deref_inner(t).unwrap_or(t);
-                            matches!(
-                                self.sema.types.get(d),
-                                TypeKind::Struct(st)
-                                    if st.name == "OsStr" || st.name == "OsString"
-                            )
-                        };
-                        is_os(elem) || arg_ty.is_some_and(is_os)
-                    } {
-                        "join_os_str"
-                    } else {
-                        method
-                    };
                     return self
-                        .call_core_helper(
-                            "slice",
-                            helper_name,
-                            ty_args,
-                            sl_expr,
-                            args,
-                            expected,
-                            span,
-                        )
+                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
                         .map(Some);
                 }
                 _ => {}
@@ -1486,32 +1462,8 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(None);
                     }
-                    let helper_name = if method == "join" && args.len() == 1 && {
-                        let arg_ty = self.quick_infer_expr_ty(&args[0]);
-                        let is_os = |t: TypeId| {
-                            let d = self.sema.types.deref_inner(t).unwrap_or(t);
-                            matches!(
-                                self.sema.types.get(d),
-                                TypeKind::Struct(st)
-                                    if st.name == "OsStr" || st.name == "OsString"
-                            )
-                        };
-                        is_os(elem) || arg_ty.is_some_and(is_os)
-                    } {
-                        "join_os_str"
-                    } else {
-                        method
-                    };
                     return self
-                        .call_core_helper(
-                            "slice",
-                            helper_name,
-                            ty_args,
-                            sl_expr,
-                            args,
-                            expected,
-                            span,
-                        )
+                        .call_core_helper("slice", method, ty_args, sl_expr, args, expected, span)
                         .map(Some);
                 }
                 _ => {}
@@ -1603,9 +1555,9 @@ impl<'a> BodyChecker<'a> {
                     let idx = self.check_expr(&args[0], Some(idx_ty))?;
                     let idx = self.coerce_expr(idx, idx_ty)?;
                     let bin = if method.ends_with("sub") {
-                        BinOpKind::Sub
+                        BuiltinIntOp::WrappingSub
                     } else {
-                        BinOpKind::Add
+                        BuiltinIntOp::WrappingAdd
                     };
                     let pid =
                         self.alloc_local(String::from("__fat_ptr"), ptr_rty, false, false, span);
@@ -1634,15 +1586,7 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_ISIZE,
                         span,
                     };
-                    let next_int = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: bin,
-                            lhs: Box::new(base_int),
-                            rhs: Box::new(off_int),
-                        },
-                        ty: TY_ISIZE,
-                        span,
-                    };
+                    let next_int = HirExpr::wrapping(bin, base_int, off_int);
                     let new_thin = HirExpr {
                         kind: HirExprKind::Cast {
                             expr: Box::new(next_int),
@@ -1697,23 +1641,15 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_USIZE,
                         span,
                     };
-                    let mask = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: BinOpKind::Sub,
-                            lhs: Box::new(HirExpr {
-                                kind: HirExprKind::AlignOf(inner),
-                                ty: TY_USIZE,
-                                span,
-                            }),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::IntLit(1),
-                                ty: TY_USIZE,
-                                span,
-                            }),
+                    let mask = HirExpr::wrapping(
+                        BuiltinIntOp::WrappingSub,
+                        HirExpr {
+                            kind: HirExprKind::AlignOf(inner),
+                            ty: TY_USIZE,
+                            span,
                         },
-                        ty: TY_USIZE,
-                        span,
-                    };
+                        HirExpr::int(1, TY_USIZE, span),
+                    );
                     let rem = HirExpr {
                         kind: HirExprKind::Binary {
                             op: BinOpKind::BitAnd,
@@ -1759,19 +1695,11 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_USIZE,
                         span,
                     };
-                    let mask = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: BinOpKind::Sub,
-                            lhs: Box::new(align_e),
-                            rhs: Box::new(HirExpr {
-                                kind: HirExprKind::IntLit(1),
-                                ty: TY_USIZE,
-                                span,
-                            }),
-                        },
-                        ty: TY_USIZE,
-                        span,
-                    };
+                    let mask = HirExpr::wrapping(
+                        BuiltinIntOp::WrappingSub,
+                        align_e,
+                        HirExpr::int(1, TY_USIZE, span),
+                    );
                     let rem = HirExpr {
                         kind: HirExprKind::Binary {
                             op: BinOpKind::BitAnd,
@@ -2258,25 +2186,21 @@ impl<'a> BodyChecker<'a> {
                             span,
                         }
                     };
-                    let byte_off = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: BinOpKind::Mul,
-                            lhs: Box::new(HirExpr {
-                                kind: HirExprKind::Cast {
-                                    expr: Box::new(idx),
-                                },
-                                ty: TY_ISIZE,
-                                span,
-                            }),
-                            rhs: Box::new(esz_expr),
+                    let byte_off = HirExpr::wrapping(
+                        BuiltinIntOp::WrappingMul,
+                        HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(idx),
+                            },
+                            ty: TY_ISIZE,
+                            span,
                         },
-                        ty: TY_ISIZE,
-                        span,
-                    };
+                        esz_expr,
+                    );
                     let bin = if method.ends_with("sub") {
-                        BinOpKind::Sub
+                        BuiltinIntOp::WrappingSub
                     } else {
-                        BinOpKind::Add
+                        BuiltinIntOp::WrappingAdd
                     };
                     let base_int = HirExpr {
                         kind: HirExprKind::Cast {
@@ -2285,15 +2209,7 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_ISIZE,
                         span,
                     };
-                    let next_int = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: bin,
-                            lhs: Box::new(base_int),
-                            rhs: Box::new(byte_off),
-                        },
-                        ty: TY_ISIZE,
-                        span,
-                    };
+                    let next_int = HirExpr::wrapping(bin, base_int, byte_off);
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::Cast {
                             expr: Box::new(next_int),
@@ -2339,15 +2255,7 @@ impl<'a> BodyChecker<'a> {
                         ty: TY_ISIZE,
                         span,
                     };
-                    let diff = HirExpr {
-                        kind: HirExprKind::Binary {
-                            op: BinOpKind::Sub,
-                            lhs: Box::new(a_int),
-                            rhs: Box::new(b_int),
-                        },
-                        ty: TY_ISIZE,
-                        span,
-                    };
+                    let diff = HirExpr::wrapping(BuiltinIntOp::WrappingSub, a_int, b_int);
                     let scaled = if is_byte {
                         diff
                     } else if !self.sema.async_layouts_finalized

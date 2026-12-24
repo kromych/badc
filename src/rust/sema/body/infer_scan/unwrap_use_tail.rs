@@ -818,7 +818,7 @@ impl<'a> BodyChecker<'a> {
                     method.as_str(),
                     "as_deref" | "as_deref_mut" | "as_ref" | "as_mut" | "take"
                 )
-                && (method == "clone"
+                && ((method == "clone" && self.hint_target_gid.is_some())
                     || (self.sema.is_string_ty(expected)
                         && matches!(
                             method.as_str(),
@@ -894,7 +894,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 args,
                 ..
-            } = __mc.as_ref() && method == "clone" && args.is_empty() && !self.sema.types.is_unsized(expected) => {
+            } = __mc.as_ref() && method == "clone" && args.is_empty() && self.hint_target_gid.is_some() && !self.sema.types.is_unsized(expected) => {
                 self.unwrap_var_use(receiver, name, expected)
             }
             ExprKind::MethodCall(__mc) if let MethodCallExpr {

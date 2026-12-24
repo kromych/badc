@@ -679,11 +679,17 @@ impl<'a> BodyChecker<'a> {
                                 && (matches!(
                                     &base.kind,
                                     ExprKind::Call { args, .. }
-                                        if args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                                        if args.iter().any(|a| matches!(
+                                            a.kind,
+                                            ExprKind::Closure { .. } | ExprKind::Async(_)
+                                        ))
                                 ) || matches!(
                                     &base.kind,
                                     ExprKind::MethodCall(mc)
-                                        if mc.args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                                        if mc.args.iter().any(|a| matches!(
+                                            a.kind,
+                                            ExprKind::Closure { .. } | ExprKind::Async(_)
+                                        ))
                                 ))
                         )
                         && let Some(res_gid) = self.sema.core_result_gid()

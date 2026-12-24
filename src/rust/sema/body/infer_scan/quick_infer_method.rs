@@ -2344,11 +2344,7 @@ impl<'a> BodyChecker<'a> {
                 });
             if !skip_blanket_borrow {
                 let mut found_tr = None;
-                let scope_tids: Vec<TraitId> = self.sema.modules[self.mod_id]
-                    .traits
-                    .values()
-                    .copied()
-                    .collect();
+                let scope_tids: Vec<TraitId> = self.sema.local_scope_traits(self.mod_id);
                 for &tid in &scope_tids {
                     let tr = &self.sema.traits[tid.0 as usize];
                     if tr.decl.generics.is_empty()
@@ -2432,7 +2428,22 @@ impl<'a> BodyChecker<'a> {
                                     .is_some()
                         })
                     });
-                if found_tr.is_none() && !deref_has_in_scope {
+                let in_scope_declares_method = scope_tids.iter().any(|&tid| {
+                    self.sema.traits[tid.0 as usize]
+                        .decl
+                        .items
+                        .iter()
+                        .any(|it| {
+                            matches!(
+                                it,
+                                TraitItem::Fn(f)
+                                    if f.name == method
+                                        && is_method_fn(f)
+                                        && f.params.len() == args.len() + 1
+                            )
+                        })
+                });
+                if found_tr.is_none() && !deref_has_in_scope && !in_scope_declares_method {
                     found_tr = self.sema.find_trait_impl_method(cur, method, None);
                 }
                 if let Some((impl_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) = found_tr

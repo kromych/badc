@@ -343,7 +343,7 @@ impl<'a> Parser<'a> {
                     };
                     return self.parse_included_items(&inc_display, &inc_src, true);
                 }
-                if let Some(def) = self.lookup_macro_path(&segs) {
+                if let Some(def) = self.lookup_macro_path_ex(&segs, false) {
                     let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
                     let mut sub = self.sub_parser_for_macro(expanded, &def);
                     let mut items = Vec::new();
@@ -361,6 +361,16 @@ impl<'a> Parser<'a> {
                     self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                 {
                     let mut sub = self.sub_parser_for_proc_macro(expanded);
+                    let mut items = Vec::new();
+                    while !sub.at_eof() {
+                        items.extend(sub.parse_items_or_macro()?);
+                    }
+                    self.merge_sub_macros(sub);
+                    return Ok(items);
+                }
+                if let Some(def) = self.lookup_macro_path_ex(&segs, true) {
+                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
+                    let mut sub = self.sub_parser_for_macro(expanded, &def);
                     let mut items = Vec::new();
                     while !sub.at_eof() {
                         items.extend(sub.parse_items_or_macro()?);
@@ -759,6 +769,14 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_fn_decl(&mut self, is_extern_item: bool) -> Result<FnDecl, RustError> {
+        self.parse_fn_decl_ex(is_extern_item, false)
+    }
+
+    fn parse_fn_decl_ex(
+        &mut self,
+        is_extern_item: bool,
+        allow_anon_param: bool,
+    ) -> Result<FnDecl, RustError> {
         let start = self.cur().span;
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "final") {
             self.bump();
@@ -867,36 +885,70 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else {
-                let pat = self.parse_pat();
-                let pat = match pat {
-                    Ok(p) => p,
-                    Err(e) => {
-                        self.skip_macros = prev_skip;
-                        return Err(e);
+                let save_pos = self.pos;
+                let mut anon_ty: Option<TypeExpr> = None;
+                let mut parsed_pat: Option<Pat> = None;
+                match self.parse_pat() {
+                    Ok(p) => {
+                        if self.eat(&TokenKind::Colon) {
+                            parsed_pat = Some(p);
+                        } else if allow_anon_param {
+                            self.pos = save_pos;
+                            let rt = self.parse_type();
+                            self.skip_macros = prev_skip;
+                            anon_ty = Some(rt?);
+                        } else {
+                            let err = self.expect(&TokenKind::Colon).unwrap_err();
+                            self.skip_macros = prev_skip;
+                            return Err(err);
+                        }
                     }
-                };
-                if let Err(e) = self.expect(&TokenKind::Colon) {
-                    self.skip_macros = prev_skip;
-                    return Err(e);
+                    Err(e) => {
+                        if allow_anon_param {
+                            self.pos = save_pos;
+                            let rt = self.parse_type();
+                            self.skip_macros = prev_skip;
+                            anon_ty = Some(rt?);
+                        } else {
+                            self.skip_macros = prev_skip;
+                            return Err(e);
+                        }
+                    }
                 }
-                if self.eat(&TokenKind::DotDotDot) {
+                if let Some(raw_ty) = anon_ty {
+                    let end = raw_ty.span;
+                    if param_enabled {
+                        let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                        params.push(FnParam::Typed {
+                            pat: Pat {
+                                kind: PatKind::Wildcard,
+                                span: pspan,
+                            },
+                            ty,
+                            span: pspan.merge(end),
+                        });
+                    }
+                } else {
+                    let pat = parsed_pat.unwrap();
+                    if self.eat(&TokenKind::DotDotDot) {
+                        self.skip_macros = prev_skip;
+                        is_variadic = true;
+                        let _ = self.eat(&TokenKind::Comma);
+                        break;
+                    }
+                    let raw_ty = self.parse_type();
                     self.skip_macros = prev_skip;
-                    is_variadic = true;
-                    let _ = self.eat(&TokenKind::Comma);
-                    break;
-                }
-                let raw_ty = self.parse_type();
-                self.skip_macros = prev_skip;
-                let raw_ty = raw_ty?;
-                let end = raw_ty.span;
-                if param_enabled {
-                    // Desugar argument-position `impl Fn(...)` and `impl Trait` (including inside `&mut impl Write`).
-                    let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
-                    params.push(FnParam::Typed {
-                        pat,
-                        ty,
-                        span: pspan.merge(end),
-                    });
+                    let raw_ty = raw_ty?;
+                    let end = raw_ty.span;
+                    if param_enabled {
+                        // Desugar argument-position `impl Fn(...)` and `impl Trait` (including inside `&mut impl Write`).
+                        let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                        params.push(FnParam::Typed {
+                            pat,
+                            ty,
+                            span: pspan.merge(end),
+                        });
+                    }
                 }
             }
             if !self.eat(&TokenKind::Comma) {
@@ -936,6 +988,7 @@ impl<'a> Parser<'a> {
             let fut_ret = Some(TypeExpr {
                 kind: TypeExprKind::ImplTrait(Box::new(ImplTraitTypeExpr {
                     bounds: alloc::vec![alloc::vec![
+                        String::new(),
                         String::from("core"),
                         String::from("future"),
                         String::from("Future"),
@@ -943,6 +996,7 @@ impl<'a> Parser<'a> {
                     bound_args: Vec::new(),
                     assoc_bounds: alloc::vec![(
                         alloc::vec![
+                            String::new(),
                             String::from("core"),
                             String::from("future"),
                             String::from("Future"),
@@ -1550,7 +1604,7 @@ impl<'a> Parser<'a> {
                     });
                 }
             } else {
-                let fdecl = self.parse_fn_decl(false)?;
+                let fdecl = self.parse_fn_decl_ex(false, true)?;
                 if enabled {
                     items.push(TraitItem::Fn(fdecl));
                 }
@@ -2067,6 +2121,55 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
         }
+        let has_non_builtin_attr = attrs.iter().any(|a| {
+            let first = a.path.first().map(String::as_str).unwrap_or("");
+            let last = a.path.last().map(String::as_str).unwrap_or("");
+            if matches!(
+                first,
+                "clippy" | "rustfmt" | "rustc" | "diagnostic" | "core" | "std"
+            ) {
+                return false;
+            }
+            if a.path.len() >= 2 {
+                return true;
+            }
+            !matches!(
+                last,
+                "allow"
+                    | "warn"
+                    | "deny"
+                    | "forbid"
+                    | "expect"
+                    | "cfg"
+                    | "cfg_attr"
+                    | "doc"
+                    | "deprecated"
+                    | "must_use"
+                    | "inline"
+                    | "cold"
+                    | "track_caller"
+                    | "test"
+                    | "ignore"
+                    | "should_panic"
+                    | "bench"
+                    | "macro_use"
+                    | "macro_export"
+                    | "path"
+                    | "no_mangle"
+                    | "export_name"
+                    | "link_section"
+                    | "repr"
+                    | "derive"
+                    | "automatically_derived"
+                    | "non_exhaustive"
+                    | "feature"
+                    | "recursion_limit"
+                    | "used"
+                    | "no_std"
+            )
+        });
+        let body_save = self.pos;
+        let saved_err_len = self.errors.len();
         self.expect(&TokenKind::LBrace)?;
         let inline_path = extract_path_attr(&attrs);
         let pushed_prefix = match inline_path.as_deref() {
@@ -2092,20 +2195,47 @@ impl<'a> Parser<'a> {
         let prev_defer = self.allow_defer_item_macros;
         self.allow_defer_item_macros = true;
         let mut items = Vec::new();
+        let mut body_err: Option<RustError> = None;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             match self.parse_items_or_macro() {
                 Ok(mut more) => items.append(&mut more),
                 Err(e) => {
-                    self.deferred_item_macros = outer_deferred;
-                    self.allow_defer_item_macros = prev_defer;
-                    return Err(e);
+                    body_err = Some(e);
+                    break;
                 }
             }
         }
-        let defer_res = self.resolve_deferred_item_macros(&mut items);
+        let defer_res = if let Some(e) = body_err {
+            Err(e)
+        } else {
+            self.resolve_deferred_item_macros(&mut items)
+        };
         self.deferred_item_macros = outer_deferred;
         self.allow_defer_item_macros = prev_defer;
-        defer_res?;
+        if let Err(e) = defer_res {
+            self.cur_use_imports = saved_use_imports;
+            if self.macros.len() > 1 {
+                self.macros.pop();
+            }
+            if pushed_prefix {
+                self.mod_prefix.pop();
+            }
+            if has_non_builtin_attr {
+                self.pos = body_save;
+                self.errors.truncate(saved_err_len);
+                let end = self.skip_balanced_braces()?;
+                return Ok(Item {
+                    attrs,
+                    vis,
+                    kind: ItemKind::Mod(Box::new(ModDecl {
+                        name,
+                        items: Some(Vec::new()),
+                    })),
+                    span: start.merge(end),
+                });
+            }
+            return Err(e);
+        }
         self.cur_use_imports = saved_use_imports;
         let popped = if self.macros.len() > 1 {
             self.macros.pop()
@@ -2125,6 +2255,9 @@ impl<'a> Parser<'a> {
         }
         if pushed_prefix {
             self.mod_prefix.pop();
+        }
+        if !self.skip_macros && self.cfg.attrs_enabled(&attrs) {
+            self.replay_pending_use_macros();
         }
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(Item {
@@ -2455,6 +2588,85 @@ impl<'a> Parser<'a> {
                     &prefix[..]
                 };
                 if let Some(first) = trimmed.first() {
+                    if first == "self" || first == "super" {
+                        let mut target_mp = self.full_mod_prefix();
+                        let mut rest_idx = 0usize;
+                        while rest_idx < trimmed.len() {
+                            match trimmed[rest_idx].as_str() {
+                                "self" => rest_idx += 1,
+                                "super" => {
+                                    target_mp.pop();
+                                    rest_idx += 1;
+                                }
+                                _ => break,
+                            }
+                        }
+                        target_mp.extend(trimmed[rest_idx..].iter().cloned());
+                        let mod_prefix = if target_mp.is_empty() {
+                            None
+                        } else {
+                            Some(alloc::format!("{}::", target_mp.join("::")))
+                        };
+                        let mut matched_defs: Vec<(String, macros::MacroDef)> = Vec::new();
+                        for (k, def) in self.exported_macros.as_ref() {
+                            let leaf = if let Some(ref mp) = mod_prefix {
+                                let Some(rest) = k.strip_prefix(mp.as_str()) else {
+                                    continue;
+                                };
+                                if rest.contains("::") {
+                                    continue;
+                                }
+                                rest
+                            } else {
+                                if k.contains("::") {
+                                    continue;
+                                }
+                                k.as_str()
+                            };
+                            matched_defs.push((String::from(leaf), def.clone()));
+                        }
+                        if matched_defs.is_empty()
+                            && let Some(cname) = self.crate_name
+                            && let Some(ext) = self.extern_macros
+                            && let Some(crate_macros) = ext.get(cname)
+                        {
+                            for (k, def) in crate_macros {
+                                let leaf = if let Some(ref mp) = mod_prefix {
+                                    let Some(rest) = k.strip_prefix(mp.as_str()) else {
+                                        continue;
+                                    };
+                                    if rest.contains("::") {
+                                        continue;
+                                    }
+                                    rest
+                                } else {
+                                    if k.contains("::") {
+                                        continue;
+                                    }
+                                    k.as_str()
+                                };
+                                matched_defs.push((String::from(leaf), def.clone()));
+                            }
+                        }
+                        if !matched_defs.is_empty() {
+                            let full_mp = self.full_mod_prefix();
+                            for (leaf, mut d) in matched_defs {
+                                d.name = leaf.clone();
+                                self.define_macro(d.clone());
+                                if is_pub {
+                                    let exp = alloc::rc::Rc::make_mut(&mut self.exported_macros);
+                                    if full_mp.is_empty() {
+                                        exp.insert(leaf, d);
+                                    } else {
+                                        let qkey = alloc::format!("{}::{leaf}", full_mp.join("::"));
+                                        exp.insert(qkey, d);
+                                    }
+                                }
+                            }
+                            return true;
+                        }
+                        return false;
+                    }
                     if first == "crate" {
                         if let Some(cname) = self.crate_name
                             && let Some(ext) = self.extern_macros
@@ -2590,7 +2802,7 @@ impl<'a> Parser<'a> {
                 }
                 let local_name = alias.as_deref().unwrap_or(trimmed.last().unwrap().as_str());
                 let orig_name = trimmed.last().unwrap().as_str();
-                if let Some(mut def) = self.lookup_macro_path(&full) {
+                if let Some(mut def) = self.lookup_macro_path_ex(&full, false) {
                     def.name = String::from(local_name);
                     self.define_macro(def.clone());
                     if is_pub {
@@ -2698,8 +2910,13 @@ impl<'a> Parser<'a> {
                         if let Some(aliased) = self.crate_aliases.get(&target[0]) {
                             target[0] = aliased.clone();
                         }
-                        alloc::rc::Rc::make_mut(&mut self.proc_macro_aliases)
-                            .insert(String::from(local_name), target);
+                        let full_mp = self.full_mod_prefix();
+                        let aliases = alloc::rc::Rc::make_mut(&mut self.proc_macro_aliases);
+                        if !full_mp.is_empty() {
+                            let qkey = alloc::format!("{}::{local_name}", full_mp.join("::"));
+                            aliases.insert(qkey, target.clone());
+                        }
+                        aliases.insert(String::from(local_name), target);
                     }
                     false
                 }

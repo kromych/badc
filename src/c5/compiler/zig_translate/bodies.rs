@@ -2290,8 +2290,8 @@ impl<'c> Body<'_, 'c> {
             && (tc, tv) != (fc, fv)
     }
 
-    /// Whether Aro takes types `a` and `b` as one type: as [`aro_eql`], and
-    /// with the qualifiers of arrays' elements aside (QualType.eql).
+    /// Apply [`Self::aro_eql`] and also ignore differences in the
+    /// qualifiers of array elements (QualType.eql).
     fn eql(&self, a: i64, b: i64) -> bool {
         self.aro_eql(a, b) || self.arrays_eql(a, b)
     }

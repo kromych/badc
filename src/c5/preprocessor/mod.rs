@@ -13,7 +13,7 @@
 //!   Expansion is recursive and cycle-safe. `#undef NAME` removes a
 //!   definition. The CLI's `-D NAME` predefines with body `1` and
 //!   `-D NAME=` with an empty body (see [`Preprocessor::define`]).
-//! * `#ifdef` / `#ifndef` / `#if` / `#elif` / `#else` / `#endif`,
+//! * `#ifdef` / `#ifndef` / `#if` / `#elif` / `#elifdef` / `#elifndef` / `#else` / `#endif`,
 //!   nestable. The operand is a C integer constant expression
 //!   evaluated at 64 bits, plus `defined(NAME)` / `defined NAME`; an
 //!   identifier that is no macro evaluates to 0 (C99 6.10.1).
@@ -2291,13 +2291,18 @@ impl Preprocessor {
             Directive::If(expr) => {
                 push_branch(active && self.eval_condition(expr, presumed, filename)?)
             }
-            Directive::Elif(expr) => {
-                // The expression eval needs a `&Self` while the frame
-                // update borrows `cond_stack`: check eligibility
-                // first, evaluate, then mutate.
-                let eligible = elif_eligible(cond_stack, filename, diag)?;
-                let cond = eligible && self.eval_condition(expr, presumed, filename)?;
-                apply_elif(cond_stack, cond, filename, diag)?
+            Directive::Elif(test) => {
+                apply_elif(cond_stack, test.name(), filename, diag, || match test {
+                    ElifCondition::Expression(expr) => {
+                        self.eval_condition(expr, presumed, filename)
+                    }
+                    ElifCondition::Defined(name) | ElifCondition::NotDefined(name) => {
+                        if let Some(text) = directive::macro_name_error(name, self.dollar()) {
+                            return Err(C5Error::at(Code::MACRO, filename, diag, text));
+                        }
+                        Ok(self.is_defined_name(name) == matches!(test, ElifCondition::Defined(_)))
+                    }
+                })?
             }
             Directive::Else => apply_else(cond_stack, filename, diag)?,
             Directive::Endif => apply_endif(cond_stack, filename, diag)?,
@@ -3320,8 +3325,8 @@ use crate::badc_codegen::target::Subsystem;
 use crate::c5::ident::{self, Dollar};
 use builtins::is_operator_name;
 use directive::{
-    CondFrame, Directive, IncludeGuardScan, IncludeKind, apply_elif, apply_else, apply_endif,
-    elif_eligible, format_line_marker, header_name, parse_directive,
+    CondFrame, Directive, ElifCondition, IncludeGuardScan, IncludeKind, apply_elif, apply_else,
+    apply_endif, format_line_marker, header_name, parse_directive,
 };
 use expand::{JoinScan, Tail};
 pub use include::{IncludeOrigin, IncludeRecord, IncludeStatus};

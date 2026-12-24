@@ -263,8 +263,7 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
 - Most of C23. `-std=c23` sets the version macro and makes `bool`, `true`,
   `false`, and `constexpr` keywords, and the C23 features under
   [C11 and C23](#c11-and-c23) are available in every dialect. Not implemented:
-  `nullptr`, `auto`
-  type inference, `_BitInt`, `#elifdef` and `#elifndef`,
+  `nullptr`, `auto` type inference, `_BitInt`,
   digit separators, `u8` character constants, the
   `alignas`, `alignof`, and `thread_local` keywords, a label before a
   declaration, `unreachable`, one-argument `va_start`, and `<stdbit.h>`.
@@ -461,6 +460,8 @@ bundled header that declares it; `-Wall` reports both.
 
 ### C11 and C23
 
+- `#elifdef NAME` and `#elifndef NAME` (C23 6.10.2) test whether a macro
+  is defined or undefined, respectively, without expanding its name.
 - `_Static_assert`, C23's `static_assert` spelling, and its form without a
   message, at file and block scope. The condition is a full C99 6.6 constant
   expression, floating casts and arithmetic included.

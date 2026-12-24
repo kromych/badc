@@ -4,7 +4,9 @@ mod arithmetic;
 mod core_lang;
 mod drops_alloc_std;
 mod generics_closures;
+mod hygiene;
 mod layout;
+mod patterns;
 mod reference;
 mod regressions;
 mod traits_const_dyn;
@@ -15,18 +17,9 @@ use crate::{
 
 use super::*;
 
-fn format_errors(src: &str, errs: &[RustError]) -> alloc::string::String {
-    let map = LineMap::new(src);
-    let mut out = alloc::string::String::new();
-    for e in errs {
-        out.push_str(&e.render_rich("<test>", src, &map));
-    }
-    out
-}
-
 fn compile_ok(src: &str) -> crate::Program {
     compile_source(src).unwrap_or_else(|errs| {
-        panic!("Rust compile failed:\n{}", format_errors(src, &errs));
+        panic!("Rust compile failed:\n{errs}");
     })
 }
 
@@ -86,7 +79,7 @@ fn compile_for(targets: &'static [Target], src: &'static str) {
         for &target in targets {
             let opts = CompileOptions::default().with_target(target);
             let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
+                panic!("compile failed for {target:?}:\n{e}");
             });
             let mut opts = NativeOptions::new().with_optimize();
             opts.output_kind = OutputKind::Relocatable;
@@ -109,7 +102,7 @@ fn expect_compile_err(src: &str, needle: &str) {
     with_large_stack(move || match compile_source(&owned) {
         Ok(_) => panic!("expected compile error containing `{want}`, but compilation succeeded"),
         Err(errs) => {
-            let rendered = format_errors(&owned, &errs);
+            let rendered = alloc::format!("{errs}");
             assert!(
                 rendered.contains(&want),
                 "expected error containing `{want}`, got:\n{rendered}"

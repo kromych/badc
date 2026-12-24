@@ -132,7 +132,7 @@ impl<'a> BodyChecker<'a> {
                             && self
                                 .find_trait_method_by_sig(rty, method, 0, args, None, None)
                                 .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
-                                .is_some_and(|(_, impl_subst, fdecl, _, fn_mod, _)| {
+                                .is_some_and(|(_, impl_subst, fdecl, _, fn_mod)| {
                                     let Some(FnParam::Typed { ty: pte, .. }) = fdecl.params.get(1)
                                     else {
                                         return false;
@@ -1732,7 +1732,6 @@ impl<'a> BodyChecker<'a> {
                 MonoFnKey::Free(gfid),
                 vec![MonoArg::Type(elem_ty)],
                 tpl.mod_id,
-                tpl.file,
                 None,
                 &tpl.decl,
                 &tpl.attrs,

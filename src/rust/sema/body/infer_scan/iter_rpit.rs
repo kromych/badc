@@ -116,7 +116,7 @@ impl<'a> BodyChecker<'a> {
         {
             if let Some(rty_raw) = self.quick_infer_expr_ty_ex(receiver, default_nums) {
                 let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(rty, method)
                     .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
@@ -539,7 +539,7 @@ impl<'a> BodyChecker<'a> {
                             if let Some(fid) = self.sema.get_inherent_method(pty, fname) {
                                 return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                             }
-                            if let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                            if let Some((_, imp_subst, fdecl, _, imp_mod)) =
                                 self.sema.find_generic_impl_method(pty, fname)
                                 && let Some(ret_te) = &fdecl.ret
                                 && let Some(rt) = self.try_resolve_under(
@@ -553,7 +553,7 @@ impl<'a> BodyChecker<'a> {
                             {
                                 return Some(rt);
                             }
-                            if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                            if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                                 self.sema.find_trait_impl_method(pty, fname, None)
                                 && let Some(ret_te) = &fdecl.ret
                                 && let Some(rt) = self.try_resolve_under(
@@ -596,7 +596,7 @@ impl<'a> BodyChecker<'a> {
                                 if let Some(fid) = self.sema.get_inherent_method(pty, fname) {
                                     return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                                 }
-                                if let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                                if let Some((_, imp_subst, fdecl, _, imp_mod)) =
                                     self.sema.find_generic_impl_method(pty, fname)
                                     && let Some(ret_te) = &fdecl.ret
                                     && let Some(rt) = self.try_resolve_under(
@@ -610,7 +610,7 @@ impl<'a> BodyChecker<'a> {
                                 {
                                     return Some(rt);
                                 }
-                                if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                                if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                                     self.sema.find_trait_impl_method(pty, fname, None)
                                     && let Some(ret_te) = &fdecl.ret
                                     && let Some(rt) = self.try_resolve_under(
@@ -706,7 +706,7 @@ impl<'a> BodyChecker<'a> {
                             recv_ty.and_then(|rt| {
                                 if let Some(fid) = self.sema.get_inherent_method(rt, mname) {
                                     Some(self.sema.fn_sigs[fid.0 as usize].ret)
-                                } else if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                                } else if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                                     self.sema.find_generic_impl_method(rt, mname)
                                     && fdecl.generics.is_empty()
                                     && let Some(ret_te) = &fdecl.ret
@@ -744,7 +744,7 @@ impl<'a> BodyChecker<'a> {
             if let Some(rty_raw) = self.quick_infer_expr_ty_ex(receiver, default_nums) {
                 let mut cur = rty_raw;
                 loop {
-                    if let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                    if let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod)) =
                         self.sema.find_generic_impl_method(cur, method)
                         && fdecl.generics.is_empty()
                         && fdecl
@@ -777,7 +777,6 @@ impl<'a> BodyChecker<'a> {
                             },
                             mono_args,
                             imp_mod,
-                            imp_file,
                             Some(cur),
                             &fdecl,
                             &fattrs,
@@ -1145,8 +1144,7 @@ impl<'a> BodyChecker<'a> {
         }
         let raw_rty = self.quick_infer_expr_ty(receiver)?;
         let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
-        let (_, imp_subst, fdecl, _, fn_mod, _) =
-            self.sema.find_generic_impl_method(rty, method)?;
+        let (_, imp_subst, fdecl, _, fn_mod) = self.sema.find_generic_impl_method(rty, method)?;
         if fdecl.generics.is_empty() {
             return None;
         }

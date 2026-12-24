@@ -1735,7 +1735,7 @@ impl<'a> BodyChecker<'a> {
                                         ..
                                     } = __mc.as_ref()
                                     && let Some(rty) = self.quick_infer_expr_ty(receiver)
-                                    && let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                                    && let Some((_, imp_subst, fdecl, _, imp_mod)) =
                                         self.sema.find_generic_impl_method(rty, method)
                                 {
                                     for (p, a) in fdecl.params.iter().skip(1).zip(args.iter()) {

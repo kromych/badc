@@ -418,7 +418,7 @@ impl<'a> BodyChecker<'a> {
                     && let Some(rty_raw) = self.quick_infer_expr_ty(receiver)
                 {
                     let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                    if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                    if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                         self.sema.find_generic_impl_method(rty, method)
                         && !fdecl.generics.is_empty()
                         && let Some(ret_te) = &fdecl.ret
@@ -1315,7 +1315,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     if segs.len() >= 2
                         && let Some(fn_name) = segs.last()
-                        && let Some((_idx, imp_subst, fdecl, _attrs, imp_mod, _file)) =
+                        && let Some((_idx, imp_subst, fdecl, _attrs, imp_mod)) =
                             self.sema.find_generic_impl_method(expected, fn_name)
                         && !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
                     {

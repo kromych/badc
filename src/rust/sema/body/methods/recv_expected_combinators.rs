@@ -518,7 +518,7 @@ impl<'a> BodyChecker<'a> {
                 .types
                 .deref_inner(inner_rty_raw)
                 .unwrap_or(inner_rty_raw);
-            if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+            if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                 .sema
                 .find_generic_impl_method(inner_rty, inner_m)
                 .or_else(|| self.sema.find_trait_impl_method(inner_rty, inner_m, None))
@@ -1029,7 +1029,7 @@ impl<'a> BodyChecker<'a> {
                     .types
                     .deref_inner(raw_obj_ty)
                     .unwrap_or(raw_obj_ty);
-                if let Some((_, imp_sub, fdecl, _, fn_mod, _)) = self
+                if let Some((_, imp_sub, fdecl, _, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(obj_ty, inner_m)
                     .or_else(|| self.sema.find_trait_impl_method(obj_ty, inner_m, None))
@@ -1512,7 +1512,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(r_obj_ty) = self.quick_infer_expr_ty(r_obj)
             {
                 let r_obj_base = self.sema.types.deref_inner(r_obj_ty).unwrap_or(r_obj_ty);
-                if let Some((_, r_imp_subst, r_fdecl, _, r_imp_mod, _)) =
+                if let Some((_, r_imp_subst, r_fdecl, _, r_imp_mod)) =
                     self.sema.find_generic_impl_method(r_obj_base, r_method)
                     && let Some(ref r_ret_te) = r_fdecl.ret
                     && let TypeExprKind::Path {
@@ -1674,7 +1674,7 @@ impl<'a> BodyChecker<'a> {
                                 )
                     )
             })
-            && let Some((_, imp_subst, bfdecl, _, fn_mod, _)) =
+            && let Some((_, imp_subst, bfdecl, _, fn_mod)) =
                 self.sema.find_generic_impl_method(exp_ty, method)
             && let Some(ref ret_te) = bfdecl.ret
             && (matches!(
@@ -1711,7 +1711,7 @@ impl<'a> BodyChecker<'a> {
             } = __mc.as_ref()
             && mta.is_empty()
             && let Some(mr_ty) = self.quick_infer_expr_ty(mr)
-            && let Some((_, _, mfdecl, _, mfn_mod, _)) = {
+            && let Some((_, _, mfdecl, _, mfn_mod)) = {
                 let mut cur_d = self.sema.types.deref_inner(mr_ty).unwrap_or(mr_ty);
                 let mut found = self
                     .sema
@@ -1854,11 +1854,11 @@ impl<'a> BodyChecker<'a> {
                     let next_opt = self
                         .sema
                         .find_generic_impl_method(mrecv_cur, mname)
-                        .map(|(_, _, fd, _, mm, _)| (fd.ret, mm))
+                        .map(|(_, _, fd, _, mm)| (fd.ret, mm))
                         .or_else(|| {
                             self.sema
                                 .find_trait_impl_method(mrecv_cur, mname, None)
-                                .map(|(_, _, fd, _, mm, _)| (fd.ret, mm))
+                                .map(|(_, _, fd, _, mm)| (fd.ret, mm))
                         })
                         .or_else(|| {
                             self.sema

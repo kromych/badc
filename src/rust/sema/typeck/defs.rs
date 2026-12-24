@@ -480,7 +480,7 @@ impl Sema {
                 if self.is_tracked(fid) {
                     sig.params.pop();
                 }
-                if let Some((mod_id, _, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
+                if let Some((mod_id, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
                     let scope = Scope {
                         mod_id,
                         self_ty: self_ty.map(|t| self.ty_of(t)),

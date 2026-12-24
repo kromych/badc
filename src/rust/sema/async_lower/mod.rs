@@ -33,7 +33,7 @@ use flatten::*;
 #[derive(Clone, Debug)]
 pub(crate) struct AsyncFutureInfo {
     pub output_ty: TypeId,
-    pub origin: (FileId, Span),
+    pub origin: Span,
 }
 
 impl Sema {
@@ -177,13 +177,10 @@ impl Sema {
             state.is_some_and(|ty| endless.contains(&ty))
         };
         let circle = frames.iter().map(|&(f, _)| &self.completed_hir_fns[f]);
-        let first = circle
-            .filter(is_endless)
-            .min_by_key(|hfn| (hfn.file.0, hfn.span.start));
+        let first = circle.filter(is_endless).min_by_key(|hfn| hfn.span.start);
         if let Some(hfn) = first {
-            let path = &self.files[hfn.file.0 as usize].path;
             let msg = "recursion in an async fn requires boxing";
-            return Err(RustError::new(Phase::Sema, hfn.span, msg).with_file(path.clone()));
+            return Err(RustError::new(Phase::Sema, hfn.span, msg));
         }
         for (f, ids) in frames {
             let hfn = &mut self.completed_hir_fns[f];
@@ -1098,13 +1095,13 @@ impl<'a> BodyChecker<'a> {
                 self.sema
                     .async_futures
                     .get(et)
-                    .is_some_and(|info| info.origin == (self.file, span))
+                    .is_some_and(|info| info.origin == span)
             })
             .or_else(|| {
                 self.rechecking_deferred_block
                     .then(|| {
                         self.sema.async_futures.iter().find_map(|(&ty, info)| {
-                            if info.origin != (self.file, span) {
+                            if info.origin != span {
                                 return None;
                             }
                             let TypeKind::Struct(st) = self.sema.types.get(ty) else {
@@ -1282,7 +1279,7 @@ impl<'a> BodyChecker<'a> {
                     state_ty,
                     AsyncFutureInfo {
                         output_ty: out_ty,
-                        origin: (self.file, span),
+                        origin: span,
                     },
                 );
                 if let Some(ftid) = self.sema.core_future_trait_id() {
@@ -1457,7 +1454,6 @@ impl<'a> BodyChecker<'a> {
         let mut inner_bc = BodyChecker {
             sema: self.sema,
             mod_id: self.mod_id,
-            file: self.file,
             current_fn_id: None,
             self_ty: self.self_ty,
             impl_trait_id: self.impl_trait_id,
@@ -1735,7 +1731,6 @@ impl<'a> BodyChecker<'a> {
             locals: checked_locals,
             body: hir_block,
             async_meta: Some(meta),
-            file: self.file,
             span,
         });
 
@@ -1767,7 +1762,6 @@ impl<'a> BodyChecker<'a> {
                 span,
             },
             async_meta: None,
-            file: self.file,
             span,
         });
 
@@ -1776,7 +1770,7 @@ impl<'a> BodyChecker<'a> {
             state_ty,
             AsyncFutureInfo {
                 output_ty: out_ty,
-                origin: (self.file, span),
+                origin: span,
             },
         );
         if let Some(ftid) = self.sema.core_future_trait_id() {
@@ -1866,7 +1860,7 @@ impl<'a> BodyChecker<'a> {
             || self.is_dyn_future_wrapper(fut_expr.ty, fut_tid).is_some();
         if !direct_future
             && let Some(if_tid) = self.sema.core_into_future_trait_id()
-            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method(fut_expr.ty, "into_future", Some(if_tid))
         {
@@ -1895,7 +1889,6 @@ impl<'a> BodyChecker<'a> {
                 },
                 mono_args,
                 fn_mod,
-                fn_file,
                 Some(fut_expr.ty),
                 &fdecl,
                 &fattrs,
@@ -1947,7 +1940,7 @@ impl<'a> BodyChecker<'a> {
                 .get(&(fut_ty, fut_tid, String::from("poll")))
         {
             fid
-        } else if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+        } else if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
             .sema
             .find_trait_impl_method(fut_ty, "poll", Some(fut_tid))
         {
@@ -1976,7 +1969,6 @@ impl<'a> BodyChecker<'a> {
                 },
                 mono_args,
                 fn_mod,
-                fn_file,
                 Some(fut_ty),
                 &fdecl,
                 &fattrs,

@@ -195,7 +195,7 @@ impl<'a> BodyChecker<'a> {
                         op: UnaryOp::AddrOf,
                         expr: ref inner,
                     } = expr.kind
-                    && let Some(promoted) = self.sema.promote_ref(inner, src, self.file, span)
+                    && let Some(promoted) = self.sema.promote_ref(inner, src, span)
                 {
                     promoted
                 } else {
@@ -351,7 +351,7 @@ impl<'a> BodyChecker<'a> {
             && let Ok(box_src_ty) =
                 self.sema
                     .instantiate_generic_type_mono(box_gid, vec![MonoArg::Type(src)], span)
-            && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod, imp_file)) =
+            && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod)) =
                 self.sema.find_generic_impl_method(box_src_ty, "new")
         {
             let impl_generics = self.sema.generic_impls[impl_idx].block.generics.clone();
@@ -371,7 +371,6 @@ impl<'a> BodyChecker<'a> {
                 },
                 mono_args,
                 imp_mod,
-                imp_file,
                 Some(box_src_ty),
                 &fdecl,
                 &fattrs,
@@ -1149,7 +1148,6 @@ impl<'a> BodyChecker<'a> {
             MonoFnKey::Free(gfid),
             vec![MonoArg::Type(val.ty)],
             tpl.mod_id,
-            tpl.file,
             None,
             &tpl.decl,
             &tpl.attrs,
@@ -1661,7 +1659,7 @@ impl<'a> BodyChecker<'a> {
         ref_ty: TypeId,
         span: Span,
     ) -> HirExpr {
-        if !mutable && let Some(promoted) = self.sema.promote_ref(&expr, ref_ty, self.file, span) {
+        if !mutable && let Some(promoted) = self.sema.promote_ref(&expr, ref_ty, span) {
             return promoted;
         }
         HirExpr {
@@ -1685,7 +1683,7 @@ impl<'a> BodyChecker<'a> {
         self_arg: HirExpr,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+        let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
             self.sema.find_generic_impl_method(vec_ty, method)
         else {
             return Err(RustError::new(
@@ -1711,7 +1709,6 @@ impl<'a> BodyChecker<'a> {
             },
             mono_args,
             imp_mod,
-            imp_file,
             Some(vec_ty),
             &fdecl,
             &fattrs,
@@ -1740,12 +1737,12 @@ impl<'a> BodyChecker<'a> {
         if self.sema.types.is_str_ref(val.ty) {
             let from_fid = if let Some(fid) = self.sema.get_inherent_method(str_ty, "from") {
                 fid
-            } else if let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            } else if let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method_with_trait_args(str_ty, "from", None, &[TY_STR_REF])
             {
                 self.instantiate_trait_method_direct(
-                    imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, fn_file, str_ty, "from", span,
+                    imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, str_ty, "from", span,
                 )?
             } else {
                 return Err(RustError::new(Phase::Sema, span, "missing String::from"));
@@ -1775,14 +1772,14 @@ impl<'a> BodyChecker<'a> {
         let display_tid = self.sema.modules[core_fmt_mod].traits["Display"];
         let formatter_ty = self.sema.modules[core_fmt_mod].types["Formatter"];
         let fmt_res_ty = self.sema.modules[core_fmt_mod].types["Result"];
-        let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) = self
-            .sema
-            .find_trait_impl_method(val.ty, "fmt", Some(display_tid))
+        let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod)) =
+            self.sema
+                .find_trait_impl_method(val.ty, "fmt", Some(display_tid))
         else {
             return Ok(None);
         };
         let fmt_fid = self.instantiate_trait_method_direct(
-            imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, fn_file, val.ty, "fmt", span,
+            imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, val.ty, "fmt", span,
         )?;
         let s_lid = self.alloc_local(String::from("__to_str"), str_ty, true, false, span);
         let f_lid = self.alloc_local(String::from("__to_str_f"), formatter_ty, true, false, span);
@@ -1942,7 +1939,7 @@ impl<'a> BodyChecker<'a> {
         let vec_ty =
             self.sema
                 .instantiate_generic_type_mono(vgid, vec![MonoArg::Type(elem)], span)?;
-        let Some((impl_idx, impl_subst, new_decl, new_attrs, imp_mod, imp_file)) =
+        let Some((impl_idx, impl_subst, new_decl, new_attrs, imp_mod)) =
             self.sema.find_generic_impl_method(vec_ty, "new")
         else {
             return Ok(None);
@@ -1954,14 +1951,13 @@ impl<'a> BodyChecker<'a> {
             },
             vec![MonoArg::Type(elem)],
             imp_mod,
-            imp_file,
             Some(vec_ty),
             &new_decl,
             &new_attrs,
             impl_subst.clone(),
             span,
         )?;
-        let Some((e_idx, e_subst, ext_decl, ext_attrs, e_mod, e_file)) = self
+        let Some((e_idx, e_subst, ext_decl, ext_attrs, e_mod)) = self
             .sema
             .find_generic_impl_method(vec_ty, "extend_from_slice")
         else {
@@ -1974,7 +1970,6 @@ impl<'a> BodyChecker<'a> {
             },
             vec![MonoArg::Type(elem)],
             e_mod,
-            e_file,
             Some(vec_ty),
             &ext_decl,
             &ext_attrs,
@@ -2303,7 +2298,6 @@ impl<'a> BodyChecker<'a> {
             MonoFnKey::Free(gfid),
             mono_args,
             tpl.mod_id,
-            tpl.file,
             None,
             &tpl.decl,
             &tpl.attrs,

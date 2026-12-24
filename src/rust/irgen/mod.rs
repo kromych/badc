@@ -16,6 +16,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 use crate::c5::CODE_BASE;
 use crate::c5::codegen::ssa::build::SsaBuilder;
@@ -31,7 +32,7 @@ use crate::c5::token::{Token, Ty};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
-use crate::rust::span::{LineCol, Span};
+use crate::rust::span::{Origin, Span};
 use crate::rust::types::*;
 
 use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
@@ -218,8 +219,10 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) const_blob_cache: BTreeMap<(Vec<u8>, usize), i64>,
     /// The offsets of shared buffers by address and alignment, with the buffers.
     pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), (i64, SharedBytes)>,
-    /// The constants of type `Location` by file, line, and column.
-    pub(crate) locations: BTreeMap<(FileId, u32, u32), i64>,
+    /// The constants of type `Location` by the position that they describe.
+    pub(crate) locations: BTreeMap<u32, i64>,
+    /// The index of the root file of the program among the sources.
+    root_file: u32,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) fn_ent_pcs: BTreeMap<FnId, usize>,
     pub(crate) fn_abis: BTreeMap<FnId, AbiSig>,
@@ -296,6 +299,12 @@ impl<'a> ModuleIrGen<'a> {
             const_blob_cache: BTreeMap::new(),
             const_rc_blob_cache: BTreeMap::new(),
             locations: BTreeMap::new(),
+            root_file: hir
+                .sources
+                .all()
+                .iter()
+                .position(|s| s.origin == Origin::Own)
+                .unwrap_or(0) as u32,
             symbols: Vec::new(),
             fn_ent_pcs: BTreeMap::new(),
             fn_abis: BTreeMap::new(),
@@ -461,23 +470,36 @@ impl<'a> ModuleIrGen<'a> {
         idx
     }
 
-    /// The constant `Location` for the start of `span`.
-    pub(crate) fn location(&mut self, file: FileId, span: Span) -> i64 {
-        let hir = self.hir;
-        let (name, at) = match hir.debug_sources.get(file.0 as usize) {
-            Some((name, lines)) => (name.as_str(), lines.line_col(span.start)),
-            None => ("", LineCol { line: 0, col: 0 }),
+    /// The number of the file of `span` in the debug information, and the line there.
+    pub(crate) fn place(&self, span: Span) -> Option<(u32, u32)> {
+        let (index, source) = self.hir.sources.find(span.start)?;
+        let index = index as u32;
+        // The root file of the program is the first one.
+        let file = match index.cmp(&self.root_file) {
+            Ordering::Less => index + 1,
+            Ordering::Equal => 0,
+            Ordering::Greater => index,
         };
-        let key = (file, at.line, at.col);
-        if let Some(&off) = self.locations.get(&key) {
+        Some((file, source.line_of(span.start)))
+    }
+
+    /// The constant `Location` for the start of `span`.
+    pub(crate) fn location(&mut self, span: Span) -> i64 {
+        if let Some(&off) = self.locations.get(&span.start) {
             return off;
         }
+        let hir = self.hir;
         let Some(ty) = hir.location_ty else {
             return 0;
         };
-        let c = HirConstBytes::location(&hir.types, ty, name, at.line, at.col);
+        let c = match hir.sources.location(span) {
+            Some((source, line, column)) => {
+                HirConstBytes::location(&hir.types, ty, &source.name, line, column)
+            }
+            None => HirConstBytes::location(&hir.types, ty, "", 0, 0),
+        };
         let off = self.alloc_const_blob(&c.bytes, c.align, &c.relocs);
-        self.locations.insert(key, off);
+        self.locations.insert(span.start, off);
         off
     }
 
@@ -858,11 +880,10 @@ impl<'a> ModuleIrGen<'a> {
             let sym_idx = self.symbols.len() as u32;
             let mut sym = make_symbol(g.name.clone(), Token::Id as i64);
             sym.asm_name = Some(g.link_name.clone());
-            sym.binding.decl_file = g.file.0;
             if self.debug_info
-                && let Some((_, lm)) = self.hir.debug_sources.get(g.file.0 as usize)
+                && let Some((file, line)) = self.place(g.span)
             {
-                sym.binding.decl_line = lm.line_col(g.span.start).line as usize;
+                (sym.binding.decl_file, sym.binding.decl_line) = (file, line as usize);
             }
             sym.class = Token::Glo as i64;
             sym.val = off;
@@ -1671,14 +1692,12 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let source_files: Vec<String> = if !self.debug_info || self.hir.debug_sources.is_empty() {
-            vec![String::from("<rust>")]
+        let source_files: Vec<String> = if self.debug_info {
+            let mut sources = self.hir.sources.all();
+            sources[..=self.root_file as usize].rotate_right(1);
+            sources.iter().map(|s| s.name.clone()).collect()
         } else {
-            self.hir
-                .debug_sources
-                .iter()
-                .map(|(n, _)| n.clone())
-                .collect()
+            vec![String::from("<rust>")]
         };
         let source_path = source_files.first().cloned().unwrap_or_default();
         let entry_name = if self.entry_pc != 0 {
@@ -2467,11 +2486,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
         vt_queue: Vec::new(),
     };
 
-    let is_builtin_file = |fid: crate::rust::FileId| -> bool {
-        hir.debug_sources
-            .get(fid.0 as usize)
-            .is_some_and(|(name, _)| name == "<core>" || name == "<std>")
-    };
+    let is_builtin = |span: Span| hir.sources.origin(span) == Origin::Library;
 
     if let Some(ef) = hir.entry_fn {
         st.mark_fn(ef);
@@ -2502,7 +2517,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
     let is_lib =
         hir.entry_fn.is_none() && !test_mode && !freestanding && hir.panic_handler.is_none();
     for f in &hir.fns {
-        if f.is_exported || (is_lib && !is_builtin_file(f.file)) {
+        if f.is_exported || (is_lib && !is_builtin(f.span)) {
             st.mark_fn(f.id);
         }
     }
@@ -2512,10 +2527,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
         }
     }
     for g in &hir.globals {
-        if g.is_exported
-            || g.is_used
-            || g.link_section.is_some()
-            || (is_lib && !is_builtin_file(g.file))
+        if g.is_exported || g.is_used || g.link_section.is_some() || (is_lib && !is_builtin(g.span))
         {
             st.mark_glo(g.id);
         }

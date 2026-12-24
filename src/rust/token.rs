@@ -5,6 +5,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::hygiene::Context;
 use super::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -315,6 +316,8 @@ pub struct Token {
     pub is_joint: bool,
     /// The text of a literal that is not the one which `kind` alone gives.
     pub spelling: Option<Rc<String>>,
+    /// The macro expansions that made the token.
+    pub context: Context,
 }
 
 impl Token {
@@ -325,6 +328,7 @@ impl Token {
             is_raw: false,
             is_joint: false,
             spelling: None,
+            context: Context::default(),
         }
     }
 

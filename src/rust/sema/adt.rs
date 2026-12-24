@@ -109,7 +109,7 @@ impl GenericTypeTemplate {
 
 impl Sema {
     /// Declares the struct, union, or enum `item`.
-    pub(super) fn declare_adt(&mut self, mod_id: usize, file: FileId, item: &Item) {
+    pub(super) fn declare_adt(&mut self, mod_id: usize, item: &Item) {
         let (name, generics, kind) = match &item.kind {
             ItemKind::Struct(d) => (&d.name, &d.generics, GenericTypeKind::Struct((**d).clone())),
             ItemKind::Union(d) => (&d.name, &d.generics, GenericTypeKind::Union((**d).clone())),
@@ -118,7 +118,6 @@ impl Sema {
         };
         let mut decl = GenericTypeTemplate {
             mod_id,
-            file,
             span: item.span,
             name: name.clone(),
             generics: generics.clone(),
@@ -154,7 +153,7 @@ impl Sema {
             AdtId::Plain(ty) => Some(ty),
             AdtId::Generic(_) => None,
         };
-        self.queue_derives(mod_id, file, item, target);
+        self.queue_derives(mod_id, item, target);
     }
 
     /// The declaration of the type `ty`, if it is a struct, union, or enum of the source.
@@ -288,8 +287,7 @@ impl Sema {
         };
         let name = self.types.type_name(ty);
         let msg = format!("cycle detected when computing layout of `{name}`");
-        let path = self.files[decl.file.0 as usize].path.clone();
-        Err(RustError::new(Phase::Sema, decl.span, msg).with_file(path))
+        Err(RustError::new(Phase::Sema, decl.span, msg))
     }
 
     /// The fields that `decl` gives its type `id`, without those that cannot be resolved.
@@ -336,8 +334,8 @@ impl Sema {
             }
             variants.push(info);
         }
-        let path = &self.files[decl.file.0 as usize].path;
-        let errors: Vec<_> = errors.into_iter().map(|e| e.or_in(path)).collect();
+        let at = |e: RustError| e.or_at(decl.span);
+        let errors: Vec<_> = errors.into_iter().map(at).collect();
         if is_enum && !errors.is_empty() {
             self.types.known_variants(id).clear();
         }

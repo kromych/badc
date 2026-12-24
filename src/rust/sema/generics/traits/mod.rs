@@ -1153,7 +1153,7 @@ impl Sema {
         target_ty: TypeId,
         method: &str,
         required_trait: Option<TraitId>,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         self.find_trait_impl_method_with_trait_args(target_ty, method, required_trait, &[])
     }
 
@@ -1163,7 +1163,7 @@ impl Sema {
         method: &str,
         required_trait: Option<TraitId>,
         trait_arg_tys: &[TypeId],
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         self.find_trait_impl_method_ex(target_ty, method, required_trait, trait_arg_tys, false)
     }
 
@@ -1356,7 +1356,7 @@ impl Sema {
         required_trait: Option<TraitId>,
         trait_arg_tys: &[TypeId],
         require_self: bool,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         self.sync_trait_impl_index();
         let cur_len = self.trait_impls.len();
         if self.trait_impl_method_cache.0 != cur_len {
@@ -1371,9 +1371,9 @@ impl Sema {
             require_self,
         )) {
             let (idx, subst) = cached.as_ref()?;
-            let (fdecl, fattrs, fn_mod, fn_file) =
+            let (fdecl, fattrs, fn_mod) =
                 self.lookup_trait_impl_or_default_method(&self.trait_impls[*idx], method)?;
-            return Some((*idx, subst.clone(), fdecl, fattrs, fn_mod, fn_file));
+            return Some((*idx, subst.clone(), fdecl, fattrs, fn_mod));
         }
         let res = self.find_trait_impl_method_ex_uncached(
             target_ty,
@@ -1409,7 +1409,7 @@ impl Sema {
         required_trait: Option<TraitId>,
         trait_arg_tys: &[TypeId],
         require_self: bool,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         let mut concrete_idxs = self
             .trait_impl_concrete_methods
             .get(&TypeNameRef(target_ty, method))
@@ -1444,7 +1444,7 @@ impl Sema {
         if concrete_idxs.is_empty() && generic_idxs.is_empty() && blanket_idxs.is_empty() {
             return None;
         }
-        type TraitMethodMatch = (usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId);
+        type TraitMethodMatch = (usize, SubstEnv, FnDecl, Vec<Attr>, usize);
         // Pass 1a: concrete non-generic trait impls (including resolved local derives).
         // Pass 1b: generic non-blanket trait impls (e.g. `impl<T> Debug for &T`).
         for (concrete_only, idxs) in [(true, &concrete_idxs), (false, &generic_idxs)] {
@@ -1587,7 +1587,7 @@ impl Sema {
                     (None, true)
                 };
                 if let Some(mut subst) = matched
-                    && let Some((fdecl, fattrs, fn_mod, fn_file)) =
+                    && let Some((fdecl, fattrs, fn_mod)) =
                         self.lookup_trait_impl_or_default_method(&self.trait_impls[idx], method)
                     && (!require_self
                         || matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. })))
@@ -1613,14 +1613,14 @@ impl Sema {
                         );
                     }
                     if concrete_only {
-                        return Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
+                        return Some((idx, subst, fdecl, fattrs, fn_mod));
                     }
                     let spec = (
                         is_exact_match,
                         self.trait_target_specificity(imp_gens, imp_target, imp_mod, 0),
                     );
                     if best_generic.as_ref().is_none_or(|(bs, _)| spec > *bs) {
-                        best_generic = Some((spec, (idx, subst, fdecl, fattrs, fn_mod, fn_file)));
+                        best_generic = Some((spec, (idx, subst, fdecl, fattrs, fn_mod)));
                     }
                 }
             }
@@ -1750,7 +1750,7 @@ impl Sema {
                 }
                 s
             };
-            if let Some((fdecl, fattrs, fn_mod, fn_file)) =
+            if let Some((fdecl, fattrs, fn_mod)) =
                 self.lookup_trait_impl_or_default_method(&self.trait_impls[idx], method)
                 && (!require_self
                     || matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. })))
@@ -1775,7 +1775,7 @@ impl Sema {
                         &mut subst,
                     );
                 }
-                return Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
+                return Some((idx, subst, fdecl, fattrs, fn_mod));
             }
         }
         None
@@ -2070,14 +2070,14 @@ impl Sema {
         &self,
         imp: &TraitImplTemplate,
         method: &str,
-    ) -> Option<(FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(FnDecl, Vec<Attr>, usize)> {
         if let Some((f, a)) = imp.block.items.iter().find_map(|it| match &it.kind {
             ItemKind::Fn(f) if f.name == method && f.body.is_some() => {
                 Some((f.as_ref().clone(), it.attrs.clone()))
             }
             _ => None,
         }) {
-            return Some((f, a, imp.mod_id, imp.file));
+            return Some((f, a, imp.mod_id));
         }
         if let Some(tid) = imp.trait_id {
             let tr = &self.traits[tid.0 as usize];
@@ -2085,7 +2085,7 @@ impl Sema {
                 TraitItem::Fn(f) if f.name == method && f.body.is_some() => Some(f.clone()),
                 _ => None,
             }) {
-                return Some((f, Vec::new(), tr.mod_id, tr.file));
+                return Some((f, Vec::new(), tr.mod_id));
             }
         }
         None

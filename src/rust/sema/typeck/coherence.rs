@@ -12,18 +12,14 @@ impl Sema {
     pub(crate) fn check_overlaps(&mut self) -> Vec<RustError> {
         let mut errors = Vec::new();
         for (_, later) in self.overlapping_impls() {
-            let (span, file) = {
-                let imp = &self.trait_impls[later];
-                (imp.block.span, imp.file.0 as usize)
-            };
+            let span = self.trait_impls[later].block.span;
             let header = self.trait_impl(later).and_then(|i| i.trait_ref.clone());
             let Some(tr) = header else {
                 continue;
             };
             let (of, name) = (self.show_ty(tr.self_ty()), self.show_trait(&tr));
             let msg = alloc::format!("conflicting implementations of trait `{name}` for `{of}`");
-            let path = self.files[file].path.clone();
-            errors.push(RustError::new(Phase::Sema, span, msg).with_file(path));
+            errors.push(RustError::new(Phase::Sema, span, msg));
         }
         errors
     }
@@ -71,24 +67,21 @@ impl Sema {
 
 #[cfg(test)]
 mod tests {
+    use alloc::rc::Rc;
     use alloc::vec::Vec;
 
     use crate::rust::sema::{Sema, SemaConfig};
     use crate::rust::span::Span;
+    use crate::rust::{CompileOptions, parse_source};
 
     #[test]
     fn no_two_impls_of_the_bundled_library_overlap() {
-        let graph = crate::rust::root_graph("fn main() {}", &Default::default()).unwrap();
-        let mut sema = Sema::new(graph.files, SemaConfig::default());
-        sema.declare_items().unwrap();
+        let graph = parse_source("fn main() {}", &CompileOptions::default()).unwrap();
+        let mut sema = Sema::new(Rc::clone(&graph.sources), SemaConfig::default());
+        sema.declare_items(graph).unwrap();
         assert!(sema.trait_impls.len() > 1000, "the impls are present");
-        let library = sema.config.library.clone();
         let header = |sema: &Sema, idx: usize| {
             let imp = &sema.trait_impls[idx];
-            let text = match sema.files[imp.file.0 as usize].path.as_str() {
-                "<core>" => &library.core,
-                _ => &library.std,
-            };
             if imp.block.span == Span::DUMMY {
                 return alloc::format!(
                     "derived {:?} for {:?}",
@@ -96,10 +89,11 @@ mod tests {
                     imp.block.target.kind
                 );
             }
-            let start = imp.block.span.start as usize;
-            let line = text[..start].matches('\n').count() + 1;
-            let head = text[start..].split(['{', ';']).next().unwrap_or("").trim();
-            alloc::format!("{head} (line {line})")
+            let (_, source) = sema.sources.find(imp.block.span.start).unwrap();
+            let text = &source.text[(imp.block.span.start - source.start) as usize..];
+            let head = text.split(['{', ';']).next().unwrap_or("").trim();
+            let place = sema.sources.place(imp.block.span).unwrap_or_default();
+            alloc::format!("{head} ({place})")
         };
         let pairs = sema.overlapping_impls();
         let overlaps: Vec<_> = pairs

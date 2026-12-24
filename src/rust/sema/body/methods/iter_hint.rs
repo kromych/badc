@@ -43,7 +43,7 @@ impl<'a> BodyChecker<'a> {
                     .resolve_type_path(&fsegs[..fsegs.len() - 1], self.mod_id, self.self_ty)
         {
             let mname = fsegs.last().unwrap().as_str();
-            if let Some((_, _, fdecl, _, fn_mod, _)) =
+            if let Some((_, _, fdecl, _, fn_mod)) =
                 self.sema.find_generic_impl_method(parent_ty, mname)
                 && let Some(rte) = fdecl.ret.clone()
             {
@@ -824,7 +824,7 @@ impl<'a> BodyChecker<'a> {
         {
             let hrecv = self.check_expr(receiver, None)?;
             let rty = self.sema.types.deref_inner(hrecv.ty).unwrap_or(hrecv.ty);
-            if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+            if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                 self.sema.find_trait_impl_method(rty, "sample_iter", None)
                 && fdecl.generics.len() >= 2
                 && let Some(ref ret_te) = fdecl.ret
@@ -1247,7 +1247,7 @@ impl<'a> BodyChecker<'a> {
                             }
                             let raw_rty = self.quick_infer_expr_ty(inner_recv)?;
                             let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
-                            let (_, imp_subst, fdecl, _, fn_mod, _) =
+                            let (_, imp_subst, fdecl, _, fn_mod) =
                                 self.sema.find_generic_impl_method(rty, inner_m)?;
                             let Some(TypeExpr {
                                 kind: TypeExprKind::ImplTrait(__it),

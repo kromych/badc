@@ -328,7 +328,7 @@ impl Sema {
             }
             return self.core_method_of(("ops", "Drop", "drop"), ty).map(Some);
         }
-        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
+        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) =
             self.find_trait_impl_method(ty, "drop", Some(drop_tid))
         else {
             return Ok(None);
@@ -358,7 +358,6 @@ impl Sema {
             },
             mono_args,
             fn_mod,
-            fn_file,
             Some(ty),
             &fdecl,
             &fattrs,
@@ -392,7 +391,7 @@ impl Sema {
                 let method = ("alloc", "GlobalAlloc", mname);
                 return self.core_method_of(method, ty).ok();
             }
-            let (impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file) =
+            let (impl_idx, impl_subst, fdecl, fattrs, fn_mod) =
                 self.find_trait_impl_method(ty, mname, Some(ga_tid))?;
             let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
             let mut mono_args = Vec::with_capacity(impl_generics.len());
@@ -419,7 +418,6 @@ impl Sema {
                 },
                 mono_args,
                 fn_mod,
-                fn_file,
                 Some(ty),
                 &fdecl,
                 &fattrs,
@@ -579,7 +577,6 @@ impl Sema {
                         span: Span::DUMMY,
                     },
                     async_meta: None,
-                    file: crate::rust::types::FileId(0),
                     span: Span::DUMMY,
                 };
                 let mut hfn = core::mem::replace(&mut self.completed_hir_fns[idx], placeholder);

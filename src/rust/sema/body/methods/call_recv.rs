@@ -293,7 +293,7 @@ impl<'a> BodyChecker<'a> {
                 let in_scope_tid = self
                     .sema
                     .resolve_trait_path(&[String::from("Itertools")], self.mod_id);
-                let (_, _, fdecl, _, fn_mod, _) = in_scope_tid
+                let (_, _, fdecl, _, fn_mod) = in_scope_tid
                     .and_then(|tid| {
                         self.sema
                             .find_trait_impl_method_ex(h_inner.ty, tup_m, Some(tid), &[], true)
@@ -1343,7 +1343,7 @@ impl<'a> BodyChecker<'a> {
                         && let Some(r0_ty_raw) = self.quick_infer_expr_ty(r0)
                     {
                         let r0_ty = self.sema.types.deref_inner(r0_ty_raw).unwrap_or(r0_ty_raw);
-                        if let Some((_, _, fdecl, _, fn_mod, _)) =
+                        if let Some((_, _, fdecl, _, fn_mod)) =
                             self.sema.find_trait_impl_method(r0_ty, m0, None)
                             && let Some(ret_te) = &fdecl.ret
                         {
@@ -1596,7 +1596,7 @@ impl<'a> BodyChecker<'a> {
                                     .or_else(|| {
                                         self.sema
                                             .find_trait_impl_method(owner_ty, mname, None)
-                                            .and_then(|(_, _, fdecl, _, fn_mod, _)| {
+                                            .and_then(|(_, _, fdecl, _, fn_mod)| {
                                                 match fdecl.params.first() {
                                                     Some(FnParam::SelfParam {
                                                         is_ref: false,

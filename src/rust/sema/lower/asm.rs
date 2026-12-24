@@ -215,7 +215,7 @@ impl Sema {
             opaques: Vec::new(),
             body: &body,
         })?;
-        let mut l = Lowerer::new(self, (item.file, item.mod_id), TY_NEVER);
+        let mut l = Lowerer::new(self, item.mod_id, TY_NEVER);
         l.types = Rc::new(types);
         match body.tail.as_deref().map(|e| &e.kind) {
             Some(ExprKind::NakedAsm(a)) => l.naked_asm(a, item.span),

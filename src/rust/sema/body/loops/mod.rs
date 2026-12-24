@@ -531,7 +531,7 @@ impl<'a> BodyChecker<'a> {
                                     } = __mc.as_ref();
                                     let rty = self.quick_infer_expr_ty(receiver)?;
                                     let rinner = self.sema.types.deref_inner(rty).unwrap_or(rty);
-                                    let (_, _, fdecl, _, fn_mod, _) =
+                                    let (_, _, fdecl, _, fn_mod) =
                                         self.sema.find_generic_impl_method(rinner, method)?;
                                     let arg0 = margs.first()?;
                                     let ExprKind::Array(aes) = &arg0.kind else {
@@ -978,7 +978,7 @@ impl<'a> BodyChecker<'a> {
                 let in_scope_tid = self
                     .sema
                     .resolve_trait_path(&[String::from("Itertools")], self.mod_id);
-                let (_, _, fdecl, _, fn_mod, _) = in_scope_tid
+                let (_, _, fdecl, _, fn_mod) = in_scope_tid
                     .and_then(|tid| {
                         self.sema
                             .find_trait_impl_method_ex(hrecv.ty, tup_m, Some(tid), &[], true)

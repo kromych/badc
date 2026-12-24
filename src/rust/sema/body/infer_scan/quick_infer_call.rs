@@ -123,7 +123,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                 }
-                if let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                if let Some((_, imp_subst, fdecl, _, imp_mod)) =
                     self.sema.find_generic_impl_method(sty, item)
                 {
                     let Some(ret_te) = &fdecl.ret else {
@@ -145,7 +145,7 @@ impl<'a> BodyChecker<'a> {
                 }
             } else if let Some(tp) = trait_path
                 && let Some(tid) = self.sema.resolve_trait_path(tp, self.mod_id)
-                && let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                && let Some((_, imp_subst, fdecl, _, imp_mod)) =
                     self.sema.find_trait_impl_method(sty, item, Some(tid))
             {
                 let Some(ret_te) = &fdecl.ret else {
@@ -370,7 +370,7 @@ impl<'a> BodyChecker<'a> {
                 if let Some(fid) = self.sema.get_inherent_method(recv_ty, mname) {
                     return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                 }
-                if let Some((_idx, imp_subst, fdecl, _attrs, fn_mod, _file)) = self
+                if let Some((_idx, imp_subst, fdecl, _attrs, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(recv_ty, mname)
                     .or_else(|| {

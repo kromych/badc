@@ -530,9 +530,7 @@ impl<'a> BodyChecker<'a> {
                         cur_dt = dt;
                     }
                 }
-                if let Some((_imp_idx, imp_subst, fdecl, _fattrs, fn_mod, _fn_file)) =
-                    resolved_generic
-                {
+                if let Some((_imp_idx, imp_subst, fdecl, _fattrs, fn_mod)) = resolved_generic {
                     let typed_params: Vec<TypeExpr> = fdecl
                         .params
                         .iter()
@@ -2531,7 +2529,7 @@ impl<'a> BodyChecker<'a> {
                 if matches!(
                     self.sema.types.get(a0_inner),
                     TypeKind::Struct(_) | TypeKind::Enum(_)
-                ) && let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                ) && let Some((_, imp_subst, fdecl, _, imp_mod)) =
                     self.sema.find_generic_impl_method(a0_inner, method)
                     && fdecl.params.len() == args.len() + 1
                     && let Some(FnParam::Typed { ty: p1_te, .. }) = fdecl.params.get(1)

@@ -577,7 +577,7 @@ impl Sema {
                 } else {
                     self.find_trait_impl_method(concrete_ty, &mname, slot_tid)
                 };
-                let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found else {
+                let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = found else {
                     if matches!(self.types.get(concrete_ty), TypeKind::FnPtr(_))
                         && (slot_tid == self.core_trait_id("fmt", "Debug")
                             || slot_tid == self.core_trait_id("fmt", "Pointer"))
@@ -623,7 +623,6 @@ impl Sema {
                     },
                     mono_args,
                     fn_mod,
-                    fn_file,
                     Some(concrete_ty),
                     &fdecl,
                     &fattrs,
@@ -818,7 +817,6 @@ impl Sema {
                 span,
             },
             async_meta: None,
-            file: FileId(0),
             span,
         });
         self.fn_ptr_vtable_shims
@@ -961,7 +959,6 @@ impl Sema {
                 span,
             },
             async_meta: None,
-            file: FileId(0),
             span,
         });
         self.fn_ptr_vtable_shims.insert((fnptr_ty, is_fn_once), fid);
@@ -1125,7 +1122,6 @@ impl Sema {
                 span,
             },
             async_meta: None,
-            file: FileId(0),
             span,
         });
         self.fn_ptr_vtable_shims

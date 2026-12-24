@@ -1041,10 +1041,8 @@ impl<'a> BodyChecker<'a> {
         } else {
             (false, None)
         };
-        let Some((
-            call_name,
-            (impl_self_ty, (impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)),
-        )) = found
+        let Some((call_name, (impl_self_ty, (impl_idx, impl_subst, fdecl, fattrs, fn_mod)))) =
+            found
         else {
             return Ok(None);
         };
@@ -1054,7 +1052,6 @@ impl<'a> BodyChecker<'a> {
             &fdecl,
             &fattrs,
             fn_mod,
-            fn_file,
             impl_self_ty,
             call_name,
             span,
@@ -1198,9 +1195,9 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<Option<HirExpr>, RustError> {
         let req_trait = self.resolve_core_ops_trait(trait_name);
-        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
-            .sema
-            .find_trait_impl_method(operand.ty, method_name, req_trait)
+        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) =
+            self.sema
+                .find_trait_impl_method(operand.ty, method_name, req_trait)
         else {
             return Ok(None);
         };
@@ -1210,7 +1207,6 @@ impl<'a> BodyChecker<'a> {
             &fdecl,
             &fattrs,
             fn_mod,
-            fn_file,
             operand.ty,
             method_name,
             span,
@@ -1249,7 +1245,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         };
         let req_trait = self.resolve_core_ops_trait(trait_name);
-        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
             .sema
             .find_trait_impl_method_with_trait_args(lhs.ty, method_name, req_trait, &[rhs.ty])
             .or_else(|| {
@@ -1265,7 +1261,6 @@ impl<'a> BodyChecker<'a> {
             &fdecl,
             &fattrs,
             fn_mod,
-            fn_file,
             lhs.ty,
             method_name,
             span,
@@ -1309,7 +1304,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         };
         let req_trait = self.resolve_core_ops_trait(trait_name);
-        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
             .sema
             .find_trait_impl_method_with_trait_args(lhs.ty, method_name, req_trait, &[rhs.ty])
             .or_else(|| {
@@ -1325,7 +1320,6 @@ impl<'a> BodyChecker<'a> {
             &fdecl,
             &fattrs,
             fn_mod,
-            fn_file,
             lhs.ty,
             method_name,
             span,
@@ -2096,7 +2090,7 @@ impl<'a> BodyChecker<'a> {
             }
             if let Some(rc_in) = self.sema.rc_inner_ty(hb.ty) {
                 if let Some(dtid) = self.sema.core_trait_id("ops", "Deref")
-                    && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                    && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) =
                         self.sema.find_trait_impl_method(hb.ty, "deref", Some(dtid))
                 {
                     let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
@@ -2106,7 +2100,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: String::from("deref"),
                         },
                         fn_mod,
-                        fn_file,
                         Some(hb.ty),
                         &impl_generics,
                         Some(&impl_subst),
@@ -2380,7 +2373,7 @@ impl<'a> BodyChecker<'a> {
                         })
                 });
         }
-        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found else {
+        let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = found else {
             // Try derefing slice-backed containers (e.g. `Vec<T>` -> `[T]` for `impl Index<PatternID> for [T]`).
             let unwrapped = self.unwrap_indexable_container(cur.clone(), mutable, span);
             if unwrapped.ty != cur.ty
@@ -2423,7 +2416,6 @@ impl<'a> BodyChecker<'a> {
             &fdecl,
             &fattrs,
             fn_mod,
-            fn_file,
             target_ty,
             method_name,
             span,
@@ -2649,7 +2641,7 @@ impl<'a> BodyChecker<'a> {
         }
         if allow_mut
             && let Some(dmtid) = self.sema.core_trait_id("ops", "DerefMut")
-            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method(target_ty, "deref_mut", Some(dmtid))
         {
@@ -2661,7 +2653,6 @@ impl<'a> BodyChecker<'a> {
                     method_name: String::from("deref_mut"),
                 },
                 fn_mod,
-                fn_file,
                 Some(target_ty),
                 &impl_generics,
                 Some(&impl_subst),
@@ -2681,7 +2672,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         }
         if let Some(dtid) = self.sema.core_trait_id("ops", "Deref")
-            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method(target_ty, "deref", Some(dtid))
         {
@@ -2693,7 +2684,6 @@ impl<'a> BodyChecker<'a> {
                     method_name: String::from("deref"),
                 },
                 fn_mod,
-                fn_file,
                 Some(target_ty),
                 &impl_generics,
                 Some(&impl_subst),
@@ -2837,7 +2827,7 @@ impl<'a> BodyChecker<'a> {
         }
         // Blanket `impl<T, U: From<T>> Into<U> for T`: dispatch to `<exp as From<T>>::from`.
         if let Some(from_tid) = self.sema.core_trait_id("convert", "From")
-            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method_with_trait_args(exp, "from", Some(from_tid), &[hrecv.ty])
                 .or_else(|| {
@@ -2879,7 +2869,6 @@ impl<'a> BodyChecker<'a> {
                 },
                 mono_args,
                 fn_mod,
-                fn_file,
                 Some(exp),
                 &fdecl,
                 &fattrs,

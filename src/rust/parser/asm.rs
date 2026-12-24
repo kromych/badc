@@ -1,0 +1,243 @@
+//! The arguments of `asm!`, `naked_asm!`, and `global_asm!`.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::Parser;
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
+use crate::rust::token::{Kw, Token, TokenKind};
+
+impl Parser<'_> {
+    pub(super) fn parse_asm(&self, args: Vec<Token>) -> Result<InlineAsmExpr, RustError> {
+        let mut sub = self.sub_parser(args);
+        let (mut asm, mut disabled) = (InlineAsmExpr::default(), InlineAsmExpr::default());
+        let mut has_operands = false;
+        while !sub.at_eof() {
+            let attrs = sub.parse_outer_attrs()?;
+            let into = match self.env.cfg.attrs_enabled(&attrs) {
+                true => &mut asm,
+                false => &mut disabled,
+            };
+            has_operands |= sub.at_asm_operand();
+            if has_operands {
+                sub.parse_asm_operand(into)?;
+            } else {
+                let template = sub.parse_expr()?;
+                let ExprKind::StrLit(text) = template.kind else {
+                    let message = "asm template must be a string literal";
+                    return Err(RustError::new(Phase::Macro, template.span, message));
+                };
+                into.templates.push(text);
+            }
+            if !sub.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        if !sub.at_eof() {
+            sub.expect(&TokenKind::Comma)?;
+        }
+        Ok(asm)
+    }
+
+    /// The arguments of `name!`, which allows no operands with registers.
+    pub(super) fn parse_fixed_asm(
+        &self,
+        name: &str,
+        args: Vec<Token>,
+        span: Span,
+    ) -> Result<Box<NakedAsmExpr>, RustError> {
+        let asm = self.parse_asm(args)?;
+        if !asm.clobber_abis.is_empty() {
+            let message = format!("the `clobber_abi` operand cannot be used with `{name}!`");
+            return Err(RustError::new(Phase::Macro, span, message));
+        }
+        Ok(Box::new(NakedAsmExpr {
+            templates: asm.templates,
+            operands: asm.operands,
+            options: asm.options,
+        }))
+    }
+
+    /// Whether what follows is not a template string.
+    fn at_asm_operand(&self) -> bool {
+        let next = &self.peek(1).kind;
+        match &self.cur().kind {
+            TokenKind::Kw(Kw::In | Kw::Const) => true,
+            TokenKind::Ident(_) if *next == TokenKind::Eq => true,
+            TokenKind::Ident(word) => match word.as_str() {
+                "out" | "lateout" | "inout" | "inlateout" | "options" | "clobber_abi" => {
+                    *next == TokenKind::LParen
+                }
+                "label" => *next == TokenKind::LBrace,
+                "sym" => *next != TokenKind::Bang,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn asm_error<T>(&self, expected: &str) -> Result<T, RustError> {
+        let found = self.cur().kind.to_source_string();
+        let message = format!("expected {expected}, found `{found}`");
+        Err(RustError::new(Phase::Macro, self.cur().span, message))
+    }
+
+    /// A word that is a keyword only in these macros, or the name of an operand.
+    fn asm_word(&self) -> Option<String> {
+        match &self.cur().kind {
+            TokenKind::Ident(word) => Some(word.clone()),
+            _ => None,
+        }
+    }
+
+    fn parse_asm_operand(&mut self, asm: &mut InlineAsmExpr) -> Result<(), RustError> {
+        const EXPECTED: &str = "an operand, `clobber_abi`, or `options`";
+        let start = self.cur().span;
+        let mut name = None;
+        if self.peek(1).kind == TokenKind::Eq {
+            name = self.asm_word();
+            self.pos += 2;
+        }
+        let word = match self.cur().kind {
+            TokenKind::Kw(Kw::In) => String::from("in"),
+            TokenKind::Kw(Kw::Const) => String::from("const"),
+            _ => match self.asm_word() {
+                Some(word) => word,
+                None => return self.asm_error(EXPECTED),
+            },
+        };
+        let kind = match word.as_str() {
+            "options" if name.is_none() => {
+                self.bump();
+                return self.parse_asm_options(&mut asm.options);
+            }
+            "clobber_abi" if name.is_none() => {
+                self.bump();
+                self.expect(&TokenKind::LParen)?;
+                while !self.eat(&TokenKind::RParen) {
+                    let abi = self.parse_expr()?;
+                    let ExprKind::StrLit(text) = abi.kind else {
+                        let message = "expected the name of an ABI in a string literal";
+                        return Err(RustError::new(Phase::Macro, abi.span, message));
+                    };
+                    asm.clobber_abis.push(text);
+                    if !self.at(&TokenKind::RParen) {
+                        self.expect(&TokenKind::Comma)?;
+                    }
+                }
+                return Ok(());
+            }
+            "in" => {
+                self.bump();
+                let reg = self.parse_asm_reg()?;
+                let expr = Box::new(self.parse_expr()?);
+                AsmOperandKind::In { reg, expr }
+            }
+            "out" | "lateout" => {
+                self.bump();
+                AsmOperandKind::Out {
+                    late: word == "lateout",
+                    reg: self.parse_asm_reg()?,
+                    expr: self.parse_asm_output()?,
+                }
+            }
+            "inout" | "inlateout" => {
+                self.bump();
+                let reg = self.parse_asm_reg()?;
+                let in_expr = Box::new(self.parse_expr()?);
+                let is_split = self.eat(&TokenKind::FatArrow);
+                AsmOperandKind::InOut {
+                    reg,
+                    late: word == "inlateout",
+                    in_expr,
+                    out_expr: match is_split {
+                        true => self.parse_asm_output()?,
+                        false => None,
+                    },
+                    is_split,
+                }
+            }
+            "const" => {
+                self.bump();
+                AsmOperandKind::Const(Box::new(self.parse_expr()?))
+            }
+            "sym" => {
+                self.bump();
+                let path = self.parse_expr()?;
+                if !matches!(
+                    path.kind,
+                    ExprKind::Path { .. } | ExprKind::QualifiedPath(_)
+                ) {
+                    let message = "expected a path for argument to `sym`";
+                    return Err(RustError::new(Phase::Macro, path.span, message));
+                }
+                AsmOperandKind::Sym(Box::new(path))
+            }
+            "label" => {
+                self.bump();
+                AsmOperandKind::Label(self.parse_block()?)
+            }
+            _ => return self.asm_error(EXPECTED),
+        };
+        let span = start.merge(self.prev_span());
+        asm.operands.push(AsmOperandSpec { name, kind, span });
+        Ok(())
+    }
+
+    /// `(class)` or `("register")`
+    fn parse_asm_reg(&mut self) -> Result<String, RustError> {
+        self.expect(&TokenKind::LParen)?;
+        let reg = match self.asm_word() {
+            Some(class) => {
+                self.bump();
+                class
+            }
+            None => {
+                let reg = self.parse_expr()?;
+                let ExprKind::StrLit(name) = reg.kind else {
+                    let message = "expected register class or explicit register";
+                    return Err(RustError::new(Phase::Macro, reg.span, message));
+                };
+                name
+            }
+        };
+        self.expect(&TokenKind::RParen)?;
+        Ok(reg)
+    }
+
+    /// The place of an output; `_` discards it.
+    fn parse_asm_output(&mut self) -> Result<Option<Box<Expr>>, RustError> {
+        if self.asm_word().as_deref() == Some("_") {
+            self.bump();
+            return Ok(None);
+        }
+        Ok(Some(Box::new(self.parse_expr()?)))
+    }
+
+    fn parse_asm_options(&mut self, options: &mut AsmOptions) -> Result<(), RustError> {
+        self.expect(&TokenKind::LParen)?;
+        while !self.eat(&TokenKind::RParen) {
+            match self.asm_word().as_deref() {
+                Some("pure") => options.pure_asm = true,
+                Some("nomem") => options.nomem = true,
+                Some("readonly") => options.readonly = true,
+                Some("preserves_flags") => options.preserves_flags = true,
+                Some("noreturn") => options.noreturn = true,
+                Some("nostack") => options.nostack = true,
+                Some("att_syntax") => options.att_syntax = true,
+                Some("raw") => options.raw = true,
+                Some("may_unwind") => {}
+                _ => return self.asm_error("an option of the assembly"),
+            }
+            self.bump();
+            if !self.at(&TokenKind::RParen) {
+                self.expect(&TokenKind::Comma)?;
+            }
+        }
+        Ok(())
+    }
+}

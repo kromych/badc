@@ -2,9 +2,11 @@
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use super::Sema;
-use crate::rust::ast::{FnDecl, GenericParam, ItemKind, TraitDecl, TraitItem};
+use crate::rust::ast::{Crate, FnDecl, GenericParam, ItemKind, TraitDecl, TraitItem};
+use crate::rust::{CfgContext, Origin, ParseEnv, RustError, SourceMap};
 
 /// The primitive types that share a set of builtin methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -237,8 +239,7 @@ impl Sema {
         if let Some(d) = &self.builtin_method_decls {
             return Rc::clone(d);
         }
-        let cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
-        let decls = match crate::rust::parser::parse_with_cfg(DECLS, "<builtin methods>", &cfg) {
+        let decls = match parse_decls() {
             Ok(ast) => ast
                 .items
                 .into_iter()
@@ -256,4 +257,14 @@ impl Sema {
         self.builtin_method_decls = Some(Rc::clone(&decls));
         decls
     }
+}
+
+fn parse_decls() -> Result<Crate, Vec<RustError>> {
+    let (sources, names, cfg) = (
+        SourceMap::default(),
+        RefCell::default(),
+        CfgContext::default(),
+    );
+    let source = sources.add("<builtin methods>", DECLS, Origin::Library)?;
+    ParseEnv::new(&sources, &names, &cfg).parse(&source)
 }

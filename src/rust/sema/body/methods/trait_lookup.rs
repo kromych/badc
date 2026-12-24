@@ -1358,7 +1358,7 @@ impl<'a> BodyChecker<'a> {
         args: &[Expr],
         expected: Option<TypeId>,
         want_ref_opt: Option<bool>,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         fn has_self_assoc(te: &TypeExpr) -> bool {
             match &te.kind {
                 TypeExprKind::Path { segs, args } => {
@@ -1563,7 +1563,7 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
             let imp = self.sema.trait_impls[idx].clone();
-            let Some((fdecl, _, fn_mod, _)) =
+            let Some((fdecl, _, fn_mod)) =
                 self.sema.lookup_trait_impl_or_default_method(&imp, method)
             else {
                 continue;
@@ -2114,10 +2114,10 @@ impl<'a> BodyChecker<'a> {
                 self.sema.subst_stack = saved_subst;
             }
             if !ok && matched_by_arg_gid {
-                if let Some((fdecl, fattrs, fn_mod, fn_file)) =
+                if let Some((fdecl, fattrs, fn_mod)) =
                     self.sema.lookup_trait_impl_or_default_method(&imp, method)
                 {
-                    return Some((idx, SubstEnv::default(), fdecl, fattrs, fn_mod, fn_file));
+                    return Some((idx, SubstEnv::default(), fdecl, fattrs, fn_mod));
                 }
                 continue;
             }
@@ -2129,10 +2129,10 @@ impl<'a> BodyChecker<'a> {
                 continue;
             }
             if is_concrete_self && multi_cand && trait_arg_tys.is_empty() {
-                if let Some((fdecl, fattrs, fn_mod, fn_file)) =
+                if let Some((fdecl, fattrs, fn_mod)) =
                     self.sema.lookup_trait_impl_or_default_method(&imp, method)
                 {
-                    return Some((idx, SubstEnv::default(), fdecl, fattrs, fn_mod, fn_file));
+                    return Some((idx, SubstEnv::default(), fdecl, fattrs, fn_mod));
                 }
                 continue;
             }
@@ -2156,7 +2156,7 @@ impl<'a> BodyChecker<'a> {
         arg_ty: TypeId,
         require_self_param: bool,
         want_ref_opt: Option<bool>,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         let in_scope_opt = require_self_param.then(|| self.traits_in_scope_for_method(method));
         let lookup = |this: &mut Self, ty: TypeId| {
             let cand = if let Some(ref in_scope) = in_scope_opt {
@@ -2248,7 +2248,7 @@ impl<'a> BodyChecker<'a> {
                     }));
                 }
             }
-            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method(target, method, Some(trait_id))
                 && matches!(
@@ -2263,7 +2263,6 @@ impl<'a> BodyChecker<'a> {
                         method_name: String::from(method),
                     },
                     fn_mod,
-                    fn_file,
                     Some(target),
                     &impl_generics,
                     Some(&impl_subst),

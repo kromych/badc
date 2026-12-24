@@ -811,7 +811,7 @@ impl<'a> BodyChecker<'a> {
                 let mut in_elem: Option<TypeId> = None;
                 if segs.len() >= 2 {
                     let mname = segs.last().unwrap().as_str();
-                    if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                    if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                         self.sema.find_generic_impl_method(out_elem, mname)
                         && fdecl.params.len() == 1
                         && let FnParam::Typed { ty: pte, .. } = &fdecl.params[0]
@@ -1845,7 +1845,7 @@ impl<'a> BodyChecker<'a> {
                 let cand_self = self.sema.types.deref_inner(expected).unwrap_or(expected);
                 let mut res_ty = None;
                 for try_self in [expected, cand_self] {
-                    if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                    if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                         .sema
                         .find_trait_impl_method(try_self, mname, Some(trait_id))
                         && !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))

@@ -33,7 +33,7 @@ pub(crate) struct PendingDerive {
 
 const D: Span = Span::DUMMY;
 
-fn path_expr(segs: &[&str]) -> Expr {
+pub(super) fn path_expr(segs: &[&str]) -> Expr {
     let mut full = Vec::with_capacity(segs.len() + 1);
     if segs.first() == Some(&"core") {
         full.push(String::new());
@@ -48,7 +48,7 @@ fn path_expr(segs: &[&str]) -> Expr {
     }
 }
 
-fn path_ty(segs: &[&str]) -> TypeExpr {
+pub(super) fn path_ty(segs: &[&str]) -> TypeExpr {
     let mut full = Vec::with_capacity(segs.len() + 1);
     if segs.first() == Some(&"core") {
         full.push(String::new());
@@ -91,7 +91,7 @@ fn index_field(base: &str, idx: usize) -> Expr {
     field_expr(base, FieldName::Index(idx as u32))
 }
 
-fn call_expr(callee: Expr, args: Vec<Expr>) -> Expr {
+pub(super) fn call_expr(callee: Expr, args: Vec<Expr>) -> Expr {
     Expr {
         kind: ExprKind::Call {
             callee: Box::new(callee),
@@ -125,7 +125,7 @@ fn ident_pat(name: &str) -> Pat {
     }
 }
 
-fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
+pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
     Block {
         stmts,
         tail: tail.map(Box::new),

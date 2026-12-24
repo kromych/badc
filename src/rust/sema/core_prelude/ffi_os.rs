@@ -3,6 +3,7 @@ pub mod ffi {
     use crate::boxed::Box;
     use crate::clone::CloneToUninit;
     use crate::cmp::Ordering;
+    use crate::collections::TryReserveError;
     use crate::fmt;
     use crate::hash::{Hash, Hasher};
     use crate::mem::ManuallyDrop;
@@ -11,7 +12,17 @@ pub mod ffi {
     use crate::string::String;
     use crate::vec::Vec;
 
-    pub type c_void = u8;
+    #[repr(u8)]
+    pub enum c_void {
+        #[doc(hidden)]
+        __variant1,
+        #[doc(hidden)]
+        __variant2,
+    }
+    impl fmt::Debug for c_void {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("c_void").finish() }
+    }
+
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     pub type c_char = u8;
     #[cfg(not(all(target_arch = "aarch64", target_os = "linux")))]
@@ -510,8 +521,17 @@ pub mod ffi {
         pub fn capacity(&self) -> usize { self.inner.capacity() }
         pub fn reserve(&mut self, additional: usize) { self.inner.reserve(additional) }
         pub fn reserve_exact(&mut self, additional: usize) { self.inner.reserve_exact(additional) }
+        pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            self.inner.try_reserve(additional)
+        }
+        pub fn try_reserve_exact(&mut self, additional: usize) -> Result<(), TryReserveError> {
+            self.inner.try_reserve_exact(additional)
+        }
         pub fn shrink_to_fit(&mut self) { self.inner.shrink_to_fit() }
         pub fn shrink_to(&mut self, min_capacity: usize) { self.inner.shrink_to(min_capacity) }
+        pub fn leak<'a>(self) -> &'a mut OsStr {
+            unsafe { &mut *(self.into_encoded_bytes().leak() as *mut [u8] as *mut OsStr) }
+        }
         pub fn into_boxed_os_str(self) -> Box<OsStr> {
             let bytes = self.into_encoded_bytes().into_boxed_slice();
             unsafe { Box::from_raw(Box::into_raw(bytes) as *mut OsStr) }
@@ -748,8 +768,9 @@ pub mod os {
         pub use crate::ffi::*;
     }
 
+    #[cfg(unix)]
     pub mod fd {
-        extern "C" {
+        unsafe extern "C" {
             fn close(fd: i32) -> i32;
             fn dup(fd: i32) -> i32;
         }
@@ -875,179 +896,62 @@ pub mod os {
         impl<T: AsRawFd> AsRawFd for &mut T {
             fn as_raw_fd(&self) -> RawFd { (**self).as_raw_fd() }
         }
-        impl crate::convert::From<OwnedFd> for crate::fs::File {
-            fn from(fd: OwnedFd) -> crate::fs::File {
-                unsafe { <crate::fs::File as FromRawFd>::from_raw_fd(fd.into_raw_fd()) }
-            }
-        }
-        impl crate::convert::From<crate::fs::File> for OwnedFd {
-            fn from(f: crate::fs::File) -> OwnedFd {
-                unsafe { OwnedFd::from_raw_fd(<crate::fs::File as IntoRawFd>::into_raw_fd(f)) }
-            }
-        }
     }
 
+    #[cfg(unix)]
     pub mod unix {
         pub mod io {
             pub use crate::os::fd::*;
         }
 
         pub mod fs {
-            extern "C" {
-                #[link_name = "symlink"]
-                fn c_symlink(target: *const crate::ffi::c_char, linkpath: *const crate::ffi::c_char) -> i32;
+            use crate::ffi::{c_char, c_int};
+            use crate::fs;
+            use crate::io::{self, __cvt, Error, ErrorKind};
+            use crate::os::fd::{AsFd, AsRawFd};
+            use crate::path::Path;
+
+            unsafe extern "C" {
                 #[link_name = "chown"]
-                fn c_chown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
+                fn c_chown(path: *const c_char, owner: u32, group: u32) -> c_int;
+                #[link_name = "fchown"]
+                fn c_fchown(fd: c_int, owner: u32, group: u32) -> c_int;
                 #[link_name = "lchown"]
-                fn c_lchown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
+                fn c_lchown(path: *const c_char, owner: u32, group: u32) -> c_int;
                 #[link_name = "chroot"]
-                fn c_chroot(path: *const crate::ffi::c_char) -> i32;
+                fn c_chroot(path: *const c_char) -> c_int;
             }
 
-            pub fn symlink<P: crate::convert::AsRef<crate::path::Path>, Q: crate::convert::AsRef<crate::path::Path>>(
-                original: P,
-                link: Q,
-            ) -> crate::io::Result<()> {
-                let Ok(c_orig) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&original).as_str().as_bytes()) else {
-                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
-                };
-                let Ok(c_link) = crate::ffi::CString::new(<Q as crate::convert::AsRef<crate::path::Path>>::as_ref(&link).as_str().as_bytes()) else {
-                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
-                };
-                if unsafe { c_symlink(c_orig.as_ptr(), c_link.as_ptr()) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
-            }
-
-            pub fn chown<P: crate::convert::AsRef<crate::path::Path>>(
-                path: P,
-                uid: crate::option::Option<u32>,
-                gid: crate::option::Option<u32>,
-            ) -> crate::io::Result<()> {
-                let Ok(c_path) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str().as_bytes()) else {
-                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
-                };
-                let u = uid.unwrap_or(u32::MAX);
-                let g = gid.unwrap_or(u32::MAX);
-                if unsafe { c_chown(c_path.as_ptr(), u, g) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
-            }
-
-            pub fn lchown<P: crate::convert::AsRef<crate::path::Path>>(
-                path: P,
-                uid: crate::option::Option<u32>,
-                gid: crate::option::Option<u32>,
-            ) -> crate::io::Result<()> {
-                let Ok(c_path) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str().as_bytes()) else {
-                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
-                };
-                let u = uid.unwrap_or(u32::MAX);
-                let g = gid.unwrap_or(u32::MAX);
-                if unsafe { c_lchown(c_path.as_ptr(), u, g) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
-            }
-
-            pub fn chroot<P: crate::convert::AsRef<crate::path::Path>>(path: P) -> crate::io::Result<()> {
-                let Ok(c_path) = crate::ffi::CString::new(<P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str().as_bytes()) else {
-                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
-                };
-                if unsafe { c_chroot(c_path.as_ptr()) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
-            }
-
-            pub trait FileTypeExt {
-                fn is_block_device(&self) -> bool;
-                fn is_char_device(&self) -> bool;
-                fn is_fifo(&self) -> bool;
-                fn is_socket(&self) -> bool;
-            }
-            impl FileTypeExt for crate::fs::FileType {
-                fn is_block_device(&self) -> bool { self.is_block_device() }
-                fn is_char_device(&self) -> bool { self.is_char_device() }
-                fn is_fifo(&self) -> bool { self.is_fifo() }
-                fn is_socket(&self) -> bool { self.is_socket() }
-            }
-            pub trait OpenOptionsExt {
-                fn mode(&mut self, mode: u32) -> &mut Self;
-                fn custom_flags(&mut self, flags: i32) -> &mut Self;
-            }
-            impl OpenOptionsExt for crate::fs::OpenOptions {
-                fn mode(&mut self, mode: u32) -> &mut crate::fs::OpenOptions {
-                    self.__set_mode(mode);
-                    self
-                }
-                fn custom_flags(&mut self, flags: i32) -> &mut crate::fs::OpenOptions {
-                    self.__set_custom_flags(flags);
-                    self
-                }
-            }
-            pub trait DirBuilderExt {
-                fn mode(&mut self, mode: u32) -> &mut Self;
-            }
-            impl DirBuilderExt for crate::fs::DirBuilder {
-                fn mode(&mut self, mode: u32) -> &mut crate::fs::DirBuilder {
-                    self.__set_mode(mode);
-                    self
-                }
-            }
-            pub trait DirEntryExt {
-                fn ino(&self) -> u64;
-            }
-            impl DirEntryExt for crate::fs::DirEntry {
-                fn ino(&self) -> u64 { self.__ino() }
-            }
             pub trait FileExt {
-                fn read_at(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize>;
-                fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> crate::io::Result<()> {
+                fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;
+                fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<usize>;
+                fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
                     while !buf.is_empty() {
                         match self.read_at(buf, offset) {
-                            crate::result::Result::Ok(0) => {
-                                return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::UnexpectedEof));
-                            }
-                            crate::result::Result::Ok(n) => {
-                                let tmp = buf;
-                                buf = &mut tmp[n..];
+                            Ok(0) => return Err(Error::READ_EXACT_EOF),
+                            Ok(n) => {
+                                buf = &mut buf[n..];
                                 offset += n as u64;
                             }
-                            crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                            Err(e) => return Err(e),
                         }
                     }
-                    crate::result::Result::Ok(())
+                    Ok(())
                 }
-                fn write_at(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize>;
-                fn write_all_at(&self, mut buf: &[u8], mut offset: u64) -> crate::io::Result<()> {
+                fn write_all_at(&self, mut buf: &[u8], mut offset: u64) -> io::Result<()> {
                     while !buf.is_empty() {
                         match self.write_at(buf, offset) {
-                            crate::result::Result::Ok(0) => {
-                                return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::WriteZero));
-                            }
-                            crate::result::Result::Ok(n) => {
+                            Ok(0) => return Err(Error::WRITE_ALL_EOF),
+                            Ok(n) => {
                                 buf = &buf[n..];
                                 offset += n as u64;
                             }
-                            crate::result::Result::Err(e) => return crate::result::Result::Err(e),
+                            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                            Err(e) => return Err(e),
                         }
                     }
-                    crate::result::Result::Ok(())
-                }
-            }
-            impl FileExt for crate::fs::File {
-                fn read_at(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize> {
-                    self.__read_at(buf, offset)
-                }
-                fn write_at(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize> {
-                    self.__write_at(buf, offset)
+                    Ok(())
                 }
             }
             pub trait PermissionsExt {
@@ -1055,12 +959,9 @@ pub mod os {
                 fn set_mode(&mut self, mode: u32);
                 fn from_mode(mode: u32) -> Self;
             }
-            impl PermissionsExt for crate::fs::Permissions {
-                fn mode(&self) -> u32 { self.__mode() }
-                fn set_mode(&mut self, mode: u32) { self.__set_mode(mode); }
-                fn from_mode(mode: u32) -> crate::fs::Permissions {
-                    crate::fs::Permissions::__from_mode(mode)
-                }
+            pub trait OpenOptionsExt {
+                fn mode(&mut self, mode: u32) -> &mut Self;
+                fn custom_flags(&mut self, flags: i32) -> &mut Self;
             }
             pub trait MetadataExt {
                 fn dev(&self) -> u64;
@@ -1080,97 +981,48 @@ pub mod os {
                 fn blksize(&self) -> u64;
                 fn blocks(&self) -> u64;
             }
-            impl MetadataExt for crate::fs::Metadata {
-                fn dev(&self) -> u64 { self.__dev() }
-                fn ino(&self) -> u64 { self.__ino() }
-                fn mode(&self) -> u32 { self.__mode() }
-                fn nlink(&self) -> u64 { self.__nlink() }
-                fn uid(&self) -> u32 { 0 }
-                fn gid(&self) -> u32 { 0 }
-                fn rdev(&self) -> u64 { 0 }
-                fn size(&self) -> u64 { self.len() }
-                fn atime(&self) -> i64 { self.__atime() }
-                fn atime_nsec(&self) -> i64 { self.__atime_nsec() }
-                fn mtime(&self) -> i64 { self.__mtime() }
-                fn mtime_nsec(&self) -> i64 { self.__mtime_nsec() }
-                fn ctime(&self) -> i64 { self.__ctime() }
-                fn ctime_nsec(&self) -> i64 { self.__ctime_nsec() }
-                fn blksize(&self) -> u64 { 4096 }
-                fn blocks(&self) -> u64 { (self.len() + 511) / 512 }
+            pub trait FileTypeExt {
+                fn is_block_device(&self) -> bool;
+                fn is_char_device(&self) -> bool;
+                fn is_fifo(&self) -> bool;
+                fn is_socket(&self) -> bool;
             }
-            extern "C" {
-                #[link_name = "fchown"]
-                fn __c_fchown(fd: i32, owner: u32, group: u32) -> i32;
-                #[link_name = "chown"]
-                fn __c_chown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
-                #[link_name = "lchown"]
-                fn __c_lchown(path: *const crate::ffi::c_char, owner: u32, group: u32) -> i32;
+            pub trait DirEntryExt {
+                fn ino(&self) -> u64;
             }
-            pub fn fchown<F: crate::os::fd::AsFd>(
-                fd: F,
-                owner: crate::option::Option<u32>,
-                group: crate::option::Option<u32>,
-            ) -> crate::io::Result<()> {
-                use crate::os::fd::AsRawFd;
-                let raw = fd.as_fd().as_raw_fd();
-                let u = match owner { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
-                let g = match group { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
-                if unsafe { __c_fchown(raw, u, g) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
+            pub trait DirBuilderExt {
+                fn mode(&mut self, mode: u32) -> &mut Self;
             }
-            pub fn chown<P: crate::convert::AsRef<crate::path::Path>>(
-                path: P,
-                owner: crate::option::Option<u32>,
-                group: crate::option::Option<u32>,
-            ) -> crate::io::Result<()> {
-                let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str();
-                let cs = match crate::ffi::CString::new(s.as_bytes()) {
-                    crate::result::Result::Ok(c) => c,
-                    crate::result::Result::Err(_) => return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput)),
-                };
-                let u = match owner { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
-                let g = match group { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
-                if unsafe { __c_chown(cs.as_ptr(), u, g) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
+
+            pub fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
+                fs::soft_link(original, link)
             }
-            pub fn lchown<P: crate::convert::AsRef<crate::path::Path>>(
-                path: P,
-                owner: crate::option::Option<u32>,
-                group: crate::option::Option<u32>,
-            ) -> crate::io::Result<()> {
-                let s = <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str();
-                let cs = match crate::ffi::CString::new(s.as_bytes()) {
-                    crate::result::Result::Ok(c) => c,
-                    crate::result::Result::Err(_) => return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput)),
-                };
-                let u = match owner { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
-                let g = match group { crate::option::Option::Some(v) => v, crate::option::Option::None => 0xFFFF_FFFFu32 };
-                if unsafe { __c_lchown(cs.as_ptr(), u, g) } == 0 {
-                    crate::result::Result::Ok(())
-                } else {
-                    crate::result::Result::Err(crate::io::Error::last_os_error())
-                }
+            /// An id that is not given stays unchanged.
+            fn id(id: Option<u32>) -> u32 { id.unwrap_or(u32::MAX) }
+            pub fn chown<P: AsRef<Path>>(dir: P, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+                let dir = fs::__c_path(&dir)?;
+                __cvt(unsafe { c_chown(dir.as_ptr(), id(uid), id(gid)) }).map(drop)
+            }
+            pub fn lchown<P: AsRef<Path>>(dir: P, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+                let dir = fs::__c_path(&dir)?;
+                __cvt(unsafe { c_lchown(dir.as_ptr(), id(uid), id(gid)) }).map(drop)
+            }
+            pub fn fchown<F: AsFd>(fd: F, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+                __cvt(unsafe { c_fchown(fd.as_fd().as_raw_fd(), id(uid), id(gid)) }).map(drop)
+            }
+            pub fn chroot<P: AsRef<Path>>(dir: P) -> io::Result<()> {
+                let dir = fs::__c_path(&dir)?;
+                __cvt(unsafe { c_chroot(dir.as_ptr()) }).map(drop)
             }
         }
 
         pub mod process {
             pub fn parent_id() -> u32 {
-                #[cfg(not(windows))]
                 {
-                    extern "C" {
+                    unsafe extern "C" {
                         fn getppid() -> i32;
                     }
                     unsafe { getppid() as u32 }
-                }
-                #[cfg(windows)]
-                {
-                    0
                 }
             }
             pub trait CommandExt {
@@ -1262,7 +1114,7 @@ pub mod os {
         }
 
         pub mod net {
-            extern "C" {
+            unsafe extern "C" {
                 fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
                 fn socketpair(domain: i32, ty: i32, protocol: i32, sv: *mut i32) -> i32;
                 fn bind(fd: i32, addr: *const u8, addrlen: u32) -> i32;
@@ -1299,64 +1151,58 @@ pub mod os {
                 }
             }
 
-            fn build_sockaddr_un(path: &crate::path::Path) -> crate::io::Result<([u8; 106], u32)> {
-                let bs = path.as_str().as_bytes();
-                if bs.len() >= 104 {
-                    return crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::InvalidInput));
-                }
-                let mut buf = [0u8; 106];
+            /// `struct sockaddr_un`: a header of two bytes and the path.
+            type SockaddrUn = [u8; 2 + SUN_PATH_MAX];
+            #[cfg(target_os = "macos")]
+            const SUN_PATH_MAX: usize = 104;
+            #[cfg(not(target_os = "macos"))]
+            const SUN_PATH_MAX: usize = 108;
+
+            /// The socket address of `len` path bytes, and its size.
+            fn sockaddr_un(path: &[u8], len: usize) -> (SockaddrUn, u32) {
+                const AF_UNIX: u8 = 1;
+                let mut addr = [0u8; 2 + SUN_PATH_MAX];
                 #[cfg(target_os = "macos")]
                 {
-                    let total = (2 + bs.len() + 1) as u8;
-                    buf[0] = total;
-                    buf[1] = 1; // AF_UNIX
+                    addr[0] = (2 + len) as u8;
+                    addr[1] = AF_UNIX;
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    buf[0] = 1; // AF_UNIX (little-endian u16)
-                    buf[1] = 0;
+                    addr[0] = AF_UNIX;
                 }
-                let mut i: usize = 0;
-                while i < bs.len() {
-                    buf[2 + i] = bs[i];
-                    i += 1;
-                }
-                crate::result::Result::Ok((buf, (2 + bs.len() + 1) as u32))
+                addr[2..2 + path.len()].copy_from_slice(path);
+                (addr, (2 + len) as u32)
             }
 
-            fn build_sockaddr_from_addr(addr: &SocketAddr) -> crate::io::Result<([u8; 106], u32)> {
-                if let crate::option::Option::Some(p) = &addr.path {
-                    return build_sockaddr_un(p.as_path());
+            fn build_sockaddr_un(path: &crate::path::Path) -> crate::io::Result<(SockaddrUn, u32)> {
+                let bytes = path.as_os_str().as_encoded_bytes();
+                let message = if bytes.contains(&0) {
+                    "paths must not contain interior null bytes"
+                } else if bytes.len() >= SUN_PATH_MAX {
+                    "path must be shorter than SUN_LEN"
+                } else {
+                    return Ok(sockaddr_un(bytes, bytes.len() + 1));
+                };
+                Err(crate::io::Error::__const(crate::io::ErrorKind::InvalidInput, message))
+            }
+
+            fn build_sockaddr_from_addr(addr: &SocketAddr) -> crate::io::Result<(SockaddrUn, u32)> {
+                use crate::io::{Error, ErrorKind};
+                if let Some(path) = &addr.path {
+                    return build_sockaddr_un(path);
                 }
-                if let crate::option::Option::Some(name) = &addr.abstract_name {
-                    let bs = name.as_slice();
-                    if bs.len() >= 103 {
-                        return crate::result::Result::Err(crate::io::Error::from(
-                            crate::io::ErrorKind::InvalidInput,
-                        ));
-                    }
-                    let mut buf = [0u8; 106];
-                    #[cfg(target_os = "macos")]
-                    {
-                        buf[0] = (3 + bs.len()) as u8;
-                        buf[1] = 1;
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        buf[0] = 1;
-                        buf[1] = 0;
-                    }
-                    buf[2] = 0;
-                    let mut i: usize = 0;
-                    while i < bs.len() {
-                        buf[3 + i] = bs[i];
-                        i += 1;
-                    }
-                    return crate::result::Result::Ok((buf, (3 + bs.len()) as u32));
+                let Some(name) = &addr.abstract_name else {
+                    return Err(ErrorKind::InvalidInput.into());
+                };
+                if name.len() + 1 > SUN_PATH_MAX {
+                    let message = "abstract socket name must be shorter than SUN_LEN";
+                    return Err(Error::__const(ErrorKind::InvalidInput, message));
                 }
-                crate::result::Result::Err(crate::io::Error::from(
-                    crate::io::ErrorKind::InvalidInput,
-                ))
+                // An abstract name starts with a zero byte.
+                let mut path = vec![0u8];
+                path.extend_from_slice(name);
+                Ok(sockaddr_un(&path, path.len()))
             }
 
             #[derive(Clone, Debug)]
@@ -1370,9 +1216,7 @@ pub mod os {
                 ) -> crate::io::Result<SocketAddr> {
                     crate::result::Result::Ok(SocketAddr {
                         path: crate::option::Option::Some(
-                            crate::path::PathBuf::from(
-                                <P as crate::convert::AsRef<crate::path::Path>>::as_ref(&path).as_str()
-                            )
+                            path.as_ref().to_path_buf()
                         ),
                         abstract_name: crate::option::Option::None,
                     })
@@ -1862,44 +1706,60 @@ pub mod os {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub mod macos {
+        pub mod fs {
+            /// The fields of `struct stat`, which `os::unix::fs::MetadataExt` also has.
+            pub trait MetadataExt: crate::os::unix::fs::MetadataExt {
+                fn st_dev(&self) -> u64 { self.dev() }
+                fn st_ino(&self) -> u64 { self.ino() }
+                fn st_mode(&self) -> u32 { self.mode() }
+                fn st_nlink(&self) -> u64 { self.nlink() }
+                fn st_uid(&self) -> u32 { self.uid() }
+                fn st_gid(&self) -> u32 { self.gid() }
+                fn st_rdev(&self) -> u64 { self.rdev() }
+                fn st_size(&self) -> u64 { self.size() }
+                fn st_atime(&self) -> i64 { self.atime() }
+                fn st_atime_nsec(&self) -> i64 { self.atime_nsec() }
+                fn st_mtime(&self) -> i64 { self.mtime() }
+                fn st_mtime_nsec(&self) -> i64 { self.mtime_nsec() }
+                fn st_ctime(&self) -> i64 { self.ctime() }
+                fn st_ctime_nsec(&self) -> i64 { self.ctime_nsec() }
+                fn st_blksize(&self) -> u64 { self.blksize() }
+                fn st_blocks(&self) -> u64 { self.blocks() }
+                fn st_birthtime(&self) -> i64;
+                fn st_birthtime_nsec(&self) -> i64;
+                fn st_flags(&self) -> u32;
+                fn st_gen(&self) -> u32;
+            }
+            pub trait FileTimesExt {
+                fn set_created(self, t: crate::time::SystemTime) -> Self;
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
     pub mod linux {
         pub mod fs {
-            pub trait MetadataExt {
-                fn st_dev(&self) -> u64;
-                fn st_ino(&self) -> u64;
-                fn st_mode(&self) -> u32;
-                fn st_nlink(&self) -> u64;
-                fn st_uid(&self) -> u32;
-                fn st_gid(&self) -> u32;
-                fn st_rdev(&self) -> u64;
-                fn st_size(&self) -> u64;
-                fn st_atime(&self) -> i64;
-                fn st_atime_nsec(&self) -> i64;
-                fn st_mtime(&self) -> i64;
-                fn st_mtime_nsec(&self) -> i64;
-                fn st_ctime(&self) -> i64;
-                fn st_ctime_nsec(&self) -> i64;
-                fn st_blksize(&self) -> u64;
-                fn st_blocks(&self) -> u64;
+            /// The fields of `struct stat`, which `os::unix::fs::MetadataExt` also has.
+            pub trait MetadataExt: crate::os::unix::fs::MetadataExt {
+                fn st_dev(&self) -> u64 { self.dev() }
+                fn st_ino(&self) -> u64 { self.ino() }
+                fn st_mode(&self) -> u32 { self.mode() }
+                fn st_nlink(&self) -> u64 { self.nlink() }
+                fn st_uid(&self) -> u32 { self.uid() }
+                fn st_gid(&self) -> u32 { self.gid() }
+                fn st_rdev(&self) -> u64 { self.rdev() }
+                fn st_size(&self) -> u64 { self.size() }
+                fn st_atime(&self) -> i64 { self.atime() }
+                fn st_atime_nsec(&self) -> i64 { self.atime_nsec() }
+                fn st_mtime(&self) -> i64 { self.mtime() }
+                fn st_mtime_nsec(&self) -> i64 { self.mtime_nsec() }
+                fn st_ctime(&self) -> i64 { self.ctime() }
+                fn st_ctime_nsec(&self) -> i64 { self.ctime_nsec() }
+                fn st_blksize(&self) -> u64 { self.blksize() }
+                fn st_blocks(&self) -> u64 { self.blocks() }
             }
-            impl MetadataExt for crate::fs::Metadata {
-                fn st_dev(&self) -> u64 { self.__dev() }
-                fn st_ino(&self) -> u64 { self.__ino() }
-                fn st_mode(&self) -> u32 { self.__mode() }
-                fn st_nlink(&self) -> u64 { self.__nlink() }
-                fn st_uid(&self) -> u32 { 0 }
-                fn st_gid(&self) -> u32 { 0 }
-                fn st_rdev(&self) -> u64 { 0 }
-                fn st_size(&self) -> u64 { self.len() }
-                fn st_atime(&self) -> i64 { self.__atime() }
-                fn st_atime_nsec(&self) -> i64 { self.__atime_nsec() }
-                fn st_mtime(&self) -> i64 { self.__mtime() }
-                fn st_mtime_nsec(&self) -> i64 { self.__mtime_nsec() }
-                fn st_ctime(&self) -> i64 { self.__ctime() }
-                fn st_ctime_nsec(&self) -> i64 { self.__ctime_nsec() }
-                fn st_blksize(&self) -> u64 { 4096 }
-                fn st_blocks(&self) -> u64 { (self.len() + 511) / 512 }
-            }
+            impl MetadataExt for crate::fs::Metadata {}
         }
         pub mod net {
             pub trait SocketAddrExt {
@@ -1924,12 +1784,14 @@ pub mod os {
             }
         }
     }
+    #[cfg(target_os = "android")]
     pub mod android {
         pub mod net {
             pub use crate::os::linux::net::SocketAddrExt;
         }
     }
 
+    #[cfg(windows)]
     pub mod windows {
         pub mod raw {
             pub use crate::ffi::c_void;
@@ -2045,9 +1907,8 @@ pub mod os {
             pub type RawHandle = *mut crate::ffi::c_void;
             pub type RawSocket = usize;
 
-            #[cfg(windows)]
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 #[link_name = "CloseHandle"]
                 fn __win_close_handle(h: RawHandle) -> i32;
                 #[link_name = "GetCurrentProcess"]
@@ -2065,9 +1926,8 @@ pub mod os {
                 #[link_name = "GetStdHandle"]
                 fn __win_get_std_handle(n: u32) -> RawHandle;
             }
-            #[cfg(windows)]
             #[link(name = "ws2_32")]
-            extern "system" {
+            unsafe extern "system" {
                 #[link_name = "closesocket"]
                 fn __win_closesocket(s: RawSocket) -> i32;
             }
@@ -2105,7 +1965,6 @@ pub mod os {
                     }
                 }
                 pub fn try_clone_to_owned(&self) -> crate::io::Result<OwnedHandle> {
-                    #[cfg(windows)]
                     {
                         let mut out: RawHandle = 0 as RawHandle;
                         let cur = unsafe { __win_get_current_process() };
@@ -2117,10 +1976,6 @@ pub mod os {
                         } else {
                             crate::result::Result::Err(crate::io::Error::last_os_error())
                         }
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        crate::result::Result::Ok(OwnedHandle { handle: self.handle })
                     }
                 }
             }
@@ -2137,7 +1992,6 @@ pub mod os {
             }
             impl crate::ops::Drop for OwnedHandle {
                 fn drop(&mut self) {
-                    #[cfg(windows)]
                     {
                         let p = self.handle as isize;
                         if p != 0 && p != -1 {
@@ -2179,7 +2033,6 @@ pub mod os {
             }
             impl crate::ops::Drop for OwnedSocket {
                 fn drop(&mut self) {
-                    #[cfg(windows)]
                     {
                         if self.socket != !0usize {
                             unsafe {
@@ -2356,160 +2209,19 @@ pub mod os {
                 fn as_raw_socket(&self) -> RawSocket { (**self).as_raw_socket() }
             }
 
-            #[cfg(not(windows))]
-            fn fd_to_handle(fd: i32) -> RawHandle {
-                (fd as isize) as RawHandle
-            }
-            #[cfg(not(windows))]
-            fn handle_to_fd(h: RawHandle) -> i32 {
-                h as isize as i32
-            }
-
-            impl AsRawHandle for crate::fs::File {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { self.__as_raw_handle() as RawHandle }
-                    #[cfg(not(windows))]
-                    { fd_to_handle(<crate::fs::File as crate::os::fd::AsRawFd>::as_raw_fd(self)) }
-                }
-            }
-            impl IntoRawHandle for crate::fs::File {
-                fn into_raw_handle(self) -> RawHandle {
-                    #[cfg(windows)]
-                    { self.__into_raw_handle() as RawHandle }
-                    #[cfg(not(windows))]
-                    { fd_to_handle(<crate::fs::File as crate::os::fd::IntoRawFd>::into_raw_fd(self)) }
-                }
-            }
-            impl FromRawHandle for crate::fs::File {
-                unsafe fn from_raw_handle(handle: RawHandle) -> crate::fs::File {
-                    #[cfg(windows)]
-                    { unsafe { crate::fs::File::__from_raw_handle(handle as *mut u8) } }
-                    #[cfg(not(windows))]
-                    {
-                        unsafe {
-                            <crate::fs::File as crate::os::fd::FromRawFd>::from_raw_fd(handle_to_fd(handle))
-                        }
-                    }
-                }
-            }
-            impl AsHandle for crate::fs::File {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-            impl crate::convert::From<OwnedHandle> for crate::fs::File {
-                fn from(h: OwnedHandle) -> crate::fs::File {
-                    unsafe { <crate::fs::File as FromRawHandle>::from_raw_handle(h.into_raw_handle()) }
-                }
-            }
-            impl crate::convert::From<crate::fs::File> for OwnedHandle {
-                fn from(f: crate::fs::File) -> OwnedHandle {
-                    unsafe { OwnedHandle::from_raw_handle(f.into_raw_handle()) }
-                }
-            }
-
-            impl AsRawHandle for crate::io::Stdin {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { unsafe { __win_get_std_handle((-10i32) as u32) } }
-                    #[cfg(not(windows))]
-                    { 0 as RawHandle }
-                }
-            }
-            impl AsHandle for crate::io::Stdin {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-            impl AsRawHandle for crate::io::StdinLock {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { unsafe { __win_get_std_handle((-10i32) as u32) } }
-                    #[cfg(not(windows))]
-                    { 0 as RawHandle }
-                }
-            }
-            impl AsHandle for crate::io::StdinLock {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-            impl AsRawHandle for crate::io::Stdout {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { unsafe { __win_get_std_handle((-11i32) as u32) } }
-                    #[cfg(not(windows))]
-                    { 1 as RawHandle }
-                }
-            }
-            impl AsHandle for crate::io::Stdout {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-            impl AsRawHandle for crate::io::StdoutLock {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { unsafe { __win_get_std_handle((-11i32) as u32) } }
-                    #[cfg(not(windows))]
-                    { 1 as RawHandle }
-                }
-            }
-            impl AsHandle for crate::io::StdoutLock {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-            impl AsRawHandle for crate::io::Stderr {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { unsafe { __win_get_std_handle((-12i32) as u32) } }
-                    #[cfg(not(windows))]
-                    { 2 as RawHandle }
-                }
-            }
-            impl AsHandle for crate::io::Stderr {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-            impl AsRawHandle for crate::io::StderrLock {
-                fn as_raw_handle(&self) -> RawHandle {
-                    #[cfg(windows)]
-                    { unsafe { __win_get_std_handle((-12i32) as u32) } }
-                    #[cfg(not(windows))]
-                    { 2 as RawHandle }
-                }
-            }
-            impl AsHandle for crate::io::StderrLock {
-                fn as_handle(&self) -> BorrowedHandle<'_> {
-                    unsafe { BorrowedHandle::borrow_raw(self.as_raw_handle()) }
-                }
-            }
-
             impl AsRawSocket for crate::net::TcpStream {
                 fn as_raw_socket(&self) -> RawSocket {
-                    #[cfg(windows)]
-                    { self.__as_raw_socket() }
-                    #[cfg(not(windows))]
-                    { <crate::net::TcpStream as crate::os::fd::AsRawFd>::as_raw_fd(self) as isize as RawSocket }
+                    self.__as_raw_socket()
                 }
             }
             impl IntoRawSocket for crate::net::TcpStream {
                 fn into_raw_socket(self) -> RawSocket {
-                    #[cfg(windows)]
-                    { self.__into_raw_socket() }
-                    #[cfg(not(windows))]
-                    { <crate::net::TcpStream as crate::os::fd::IntoRawFd>::into_raw_fd(self) as isize as RawSocket }
+                    self.__into_raw_socket()
                 }
             }
             impl FromRawSocket for crate::net::TcpStream {
                 unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::TcpStream {
-                    #[cfg(windows)]
-                    { unsafe { crate::net::TcpStream::__from_raw_socket(sock) } }
-                    #[cfg(not(windows))]
-                    { unsafe { <crate::net::TcpStream as crate::os::fd::FromRawFd>::from_raw_fd(sock as i32) } }
+                    unsafe { crate::net::TcpStream::__from_raw_socket(sock) }
                 }
             }
             impl AsSocket for crate::net::TcpStream {
@@ -2530,26 +2242,17 @@ pub mod os {
 
             impl AsRawSocket for crate::net::TcpListener {
                 fn as_raw_socket(&self) -> RawSocket {
-                    #[cfg(windows)]
-                    { self.__as_raw_socket() }
-                    #[cfg(not(windows))]
-                    { <crate::net::TcpListener as crate::os::fd::AsRawFd>::as_raw_fd(self) as isize as RawSocket }
+                    self.__as_raw_socket()
                 }
             }
             impl IntoRawSocket for crate::net::TcpListener {
                 fn into_raw_socket(self) -> RawSocket {
-                    #[cfg(windows)]
-                    { self.__into_raw_socket() }
-                    #[cfg(not(windows))]
-                    { <crate::net::TcpListener as crate::os::fd::IntoRawFd>::into_raw_fd(self) as isize as RawSocket }
+                    self.__into_raw_socket()
                 }
             }
             impl FromRawSocket for crate::net::TcpListener {
                 unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::TcpListener {
-                    #[cfg(windows)]
-                    { unsafe { crate::net::TcpListener::__from_raw_socket(sock) } }
-                    #[cfg(not(windows))]
-                    { unsafe { <crate::net::TcpListener as crate::os::fd::FromRawFd>::from_raw_fd(sock as i32) } }
+                    unsafe { crate::net::TcpListener::__from_raw_socket(sock) }
                 }
             }
             impl AsSocket for crate::net::TcpListener {
@@ -2570,26 +2273,17 @@ pub mod os {
 
             impl AsRawSocket for crate::net::UdpSocket {
                 fn as_raw_socket(&self) -> RawSocket {
-                    #[cfg(windows)]
-                    { self.__as_raw_socket() }
-                    #[cfg(not(windows))]
-                    { <crate::net::UdpSocket as crate::os::fd::AsRawFd>::as_raw_fd(self) as isize as RawSocket }
+                    self.__as_raw_socket()
                 }
             }
             impl IntoRawSocket for crate::net::UdpSocket {
                 fn into_raw_socket(self) -> RawSocket {
-                    #[cfg(windows)]
-                    { self.__into_raw_socket() }
-                    #[cfg(not(windows))]
-                    { <crate::net::UdpSocket as crate::os::fd::IntoRawFd>::into_raw_fd(self) as isize as RawSocket }
+                    self.__into_raw_socket()
                 }
             }
             impl FromRawSocket for crate::net::UdpSocket {
                 unsafe fn from_raw_socket(sock: RawSocket) -> crate::net::UdpSocket {
-                    #[cfg(windows)]
-                    { unsafe { crate::net::UdpSocket::__from_raw_socket(sock) } }
-                    #[cfg(not(windows))]
-                    { unsafe { <crate::net::UdpSocket as crate::os::fd::FromRawFd>::from_raw_fd(sock as i32) } }
+                    unsafe { crate::net::UdpSocket::__from_raw_socket(sock) }
                 }
             }
             impl AsSocket for crate::net::UdpSocket {
@@ -2610,104 +2304,44 @@ pub mod os {
         }
 
         pub mod fs {
+            use crate::fs::__symlink;
+            use crate::io;
+            use crate::path::Path;
+
+            pub trait FileExt {
+                fn seek_read(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;
+                fn seek_write(&self, buf: &[u8], offset: u64) -> io::Result<usize>;
+            }
             pub trait OpenOptionsExt {
                 fn access_mode(&mut self, access: u32) -> &mut Self;
-                fn share_mode(&mut self, val: u32) -> &mut Self;
+                fn share_mode(&mut self, share: u32) -> &mut Self;
                 fn custom_flags(&mut self, flags: u32) -> &mut Self;
-                fn attributes(&mut self, val: u32) -> &mut Self;
+                fn attributes(&mut self, attributes: u32) -> &mut Self;
                 fn security_qos_flags(&mut self, flags: u32) -> &mut Self;
             }
-            impl OpenOptionsExt for crate::fs::OpenOptions {
-                fn access_mode(&mut self, access: u32) -> &mut crate::fs::OpenOptions {
-                    self.__set_access_mode(access);
-                    self
-                }
-                fn share_mode(&mut self, val: u32) -> &mut crate::fs::OpenOptions {
-                    self.__set_share_mode(val);
-                    self
-                }
-                fn custom_flags(&mut self, flags: u32) -> &mut crate::fs::OpenOptions {
-                    self.__set_custom_flags(flags as i32);
-                    self
-                }
-                fn attributes(&mut self, val: u32) -> &mut crate::fs::OpenOptions {
-                    self.__set_attributes(val);
-                    self
-                }
-                fn security_qos_flags(&mut self, flags: u32) -> &mut crate::fs::OpenOptions {
-                    self.__set_security_qos_flags(flags);
-                    self
-                }
-            }
-
             pub trait MetadataExt {
                 fn file_attributes(&self) -> u32;
                 fn creation_time(&self) -> u64;
                 fn last_access_time(&self) -> u64;
                 fn last_write_time(&self) -> u64;
                 fn file_size(&self) -> u64;
-                fn volume_serial_number(&self) -> crate::option::Option<u32>;
-                fn number_of_links(&self) -> crate::option::Option<u32>;
-                fn file_index(&self) -> crate::option::Option<u64>;
+                fn volume_serial_number(&self) -> Option<u32>;
+                fn number_of_links(&self) -> Option<u32>;
+                fn file_index(&self) -> Option<u64>;
             }
-            impl MetadataExt for crate::fs::Metadata {
-                fn file_attributes(&self) -> u32 {
-                    if self.is_dir() { 0x10 } else { 0x80 }
-                }
-                fn creation_time(&self) -> u64 { 0 }
-                fn last_access_time(&self) -> u64 { 0 }
-                fn last_write_time(&self) -> u64 { 0 }
-                fn file_size(&self) -> u64 { self.len() }
-                fn volume_serial_number(&self) -> crate::option::Option<u32> {
-                    crate::option::Option::Some(self.__dev() as u32)
-                }
-                fn number_of_links(&self) -> crate::option::Option<u32> {
-                    crate::option::Option::Some(self.__nlink() as u32)
-                }
-                fn file_index(&self) -> crate::option::Option<u64> {
-                    crate::option::Option::Some(self.__ino())
-                }
-            }
-
-            pub trait FileExt {
-                fn seek_read(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize>;
-                fn seek_write(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize>;
-            }
-            impl FileExt for crate::fs::File {
-                fn seek_read(&self, buf: &mut [u8], offset: u64) -> crate::io::Result<usize> {
-                    self.__read_at(buf, offset)
-                }
-                fn seek_write(&self, buf: &[u8], offset: u64) -> crate::io::Result<usize> {
-                    self.__write_at(buf, offset)
-                }
-            }
-
             pub trait FileTypeExt {
                 fn is_symlink_dir(&self) -> bool;
                 fn is_symlink_file(&self) -> bool;
             }
-            impl FileTypeExt for crate::fs::FileType {
-                fn is_symlink_dir(&self) -> bool { self.is_symlink() && self.is_dir() }
-                fn is_symlink_file(&self) -> bool { self.is_symlink() && self.is_file() }
+            pub trait FileTimesExt {
+                fn set_created(self, t: crate::time::SystemTime) -> Self;
             }
 
-            pub fn symlink_file<
-                P: crate::convert::AsRef<crate::path::Path>,
-                Q: crate::convert::AsRef<crate::path::Path>,
-            >(
-                _original: P,
-                _link: Q,
-            ) -> crate::io::Result<()> {
-                crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::Unsupported))
+            pub fn symlink_file<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
+                __symlink(original.as_ref(), link.as_ref(), false)
             }
-            pub fn symlink_dir<
-                P: crate::convert::AsRef<crate::path::Path>,
-                Q: crate::convert::AsRef<crate::path::Path>,
-            >(
-                _original: P,
-                _link: Q,
-            ) -> crate::io::Result<()> {
-                crate::result::Result::Err(crate::io::Error::from(crate::io::ErrorKind::Unsupported))
+            pub fn symlink_dir<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> io::Result<()> {
+                __symlink(original.as_ref(), link.as_ref(), true)
             }
         }
 

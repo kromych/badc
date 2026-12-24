@@ -1,16 +1,14 @@
 //! Core language, ADTs, exhaustiveness, patterns, macros, slices, strings,
 //! 128-bit integers, modules, `cfg`, and cross-target relocatable emission tests.
 
-use crate::rust::{CompileOptions, compile_source_with_options};
-use crate::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options};
-
-use super::{expect_compile_err, format_errors, run_rust_both, with_large_stack};
+use super::*;
 
 #[test]
 fn arithmetic_loops_and_labeled_breaks() {
     run_rust_both(
         r#"
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut sum: i32 = 0;
     for i in 1..=10 {
         sum += i;
@@ -42,7 +40,8 @@ fn main() -> i32 {
 fn nested_tuple_indexing_and_literals() {
     run_rust_both(
         r##"
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let nested = ((10i32, 20i32), (30i32, 40i32));
     let hex = 0x10_i32;
     let bin = 0b1010_i32;
@@ -74,7 +73,8 @@ fn area_proxy(s: Shape) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let a = area_proxy(Shape::Unit);
     let b = area_proxy(Shape::Circle(4));
     let c = area_proxy(Shape::Rect { w: 6, h: 7 });
@@ -105,7 +105,8 @@ fn score(s: Status) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let d = Status::Err as i32;
     score(Status::Ok) + score(Status::Warn) + score(Status::Err) + score(Status::Fatal) + d
 }
@@ -143,7 +144,8 @@ fn pair_bool(a: bool, b: bool) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     classify_u8(0)
         + classify_u8(42)
         + classify_u8(150)
@@ -171,7 +173,8 @@ fn f(c: Color) -> i32 {
         Color::Green => 2,
     }
 }
-fn main() -> i32 { f(Color::Red) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { f(Color::Red) }
 "#,
         "Color::Blue",
     );
@@ -186,7 +189,8 @@ fn f(m: Msg) -> i32 {
         Msg::Move(x, y) => x + y,
     }
 }
-fn main() -> i32 { f(Msg::Quit) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { f(Msg::Quit) }
 "#,
         "Msg::Write",
     );
@@ -200,7 +204,8 @@ fn f(a: bool, b: bool) -> i32 {
         (false, false) => 2,
     }
 }
-fn main() -> i32 { f(true, true) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { f(true, true) }
 "#,
         "(false, true)",
     );
@@ -214,7 +219,8 @@ fn f(x: u8) -> i32 {
         101..=255 => 2,
     }
 }
-fn main() -> i32 { f(0) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { f(0) }
 "#,
         "100",
     );
@@ -228,7 +234,8 @@ fn f(b: bool) -> i32 {
         false if 1 == 1 => 2,
     }
 }
-fn main() -> i32 { f(true) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { f(true) }
 "#,
         "false",
     );
@@ -241,7 +248,8 @@ fn f(s: &[i32]) -> i32 {
         [x, ..] => *x,
     }
 }
-fn main() -> i32 { let a = [1]; f(&a) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { let a = [1]; f(&a) }
 "#,
         "[]",
     );
@@ -264,7 +272,8 @@ fn inspect(o: &Opt) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let a = Opt::Some(14);
     let mut b = Opt::Some(15);
     if let Opt::Some(v) = &mut b {
@@ -310,7 +319,8 @@ fn unwrap_or_ten(s: Step) -> i32 {
     x * 2
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut c = Counter { cur: 5 };
     let mut acc = 0;
     while let Step::Val(n) = c.next() {
@@ -369,7 +379,8 @@ macro_rules! inc_all {
     };
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // `:expr` wrapping must preserve precedence: (1 + 2) * 2 == 6, NOT 1 + (2 * 2) == 5.
     let prec = mul2!(1 + 2);
     let s = sum!(1, 2, 3, 4, 5,);
@@ -421,7 +432,8 @@ union Bits {
     b: [u8; 4],
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut a = Vec2::new(3, 4);
     a.scale_in_place(Vec2::SCALE);
     let b = Vec2 { x: 1, ..a };
@@ -453,7 +465,8 @@ fn first_plus_last(s: &[i32]) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let arr = [10i32, 20, 30, 40, 50];
     let mid = &arr[1..4];
     let head = &arr[..=1];
@@ -476,7 +489,8 @@ fn code_for(s: &str) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let a = "alpha";
     let b = "beta";
     let eq = if a == "alpha" && a != b { 1 } else { 0 };
@@ -491,7 +505,8 @@ fn main() -> i32 {
 fn int128_and_builtin_int_methods() {
     run_rust_both(
         r#"
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let big: u128 = (1u128 << 70) + 12345u128;
     let q: u128 = big / 1000u128;
     let r: u128 = big % 1000u128;
@@ -534,7 +549,8 @@ fn apply(f: fn(i32) -> i32, x: i32) -> i32 {
     f(x)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let f: f64 = 1.5 + 2.25;
     let fi: i32 = (f * 4.0) as i32;
     let g: f32 = 2.5f32 * 2.0f32;
@@ -563,10 +579,14 @@ fn check_val() {
     assert_eq!(val(), 42);
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     val()
 }
 "#;
+    if reference::requested() {
+        return reference::check(src, None, &["--cfg", "my_flag"]).unwrap();
+    }
     with_large_stack(move || {
         let opts = CompileOptions::default().with_cfg_flag("my_flag");
         let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
@@ -601,31 +621,19 @@ pub extern "C" fn eval_op(tag: i32, a: i32, b: i32) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     eval_op(0, 20, 22)
 }
 "#;
-    with_large_stack(move || {
-        for target in [
+    compile_for(
+        &[
             Target::LinuxX64,
             Target::LinuxAarch64,
             Target::MacOSAarch64,
             Target::WindowsX64,
             Target::WindowsAarch64,
-        ] {
-            let opts = CompileOptions::default().with_target(target);
-            let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
-            });
-            let mut nopts = NativeOptions::new().with_optimize();
-            nopts.output_kind = OutputKind::Relocatable;
-            nopts.verify_ssa = true;
-            let obj = emit_native_with_options(&prog, target, nopts)
-                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
-            assert!(
-                obj.starts_with(b"\x7fELF"),
-                "expected ELF relocatable object for {target:?}"
-            );
-        }
-    });
+        ],
+        src,
+    );
 }

@@ -488,7 +488,8 @@ fn test_strict_scope_and_std_methods() -> i32 {
     a + b + c + d + e + eq_ok
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut arr = [1u16, 2u16, 3u16];
     let a = sibling_mut(&mut arr);
     let b = sibling_ref(&arr);

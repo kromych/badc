@@ -296,7 +296,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+        pub const fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
             match self {
                 Option::Some(v) => f(v),
                 Option::None => false,
@@ -638,7 +638,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn as_mut(&mut self) -> Result<&mut T, &mut E> {
+        pub const fn as_mut(&mut self) -> Result<&mut T, &mut E> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
                 Result::Err(e) => Result::Err(e),
@@ -669,7 +669,7 @@ pub mod result {
             }
         }
 
-        pub fn unwrap_or_default(self) -> T
+        pub const fn unwrap_or_default(self) -> T
         where
             T: crate::default::Default,
         {
@@ -715,7 +715,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn unwrap_or(self, default: T) -> T {
+        pub const fn unwrap_or(self, default: T) -> T {
             match self {
                 Result::Ok(v) => v,
                 Result::Err(_) => default,
@@ -723,7 +723,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, op: F) -> T {
+        pub const fn unwrap_or_else<F: FnOnce(E) -> T>(self, op: F) -> T {
             match self {
                 Result::Ok(v) => v,
                 Result::Err(e) => op(e),
@@ -731,49 +731,49 @@ pub mod result {
         }
 
 
-        pub fn or<E2>(self, res: Result<T, E2>) -> Result<T, E2> {
+        pub const fn or<E2>(self, res: Result<T, E2>) -> Result<T, E2> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
                 Result::Err(_) => res,
             }
         }
 
-        pub fn or_else<E2, F: FnOnce(E) -> Result<T, E2>>(self, op: F) -> Result<T, E2> {
+        pub const fn or_else<E2, F: FnOnce(E) -> Result<T, E2>>(self, op: F) -> Result<T, E2> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
                 Result::Err(e) => op(e),
             }
         }
 
-        pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
+        pub const fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
             match self {
                 Result::Ok(v) => f(v),
                 Result::Err(_) => default,
             }
         }
 
-        pub fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
+        pub const fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
             match self {
                 Result::Ok(v) => f(v),
                 Result::Err(e) => default(e),
             }
         }
 
-        pub fn map_or_default<U: crate::default::Default, F: FnOnce(T) -> U>(self, f: F) -> U {
+        pub const fn map_or_default<U: crate::default::Default, F: FnOnce(T) -> U>(self, f: F) -> U {
             match self {
                 Result::Ok(v) => f(v),
                 Result::Err(_) => U::default(),
             }
         }
 
-        pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> {
+        pub const fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> {
             if let Result::Ok(ref v) = self {
                 f(v);
             }
             self
         }
 
-        pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> {
+        pub const fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> {
             if let Result::Err(ref e) = self {
                 f(e);
             }
@@ -781,7 +781,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E> {
+        pub const fn map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E> {
             match self {
                 Result::Ok(v) => Result::Ok(op(v)),
                 Result::Err(e) => Result::Err(e),
@@ -789,7 +789,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn map_err<E2, F: FnOnce(E) -> E2>(self, op: F) -> Result<T, E2> {
+        pub const fn map_err<E2, F: FnOnce(E) -> E2>(self, op: F) -> Result<T, E2> {
             match self {
                 Result::Ok(v) => Result::Ok(v),
                 Result::Err(e) => Result::Err(op(e)),
@@ -797,7 +797,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn and<U>(self, res: Result<U, E>) -> Result<U, E> {
+        pub const fn and<U>(self, res: Result<U, E>) -> Result<U, E> {
             match self {
                 Result::Ok(_) => res,
                 Result::Err(e) => Result::Err(e),
@@ -805,7 +805,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
+        pub const fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool {
             match self {
                 Result::Ok(v) => f(v),
                 Result::Err(_) => false,
@@ -813,7 +813,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {
+        pub const fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool {
             match self {
                 Result::Ok(_) => false,
                 Result::Err(e) => f(e),
@@ -821,7 +821,7 @@ pub mod result {
         }
 
         #[inline]
-        pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, op: F) -> Result<U, E> {
+        pub const fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, op: F) -> Result<U, E> {
             match self {
                 Result::Ok(v) => op(v),
                 Result::Err(e) => Result::Err(e),
@@ -831,7 +831,7 @@ pub mod result {
 
 
     impl<T: crate::ops::Deref, E> Result<T, E> {
-        pub fn as_deref(&self) -> Result<&T::Target, &E> {
+        pub const fn as_deref(&self) -> Result<&T::Target, &E> {
             match self {
                 Result::Ok(t) => Result::Ok(crate::ops::Deref::deref(t)),
                 Result::Err(e) => Result::Err(e),
@@ -840,7 +840,7 @@ pub mod result {
     }
 
     impl<T: crate::ops::DerefMut, E> Result<T, E> {
-        pub fn as_deref_mut(&mut self) -> Result<&mut T::Target, &mut E> {
+        pub const fn as_deref_mut(&mut self) -> Result<&mut T::Target, &mut E> {
             match self {
                 Result::Ok(t) => Result::Ok(crate::ops::DerefMut::deref_mut(t)),
                 Result::Err(e) => Result::Err(e),
@@ -849,7 +849,7 @@ pub mod result {
     }
 
     impl<T, E> Result<crate::option::Option<T>, E> {
-        pub fn transpose(self) -> crate::option::Option<Result<T, E>> {
+        pub const fn transpose(self) -> crate::option::Option<Result<T, E>> {
             match self {
                 Result::Ok(crate::option::Option::Some(x)) => crate::option::Option::Some(Result::Ok(x)),
                 Result::Ok(crate::option::Option::None) => crate::option::Option::None,
@@ -860,14 +860,14 @@ pub mod result {
 
     impl<T, E> Result<T, E> {
         #[inline]
-        pub fn iter(&self) -> crate::option::Iter<T> {
+        pub const fn iter(&self) -> crate::option::Iter<T> {
             match self {
                 Result::Ok(v) => crate::option::Iter { ptr: v as *const T },
                 Result::Err(_) => crate::option::Iter { ptr: 0 as *const T },
             }
         }
         #[inline]
-        pub fn iter_mut(&mut self) -> crate::option::IterMut<T> {
+        pub const fn iter_mut(&mut self) -> crate::option::IterMut<T> {
             match self {
                 Result::Ok(v) => crate::option::IterMut { ptr: v as *mut T },
                 Result::Err(_) => crate::option::IterMut { ptr: 0 as *mut T },
@@ -903,7 +903,7 @@ pub mod result {
     }
 
     impl<T, E> Result<Result<T, E>, E> {
-        pub fn flatten(self) -> Result<T, E> {
+        pub const fn flatten(self) -> Result<T, E> {
             match self {
                 Result::Ok(inner) => inner,
                 Result::Err(e) => Result::Err(e),
@@ -912,7 +912,7 @@ pub mod result {
     }
 
     impl<T: crate::marker::Copy, E> Result<&T, E> {
-        pub fn copied(self) -> Result<T, E> {
+        pub const fn copied(self) -> Result<T, E> {
             match self {
                 Result::Ok(v) => Result::Ok(*v),
                 Result::Err(e) => Result::Err(e),
@@ -921,7 +921,7 @@ pub mod result {
     }
 
     impl<T: crate::marker::Copy, E> Result<&mut T, E> {
-        pub fn copied(self) -> Result<T, E> {
+        pub const fn copied(self) -> Result<T, E> {
             match self {
                 Result::Ok(v) => Result::Ok(*v),
                 Result::Err(e) => Result::Err(e),
@@ -949,7 +949,7 @@ pub mod result {
 
     impl<T> Result<T, !> {
         #[inline]
-        pub fn into_ok(self) -> T {
+        pub const fn into_ok(self) -> T {
             match self {
                 Result::Ok(v) => v,
                 Result::Err(e) => match e {},
@@ -959,7 +959,7 @@ pub mod result {
 
     impl<E> Result<!, E> {
         #[inline]
-        pub fn into_err(self) -> E {
+        pub const fn into_err(self) -> E {
             match self {
                 Result::Ok(v) => match v {},
                 Result::Err(e) => e,

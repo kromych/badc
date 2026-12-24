@@ -50,25 +50,7 @@ impl Sema {
             Name::Adt(AdtId::Generic(g)) => self.generic_types[g.0 as usize].name.clone(),
             Name::Trait(FN_ONCE) => String::from("FnOnce"),
             Name::Trait(t) => self.traits[t.0 as usize].decl.name.clone(),
-            Name::Def(d) => match self.def(d) {
-                Def::Fn(f) => self.fn_sigs[f.0 as usize].head.name.clone(),
-                Def::Extern(e) => self.extern_fns[e.0 as usize].name.clone(),
-                Def::Free(g) => self.generic_fns[g.0 as usize].name.clone(),
-                Def::Inherent(i, k) => match &self.generic_impls[i].block.items[k as usize].kind {
-                    ItemKind::Fn(f) => f.name.clone(),
-                    _ => String::new(),
-                },
-                Def::ImplMethod(i, k) => match &self.trait_impls[i].block.items[k as usize].kind {
-                    ItemKind::Fn(f) => f.name.clone(),
-                    _ => String::new(),
-                },
-                Def::Trait(t, k) => match &self.traits[t.0 as usize].decl.items[k as usize] {
-                    TraitItem::Fn(f) => f.name.clone(),
-                    _ => String::new(),
-                },
-                Def::Builtin(c, _) => alloc::format!("{c:?}"),
-                Def::Ctor(..) => String::from("constructor"),
-            },
+            Name::Def(d) => self.item_name(self.def(d)).0,
             Name::Var(_) => String::from("_"),
         }
     }
@@ -364,10 +346,14 @@ impl<'a> Lower<'a> {
             }
             _ => {}
         }
-        let self_ty = self.scope.self_ty;
-        let self_ty = self_ty.and_then(|t| self.sema.type_id_of(t).ok());
-        let mod_id = self.scope.mod_id;
-        let (value, _) = self.sema.eval_const_expr(e, Some(ty), mod_id, self_ty)?;
+        let value = if crate::rust::next() {
+            self.sema.expr_value(e, ty, Rc::clone(&self.scope))?
+        } else {
+            let self_ty = self.scope.self_ty;
+            let self_ty = self_ty.and_then(|t| self.sema.type_id_of(t).ok());
+            let mod_id = self.scope.mod_id;
+            self.sema.eval_const_expr(e, Some(ty), mod_id, self_ty)?.0
+        };
         match value.as_i128() {
             Some(v) => Ok(Const::Value(v)),
             None => self.err(e.span, String::from("the constant is not an integer")),
@@ -422,8 +408,8 @@ impl<'a> Lower<'a> {
         let tpl = Rc::clone(&self.sema.generic_types[gid.0 as usize]);
         let args = self.args(&tpl.generics, given, Vec::new(), |s| s.type_scope(gid))?;
         match &tpl.kind {
-            GenericTypeKind::Alias(te) => {
-                let (_, ty) = self.sema.alias(gid, te)?;
+            GenericTypeKind::Alias(_) => {
+                let ty = self.sema.alias(gid)?;
                 Ok(self.sema.tys.subst(ty, &args))
             }
             GenericTypeKind::OpaqueAlias(te) => self.err(

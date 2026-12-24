@@ -10,16 +10,17 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::expand::{Invoked, misplaced_macro};
+use super::expand::{Invoked, MacroCall, misplaced_macro};
 use super::scan::scan;
-use super::{Parser, Place};
+use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
 use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::hygiene::Hygiene;
 use crate::rust::macro_names::{MacroRef, TextScope};
 use crate::rust::macros;
 use crate::rust::span::Span;
-use crate::rust::token::{Delim, Kw, Token, TokenKind};
+use crate::rust::token::{Delim, Kw, TokenKind};
 
 impl<'a> Parser<'a> {
     /// Parses a file: the inner attributes and the items of a module.
@@ -49,10 +50,13 @@ impl<'a> Parser<'a> {
             self.skip_item()?;
             return Ok(Vec::new());
         }
-        if let Some(sub) = self.expand_attribute_macro(&attrs, first)? {
-            return self.parse_expanded_items(sub);
+        if let Some((made, derived)) = self.expand_attribute_macro(&attrs, first)? {
+            let mut items = self.parse_expanded_items(made)?;
+            let derived = self.scanned_items(derived);
+            items.append(&mut self.parse_expanded_items(derived)?);
+            return Ok(items);
         }
-        let start = self.cur().span;
+        let (start, after) = (self.cur().span, self.cursor.mark());
         let vis = self.parse_vis()?;
         if self.at_macro_rules() {
             let def = self.parse_macro_rules(&attrs)?;
@@ -60,8 +64,14 @@ impl<'a> Parser<'a> {
             return Ok(Vec::new());
         }
         if self.at_decl_macro() {
-            // The scan has declared it.
-            self.parse_decl_macro(&attrs)?;
+            // The scan has declared it. Its body sees the locals before it.
+            let name = self.parse_decl_macro(&attrs)?.name;
+            let names = self.env.names.borrow();
+            if let Some(def) = names.own_macro(self.place.module, &name) {
+                self.place.text.add_site(def.id);
+                let mut sites = self.env.macro_sites.borrow_mut();
+                sites.insert(def.id, self.place.text.clone());
+            }
             return Ok(Vec::new());
         }
         if self.at_macro_call() {
@@ -71,7 +81,7 @@ impl<'a> Parser<'a> {
             return self.parse_module(attrs, vis, start);
         }
         let mut item = self.parse_item_after_vis(attrs, vis, start)?;
-        let mut derived = self.expand_derives(&mut item, first)?;
+        let mut derived = self.expand_derives(&mut item, (first, after))?;
         derived.insert(0, item);
         Ok(derived)
     }
@@ -80,11 +90,7 @@ impl<'a> Parser<'a> {
     pub(super) fn at_macro_call(&self) -> bool {
         let mut i = usize::from(self.at(&TokenKind::ColonColon));
         loop {
-            if !matches!(
-                self.peek(i).kind,
-                TokenKind::Ident(_)
-                    | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-            ) {
+            if !is_segment(&self.peek(i).kind) {
                 return false;
             }
             match self.peek(i + 1).kind {
@@ -95,14 +101,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The arguments of an invocation that is an item or a statement, from the `!` on.
-    pub(super) fn parse_item_macro_args(&mut self) -> Result<(Vec<Token>, Span), RustError> {
-        self.expect(&TokenKind::Bang)?;
-        let (delim, args, span) = self.parse_delim_group()?;
-        if delim != Delim::Brace {
+    /// An invocation that is an item.
+    pub(super) fn parse_item_macro_call(&mut self) -> Result<MacroCall, RustError> {
+        let call = self.parse_macro_call()?;
+        if call.delim != Delim::Brace {
             let _ = self.eat(&TokenKind::Semi);
         }
-        Ok((args, span))
+        Ok(call)
     }
 
     fn parse_macro_items(
@@ -112,33 +117,31 @@ impl<'a> Parser<'a> {
         start: Span,
     ) -> Result<Vec<Item>, RustError> {
         let at = (self.stream, self.cursor.mark());
-        let (segs, _) = self.parse_simple_path()?;
-        let (args, end) = self.parse_item_macro_args()?;
-        let span = start.merge(end);
+        let call = self.parse_item_macro_call()?;
         let scanned = self.env.expansions.borrow_mut().remove(&at);
         if let Some(items) = scanned {
             return self.parse_expanded_items(self.parser_of_items(items));
         }
-        let mac = self.find_macro(&segs, span)?;
-        match mac {
+        match self.find_macro(&call)? {
             MacroRef::Std(name @ "compile_error", _) => {
-                self.eval_std_macro(name, args, span)?;
+                self.eval_std_macro(name, call.args, call.site.span)?;
                 Ok(Vec::new())
             }
             MacroRef::Std("global_asm", _) => {
-                let kind = ItemKind::GlobalAsm(self.parse_fixed_asm("global_asm", args, span)?);
+                let span = start.merge(call.site.span);
+                let asm = self.parse_fixed_asm("global_asm", call.args, span)?;
                 Ok(vec![Item {
                     attrs,
                     vis,
                     is_default: false,
-                    kind,
+                    kind: ItemKind::GlobalAsm(asm),
                     span,
                     blocks: ThinVec::new(),
                 }])
             }
             mac => {
-                let Some(items) = self.expand_items(&mac, args, span)? else {
-                    return Err(misplaced_macro(&segs, "an item", span));
+                let Some(items) = self.expand_items(&mac, &call)? else {
+                    return Err(misplaced_macro(&call, "an item"));
                 };
                 let sub = self.parser_of_items(items);
                 scan(self.env, sub.stream, sub.cursor.all(), sub.place.clone());
@@ -159,17 +162,16 @@ impl<'a> Parser<'a> {
             let attrs = self.parse_outer_attrs()?;
             if self.skip_macros || !self.env.cfg.attrs_enabled(&attrs) {
                 self.skip_item()?;
-            } else if let Some(mut sub) = self.expand_attribute_macro(&attrs, first)? {
-                sub.parse_body(elements, element)?;
+            } else if let Some((mut made, derived)) = self.expand_attribute_macro(&attrs, first)? {
+                made.parse_body(elements, element)?;
+                self.scanned_items(derived).parse_body(elements, element)?;
             } else if self.at_macro_call() {
-                let (segs, start) = self.parse_simple_path()?;
-                let (args, end) = self.parse_item_macro_args()?;
-                let span = start.merge(end);
-                match self.invoke_macro(&segs, args, span)? {
+                let call = self.parse_item_macro_call()?;
+                match self.invoke_macro(&call)? {
                     Invoked::Expansion(mut sub) => sub.parse_body(elements, element)?,
-                    Invoked::Std(name, args) => {
-                        self.eval_std_macro(name, args, span)?;
-                        return Err(misplaced_macro(&segs, "an item", span));
+                    Invoked::Std(name) => {
+                        self.eval_std_macro(name, call.args.clone(), call.site.span)?;
+                        return Err(misplaced_macro(&call, "an item"));
                     }
                 }
             } else {
@@ -177,6 +179,37 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The name of the item that starts here, if it has one.
+    pub(super) fn item_name(&self) -> Option<&str> {
+        let mut i = 0;
+        loop {
+            let next = &self.peek(i + 1).kind;
+            match &self.peek(i).kind {
+                TokenKind::Ident(word)
+                    if matches!(
+                        word.as_str(),
+                        "async" | "auto" | "default" | "safe" | "union"
+                    ) && matches!(next, TokenKind::Ident(_) | TokenKind::Kw(_)) => {}
+                TokenKind::Ident(name) => return Some(name),
+                TokenKind::StrLit(_)
+                | TokenKind::Kw(
+                    Kw::Const
+                    | Kw::Enum
+                    | Kw::Extern
+                    | Kw::Fn
+                    | Kw::Mut
+                    | Kw::Static
+                    | Kw::Struct
+                    | Kw::Trait
+                    | Kw::Type
+                    | Kw::Unsafe,
+                ) => {}
+                _ => return None,
+            }
+            i += 1;
+        }
     }
 
     /// Skips an item, whose tokens need not form a valid one. Returns the positions of the
@@ -212,9 +245,13 @@ impl<'a> Parser<'a> {
                     return Ok(Vec::new());
                 }
                 TokenKind::LBrace if !to_semi && angles == 0 => {
-                    let mut body = self.cursor.clone();
+                    let start = self.cursor.mark();
                     self.skip_delimited_group();
-                    return Ok(nested_macros(&mut body, self.cursor.mark()));
+                    let end = self.cursor.mark();
+                    self.cursor.reset(start);
+                    let found = nested_macros(&mut self.cursor, end);
+                    self.cursor.reset(end);
+                    return Ok(found);
                 }
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
                     self.skip_delimited_group();
@@ -283,15 +320,13 @@ impl<'a> Parser<'a> {
             macros::parse_macro_rules_body(name, &pattern, start.merge(end))?
         };
         def.origin_crate = self.env.crate_name.map(String::from);
-        let sees_call_site = attrs.iter().any(|a| {
-            a.path
-                .last()
-                .is_some_and(|p| p == "rustc_macro_transparency")
-                && matches!(&a.args, AttrArgs::EqStr(s) if s == "semiopaque" || s == "transparent")
-        });
-        if !sees_call_site {
-            def.site = Some(self.place.module);
-        }
+        let is_transparency = |a: &&Attr| a.path == ["rustc_macro_transparency"];
+        let transparency = attrs.iter().find(is_transparency).map(|a| &a.args);
+        def.hygiene = match transparency {
+            Some(AttrArgs::EqStr(s)) if s == "transparent" => Hygiene::Transparent,
+            Some(AttrArgs::EqStr(s)) if s == "semiopaque" => Hygiene::Mixed,
+            _ => Hygiene::Definition(self.place.module),
+        };
         Ok(def)
     }
 
@@ -993,7 +1028,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::Colon)?;
         let ty = self.parse_type()?;
         self.expect(&TokenKind::Eq)?;
-        let init = self.parse_expr()?;
+        let init = Rc::new(self.parse_expr()?);
         let end = self.expect(&TokenKind::Semi)?;
         Ok(ConstDecl {
             name,
@@ -1017,7 +1052,7 @@ impl<'a> Parser<'a> {
             None
         } else {
             self.expect(&TokenKind::Eq)?;
-            Some(self.parse_expr()?)
+            Some(Rc::new(self.parse_expr()?))
         };
         let end = self.expect(&TokenKind::Semi)?;
         Ok(StaticDecl {
@@ -1182,7 +1217,7 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::Colon)?;
             let ty = self.parse_type()?;
             let default = match self.eat(&TokenKind::Eq) {
-                true => Some(self.parse_expr()?),
+                true => Some(Rc::new(self.parse_expr()?)),
                 false => None,
             };
             TraitItem::Const {
@@ -1411,7 +1446,11 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::RBrace)?;
             return Ok(UseTree::Group(list));
         }
-        let (seg, _) = self.expect_path_seg()?;
+        let mut root = self.eat_dollar_crate().unwrap_or_default();
+        let seg = match root.pop() {
+            Some(name) => name,
+            None => self.expect_path_seg()?.0,
+        };
         while matches!(
             self.cur().kind,
             TokenKind::FragOpen(_) | TokenKind::FragClose(_)
@@ -1419,11 +1458,13 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         if self.eat(&TokenKind::ColonColon) {
-            let rest = self.parse_use_tree_inner()?;
-            Ok(UseTree::Path {
-                prefix: seg,
-                rest: Box::new(rest),
-            })
+            let rest = Box::new(self.parse_use_tree_inner()?);
+            let tree = UseTree::Path { prefix: seg, rest };
+            // The root of another crate has two segments.
+            Ok(root.into_iter().fold(tree, |tree, prefix| UseTree::Path {
+                prefix,
+                rest: Box::new(tree),
+            }))
         } else if self.eat_kw(Kw::As) {
             let (alias, _) = self.expect_ident()?;
             Ok(UseTree::Name {

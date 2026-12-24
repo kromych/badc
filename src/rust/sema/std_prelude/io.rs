@@ -520,7 +520,7 @@ pub mod io {
     }
     impl<'a> IoSlice<'a> {
         #[cfg(not(target_os = "windows"))]
-        pub fn new(buf: &'a [u8]) -> IoSlice<'a> {
+        pub const fn new(buf: &'a [u8]) -> IoSlice<'a> {
             IoSlice {
                 ptr: buf.as_ptr(),
                 len: buf.len(),
@@ -528,7 +528,7 @@ pub mod io {
             }
         }
         #[cfg(target_os = "windows")]
-        pub fn new(buf: &'a [u8]) -> IoSlice<'a> {
+        pub const fn new(buf: &'a [u8]) -> IoSlice<'a> {
             IoSlice {
                 len: buf.len() as u32,
                 ptr: buf.as_ptr(),
@@ -536,16 +536,16 @@ pub mod io {
             }
         }
         #[cfg(not(target_os = "windows"))]
-        pub fn advance(&mut self, n: usize) {
+        pub const fn advance(&mut self, n: usize) {
             self.ptr = unsafe { self.ptr.add(n) };
             self.len -= n;
         }
         #[cfg(target_os = "windows")]
-        pub fn advance(&mut self, n: usize) {
+        pub const fn advance(&mut self, n: usize) {
             self.ptr = unsafe { self.ptr.add(n) };
             self.len -= n as u32;
         }
-        pub fn as_slice(&self) -> &'a [u8] {
+        pub const fn as_slice(&self) -> &'a [u8] {
             unsafe { crate::slice::from_raw_parts(self.ptr, self.len as usize) }
         }
         pub fn advance_slices(bufs: &mut &mut [IoSlice<'a>], n: usize) {
@@ -593,7 +593,7 @@ pub mod io {
     }
     impl<'a> IoSliceMut<'a> {
         #[cfg(not(target_os = "windows"))]
-        pub fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> {
+        pub const fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> {
             IoSliceMut {
                 ptr: buf.as_mut_ptr(),
                 len: buf.len(),
@@ -601,7 +601,7 @@ pub mod io {
             }
         }
         #[cfg(target_os = "windows")]
-        pub fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> {
+        pub const fn new(buf: &'a mut [u8]) -> IoSliceMut<'a> {
             IoSliceMut {
                 len: buf.len() as u32,
                 ptr: buf.as_mut_ptr(),
@@ -609,12 +609,12 @@ pub mod io {
             }
         }
         #[cfg(not(target_os = "windows"))]
-        pub fn advance(&mut self, n: usize) {
+        pub const fn advance(&mut self, n: usize) {
             self.ptr = unsafe { self.ptr.add(n) };
             self.len -= n;
         }
         #[cfg(target_os = "windows")]
-        pub fn advance(&mut self, n: usize) {
+        pub const fn advance(&mut self, n: usize) {
             self.ptr = unsafe { self.ptr.add(n) };
             self.len -= n as u32;
         }
@@ -1323,9 +1323,9 @@ pub mod io {
         pub const fn new(inner: T) -> Cursor<T> { Cursor { inner, pos: 0 } }
         pub fn into_inner(self) -> T { self.inner }
         pub const fn get_ref(&self) -> &T { &self.inner }
-        pub fn get_mut(&mut self) -> &mut T { &mut self.inner }
+        pub const fn get_mut(&mut self) -> &mut T { &mut self.inner }
         pub const fn position(&self) -> u64 { self.pos }
-        pub fn set_position(&mut self, pos: u64) { self.pos = pos; }
+        pub const fn set_position(&mut self, pos: u64) { self.pos = pos; }
     }
     impl<T: crate::convert::AsRef<[u8]>> Read for Cursor<T> {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {

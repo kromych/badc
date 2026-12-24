@@ -34,7 +34,7 @@ pub mod alloc {
         AllocError { layout: Layout, non_exhaustive: () },
     }
     impl TryReserveError {
-        pub fn kind(&self) -> TryReserveErrorKind {
+        pub const fn kind(&self) -> TryReserveErrorKind {
             self.kind.clone()
         }
     }
@@ -315,7 +315,7 @@ pub mod alloc {
         }
     }
 
-    pub fn handle_alloc_error(layout: Layout) -> ! {
+    pub const fn handle_alloc_error(layout: Layout) -> ! {
         panic!("memory allocation of {} bytes failed", layout.size())
     }
 
@@ -550,7 +550,7 @@ pub mod boxed {
             crate::pin::Pin::new(Box::new(x))
         }
 
-        pub fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
+        pub const fn new_uninit() -> Box<crate::mem::MaybeUninit<T>> {
             let layout = crate::alloc::Layout::new::<T>();
             Box { __ptr: crate::alloc::__allocate(layout) as *mut crate::mem::MaybeUninit<T> }
         }
@@ -1048,7 +1048,7 @@ pub mod vec {
             }
         }
 
-        pub unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Vec<T> {
+        pub const unsafe fn from_raw_parts(ptr: *mut T, length: usize, capacity: usize) -> Vec<T> {
             Vec {
                 __ptr: ptr,
                 __len: length,
@@ -1056,7 +1056,7 @@ pub mod vec {
             }
         }
 
-        pub fn into_raw_parts(self) -> (*mut T, usize, usize) {
+        pub const fn into_raw_parts(self) -> (*mut T, usize, usize) {
             let ptr = self.__ptr;
             let len = self.__len;
             let cap = self.__cap;
@@ -1064,24 +1064,24 @@ pub mod vec {
             (ptr, len, cap)
         }
 
-        pub fn with_capacity(capacity: usize) -> Vec<T> {
+        pub const fn with_capacity(capacity: usize) -> Vec<T> {
             let mut v = Vec::new();
             v.reserve_exact(capacity);
             v
         }
 
         #[inline]
-        pub fn len(&self) -> usize {
+        pub const fn len(&self) -> usize {
             self.__len
         }
 
         #[inline]
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             self.__len == 0
         }
 
         #[inline]
-        pub fn capacity(&self) -> usize {
+        pub const fn capacity(&self) -> usize {
             if crate::mem::size_of::<T>() == 0 {
                 usize::MAX
             } else {
@@ -1090,26 +1090,26 @@ pub mod vec {
         }
 
         #[inline]
-        pub fn as_ptr(&self) -> *const T {
+        pub const fn as_ptr(&self) -> *const T {
             self.__ptr as *const T
         }
 
         #[inline]
-        pub fn as_mut_ptr(&mut self) -> *mut T {
+        pub const fn as_mut_ptr(&mut self) -> *mut T {
             self.__ptr
         }
 
         #[inline]
-        pub fn as_slice(&self) -> &[T] {
+        pub const fn as_slice(&self) -> &[T] {
             unsafe { crate::slice::from_raw_parts(self.__ptr as *const T, self.__len) }
         }
 
         #[inline]
-        pub fn as_mut_slice(&mut self) -> &mut [T] {
+        pub const fn as_mut_slice(&mut self) -> &mut [T] {
             unsafe { crate::slice::from_raw_parts_mut(self.__ptr, self.__len) }
         }
 
-        pub fn spare_capacity_mut(&mut self) -> &mut [crate::mem::MaybeUninit<T>] {
+        pub const fn spare_capacity_mut(&mut self) -> &mut [crate::mem::MaybeUninit<T>] {
             let elem_sz = crate::mem::size_of::<T>();
             let cap = if elem_sz == 0 { usize::MAX } else { self.__cap };
             let p =
@@ -1279,7 +1279,7 @@ pub mod vec {
         }
 
         #[inline]
-        pub unsafe fn set_len(&mut self, new_len: usize) {
+        pub const unsafe fn set_len(&mut self, new_len: usize) {
             self.__len = new_len;
         }
 

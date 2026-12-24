@@ -2194,7 +2194,7 @@ pub mod iter {
         }
     }
 
-    pub fn empty<T>() -> Empty<T> {
+    pub const fn empty<T>() -> Empty<T> {
         Empty { __m: crate::marker::PhantomData }
     }
 

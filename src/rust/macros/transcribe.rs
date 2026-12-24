@@ -9,7 +9,7 @@ use super::{
     Binding, Bindings, ConcatArg, FragSpec, MacroDef, MetaVarExpr, RepKind, Site, TemplateItem,
 };
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::hygiene::{Context, Contexts, Expansion};
+use crate::rust::hygiene::{Context, Contexts, Expansion, Hygiene};
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
@@ -20,12 +20,16 @@ pub(super) fn transcribe(
     site: &Site<'_>,
 ) -> Result<Vec<Token>, RustError> {
     let mut contexts: RefMut<'_, Contexts> = site.contexts.borrow_mut();
-    let origin = def.origin_crate.as_deref();
+    let krate = def.origin_crate.as_deref();
+    let module = match def.hygiene {
+        Hygiene::Definition(module) => Some(module),
+        Hygiene::Mixed | Hygiene::Transparent => None,
+    };
     let mut transcriber = Transcriber {
         bindings,
         site,
-        origin: origin.filter(|name| site.krate != Some(*name)),
-        expansion: Expansion::new(&mut contexts, def.id),
+        expansion: Expansion::new(&mut contexts, def.id, krate, module),
+        is_transparent: def.hygiene == Hygiene::Transparent,
         repetitions: Vec::new(),
         in_macro: false,
         out: Vec::new(),
@@ -37,9 +41,8 @@ pub(super) fn transcribe(
 struct Transcriber<'a> {
     bindings: &'a Bindings,
     site: &'a Site<'a>,
-    /// The crate of the macro, unless it is that of the invocation.
-    origin: Option<&'a str>,
     expansion: Expansion<'a>,
+    is_transparent: bool,
     /// The index and the count of each repetition around the current item.
     repetitions: Vec<(usize, usize)>,
     /// Whether the item belongs to the definition of another macro, whose metavariables stay.
@@ -60,7 +63,10 @@ impl<'a> Transcriber<'a> {
     fn token(&mut self, token: &Token) {
         self.out.push(Token {
             span: self.site.span,
-            context: self.expansion.mark(token.context),
+            context: match self.is_transparent {
+                true => self.site.context,
+                false => self.expansion.mark(token.context),
+            },
             is_joint: false,
             ..token.clone()
         });
@@ -69,8 +75,8 @@ impl<'a> Transcriber<'a> {
     fn items(&mut self, items: &'a [TemplateItem]) -> Result<(), RustError> {
         for (i, item) in items.iter().enumerate() {
             match item {
-                TemplateItem::Token(token) => match self.imported(items, i, token) {
-                    Some(path) => self.path(path),
+                TemplateItem::Token(token) => match self.item_path(items, i, token) {
+                    Some(path) => self.path(&path),
                     None => self.token(token),
                 },
                 TemplateItem::Group(delim, joint, group) => {
@@ -84,18 +90,9 @@ impl<'a> Transcriber<'a> {
                     self.end_joint(joint.1);
                     self.in_macro = outer;
                 }
-                TemplateItem::MetaVar(name, _, _) if name == "crate" => match self.origin {
-                    Some(krate) => {
-                        self.push(TokenKind::ColonColon);
-                        self.push(TokenKind::Ident(krate.into()));
-                    }
-                    None => {
-                        if self.in_macro {
-                            self.push(TokenKind::Dollar);
-                        }
-                        self.push(TokenKind::Kw(Kw::Crate));
-                    }
-                },
+                TemplateItem::MetaVar(name, _, _) if name == "crate" => {
+                    self.push(TokenKind::Kw(Kw::DollarCrate));
+                }
                 TemplateItem::MetaVar(name, token, span) => match self.bindings.get(name) {
                     Some(binding) => self.fragment(binding, name, *span)?,
                     None => {
@@ -295,15 +292,15 @@ impl<'a> Transcriber<'a> {
         }
     }
 
-    /// The path of the name `token`, number `i` of `items`, if the definition site of a `macro`
-    /// item imports it and it can be the start of a path here.
-    /// TODO: names of items, fields, and types in the body of a `macro` item belong to its
-    /// definition site as well.
-    fn imported(&self, items: &[TemplateItem], i: usize, token: &Token) -> Option<&'a [String]> {
+    /// The path of the name `token`, number `i` of `items`, if it means an item at the
+    /// definition site of a `macro` item and can be the start of a path here.
+    /// TODO: fields and methods in the body of a `macro` item belong to its definition site as
+    /// well, and so do items that glob imports provide there.
+    fn item_path(&self, items: &[TemplateItem], i: usize, token: &Token) -> Option<Vec<String>> {
         let TokenKind::Ident(name) = &token.kind else {
             return None;
         };
-        let path = self.site.imports.get(name)?;
+        let path = (self.site.path_of)(name)?;
         let kind = |i: Option<usize>| match i.and_then(|i| items.get(i)) {
             Some(TemplateItem::Token(token)) => Some(&token.kind),
             _ => None,
@@ -326,8 +323,14 @@ impl<'a> Transcriber<'a> {
             ),
             _ => false,
         };
-        let is_field = kind(Some(i + 1)) == Some(&TokenKind::Colon);
-        (!is_declared && !is_field && !path.is_empty()).then_some(path)
+        let is_other = match kind(Some(i + 1)) {
+            // The context of a macro's name tells where it is looked up.
+            Some(TokenKind::Colon | TokenKind::Bang) => true,
+            Some(TokenKind::ColonColon) => false,
+            // `str` is the type also where the module `str` is imported.
+            _ => is_primitive_type(name),
+        };
+        (!is_declared && !is_other).then_some(path)
     }
 
     fn path(&mut self, path: &[String]) {
@@ -335,17 +338,23 @@ impl<'a> Transcriber<'a> {
             if i > 0 {
                 self.push(TokenKind::ColonColon);
             }
-            match (i, segment.as_str(), self.origin) {
-                (0, "", _) => {}
-                (0, "crate", Some(krate)) => {
-                    self.push(TokenKind::ColonColon);
-                    self.push(TokenKind::Ident(krate.into()));
-                }
-                (0, "crate", None) => self.push(TokenKind::Kw(Kw::Crate)),
+            match (i, segment.as_str()) {
+                (0, "") => {}
+                (0, "crate") => self.push(TokenKind::Kw(Kw::DollarCrate)),
                 _ => self.push(TokenKind::Ident(segment.clone())),
             }
         }
     }
+}
+
+fn is_primitive_type(name: &str) -> bool {
+    matches!(
+        name,
+        "bool" | "char" | "str" | "isize" | "usize" | "f16" | "f32" | "f64" | "f128"
+    ) || matches!(
+        name,
+        "i8" | "i16" | "i32" | "i64" | "i128" | "u8" | "u16" | "u32" | "u64" | "u128"
+    )
 }
 
 fn delimiters(delim: Delim) -> (TokenKind, TokenKind) {

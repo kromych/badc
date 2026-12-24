@@ -564,7 +564,7 @@ pub mod sync {
         );
 
         #[inline]
-        pub fn fence(order: Ordering) {
+        pub const fn fence(order: Ordering) {
             unsafe {
                 match order {
                     Ordering::Relaxed => {}
@@ -576,7 +576,7 @@ pub mod sync {
             }
         }
         #[inline]
-        pub fn compiler_fence(_order: Ordering) {
+        pub const fn compiler_fence(_order: Ordering) {
             unsafe { __atomic_compiler_fence(); }
         }
 
@@ -602,7 +602,7 @@ pub mod sync {
                 AtomicBool { v: UnsafeCell::new(v) }
             }
             #[inline]
-            pub fn load(&self, order: Ordering) -> bool {
+            pub const fn load(&self, order: Ordering) -> bool {
                 let p = self.v.get() as *const bool;
                 unsafe {
                     match order {
@@ -613,7 +613,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn store(&self, val: bool, order: Ordering) {
+            pub const fn store(&self, val: bool, order: Ordering) {
                 let p = self.v.get();
                 unsafe {
                     match order {
@@ -624,7 +624,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn swap(&self, val: bool, order: Ordering) -> bool {
+            pub const fn swap(&self, val: bool, order: Ordering) -> bool {
                 let p = self.v.get();
                 unsafe {
                     match order {
@@ -637,7 +637,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn compare_exchange(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
+            pub const fn compare_exchange(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
                 let p = self.v.get();
                 let ord = __combine_cas_order(s, f);
                 let prev = unsafe {
@@ -656,17 +656,17 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn compare_exchange_weak(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
+            pub const fn compare_exchange_weak(&self, current: bool, new: bool, s: Ordering, f: Ordering) -> Result<bool, bool> {
                 self.compare_exchange(current, new, s, f)
             }
             #[inline]
-            pub fn compare_and_swap(&self, current: bool, new: bool, order: Ordering) -> bool {
+            pub const fn compare_and_swap(&self, current: bool, new: bool, order: Ordering) -> bool {
                 match self.compare_exchange(current, new, order, order) {
                     Result::Ok(v) | Result::Err(v) => v,
                 }
             }
             #[inline]
-            pub fn fetch_and(&self, val: bool, order: Ordering) -> bool {
+            pub const fn fetch_and(&self, val: bool, order: Ordering) -> bool {
                 let mut cur = self.load(Ordering::Relaxed);
                 loop {
                     let next = cur & val;
@@ -677,7 +677,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn fetch_nand(&self, val: bool, order: Ordering) -> bool {
+            pub const fn fetch_nand(&self, val: bool, order: Ordering) -> bool {
                 let mut cur = self.load(Ordering::Relaxed);
                 loop {
                     let next = !(cur & val);
@@ -688,7 +688,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn fetch_or(&self, val: bool, order: Ordering) -> bool {
+            pub const fn fetch_or(&self, val: bool, order: Ordering) -> bool {
                 let mut cur = self.load(Ordering::Relaxed);
                 loop {
                     let next = cur | val;
@@ -699,7 +699,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn fetch_xor(&self, val: bool, order: Ordering) -> bool {
+            pub const fn fetch_xor(&self, val: bool, order: Ordering) -> bool {
                 let mut cur = self.load(Ordering::Relaxed);
                 loop {
                     let next = cur ^ val;
@@ -752,11 +752,11 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn into_inner(self) -> bool {
+            pub const fn into_inner(self) -> bool {
                 self.v.into_inner()
             }
             #[inline]
-            pub fn get_mut(&mut self) -> &mut bool {
+            pub const fn get_mut(&mut self) -> &mut bool {
                 self.v.get_mut()
             }
         }
@@ -1038,19 +1038,19 @@ pub mod sync {
                 self.p.get()
             }
             #[inline]
-            pub fn get_mut(&mut self) -> &mut *mut T {
+            pub const fn get_mut(&mut self) -> &mut *mut T {
                 self.p.get_mut()
             }
             #[inline]
-            pub fn into_inner(self) -> *mut T {
+            pub const fn into_inner(self) -> *mut T {
                 self.p.into_inner()
             }
             #[inline]
-            pub unsafe fn from_ptr(ptr: *mut *mut T) -> &AtomicPtr<T> {
+            pub const unsafe fn from_ptr(ptr: *mut *mut T) -> &AtomicPtr<T> {
                 unsafe { &*(ptr as *const AtomicPtr<T>) }
             }
             #[inline]
-            pub fn load(&self, order: Ordering) -> *mut T {
+            pub const fn load(&self, order: Ordering) -> *mut T {
                 let p = self.p.get() as *const usize;
                 let v = unsafe {
                     match order {
@@ -1062,7 +1062,7 @@ pub mod sync {
                 v as *mut T
             }
             #[inline]
-            pub fn store(&self, ptr: *mut T, order: Ordering) {
+            pub const fn store(&self, ptr: *mut T, order: Ordering) {
                 let p = self.p.get() as *mut usize;
                 let val = ptr as usize;
                 unsafe {
@@ -1074,7 +1074,7 @@ pub mod sync {
                 }
             }
             #[inline]
-            pub fn swap(&self, ptr: *mut T, order: Ordering) -> *mut T {
+            pub const fn swap(&self, ptr: *mut T, order: Ordering) -> *mut T {
                 let p = self.p.get() as *mut usize;
                 let val = ptr as usize;
                 let old = unsafe {

@@ -36,6 +36,9 @@ impl Lowerer<'_> {
             return Ok(hir(HirExprKind::Binary { op, lhs, rhs }, ret, span));
         }
         let ty = tys.first().copied().unwrap_or(TY_UNIT);
+        if matches!(name, "zeroed" | "conjure_zst") {
+            self.sema.demand_layout(ret, span)?;
+        }
         let types = &self.sema.types;
         let kind = match name {
             "caller_location" => HirExprKind::CallerLocation,
@@ -155,8 +158,7 @@ impl Lowerer<'_> {
     fn panic_impl(&mut self, args: Vec<HirExpr>, span: Span) -> Res<HirExpr> {
         let handler = match self.sema.panic_handler {
             None if !self.sema.config.freestanding => {
-                let std = self.sema.core_module("$std_panicking");
-                std.and_then(|m| self.sema.modules[m].fns.get("panic_handler").copied())
+                self.sema.library_fn("$std_panicking", "panic_handler")?
             }
             own => own,
         };
@@ -292,7 +294,7 @@ impl Lowerer<'_> {
     fn tag(&mut self, ptr: HirExpr, ty: TypeId) -> Res<HirExpr> {
         let span = ptr.span;
         let int = |v: i128| hir(HirExprKind::IntLit(v), TY_ISIZE, span);
-        let TypeKind::Enum(e) = self.kind(ty) else {
+        let TypeKind::Enum(e) = self.laid_out(ty, span)? else {
             return Ok(block(alloc::vec![stmt(ptr)], int(0)));
         };
         let load = |s: &mut Self, offset: u64, ty: TypeId| {

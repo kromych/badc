@@ -1243,7 +1243,7 @@ impl Sema {
                 op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
                 expr,
             } => expr.as_ref(),
-            _ => &init,
+            _ => &*init,
         };
         match &inner.kind {
             ExprKind::Array(elems) => Some(elems.len() as u64),

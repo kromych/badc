@@ -259,10 +259,10 @@ pub mod task {
     }
 
     impl<T> Poll<T> {
-        pub fn is_ready(&self) -> bool {
+        pub const fn is_ready(&self) -> bool {
             match self { Poll::Ready(_) => true, Poll::Pending => false }
         }
-        pub fn is_pending(&self) -> bool { !self.is_ready() }
+        pub const fn is_pending(&self) -> bool { !self.is_ready() }
         pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Poll<U> {
             match self {
                 Poll::Ready(t) => Poll::Ready(f(t)),
@@ -355,7 +355,7 @@ pub mod task {
         pub const unsafe fn new(data: *const (), vtable: &'static RawWakerVTable) -> Waker {
             Waker { raw: RawWaker::new(data, vtable) }
         }
-        pub unsafe fn from_raw(waker: RawWaker) -> Waker { Waker { raw: waker } }
+        pub const unsafe fn from_raw(waker: RawWaker) -> Waker { Waker { raw: waker } }
         pub fn wake(self) {
             let raw = self.raw;
             crate::mem::forget(self);
@@ -384,7 +384,7 @@ pub mod task {
         pub fn as_raw(&self) -> &RawWaker { &self.raw }
         pub fn data(&self) -> *const () { self.raw.data }
         pub fn vtable(&self) -> &'static RawWakerVTable { self.raw.vtable }
-        pub fn noop() -> &'static Waker {
+        pub const fn noop() -> &'static Waker {
             fn noop_clone(p: *const ()) -> RawWaker { RawWaker::new(p, &NOOP_VTABLE) }
             fn noop_wake(_: *const ()) {}
             static NOOP_VTABLE: RawWakerVTable = RawWakerVTable::new(noop_clone, noop_wake, noop_wake, noop_wake);
@@ -418,8 +418,8 @@ pub mod task {
     }
 
     impl<'a> Context<'a> {
-        pub fn from_waker(waker: &'a Waker) -> Context<'a> { Context { waker } }
-        pub fn waker(&self) -> &'a Waker { self.waker }
+        pub const fn from_waker(waker: &'a Waker) -> Context<'a> { Context { waker } }
+        pub const fn waker(&self) -> &'a Waker { self.waker }
     }
 
     pub trait Wake {
@@ -1310,23 +1310,23 @@ impl crate::fmt::Display for f16 {
 
 pub mod primitive {
     pub use crate::f16;
-    pub type bool = bool;
-    pub type char = char;
-    pub type f32 = f32;
-    pub type f64 = f64;
-    pub type i8 = i8;
-    pub type i16 = i16;
-    pub type i32 = i32;
-    pub type i64 = i64;
-    pub type i128 = i128;
-    pub type isize = isize;
-    pub type u8 = u8;
-    pub type u16 = u16;
-    pub type u32 = u32;
-    pub type u64 = u64;
-    pub type u128 = u128;
-    pub type usize = usize;
-    pub type str = str;
+    pub use bool;
+    pub use char;
+    pub use f32;
+    pub use f64;
+    pub use i8;
+    pub use i16;
+    pub use i32;
+    pub use i64;
+    pub use i128;
+    pub use isize;
+    pub use u8;
+    pub use u16;
+    pub use u32;
+    pub use u64;
+    pub use u128;
+    pub use usize;
+    pub use str;
 }
 
 pub mod error {
@@ -1417,10 +1417,10 @@ pub mod array {
         s
     }
 
-    pub fn from_ref<T>(s: &T) -> &[T; 1] {
+    pub const fn from_ref<T>(s: &T) -> &[T; 1] {
         unsafe { &*(s as *const T as *const [T; 1]) }
     }
-    pub fn from_mut<T>(s: &mut T) -> &mut [T; 1] {
+    pub const fn from_mut<T>(s: &mut T) -> &mut [T; 1] {
         unsafe { &mut *(s as *mut T as *mut [T; 1]) }
     }
 
@@ -1538,7 +1538,7 @@ pub mod array {
         crate::ops::Try::from_output(unsafe { out.assume_init() })
     }
 
-    pub fn each_ref<'a, T, const N: usize>(arr: &'a [T; N]) -> [&'a T; N] {
+    pub const fn each_ref<'a, T, const N: usize>(arr: &'a [T; N]) -> [&'a T; N] {
         let src = (arr as *const [T; N]) as *const T;
         let mut out = crate::mem::MaybeUninit::<[&'a T; N]>::uninit();
         let dst = out.as_mut_ptr() as *mut &'a T;
@@ -1552,7 +1552,7 @@ pub mod array {
         unsafe { out.assume_init() }
     }
 
-    pub fn each_mut<'a, T, const N: usize>(arr: &'a mut [T; N]) -> [&'a mut T; N] {
+    pub const fn each_mut<'a, T, const N: usize>(arr: &'a mut [T; N]) -> [&'a mut T; N] {
         let src = (arr as *mut [T; N]) as *mut T;
         let mut out = crate::mem::MaybeUninit::<[&'a mut T; N]>::uninit();
         let dst = out.as_mut_ptr() as *mut &'a mut T;

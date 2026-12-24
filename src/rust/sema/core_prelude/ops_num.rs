@@ -276,11 +276,11 @@ pub mod ops {
     #[cfg(not(badc_next))]
     impl<Idx> Range<Idx> {
         #[inline]
-        pub fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
+        pub const fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
             !(self.start < self.end)
         }
         #[inline]
-        pub fn contains<U>(&self, item: &U) -> bool
+        pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
             U: ?Sized + crate::cmp::PartialOrd<Idx>,
@@ -313,7 +313,7 @@ pub mod ops {
 
     #[cfg(not(badc_next))]
     impl<Idx> RangeFrom<Idx> {
-        pub fn contains<U>(&self, item: &U) -> bool
+        pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
             U: ?Sized + crate::cmp::PartialOrd<Idx>,
@@ -337,7 +337,7 @@ pub mod ops {
 
     #[cfg(not(badc_next))]
     impl<Idx> RangeTo<Idx> {
-        pub fn contains<U>(&self, item: &U) -> bool
+        pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
             U: ?Sized + crate::cmp::PartialOrd<Idx>,
@@ -383,13 +383,13 @@ pub mod ops {
         pub const fn end(&self) -> &Idx {
             &self.end
         }
-        pub fn into_inner(self) -> (Idx, Idx) {
+        pub const fn into_inner(self) -> (Idx, Idx) {
             (self.start, self.end)
         }
-        pub fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
+        pub const fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
             self.exhausted || !(self.start <= self.end)
         }
-        pub fn contains<U>(&self, item: &U) -> bool
+        pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
             U: ?Sized + crate::cmp::PartialOrd<Idx>,
@@ -451,7 +451,7 @@ pub mod ops {
 
     #[cfg(not(badc_next))]
     impl<Idx> RangeToInclusive<Idx> {
-        pub fn contains<U>(&self, item: &U) -> bool
+        pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
             U: ?Sized + crate::cmp::PartialOrd<Idx>,
@@ -468,36 +468,36 @@ pub mod ops {
 
     impl<B, C> ControlFlow<B, C> {
         #[inline]
-        pub fn is_break(&self) -> bool {
+        pub const fn is_break(&self) -> bool {
             matches!(self, ControlFlow::Break(_))
         }
         #[inline]
-        pub fn is_continue(&self) -> bool {
+        pub const fn is_continue(&self) -> bool {
             matches!(self, ControlFlow::Continue(_))
         }
         #[inline]
-        pub fn break_value(self) -> crate::option::Option<B> {
+        pub const fn break_value(self) -> crate::option::Option<B> {
             match self {
                 ControlFlow::Break(b) => crate::option::Option::Some(b),
                 ControlFlow::Continue(_) => crate::option::Option::None,
             }
         }
         #[inline]
-        pub fn continue_value(self) -> crate::option::Option<C> {
+        pub const fn continue_value(self) -> crate::option::Option<C> {
             match self {
                 ControlFlow::Continue(c) => crate::option::Option::Some(c),
                 ControlFlow::Break(_) => crate::option::Option::None,
             }
         }
         #[inline]
-        pub fn map_break<T, F: crate::ops::FnOnce(B) -> T>(self, f: F) -> ControlFlow<T, C> {
+        pub const fn map_break<T, F: crate::ops::FnOnce(B) -> T>(self, f: F) -> ControlFlow<T, C> {
             match self {
                 ControlFlow::Continue(c) => ControlFlow::Continue(c),
                 ControlFlow::Break(b) => ControlFlow::Break(f(b)),
             }
         }
         #[inline]
-        pub fn map_continue<T, F: crate::ops::FnOnce(C) -> T>(self, f: F) -> ControlFlow<B, T> {
+        pub const fn map_continue<T, F: crate::ops::FnOnce(C) -> T>(self, f: F) -> ControlFlow<B, T> {
             match self {
                 ControlFlow::Continue(c) => ControlFlow::Continue(f(c)),
                 ControlFlow::Break(b) => ControlFlow::Break(b),
@@ -506,7 +506,7 @@ pub mod ops {
     }
     impl<T> ControlFlow<T, T> {
         #[inline]
-        pub fn into_value(self) -> T {
+        pub const fn into_value(self) -> T {
             match self {
                 ControlFlow::Continue(x) | ControlFlow::Break(x) => x,
             }
@@ -877,7 +877,7 @@ pub mod ops {
 
     #[cfg(not(badc_next))]
     impl<T> Bound<T> {
-        pub fn as_ref(&self) -> Bound<&T> {
+        pub const fn as_ref(&self) -> Bound<&T> {
             match self {
                 Bound::Included(x) => Bound::Included(x),
                 Bound::Excluded(x) => Bound::Excluded(x),
@@ -895,7 +895,7 @@ pub mod ops {
 
     #[cfg(not(badc_next))]
     impl<T: crate::clone::Clone> Bound<&T> {
-        pub fn cloned(self) -> Bound<T> {
+        pub const fn cloned(self) -> Bound<T> {
             match self {
                 Bound::Included(x) => Bound::Included(crate::clone::Clone::clone(x)),
                 Bound::Excluded(x) => Bound::Excluded(crate::clone::Clone::clone(x)),
@@ -906,7 +906,7 @@ pub mod ops {
 
     #[cfg(not(badc_next))]
     impl<T: crate::marker::Copy> Bound<&T> {
-        pub fn copied(self) -> Bound<T> {
+        pub const fn copied(self) -> Bound<T> {
             match self {
                 Bound::Included(x) => Bound::Included(*x),
                 Bound::Excluded(x) => Bound::Excluded(*x),
@@ -1981,10 +1981,10 @@ impl bool {
     pub fn partial_cmp(&self, other: &bool) -> crate::option::Option<crate::cmp::Ordering> {
         crate::option::Option::Some(self.cmp(other))
     }
-    pub fn ok_or<E>(self, err: E) -> crate::result::Result<(), E> {
+    pub const fn ok_or<E>(self, err: E) -> crate::result::Result<(), E> {
         if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err) }
     }
-    pub fn ok_or_else<E, F: crate::ops::FnOnce() -> E>(self, err: F) -> crate::result::Result<(), E> {
+    pub const fn ok_or_else<E, F: crate::ops::FnOnce() -> E>(self, err: F) -> crate::result::Result<(), E> {
         if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err()) }
     }
 }
@@ -1993,7 +1993,7 @@ mod __number_methods {
 impl u8 {
     pub const fn min_value() -> u8 { u8::MIN }
     pub const fn max_value() -> u8 { u8::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u8, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u8, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, 255) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u8),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2009,7 +2009,7 @@ impl u8 {
 impl u16 {
     pub const fn min_value() -> u16 { u16::MIN }
     pub const fn max_value() -> u16 { u16::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u16, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u16, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, 65535) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u16),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2025,7 +2025,7 @@ impl u16 {
 impl u32 {
     pub const fn min_value() -> u32 { u32::MIN }
     pub const fn max_value() -> u32 { u32::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u32, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u32, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, 4294967295) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as u32),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2041,7 +2041,7 @@ impl u32 {
 impl u64 {
     pub const fn min_value() -> u64 { u64::MIN }
     pub const fn max_value() -> u64 { u64::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u64, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u64, crate::num::ParseIntError> {
         crate::num::__parse_u64_radix(src, radix, u64::MAX)
     }
     pub fn cmp(&self, other: &u64) -> crate::cmp::Ordering {
@@ -2054,7 +2054,7 @@ impl u64 {
 impl usize {
     pub const fn min_value() -> usize { usize::MIN }
     pub const fn max_value() -> usize { usize::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<usize, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<usize, crate::num::ParseIntError> {
         match crate::num::__parse_u64_radix(src, radix, u64::MAX) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as usize),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2070,7 +2070,7 @@ impl usize {
 impl u128 {
     pub const fn min_value() -> u128 { u128::MIN }
     pub const fn max_value() -> u128 { u128::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u128, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<u128, crate::num::ParseIntError> {
         crate::num::__parse_u128_radix(src, radix, !0u128)
     }
     pub fn cmp(&self, other: &u128) -> crate::cmp::Ordering {
@@ -2083,7 +2083,7 @@ impl u128 {
 impl i8 {
     pub const fn min_value() -> i8 { i8::MIN }
     pub const fn max_value() -> i8 { i8::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i8, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i8, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, -128, 127) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i8),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2099,7 +2099,7 @@ impl i8 {
 impl i16 {
     pub const fn min_value() -> i16 { i16::MIN }
     pub const fn max_value() -> i16 { i16::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i16, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i16, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, -32768, 32767) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i16),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2115,7 +2115,7 @@ impl i16 {
 impl i32 {
     pub const fn min_value() -> i32 { i32::MIN }
     pub const fn max_value() -> i32 { i32::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i32, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i32, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, -2147483648, 2147483647) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as i32),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2131,7 +2131,7 @@ impl i32 {
 impl i64 {
     pub const fn min_value() -> i64 { i64::MIN }
     pub const fn max_value() -> i64 { i64::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i64, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i64, crate::num::ParseIntError> {
         crate::num::__parse_i64_radix(src, radix, i64::MIN, i64::MAX)
     }
     pub fn cmp(&self, other: &i64) -> crate::cmp::Ordering {
@@ -2144,7 +2144,7 @@ impl i64 {
 impl isize {
     pub const fn min_value() -> isize { isize::MIN }
     pub const fn max_value() -> isize { isize::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<isize, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<isize, crate::num::ParseIntError> {
         match crate::num::__parse_i64_radix(src, radix, i64::MIN, i64::MAX) {
             crate::result::Result::Ok(v) => crate::result::Result::Ok(v as isize),
             crate::result::Result::Err(e) => crate::result::Result::Err(e),
@@ -2160,7 +2160,7 @@ impl isize {
 impl i128 {
     pub const fn min_value() -> i128 { i128::MIN }
     pub const fn max_value() -> i128 { i128::MAX }
-    pub fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i128, crate::num::ParseIntError> {
+    pub const fn from_str_radix(src: &str, radix: u32) -> crate::result::Result<i128, crate::num::ParseIntError> {
         crate::num::__parse_i128_radix(src, radix)
     }
     pub fn cmp(&self, other: &i128) -> crate::cmp::Ordering {
@@ -2185,11 +2185,11 @@ impl f32 {
     pub fn to_degrees(self) -> f32 {
         self * (180.0f32 / 3.14159265358979323846264338327950288f32)
     }
-    pub fn is_normal(self) -> bool {
+    pub const fn is_normal(self) -> bool {
         let exp = self.to_bits() & 0x7f80_0000u32;
         exp != 0 && exp != 0x7f80_0000u32
     }
-    pub fn is_subnormal(self) -> bool {
+    pub const fn is_subnormal(self) -> bool {
         let bits = self.to_bits();
         (bits & 0x7f80_0000u32) == 0 && (bits & 0x007f_ffffu32) != 0
     }
@@ -2218,7 +2218,7 @@ impl f32 {
     pub fn from_le_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_le_bytes(bytes)) }
     pub fn from_be_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_be_bytes(bytes)) }
     pub fn from_ne_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_ne_bytes(bytes)) }
-    pub fn next_up(self) -> f32 {
+    pub const fn next_up(self) -> f32 {
         let bits = self.to_bits();
         let abs = bits & 0x7fff_ffffu32;
         if abs > 0x7f80_0000u32 || bits == 0x7f80_0000u32 {
@@ -2233,7 +2233,7 @@ impl f32 {
         };
         f32::from_bits(next_bits)
     }
-    pub fn next_down(self) -> f32 {
+    pub const fn next_down(self) -> f32 {
         let bits = self.to_bits();
         let abs = bits & 0x7fff_ffffu32;
         if abs > 0x7f80_0000u32 || bits == 0xff80_0000u32 {
@@ -2285,11 +2285,11 @@ impl f64 {
     pub fn to_degrees(self) -> f64 {
         self * (180.0f64 / 3.14159265358979323846264338327950288f64)
     }
-    pub fn is_normal(self) -> bool {
+    pub const fn is_normal(self) -> bool {
         let exp = self.to_bits() & 0x7ff0_0000_0000_0000u64;
         exp != 0 && exp != 0x7ff0_0000_0000_0000u64
     }
-    pub fn is_subnormal(self) -> bool {
+    pub const fn is_subnormal(self) -> bool {
         let bits = self.to_bits();
         (bits & 0x7ff0_0000_0000_0000u64) == 0 && (bits & 0x000f_ffff_ffff_ffffu64) != 0
     }
@@ -2318,7 +2318,7 @@ impl f64 {
     pub fn from_le_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_le_bytes(bytes)) }
     pub fn from_be_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_be_bytes(bytes)) }
     pub fn from_ne_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_ne_bytes(bytes)) }
-    pub fn next_up(self) -> f64 {
+    pub const fn next_up(self) -> f64 {
         let bits = self.to_bits();
         let abs = bits & 0x7fff_ffff_ffff_ffffu64;
         if abs > 0x7ff0_0000_0000_0000u64 || bits == 0x7ff0_0000_0000_0000u64 {
@@ -2333,7 +2333,7 @@ impl f64 {
         };
         f64::from_bits(next_bits)
     }
-    pub fn next_down(self) -> f64 {
+    pub const fn next_down(self) -> f64 {
         let bits = self.to_bits();
         let abs = bits & 0x7fff_ffff_ffff_ffffu64;
         if abs > 0x7ff0_0000_0000_0000u64 || bits == 0xfff0_0000_0000_0000u64 {

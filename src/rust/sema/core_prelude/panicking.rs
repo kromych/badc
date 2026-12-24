@@ -15,6 +15,11 @@ pub mod panicking {
         panic_impl(&PanicInfo::__new(&message, Location::caller()))
     }
 
+    /// The text of a message, with which the compiler reports a panic in a constant.
+    fn constant_message(message: fmt::Arguments<'_>) -> &'static str {
+        crate::fmt::format(message).leak()
+    }
+
     #[cold]
     #[inline(never)]
     #[track_caller]

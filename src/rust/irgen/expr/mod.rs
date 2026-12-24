@@ -1187,7 +1187,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         mutable: bool,
     ) -> (ValueId, bool /*packed*/) {
         match &expr.kind {
-            HirExprKind::ConstBytes(cb) if !mutable => {
+            HirExprKind::ConstBytes(cb)
+                if !mutable && !self.types().has_interior_mutability(expr.ty) =>
+            {
                 let HirConstBytes {
                     bytes,
                     align,

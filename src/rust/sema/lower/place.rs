@@ -50,6 +50,7 @@ impl Lowerer<'_> {
                 match self.types.values.get(&expr_key(e)) {
                     Some(&Value::Local(var)) => self.variable(var, e.span),
                     Some(&Value::Static(id)) => {
+                        self.sema.use_static(id).map_err(|e2| e2.or_at(e.span))?;
                         let ty = self.ty_of(e)?;
                         Ok(Place::Hir(hir(HirExprKind::Global(id), ty, e.span)))
                     }
@@ -67,7 +68,10 @@ impl Lowerer<'_> {
             ExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
-            } => self.derefs(expr, 1, mutable),
+            } => Ok(match self.derefs(expr, 1, mutable)? {
+                Place::Hir(p) => Place::Hir(HirExpr { span: e.span, ..p }),
+                p => p,
+            }),
             _ => Ok(Place::Hir(as_value(self.expr(e)?))),
         }
     }
@@ -158,7 +162,7 @@ impl Lowerer<'_> {
             }
             Step::Field(i) => i as usize,
         };
-        match self.kind(base.ty) {
+        match self.laid_out(base.ty, span)? {
             TypeKind::Struct(s) if index < s.fields.len() => {
                 let f = &s.fields[index];
                 Ok(field(base, index, f.offset, s.repr.packed.is_some(), f.ty))

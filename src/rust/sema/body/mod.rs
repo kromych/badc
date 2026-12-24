@@ -226,9 +226,6 @@ impl Sema {
         let queued = self.mono_worklist.len();
         let solve_first = std::env::var_os("BADC_RUST_SOLVE_FIRST").is_some();
         let debug = std::env::var_os("BADC_RUST_INFER_DEBUG").is_some();
-        if std::env::var_os("BADC_RUST_TYPECK").is_some() {
-            let _ = self.body_types(&pf);
-        }
         let err = match self.check_fn_body_pass(&pf, solve_first) {
             Ok(f) => return Ok(f),
             Err(e) => e,

@@ -283,6 +283,8 @@ impl Sema {
             }
         }
 
+        self.evaluate_late_constants()?;
+
         // Refresh vtable sizes & alignments and all HIR Field offsets now that async State layouts are final.
         for (vi, vt) in self.vtables.iter_mut().enumerate() {
             if let Some(&cty) = self.vtable_concrete_tys.get(vi) {

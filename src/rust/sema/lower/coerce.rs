@@ -231,6 +231,7 @@ impl Sema {
                 let value = l.hir_step(local(copy, kept, span), Step::Field(0))?;
                 let mut value = l.hir_step(value, Step::Field(i as u32))?;
                 if x.ty != y.ty {
+                    l.sema.demand_layout(x.ty, span)?;
                     value = match l.sema.types.size_of(x.ty) {
                         0 => hir(HirExprKind::Transmute(Box::new(value)), y.ty, span),
                         _ => l.coerce(value, y.ty)?,

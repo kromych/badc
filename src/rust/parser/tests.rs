@@ -6,7 +6,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use super::{CfgContext, ParseEnv, ParseHost};
+use super::bridge::program;
+use super::{CfgContext, Next, ParseEnv, ParseHost};
 use crate::rust::ast::*;
 use crate::rust::macro_names::{MacroKind, MacroNames, ProcMacro};
 use crate::rust::span::{Origin, SourceMap};
@@ -29,25 +30,32 @@ impl ParseHost for Host<'_> {
         (key == "KNOWN").then(|| "value".into())
     }
 
-    fn expand(&self, mac: &ProcMacro, input: &str, item: Option<&str>) -> Result<String, String> {
-        // The marks of the groups that substituted fragments make.
-        let input = input.replace('\x02', "\u{ab}").replace('\x03', " \u{bb}");
-        match (mac.function.as_str(), mac.kind) {
+    fn expand(
+        &self,
+        mac: &ProcMacro,
+        request: &[u8],
+        reply: &mut dyn FnMut(&[u8]) -> Next,
+    ) -> Result<(), String> {
+        let (function, input, item) = program::read(request);
+        assert_eq!(function, mac.function);
+        let message = match (function.as_str(), mac.kind) {
             // Gives its input as a string.
-            ("show", MacroKind::Bang) => Ok(format!("{input:?}")),
-            ("same", MacroKind::Bang) => Ok(input.replace(['\u{ab}', '\u{bb}'], "")),
-            ("fail", _) => Err("no reason".into()),
+            ("show", MacroKind::Bang) => program::done(&format!("{input:?}")),
+            ("same", MacroKind::Bang) => program::same(request),
+            ("fail", _) => return Err("no reason".into()),
             // Keeps the item and declares a constant with what it saw.
             ("note", MacroKind::Attr) => {
-                let item = item.unwrap_or_default();
-                Ok(format!(
-                    "{item} const NOTE: &str = {:?};",
-                    format!("{input} | {item}")
-                ))
+                let seen = format!("{input} | {item}");
+                program::done(&format!("{item} const NOTE: &str = {seen:?};"))
             }
-            ("derive_note", MacroKind::Derive) => Ok(format!("const DERIVED: &str = {input:?};")),
-            _ => Err(format!("unexpected request for `{}`", mac.function)),
-        }
+            ("same_item", MacroKind::Attr) => program::done(&format!("{item}")),
+            ("derive_note" | "derive_note2", MacroKind::Derive) => {
+                program::done(&format!("const DERIVED: &str = {input:?};"))
+            }
+            _ => return Err(format!("unexpected request for `{function}`")),
+        };
+        assert!(matches!(reply(&message), Next::Done));
+        Ok(())
     }
 }
 
@@ -58,7 +66,9 @@ const MACROS: &str = "
     #[proc_macro] pub fn fail(input: TokenStream) -> TokenStream { input }
     #[proc_macro] pub fn cfg(input: TokenStream) -> TokenStream { input }
     #[proc_macro_attribute] pub fn note(a: TokenStream, b: TokenStream) -> TokenStream { b }
-    #[proc_macro_derive(Note, attributes(note))] pub fn derive_note(a: TokenStream) -> TokenStream { a }
+    #[proc_macro_attribute] pub fn same_item(a: TokenStream, b: TokenStream) -> TokenStream { b }
+    #[proc_macro_derive(Note, attributes(helper))] pub fn derive_note(a: TokenStream) -> TokenStream { a }
+    #[proc_macro_derive(Marked, attributes(note))] pub fn derive_note2(a: TokenStream) -> TokenStream { a }
 ";
 
 /// Parses `files`, of which `main.rs` is the root and `<name>/lib.rs` those of other crates,
@@ -553,7 +563,7 @@ fn procedural_macros_in_every_place() {
         "A = 1",
         "m::B = 2",
         "C = \"a :: b => $ x , >>= 'c' \\\"s\\\\n\\\" 0x1F_u8 r#type 'life\"",
-        "D = \"\u{ab} 1 + 2 \u{bb}\u{ab} Vec < u8 > \u{bb}\"",
+        "D = \"\u{ab} 1 + 2 \u{bb} \u{ab} Vec < u8 > \u{bb}\"",
         "{}::E = 4",
     ];
     check(&[("main.rs", text)], &expected);
@@ -568,14 +578,18 @@ fn procedural_macros_in_every_place() {
 #[test]
 fn order_of_attributes_and_derives() {
     let text = "
-        use pm::{Note, note};
+        use pm::{Marked, Note, note};
         macro_rules! f { ($($t:tt)*) => { 1 } }
         mod a { use super::*; #[note(x y)] #[derive(Note, Clone)] #[repr(C)] struct S { #[cfg(any())] a: u8, b: u8 } }
         mod b { use super::*; #[derive(Clone, Note)] #[cfg_attr(all(), repr(C), note(z))] struct S; }
         mod c { use super::*; #[derive(Copy)] #[derive(Note)] #[derive(Clone)] #[repr(C)] struct S; }
         mod d { use super::*; #[derive(Note)] enum E { A = f!(#[$x] #[cfg(any())] 1) } }
         mod e { use super::*; #[derive(Note)] struct S<T: Into<u8>>(Vec<Vec<T>>, &'static &'static u8) where Vec<Vec<T>>: Sized; }
-        mod f { use super::*; #[derive(Note)] struct S<T, #[cfg(any())] U: Into<Vec<u8>>>(T); }";
+        mod f { use super::*; #[derive(Note)] struct S<T, #[cfg(any())] U: Into<Vec<u8>>>(T); }
+        mod g { use super::*; #[derive(Clone, Marked)] #[note(q)] struct S; }
+        macro_rules! derived { () => { #[derive($crate::Note)] struct S; #[derive(::pm::Marked)] struct T; } }
+        mod i { derived!(); }
+        mod h { use super::*; use pm::same_item; #[derive(Marked)] #[note(q)] #[same_item] struct S; }";
     let expected = [
         "a::DERIVED = \"# [ repr ( C ) ] struct S { b : u8 }\"",
         "a::NOTE = \"x y | # [ derive ( Note , Clone ) ] # [ repr ( C ) ] struct S { # [ cfg ( any ( ) ) ] a : u8 , b : u8 }\"",
@@ -585,6 +599,11 @@ fn order_of_attributes_and_derives() {
         "d::DERIVED = \"enum E { A = f ! ( # [ $ x ] # [ cfg ( any ( ) ) ] 1 ) }\"",
         "e::DERIVED = \"struct S < T : Into < u8 >> ( Vec < Vec < T >>, & 'static & 'static u8 ) where Vec < Vec < T >>: Sized ;\"",
         "f::DERIVED = \"struct S < T , > ( T ) ;\"",
+        // The attribute belongs to the derive before it.
+        "g::DERIVED = \"# [ note ( q ) ] struct S ;\"",
+        "i::DERIVED = \"struct S ;\"",
+        "i::DERIVED = \"struct T ;\"",
+        "h::DERIVED = \"# [ note ( q ) ] # [ same_item ] struct S ;\"",
     ];
     check(&[("main.rs", text)], &expected);
     let text = "#[derive(Missing)] struct S;";
@@ -592,6 +611,27 @@ fn order_of_attributes_and_derives() {
         &[("main.rs", text)],
         &["main.rs:1:1: unknown derive macro `Missing`"],
     );
+}
+
+#[test]
+fn keywords_in_attributes() {
+    let text = "
+        #[cfg(true)] const A: u8 = 1;
+        #[cfg(any(false, not(true)))] const B: u8 = 2;
+        #[cfg_attr(true, unsafe(export_name = \"c\"))] const C: u8 = 3;";
+    check(&[("main.rs", text)], &["A = 1", "C = 3"]);
+    let parsed = parse(&[("main.rs", text)]).unwrap();
+    assert_eq!(parsed.items[1].attrs[0].path, ["export_name"]);
+}
+
+#[test]
+fn generic_arguments_after_a_separator() {
+    let text = "
+        trait T<A> { type B; }
+        struct S<A: ::core::convert::Into::<u8>>(A) where A: T::<u8, B = u8>;
+        impl T::<u8> for u8 { type B = u8; }
+        fn f<A>(a: &dyn T::<u8, B = A>, b: &dyn Fn::(u8) -> u8) -> impl T::<u8> { 0 }";
+    parse(&[("main.rs", text)]).unwrap();
 }
 
 #[test]

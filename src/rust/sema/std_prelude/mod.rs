@@ -23,4 +23,5 @@ pub(crate) const FILES: &[(&str, &str)] = &[
         "std/primitives_proc_macro.rs",
         include_str!("primitives_proc_macro.rs"),
     ),
+    ("std/proc_macro.rs", include_str!("proc_macro.rs")),
 ];

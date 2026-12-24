@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 
 use hashbrown::HashMap;
 
-use super::super::const_eval::ConstVal;
 use super::super::lower::ObjectLayout;
 use super::super::{FnId, PendingFn, Sema, TraitId};
 use super::body::RevealOpaque;
@@ -50,6 +49,8 @@ pub(crate) struct Instances {
     holds: HashMap<TraitRef, Holds>,
     depth: u32,
     pub(crate) fns: HashMap<(DefId, Args), FnId>,
+    /// What the functions in `fns` are.
+    pub(crate) keys: HashMap<FnId, (DefId, Args)>,
     /// The functions of closures; those that consume the closure although its body does not;
     /// and those that pointers to closures without captures point to.
     pub(crate) closures: HashMap<Ty, FnId>,
@@ -62,9 +63,6 @@ pub(crate) struct Instances {
     pub(crate) objects: HashMap<TypeId, Rc<ObjectLayout>>,
     /// The call operators in vtables, by whether they consume the callee.
     pub(crate) call_slots: HashMap<(Ty, bool), FnId>,
-    /// The values of the constants of traits, and of those of inherent impls.
-    pub(crate) trait_consts: HashMap<(TraitRef, u32), (ConstVal, TypeId)>,
-    pub(crate) impl_consts: HashMap<(usize, u32, Args), (ConstVal, TypeId)>,
 }
 
 impl Sema {
@@ -165,15 +163,21 @@ impl Sema {
         Ok(self.tys.subst(ty, &own))
     }
 
+    fn is_fn_of_impl(&self, idx: usize, item: u32) -> bool {
+        let item = &self.trait_impls[idx].block.items[item as usize];
+        matches!(item.kind, ItemKind::Fn(_))
+    }
+
     /// The types of the `impl Trait` types in the signature of `def`, in its parameters.
     fn hidden_types(&mut self, def: DefId) -> Res<Rc<[Ty]>> {
         if let Some(h) = self.defs.hidden.get(&def) {
             return Ok(Rc::clone(h));
         }
-        let Some(pf) = self.pending_of(self.def(def)) else {
-            return Err(self.type_error("the function has no body", self.tys.error));
+        let hidden: Rc<[Ty]> = match self.def(def) {
+            Def::Alias(_) => self.defined_types(def)?,
+            Def::ImplItem(i, k) if !self.is_fn_of_impl(i, k) => self.defined_types(def)?,
+            _ => self.body_types(def)?.opaques.clone().into(),
         };
-        let hidden: Rc<[Ty]> = self.body_types(&pf)?.opaques.clone().into();
         self.defs.hidden.insert(def, Rc::clone(&hidden));
         Ok(hidden)
     }
@@ -207,41 +211,33 @@ impl Sema {
             ItemKind::Fn(f) => Some(FnDecl::clone(f)),
             _ => None,
         };
-        let (mod_id, self_ty, decl) = match def {
-            Def::Fn(fid) => {
-                let (mod_id, self_ty, decl) = self.rpit_decls.get(&fid)?;
-                (*mod_id, *self_ty, FnDecl::clone(decl))
-            }
+        let (mod_id, decl) = match def {
             Def::Free(g) => {
                 let t = &self.generic_fns[g.0 as usize];
-                (t.mod_id, None, t.decl.clone())
+                (t.mod_id, t.decl.clone())
             }
             Def::Inherent(i, k) => {
                 let t = &self.generic_impls[i];
-                (t.mod_id, None, own(&t.block, k)?)
+                (t.mod_id, own(&t.block, k)?)
             }
-            Def::ImplMethod(i, k) => {
+            Def::ImplItem(i, k) => {
                 let t = &self.trait_impls[i];
-                (t.mod_id, None, own(&t.block, k)?)
+                (t.mod_id, own(&t.block, k)?)
             }
             Def::Trait(t, k) => {
                 let t = &self.traits[t.0 as usize];
                 match &t.decl.items[k as usize] {
-                    TraitItem::Fn(f) => (t.mod_id, None, f.clone()),
+                    TraitItem::Fn(f) => (t.mod_id, f.clone()),
                     _ => return None,
                 }
             }
-            Def::Extern(_) | Def::Builtin(..) | Def::Ctor(..) => return None,
-        };
-        let fn_id = match def {
-            Def::Fn(f) => f,
-            _ => FnId(0),
+            _ => return None,
         };
         Some(PendingFn {
             mod_id,
-            self_ty,
+            self_ty: None,
             impl_trait_id: None,
-            fn_id,
+            fn_id: FnId(0),
             decl,
             subst: None,
             enclosing_generics: Vec::new(),
@@ -311,7 +307,7 @@ impl Sema {
         self.fn_value(def, &args)
     }
 
-    /// The function that `def` is for the concrete arguments `args`.
+    /// The function or the constant that `def` is for the concrete arguments `args`.
     pub(crate) fn resolve_def(&mut self, def: DefId, args: &Args) -> Res<Resolved> {
         let Def::Trait(trait_id, item) = self.def(def) else {
             return Ok(Resolved::Def(def, Rc::clone(args)));
@@ -331,23 +327,23 @@ impl Sema {
             }
             _ => return Ok(Resolved::Def(def, Rc::clone(args))),
         };
-        let name = self.trait_fn_name(trait_id, item);
+        let name = self.trait_item_name(trait_id, item);
         let own = |found: &Args| found.iter().chain(&args[count..]).copied().collect();
-        if let Some(k) = self.impl_fn(idx, &name) {
-            let d = self.def_id(Def::ImplMethod(idx, k));
+        if let Some(k) = self.impl_item(idx, &name) {
+            let d = self.def_id(Def::ImplItem(idx, k));
             return Ok(Resolved::Def(d, own(&impl_args)));
         }
-        if let Some((parent, args, k)) = self.specialized_fn(&tr, idx, &name) {
-            let d = self.def_id(Def::ImplMethod(parent, k));
+        if let Some((parent, args, k)) = self.specialized_item(&tr, idx, &name) {
+            let d = self.def_id(Def::ImplItem(parent, k));
             return Ok(Resolved::Def(d, own(&args)));
         }
         Ok(Resolved::Def(def, Rc::clone(args)))
     }
 
-    fn trait_fn_name(&self, trait_id: TraitId, item: u32) -> String {
+    pub(super) fn trait_item_name(&self, trait_id: TraitId, item: u32) -> String {
         match &self.traits[trait_id.0 as usize].decl.items[item as usize] {
             TraitItem::Fn(f) => f.name.clone(),
-            _ => String::new(),
+            TraitItem::Const { name, .. } | TraitItem::Type { name, .. } => name.clone(),
         }
     }
 
@@ -362,14 +358,19 @@ impl Sema {
         matches!(item, TraitItem::Fn(f) if super::super::generics::is_dyn_dispatchable_method(f))
     }
 
-    pub(super) fn impl_fn(&self, idx: usize, name: &str) -> Option<u32> {
+    /// The function or the constant `name` of the trait impl `idx`.
+    pub(super) fn impl_item(&self, idx: usize, name: &str) -> Option<u32> {
         let items = &self.trait_impls[idx].block.items;
-        let is_it = |it: &Item| matches!(&it.kind, ItemKind::Fn(f) if f.name == name);
+        let is_it = |it: &Item| match &it.kind {
+            ItemKind::Fn(f) => f.name == name,
+            ItemKind::Const(c) => c.name == name,
+            _ => false,
+        };
         items.iter().position(is_it).map(|k| k as u32)
     }
 
-    /// The function that the impl `idx` inherits from an impl that it specializes.
-    fn specialized_fn(
+    /// The item that the impl `idx` inherits from an impl that it specializes.
+    fn specialized_item(
         &mut self,
         tr: &TraitRef,
         idx: usize,
@@ -381,7 +382,7 @@ impl Sema {
             if other == idx || !self.trait_impls[other].block.is_default {
                 continue;
             }
-            let Some(k) = self.impl_fn(other, name) else {
+            let Some(k) = self.impl_item(other, name) else {
                 continue;
             };
             let args = self.in_instance(|cx| {

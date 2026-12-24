@@ -15,6 +15,8 @@ pub enum Kw {
     Const,
     Continue,
     Crate,
+    /// `$crate` in the body of a macro. Source text cannot have this word.
+    DollarCrate,
     Else,
     Enum,
     Extern,
@@ -48,6 +50,14 @@ pub enum Kw {
 }
 
 impl Kw {
+    /// Whether the word can begin a path.
+    pub fn is_path_root(self) -> bool {
+        matches!(
+            self,
+            Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate | Kw::DollarCrate
+        )
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "as" => Kw::As,
@@ -55,6 +65,7 @@ impl Kw {
             "const" => Kw::Const,
             "continue" => Kw::Continue,
             "crate" => Kw::Crate,
+            "$crate" => Kw::DollarCrate,
             "else" => Kw::Else,
             "enum" => Kw::Enum,
             "extern" => Kw::Extern,
@@ -96,6 +107,7 @@ impl Kw {
             Kw::Const => "const",
             Kw::Continue => "continue",
             Kw::Crate => "crate",
+            Kw::DollarCrate => "$crate",
             Kw::Else => "else",
             Kw::Enum => "enum",
             Kw::Extern => "extern",
@@ -364,6 +376,52 @@ impl TokenKind {
             Self::OrEq => (Self::Or, Self::Eq),
             _ => return None,
         })
+    }
+
+    /// The operator that `self` and the character `next` make up together.
+    pub fn glue(&self, next: &TokenKind) -> Option<TokenKind> {
+        Some(match (self, next) {
+            (Self::Eq, Self::Eq) => Self::EqEq,
+            (Self::Eq, Self::Gt) => Self::FatArrow,
+            (Self::Lt, Self::Eq) => Self::Le,
+            (Self::Lt, Self::Lt) => Self::Shl,
+            (Self::Gt, Self::Eq) => Self::Ge,
+            (Self::Gt, Self::Gt) => Self::Shr,
+            (Self::Shl, Self::Eq) => Self::ShlEq,
+            (Self::Shr, Self::Eq) => Self::ShrEq,
+            (Self::Bang, Self::Eq) => Self::Ne,
+            (Self::Plus, Self::Eq) => Self::PlusEq,
+            (Self::Minus, Self::Eq) => Self::MinusEq,
+            (Self::Minus, Self::Gt) => Self::Arrow,
+            (Self::Star, Self::Eq) => Self::StarEq,
+            (Self::Slash, Self::Eq) => Self::SlashEq,
+            (Self::Percent, Self::Eq) => Self::PercentEq,
+            (Self::Caret, Self::Eq) => Self::CaretEq,
+            (Self::And, Self::And) => Self::AndAnd,
+            (Self::And, Self::Eq) => Self::AndEq,
+            (Self::Or, Self::Or) => Self::OrOr,
+            (Self::Or, Self::Eq) => Self::OrEq,
+            (Self::Dot, Self::Dot) => Self::DotDot,
+            (Self::DotDot, Self::Dot) => Self::DotDotDot,
+            (Self::DotDot, Self::Eq) => Self::DotDotEq,
+            (Self::Colon, Self::Colon) => Self::ColonColon,
+            _ => return None,
+        })
+    }
+
+    pub fn is_literal(&self) -> bool {
+        matches!(
+            self,
+            Self::IntLit { .. }
+                | Self::FloatLit { .. }
+                | Self::UnknownSuffixedLit(_)
+                | Self::CharLit(_)
+                | Self::ByteLit(_)
+                | Self::StrLit(_)
+                | Self::RawStrLit(..)
+                | Self::ByteStrLit(_)
+                | Self::CStrLit(_)
+        )
     }
 
     pub fn is_open_delim(&self) -> Option<Delim> {

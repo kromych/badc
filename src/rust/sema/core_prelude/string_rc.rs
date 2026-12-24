@@ -77,8 +77,8 @@ pub mod borrow {
     }
 
     impl<B: ToOwned + ?Sized> Cow<'_, B> {
-        pub fn is_borrowed(&self) -> bool { matches!(self, Cow::Borrowed(_)) }
-        pub fn is_owned(&self) -> bool { matches!(self, Cow::Owned(_)) }
+        pub const fn is_borrowed(&self) -> bool { matches!(self, Cow::Borrowed(_)) }
+        pub const fn is_owned(&self) -> bool { matches!(self, Cow::Owned(_)) }
         pub fn into_owned(self) -> <B as ToOwned>::Owned {
             match self {
                 Cow::Borrowed(borrowed) => borrowed.to_owned(),
@@ -312,17 +312,17 @@ pub mod string {
         }
 
         #[inline]
-        pub fn len(&self) -> usize {
+        pub const fn len(&self) -> usize {
             self.vec.len()
         }
 
         #[inline]
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             self.vec.is_empty()
         }
 
         #[inline]
-        pub fn capacity(&self) -> usize {
+        pub const fn capacity(&self) -> usize {
             self.vec.capacity()
         }
 
@@ -386,12 +386,12 @@ pub mod string {
         }
 
         #[inline]
-        pub fn as_bytes(&self) -> &[u8] {
+        pub const fn as_bytes(&self) -> &[u8] {
             self.vec.as_slice()
         }
 
         #[inline]
-        pub unsafe fn as_mut_vec(&mut self) -> &mut crate::vec::Vec<u8> {
+        pub const unsafe fn as_mut_vec(&mut self) -> &mut crate::vec::Vec<u8> {
             &mut self.vec
         }
 
@@ -401,12 +401,12 @@ pub mod string {
         }
 
         #[inline]
-        pub fn as_str(&self) -> &str {
+        pub const fn as_str(&self) -> &str {
             unsafe { crate::str::from_utf8_unchecked(self.vec.as_slice()) }
         }
 
         #[inline]
-        pub fn as_mut_str(&mut self) -> &mut str {
+        pub const fn as_mut_str(&mut self) -> &mut str {
             unsafe { crate::str::from_utf8_unchecked_mut(self.vec.as_mut_slice()) }
         }
 
@@ -494,7 +494,7 @@ pub mod string {
             }
         }
 
-        pub fn into_bytes(self) -> crate::vec::Vec<u8> {
+        pub const fn into_bytes(self) -> crate::vec::Vec<u8> {
             self.vec
         }
 
@@ -1199,14 +1199,14 @@ impl bool {
     pub const fn toggle(&mut self) {
         *self = !*self;
     }
-    pub fn then_some<T>(self, t: T) -> crate::option::Option<T> {
+    pub const fn then_some<T>(self, t: T) -> crate::option::Option<T> {
         if self {
             crate::option::Option::Some(t)
         } else {
             crate::option::Option::None
         }
     }
-    pub fn then<T, F: FnOnce() -> T>(self, f: F) -> crate::option::Option<T> {
+    pub const fn then<T, F: FnOnce() -> T>(self, f: F) -> crate::option::Option<T> {
         if self {
             crate::option::Option::Some(f())
         } else {

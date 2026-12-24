@@ -8,7 +8,6 @@ use core::ops::{Deref, DerefMut};
 use hashbrown::HashMap;
 
 use super::super::GlobalId;
-use super::super::const_eval::ConstVal;
 use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
@@ -19,7 +18,6 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
-use crate::rust::types::TypeId;
 
 /// The address of a node of the syntax tree, which the results are recorded by.
 pub(crate) type Key = usize;
@@ -46,12 +44,9 @@ pub(crate) struct LocalInfo {
 #[derive(Debug, Clone)]
 pub(crate) enum Value {
     Local(LocalId),
-    Const(ConstVal, TypeId),
     ConstParam(u32),
     Static(GlobalId),
-    /// A constant of a trait, or of the generic inherent impl with this index.
-    TraitConst(TraitRef, u32),
-    ImplConst(usize, u32, Args),
+    Const(DefId, Args),
     /// A function or the constructor of a tuple struct or variant.
     Fn(DefId, Args),
     /// A unit struct or unit variant.
@@ -139,6 +134,8 @@ pub(crate) struct BodyTypes {
     pub offsets: HashMap<Key, Ty>,
     /// The types that the `impl Trait` types in the return type of the function stand for.
     pub opaques: Vec<Ty>,
+    /// The types that the function gives those of aliases, in the parameters of the alias.
+    pub defined: HashMap<DefId, Rc<[Ty]>>,
 }
 
 impl BodyTypes {
@@ -232,7 +229,15 @@ pub(crate) struct BodyDecl<'a> {
     pub params: &'a [FnParam],
     pub sig: Sig,
     pub opaques: Vec<Rc<[Pred]>>,
-    pub body: &'a Block,
+    pub body: &'a Body,
+}
+
+/// The body of a function, or the expression that gives a constant its value. The types of the
+/// expressions in it are found by their addresses.
+#[derive(Debug, Clone)]
+pub(crate) enum Body {
+    Block(Rc<Block>),
+    Value(Rc<Expr>),
 }
 
 impl Sema {
@@ -344,10 +349,14 @@ impl Checker<'_> {
                 }
             }
         }
+        if let Some(def) = decl.def {
+            self.start_defining(def)?;
+        }
         let ret = self.normalize(ret);
         for p in &mut params {
             *p = self.normalize(*p);
         }
+        self.require_defined()?;
         for (p, &ty) in decl.params.iter().zip(&params) {
             match p {
                 FnParam::SelfParam { span, .. } => {
@@ -363,7 +372,14 @@ impl Checker<'_> {
             closure: None,
             first_local: 0,
         });
-        let ty = self.block(decl.body, Expect::Has(ret))?;
+        let ty = match decl.body {
+            Body::Block(b) => self.block(b, Expect::Has(ret))?,
+            Body::Value(e) => {
+                let ty = self.expr(e, Expect::Has(ret))?;
+                self.cx.span = e.span;
+                ty
+            }
+        };
         self.returns(ty)?;
         self.finish(decl, vars)
     }
@@ -391,6 +407,7 @@ impl Checker<'_> {
         }
         let mut out = core::mem::take(&mut self.out);
         out.opaques = opaques;
+        out.defined = self.defined()?;
         let mut open = None;
         let mut resolve = |t: &mut Ty, what: Key| {
             *t = self.cx.infer.resolve(&mut self.cx.sema.tys, *t);
@@ -427,8 +444,7 @@ impl Checker<'_> {
         let mut open_args = false;
         for v in out.values.values_mut() {
             open_args |= match v {
-                Value::Fn(_, a) | Value::ImplConst(_, _, a) => args(&mut self, a),
-                Value::TraitConst(t, _) => args(&mut self, &mut t.args),
+                Value::Fn(_, a) | Value::Const(_, a) => args(&mut self, a),
                 _ => false,
             };
         }

@@ -389,7 +389,7 @@ pub mod ffi {
     }
 
     impl OsStr {
-        pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
+        pub const fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
         pub const fn as_encoded_bytes(&self) -> &[u8] { &self.inner }
         #[inline]
         pub const unsafe fn from_encoded_bytes_unchecked(bytes: &[u8]) -> &OsStr {
@@ -2407,7 +2407,7 @@ pub mod range {
         pub last: Idx,
     }
     impl<Idx: crate::cmp::PartialOrd> RangeToInclusive<Idx> {
-        pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
+        pub const fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
         {
@@ -2425,24 +2425,24 @@ pub mod range {
         }
     }
     impl<Idx: crate::cmp::PartialOrd> Range<Idx> {
-        pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
+        pub const fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
         {
             self.start <= *item && *item < self.end
         }
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             !(self.start < self.end)
         }
     }
     impl<Idx: crate::cmp::PartialOrd> RangeInclusive<Idx> {
-        pub fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
+        pub const fn contains<U: crate::cmp::PartialOrd<Idx>>(&self, item: &U) -> bool
         where
             Idx: crate::cmp::PartialOrd<U>,
         {
             self.start <= *item && *item <= self.last
         }
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             !(self.start <= self.last)
         }
     }

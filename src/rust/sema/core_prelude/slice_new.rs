@@ -92,22 +92,22 @@ pub mod slice {
     }
 
     #[inline]
-    pub fn get<T, I: SliceIndex<[T]>>(s: &[T], index: I) -> Option<&I::Output> {
+    pub const fn get<T, I: SliceIndex<[T]>>(s: &[T], index: I) -> Option<&I::Output> {
         index.get(s)
     }
 
     #[inline]
-    pub fn get_mut<T, I: SliceIndex<[T]>>(s: &mut [T], index: I) -> Option<&mut I::Output> {
+    pub const fn get_mut<T, I: SliceIndex<[T]>>(s: &mut [T], index: I) -> Option<&mut I::Output> {
         index.get_mut(s)
     }
 
     #[inline]
-    pub unsafe fn get_unchecked<T, I: SliceIndex<[T]>>(s: &[T], index: I) -> &I::Output {
+    pub const unsafe fn get_unchecked<T, I: SliceIndex<[T]>>(s: &[T], index: I) -> &I::Output {
         unsafe { &*index.get_unchecked(s) }
     }
 
     #[inline]
-    pub unsafe fn get_unchecked_mut<T, I: SliceIndex<[T]>>(
+    pub const unsafe fn get_unchecked_mut<T, I: SliceIndex<[T]>>(
         s: &mut [T],
         index: I,
     ) -> &mut I::Output {
@@ -522,11 +522,11 @@ pub mod slice {
         Some((&s[..at], &s[at + 1..]))
     }
 
-    pub fn binary_search<T: Ord>(s: &[T], x: &T) -> Result<usize, usize> {
+    pub const fn binary_search<T: Ord>(s: &[T], x: &T) -> Result<usize, usize> {
         s.binary_search_by(|element| element.cmp(x))
     }
 
-    pub fn binary_search_by<'a, T, F>(s: &'a [T], mut f: F) -> Result<usize, usize>
+    pub const fn binary_search_by<'a, T, F>(s: &'a [T], mut f: F) -> Result<usize, usize>
     where
         F: FnMut(&'a T) -> Ordering,
     {
@@ -549,14 +549,14 @@ pub mod slice {
         }
     }
 
-    pub fn binary_search_by_key<'a, T, B: Ord, F>(s: &'a [T], b: &B, mut f: F) -> Result<usize, usize>
+    pub const fn binary_search_by_key<'a, T, B: Ord, F>(s: &'a [T], b: &B, mut f: F) -> Result<usize, usize>
     where
         F: FnMut(&'a T) -> B,
     {
         s.binary_search_by(|element| f(element).cmp(b))
     }
 
-    pub fn partition_point<T, P: FnMut(&T) -> bool>(s: &[T], mut pred: P) -> usize {
+    pub const fn partition_point<T, P: FnMut(&T) -> bool>(s: &[T], mut pred: P) -> usize {
         let order = |element: &T| if pred(element) { Less } else { Greater };
         s.binary_search_by(order).unwrap_or_else(|at| at)
     }
@@ -616,12 +616,12 @@ pub mod slice {
         }
     }
 
-    pub fn rotate_left<T>(s: &mut [T], mid: usize) {
+    pub const fn rotate_left<T>(s: &mut [T], mid: usize) {
         assert!(mid <= s.len(), "assertion failed: mid <= self.len()");
         rotate(s, mid);
     }
 
-    pub fn rotate_right<T>(s: &mut [T], k: usize) {
+    pub const fn rotate_right<T>(s: &mut [T], k: usize) {
         assert!(k <= s.len(), "assertion failed: k <= self.len()");
         rotate(s, s.len() - k);
     }
@@ -652,7 +652,7 @@ pub mod slice {
     }
 
     #[track_caller]
-    pub fn clone_from_slice<T: Clone>(s: &mut [T], src: &[T]) {
+    pub const fn clone_from_slice<T: Clone>(s: &mut [T], src: &[T]) {
         if mem::__is_bitwise_clone::<T>() {
             return copy_elements(s, src);
         }
@@ -664,7 +664,7 @@ pub mod slice {
 
     #[inline]
     #[track_caller]
-    pub fn copy_from_slice<T: Copy>(s: &mut [T], src: &[T]) {
+    pub const fn copy_from_slice<T: Copy>(s: &mut [T], src: &[T]) {
         copy_elements(s, src);
     }
 

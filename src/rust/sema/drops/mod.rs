@@ -380,6 +380,10 @@ impl Sema {
         let Some(&ga_tid) = self.modules[am].traits.get("GlobalAlloc") else {
             return;
         };
+        if let Err(e) = self.use_static(gid) {
+            self.errors.push(e);
+            return;
+        }
         let ty = self.globals[gid.0 as usize].ty;
         if let Some(&sys_ty) = self.modules[am].types.get("System")
             && ty == sys_ty
@@ -492,6 +496,10 @@ impl Sema {
         loop {
             while let Some(pf) = self.mono_worklist.pop_front() {
                 self.check_pending_fn(pf);
+            }
+            self.initialize_statics();
+            if !self.mono_worklist.is_empty() {
+                continue;
             }
             let next_rpit = self
                 .pending_rpit_fns

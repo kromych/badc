@@ -355,9 +355,7 @@ impl Checker<'_> {
             (&Value::Unit(adt, index), TyKind::Adt(_, args)) => {
                 Ok(PatPath::Variant(Variant { adt, index }, args.to_vec()))
             }
-            (Value::Const(..) | Value::TraitConst(..) | Value::ImplConst(..), _) => {
-                Ok(PatPath::Const(value, ty))
-            }
+            (Value::Const(..), _) => Ok(PatPath::Const(value, ty)),
             _ => {
                 let found = self.kind_of_value(&value)?;
                 self.err(alloc::format!(

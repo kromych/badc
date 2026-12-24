@@ -9,7 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
-use super::expand::Invoked;
+use super::expand::{CallSite, Invoked};
 use super::path::PathStyle;
 use super::scan::scan_items;
 use crate::rust::ast::*;
@@ -203,10 +203,8 @@ impl<'a> Parser<'a> {
     /// only the first operand of an expression.
     fn parse_macro_stmt(&mut self, body: &mut BlockBody) -> Result<bool, RustError> {
         let save = self.cursor.mark();
-        let (segs, start) = self.parse_simple_path()?;
-        self.expect(&TokenKind::Bang)?;
-        let (delim, args, end) = self.parse_delim_group()?;
-        let has_braces = delim == Delim::Brace;
+        let call = self.parse_macro_call()?;
+        let has_braces = call.delim == Delim::Brace;
         let is_last = self.at(&TokenKind::RBrace);
         let is_stmt = match self.cur().kind {
             TokenKind::Dot | TokenKind::Question => false,
@@ -220,13 +218,12 @@ impl<'a> Parser<'a> {
         if self.skip_macros {
             return Ok(true);
         }
-        let span = start.merge(end);
         let first = body.stmts.len();
-        let value = match self.invoke_macro(&segs, args, span)? {
-            Invoked::Std(name, args) => Some(self.eval_std_macro(name, args, span)?),
+        let value = match self.invoke_macro(&call)? {
+            Invoked::Std(name) => Some(self.eval_std_macro(name, call.args, call.site.span)?),
             // Without braces, the last one is an expression.
             Invoked::Expansion(sub) if is_last && !has_braces => {
-                sub.parse_optional_expansion(&segs)?
+                sub.parse_optional_expansion(&call.path)?
             }
             Invoked::Expansion(mut sub) => {
                 sub.enter_block();
@@ -822,9 +819,7 @@ impl<'a> Parser<'a> {
         }
         if !self.skip_macros && self.at_macro_call() {
             let save = self.cursor.mark();
-            let (segs, start) = self.parse_simple_path()?;
-            self.expect(&TokenKind::Bang)?;
-            let (_, args, end) = self.parse_delim_group()?;
+            let call = self.parse_macro_call()?;
             let is_whole = matches!(
                 self.cur().kind,
                 TokenKind::Comma
@@ -835,10 +830,11 @@ impl<'a> Parser<'a> {
                     | TokenKind::FragClose(FragGroup::Expr)
             );
             if is_whole {
-                let span = start.merge(end);
-                let elem = match self.invoke_macro(&segs, args, span)? {
-                    Invoked::Std(name, args) => Some(self.eval_std_macro(name, args, span)?),
-                    Invoked::Expansion(sub) => sub.parse_optional_expansion(&segs)?,
+                let elem = match self.invoke_macro(&call)? {
+                    Invoked::Std(name) => {
+                        Some(self.eval_std_macro(name, call.args, call.site.span)?)
+                    }
+                    Invoked::Expansion(sub) => sub.parse_optional_expansion(&call.path)?,
                 };
                 return Ok(elem.map(|e| e.with_attrs(attrs)));
             }
@@ -1612,16 +1608,16 @@ impl<'a> Parser<'a> {
         let (mut segs, mut pspan) = self.parse_simple_path()?;
 
         if self.at(&TokenKind::Bang) && self.peek(1).kind.is_open_delim().is_some() {
-            self.bump();
-            let (_, args, end) = self.parse_delim_group()?;
-            let span = pspan.merge(end);
+            let span = pspan;
+            let call = self.finish_macro_call(segs, CallSite { span, context })?;
+            let span = call.site.span;
             if self.skip_macros {
                 let kind = ExprKind::Tuple(Vec::new());
                 return Ok(Expr { kind, span });
             }
-            return match self.invoke_macro(&segs, args, span)? {
-                Invoked::Std(name, args) => self.eval_std_macro(name, args, span),
-                Invoked::Expansion(sub) => sub.parse_expansion(&segs, Self::parse_expr),
+            return match self.invoke_macro(&call)? {
+                Invoked::Std(name) => self.eval_std_macro(name, call.args, span),
+                Invoked::Expansion(sub) => sub.parse_expansion(&call.path, Self::parse_expr),
             };
         }
 
@@ -1776,6 +1772,7 @@ impl<'a> Parser<'a> {
                         | Kw::SelfUpper
                         | Kw::Super
                         | Kw::Crate
+                        | Kw::DollarCrate
                         | Kw::If
                         | Kw::Match
                         | Kw::Loop

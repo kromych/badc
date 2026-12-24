@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::{MAX_RECURSION_LIMIT, Parser};
 use crate::rust::ast::*;
-use crate::rust::diag::{Phase, RustError};
+use crate::rust::diag::RustError;
 use crate::rust::span::Span;
 use crate::rust::token::{Kw, Token, TokenKind};
 
@@ -295,48 +295,13 @@ impl Parser<'_> {
             self.bump();
             return Ok(AttrMeta::Int(value as i64));
         }
-        let _ = self.eat(&TokenKind::ColonColon);
-        let name = match &self.cur().kind {
-            TokenKind::Ident(s) => {
-                let n = s.clone();
+        let full_name = match self.cur().kind {
+            TokenKind::Kw(kw @ (Kw::True | Kw::False | Kw::Unsafe)) => {
                 self.bump();
-                n
+                String::from(kw.as_str())
             }
-            TokenKind::Kw(k) => {
-                let n = String::from(k.as_str());
-                self.bump();
-                n
-            }
-            _ => {
-                return Err(RustError::new(
-                    Phase::Parse,
-                    self.cur().span,
-                    format!(
-                        "expected attribute meta item, found `{}`",
-                        self.cur().kind.to_source_string()
-                    ),
-                ));
-            }
+            _ => self.parse_simple_path()?.0.join("::"),
         };
-        // Skip optional path segments like `clippy::foo`.
-        let mut full_name = name;
-        while self.eat(&TokenKind::ColonColon) {
-            let seg = match &self.cur().kind {
-                TokenKind::Ident(s) => {
-                    let n = s.clone();
-                    self.bump();
-                    n
-                }
-                TokenKind::Kw(k) => {
-                    let n = String::from(k.as_str());
-                    self.bump();
-                    n
-                }
-                _ => break,
-            };
-            full_name.push_str("::");
-            full_name.push_str(&seg);
-        }
         if self.eat(&TokenKind::Eq) {
             let val = match self.cur().kind.clone() {
                 TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
@@ -419,6 +384,7 @@ impl Parser<'_> {
                     | "derive"
                     | "derive_const"
                     | "proc_macro_derive"
+                    | "attributes"
                     | "link"
                     | "inline"
                     | "packed"

@@ -40,6 +40,9 @@ impl Sema {
         mod_id: usize,
         self_ty: Option<TypeId>,
     ) -> Result<TypeId, RustError> {
+        if crate::rust::next() {
+            return self.declared_type(ty, mod_id, self_ty);
+        }
         match &ty.kind {
             TypeExprKind::Never => Ok(TY_NEVER),
             TypeExprKind::Infer => Err(RustError::new(

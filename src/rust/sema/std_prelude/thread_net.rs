@@ -1453,11 +1453,11 @@ pub mod net {
                 SocketAddr::V6(a) => IpAddr::V6(*a.ip()),
             }
         }
-        pub fn set_ip(&mut self, new_ip: IpAddr) {
+        pub const fn set_ip(&mut self, new_ip: IpAddr) {
             let p = self.port();
             *self = SocketAddr::new(new_ip, p);
         }
-        pub fn set_port(&mut self, new_port: u16) {
+        pub const fn set_port(&mut self, new_port: u16) {
             match self {
                 SocketAddr::V4(a) => a.port = new_port,
                 SocketAddr::V6(a) => a.port = new_port,

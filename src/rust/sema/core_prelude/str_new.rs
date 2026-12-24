@@ -1554,10 +1554,10 @@ pub mod str {
         i
     }
 
-    pub fn get<I: SliceIndex<str>>(s: &str, index: I) -> Option<&I::Output> {
+    pub const fn get<I: SliceIndex<str>>(s: &str, index: I) -> Option<&I::Output> {
         index.get(s)
     }
-    pub fn get_mut<I: SliceIndex<str>>(s: &mut str, index: I) -> Option<&mut I::Output> {
+    pub const fn get_mut<I: SliceIndex<str>>(s: &mut str, index: I) -> Option<&mut I::Output> {
         index.get_mut(s)
     }
     pub unsafe fn get_unchecked<I: SliceIndex<str>>(s: &str, index: I) -> &I::Output {
@@ -1838,7 +1838,7 @@ pub mod str {
         if end <= s.len() { Some(crate::range::Range { start, end }) } else { None }
     }
 
-    pub fn replace<P: Pattern>(s: &str, from: P, to: &str) -> String {
+    pub const fn replace<P: Pattern>(s: &str, from: P, to: &str) -> String {
         replacen(s, from, to, usize::MAX)
     }
     pub fn replacen<P: Pattern>(s: &str, pat: P, to: &str, count: usize) -> String {

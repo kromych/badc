@@ -1082,7 +1082,7 @@ impl Sema {
                             Some((target_ty, String::from(const_name))),
                             &cv,
                             cty,
-                            cdecl.init.clone(),
+                            Expr::clone(&cdecl.init),
                             imp_mod,
                             Some(target_ty),
                             Some(subst),

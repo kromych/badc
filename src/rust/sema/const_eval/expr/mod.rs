@@ -15,6 +15,7 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::{FnHead, HirReloc};
 use crate::rust::sema::Sema;
+use crate::rust::sema::typeck::defs::Scope;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
@@ -22,16 +23,7 @@ mod calls;
 mod paths;
 
 impl Sema {
-    /// Makes sure that the layout of `ty` is known, which it is not as long as it depends on a
-    /// constant without a value.
-    pub(super) fn demand_layout(&mut self, ty: TypeId, span: Span) -> Result<(), RustError> {
-        match self.types.lay_out(ty) {
-            true => Ok(()),
-            false => Err(self.unknown_size(ty, span)),
-        }
-    }
-
-    fn unknown_size(&self, ty: TypeId, span: Span) -> RustError {
+    pub(in crate::rust::sema) fn unknown_size(&self, ty: TypeId, span: Span) -> RustError {
         let name = self.types.type_name(ty);
         let msg = format!("the size of `{name}` depends on this expression");
         RustError::new(Phase::Sema, span, msg)
@@ -94,6 +86,18 @@ impl Sema {
         mod_id: usize,
         self_ty: Option<TypeId>,
     ) -> Result<(ConstVal, TypeId), RustError> {
+        if crate::rust::next() {
+            let Some(ty) = expected_ty else {
+                let message = "the type of the constant is not known";
+                return Err(RustError::new(Phase::Sema, expr.span, message));
+            };
+            let scope = Rc::new(Scope {
+                mod_id,
+                self_ty: self_ty.map(|t| self.ty_of(t)),
+                ..Scope::default()
+            });
+            return Ok((self.expr_value(expr, ty, scope)?, ty));
+        }
         debug_assert!(self.types.take_asked_early().is_none());
         self.const_eval_depth += 1;
         let res = self.eval_const_expr_inner(expr, expected_ty, mod_id, self_ty);

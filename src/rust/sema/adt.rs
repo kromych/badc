@@ -13,6 +13,7 @@ use super::typeck::defs::{CtorKind, Res};
 use super::typeck::ty::AdtId;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 use crate::rust::types::*;
 
 /// What a struct or union consists of, or a variant of an enum.
@@ -21,10 +22,11 @@ pub(crate) struct DeclaredVariant<'a> {
     pub ctor: CtorKind,
     pub fields: Vec<DeclaredField<'a>>,
     pub discriminant: Option<&'a Expr>,
+    pub span: Span,
 }
 
 impl<'a> DeclaredVariant<'a> {
-    fn new(name: &'a str, kind: &'a StructKind, discriminant: Option<&'a Expr>) -> Self {
+    fn new(name: &'a str, kind: &'a StructKind) -> Self {
         let ctor = match kind {
             StructKind::Unit => CtorKind::Unit,
             StructKind::Tuple(_) => CtorKind::Tuple,
@@ -35,7 +37,8 @@ impl<'a> DeclaredVariant<'a> {
             name,
             ctor,
             fields,
-            discriminant,
+            discriminant: None,
+            span: Span::DUMMY,
         }
     }
 }
@@ -44,21 +47,39 @@ impl GenericTypeTemplate {
     /// The variants of an enum, the only one of a struct or a union, none of an alias.
     pub(crate) fn variants(&self) -> Vec<DeclaredVariant<'_>> {
         match &self.kind {
-            GenericTypeKind::Struct(d) => vec![DeclaredVariant::new(&d.name, &d.kind, None)],
+            GenericTypeKind::Struct(d) => vec![DeclaredVariant::new(&d.name, &d.kind)],
             GenericTypeKind::Union(d) => vec![DeclaredVariant {
                 name: &d.name,
                 ctor: CtorKind::Named,
                 fields: d.fields.iter().map(DeclaredField::from).collect(),
                 discriminant: None,
+                span: d.span,
             }],
             GenericTypeKind::Enum(d) => {
                 let variants = d.variants.iter();
-                let new = variants
-                    .map(|v| DeclaredVariant::new(&v.name, &v.kind, v.discriminant.as_ref()));
+                let new = variants.map(|v| DeclaredVariant {
+                    discriminant: v.discriminant.as_ref(),
+                    span: v.span,
+                    ..DeclaredVariant::new(&v.name, &v.kind)
+                });
                 new.collect()
             }
             GenericTypeKind::Alias(_) | GenericTypeKind::OpaqueAlias(_) => Vec::new(),
         }
+    }
+
+    /// The index of the variant `name` of an enum.
+    pub(crate) fn variant(&self, name: &str) -> Option<u32> {
+        let GenericTypeKind::Enum(d) = &self.kind else {
+            return None;
+        };
+        let index = d.variants.iter().position(|v| v.name == name);
+        index.map(|i| i as u32)
+    }
+
+    /// The type of the discriminants of an enum.
+    pub(crate) fn discriminant_ty(&self) -> TypeId {
+        self.repr.int_tag.map_or(TY_ISIZE, int_type)
     }
 
     /// The type of the name `name` that this declares, without its fields.
@@ -134,7 +155,7 @@ impl Sema {
                 self.derived_partial_eq.insert(ty);
             }
             self.plain_types.insert(ty, decl);
-            self.pending_types.push(ty);
+            self.pending_types.insert(ty);
             (AdtId::Plain(ty), &mut scope.private_types)
         } else {
             let gid = GenericTypeId(self.generic_types.len() as u32);
@@ -161,6 +182,14 @@ impl Sema {
         match self.mono_type_origin.get(&ty) {
             Some((gid, _)) => Some(&self.generic_types[gid.0 as usize]),
             None => self.plain_types.get(&ty),
+        }
+    }
+
+    /// The names of the variants of an enum without type parameters.
+    pub(super) fn plain_variants(&self, ty: TypeId) -> Option<Vec<String>> {
+        match &self.plain_types.get(&ty)?.kind {
+            GenericTypeKind::Enum(d) => Some(d.variants.iter().map(|v| v.name.clone()).collect()),
+            _ => None,
         }
     }
 
@@ -197,7 +226,7 @@ impl Sema {
                     self.types.complete(id, parts);
                     progress = true;
                 } else {
-                    self.pending_types.push(id);
+                    self.pending_types.insert(id);
                 }
             }
             self.types.lay_out_open();
@@ -238,7 +267,7 @@ impl Sema {
             || self.inherent_consts.len() > found
     }
 
-    fn plain_parts(&mut self, id: TypeId) -> (Parts, Vec<RustError>) {
+    pub(super) fn plain_parts(&mut self, id: TypeId) -> (Parts, Vec<RustError>) {
         let decl = Rc::clone(&self.plain_types[&id]);
         self.declared_parts(id, &decl, |sema, _, ty| {
             sema.resolve_type(ty, decl.mod_id, Some(id))
@@ -290,6 +319,47 @@ impl Sema {
         Err(RustError::new(Phase::Sema, decl.span, msg))
     }
 
+    /// The value of the discriminant that the variant `index` of the enum `id` declares.
+    fn explicit_discriminant(
+        &mut self,
+        id: TypeId,
+        index: usize,
+        value: &Expr,
+        decl: &GenericTypeTemplate,
+    ) -> Res<i128> {
+        let ty = decl.discriminant_ty();
+        let evaluate = |s: &mut Self| {
+            let (value, _) = s.eval_const_expr(value, Some(ty), decl.mod_id, Some(id))?;
+            Ok(value.as_i128().unwrap_or_default())
+        };
+        if !crate::rust::next() {
+            return evaluate(self);
+        }
+        let cycle = |_: &Self| {
+            let message = format!(
+                "cycle detected when evaluating a discriminant of `{}`",
+                decl.name
+            );
+            RustError::new(Phase::Sema, value.span, message)
+        };
+        self.query(|s| &mut s.discriminants, (id, index), cycle, evaluate)
+    }
+
+    /// The discriminant of a variant of the enum `id`, whose layout need not be known.
+    pub(crate) fn discriminant(&mut self, id: TypeId, index: usize) -> Res<i128> {
+        let Some(decl) = self.declaration(id).cloned() else {
+            return Ok(index as i128);
+        };
+        let variants = decl.variants();
+        let explicit = |v: &(usize, &DeclaredVariant<'_>)| v.1.discriminant.is_some();
+        let known = variants.iter().enumerate().take(index + 1).rfind(explicit);
+        let Some((at, value)) = known.and_then(|(i, v)| Some((i, v.discriminant?))) else {
+            return Ok(index as i128);
+        };
+        let first = self.explicit_discriminant(id, at, value, &decl)?;
+        Ok(first.wrapping_add((index - at) as i128))
+    }
+
     /// The fields that `decl` gives its type `id`, without those that cannot be resolved.
     fn declared_parts(
         &mut self,
@@ -298,18 +368,24 @@ impl Sema {
         mut field_ty: impl FnMut(&mut Self, (usize, usize), &TypeExpr) -> Res<TypeId>,
     ) -> (Parts, Vec<RustError>) {
         let is_enum = matches!(decl.kind, GenericTypeKind::Enum(_));
-        let value_ty = decl.repr.int_tag.map_or(TY_ISIZE, int_type);
         let (mut errors, mut variants) = (Vec::new(), Vec::new());
         let mut next: i128 = 0;
+        let max = match self.types.int_kind(decl.discriminant_ty()) {
+            Some(kind) if kind.bits() < 128 => kind.limits().1,
+            _ => i128::MAX,
+        };
         if is_enum {
             self.types.known_variants(id).clear();
         }
         for (v, variant) in decl.variants().into_iter().enumerate() {
             if let Some(e) = variant.discriminant {
-                match self.eval_const_expr(e, Some(value_ty), decl.mod_id, Some(id)) {
-                    Ok((value, _)) => next = value.as_i128().unwrap_or(next),
+                match self.explicit_discriminant(id, v, e, decl) {
+                    Ok(value) => next = value,
                     Err(e) => errors.push(e),
                 }
+            } else if is_enum && next > max {
+                let message = "enum discriminant overflowed";
+                errors.push(RustError::new(Phase::Sema, variant.span, message));
             }
             let mut info = EnumVariantInfo {
                 name: String::from(variant.name),
@@ -321,14 +397,25 @@ impl Sema {
             if is_enum {
                 self.types.known_variants(id).push(info.clone());
             }
-            let count = variant.fields.len();
-            for (f, declared) in variant.fields.into_iter().enumerate() {
+            // The last field decides whether pointers to the type are wide. The types of the
+            // others can depend on the size of such a pointer.
+            let mut declared = variant.fields.into_iter().enumerate();
+            let last = declared.next_back().map(|(f, last)| {
+                let ty = field_ty(self, (v, f), last.ty);
+                if let Ok(ty) = ty {
+                    self.types.set_last_field(id, ty);
+                }
+                (last.name, ty)
+            });
+            for (f, declared) in declared {
                 match field_ty(self, (v, f), declared.ty) {
-                    Ok(ty) if f + 1 == count => {
-                        self.types.set_last_field(id, ty);
-                        info.fields.push(field((declared.name, ty)));
-                    }
                     Ok(ty) => info.fields.push(field((declared.name, ty))),
+                    Err(e) => errors.push(e),
+                }
+            }
+            if let Some((name, ty)) = last {
+                match ty {
+                    Ok(ty) => info.fields.push(field((name, ty))),
                     Err(e) => errors.push(e),
                 }
             }

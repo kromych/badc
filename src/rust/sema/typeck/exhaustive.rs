@@ -15,9 +15,9 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::{HirPat, HirPatKind};
-use crate::rust::sema::const_eval::ConstVal;
+use crate::rust::sema::constant::Constant;
 use crate::rust::span::Span;
-use crate::rust::types::{IntKind, TypeId};
+use crate::rust::types::IntKind;
 
 /// The number of rows that a `match` may visit.
 const MAX_STEPS: usize = 1 << 24;
@@ -187,7 +187,10 @@ pub(super) fn check(cx: &mut Cx<'_>, out: &BodyTypes, decl: &BodyDecl<'_>) -> Re
             c.binding(pat, None, "function argument");
         }
     }
-    c.block(decl.body);
+    match decl.body {
+        Body::Block(b) => c.block(b),
+        Body::Value(e) => c.expr(e),
+    }
     c.found
 }
 
@@ -487,16 +490,11 @@ impl Check<'_, '_> {
         }
     }
 
-    fn constant(&mut self, v: &Value, span: Span) -> Res<(ConstVal, TypeId)> {
+    fn constant(&mut self, v: &Value, span: Span) -> Res<Constant> {
         let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL;
-        let is_closed = |s: &Self, args: &Args| !s.cx.sema.tys.args_have(args, open);
         match v {
-            Value::Const(cv, ty) => Ok((cv.clone(), *ty)),
-            Value::ImplConst(idx, item, args) if is_closed(self, args) => {
-                self.cx.sema.impl_const(*idx, *item, args)
-            }
-            Value::TraitConst(tr, item) if is_closed(self, &tr.args) => {
-                self.cx.sema.trait_const(tr, *item)
+            Value::Const(def, args) if !self.cx.sema.tys.args_have(args, open) => {
+                self.cx.sema.const_value(*def, args)
             }
             _ => {
                 let msg = "constant pattern cannot depend on generic parameters";

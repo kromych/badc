@@ -7,22 +7,20 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::expand::MacroCall;
 use super::item::{has_attr, path_attr};
 use super::{ParseEnv, Parser, Place};
 use crate::rust::ast::*;
 use crate::rust::cursor::Mark;
 use crate::rust::diag::RustError;
 use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope, Unexpanded};
-use crate::rust::span::Span;
 use crate::rust::token::{Kw, Token, TokenKind};
 
 /// An invocation in item position.
 struct Call {
     /// The token stream of the invocation, and where in it the invocation starts.
     at: (u32, Mark),
-    segs: Vec<String>,
-    args: Vec<Token>,
-    span: Span,
+    call: MacroCall,
     /// The place of the invocation, whose textual scope ends before it.
     place: Place,
     after: Unexpanded,
@@ -118,17 +116,14 @@ impl Scan<'_> {
                 }
             }
         } else if p.at_kw(Kw::Mod) {
-            self.module(p, &attrs, is_enabled)?;
+            self.module(p, &attrs, vis, is_enabled)?;
         } else if p.at_macro_call() {
             let at = (p.stream, p.cursor.mark());
-            let (segs, start) = p.parse_simple_path()?;
-            let (args, end) = p.parse_item_macro_args()?;
+            let call = p.parse_item_macro_call()?;
             if is_enabled {
                 let call = Call {
                     at,
-                    segs,
-                    args,
-                    span: start.merge(end),
+                    call,
                     place: p.place.clone(),
                     after: p.place.text.reserve(),
                 };
@@ -137,6 +132,10 @@ impl Scan<'_> {
         } else {
             if is_enabled {
                 self.declare_proc_macros(p, &attrs);
+                if let Some(name) = p.item_name() {
+                    let mut names = self.env.names.borrow_mut();
+                    names.declare_item(p.place.module, name);
+                }
             }
             for nested in p.skip_item()? {
                 if is_enabled {
@@ -155,10 +154,16 @@ impl Scan<'_> {
         &mut self,
         p: &mut Parser<'_>,
         attrs: &[Attr],
+        vis: Vis,
         is_enabled: bool,
     ) -> Result<(), RustError> {
         let start = p.expect_kw(Kw::Mod)?;
         let (name, end) = p.expect_ident()?;
+        if is_enabled {
+            let mut names = self.env.names.borrow_mut();
+            let module = names.child(p.place.module, &name);
+            names.set_vis(module, vis);
+        }
         let (open, is_file) = (p.cursor.mark(), p.eat(&TokenKind::Semi));
         if !is_file {
             p.expect(&TokenKind::LBrace)?;
@@ -219,10 +224,24 @@ impl Scan<'_> {
                 },
                 _ => continue,
             };
+            let helpers = match &attr.args {
+                AttrArgs::List(metas) if kind == MacroKind::Derive => metas.iter().find_map(|m| {
+                    let AttrMeta::List { name, items } = m else {
+                        return None;
+                    };
+                    let words = items.iter().filter_map(|m| match m {
+                        AttrMeta::Word(word) => Some(word.clone()),
+                        _ => None,
+                    });
+                    (name == "attributes").then(|| words.collect())
+                }),
+                _ => None,
+            };
             let mac = MacroRef::Proc(Rc::new(ProcMacro {
                 krate: String::from(krate),
                 function: function.clone(),
                 kind,
+                helpers: helpers.unwrap_or_default(),
             }));
             let mut names = self.env.names.borrow_mut();
             names.declare(p.place.module, name, mac, Vis::Pub);
@@ -231,7 +250,7 @@ impl Scan<'_> {
 
     /// Expands an invocation of a macro in textual scope; others wait for all imports.
     fn call(&mut self, call: Call) {
-        let is_ready = match &call.segs[..] {
+        let is_ready = match &call.call.path[..] {
             [name] => call.place.text.get(name).is_some() && !call.place.text.is_open(name),
             _ => false,
         };
@@ -252,7 +271,8 @@ impl Scan<'_> {
             let mut progress = false;
             for call in core::mem::take(&mut self.calls) {
                 // An earlier invocation may still define the name.
-                let is_open = call.segs.len() == 1 && call.place.text.is_open(&call.segs[0]);
+                let is_open =
+                    matches!(&call.call.path[..], [name] if call.place.text.is_open(name));
                 if is_open && !is_final {
                     waiting.push(call);
                     continue;
@@ -280,9 +300,7 @@ impl Scan<'_> {
     }
 
     fn resolve(&self, call: &Call) -> Option<MacroRef> {
-        let names = self.env.names.borrow();
-        let place = &call.place;
-        names.resolve(place.module, &place.text, &call.segs, MacroKind::Bang)
+        self.env.called_macro(&call.call, &call.place)
     }
 
     /// Scans the expansion of `call` and keeps it for the parse. Gives the call back if its
@@ -297,8 +315,8 @@ impl Scan<'_> {
         let mut place = call.place;
         let p = Parser::new(self.env, Cow::Borrowed(&[]), place.clone());
         // The parse expands the macro again if there is an error, and reports it.
-        if let Ok(Some(expansion)) = p.expand_items(&mac, call.args, call.span) {
-            place.depth += 1;
+        if let Ok(Some(expansion)) = p.expand_items(&mac, &call.call) {
+            place = place.inside_macro();
             if let Some(dirs) = &expansion.dirs {
                 place.dirs = Rc::clone(dirs);
             }

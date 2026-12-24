@@ -14,6 +14,7 @@ pub(crate) mod instance;
 pub(crate) mod lower;
 mod method;
 pub(crate) mod op;
+mod opaque;
 pub(crate) mod owner;
 mod pat;
 mod path;

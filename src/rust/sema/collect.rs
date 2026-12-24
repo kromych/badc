@@ -3,10 +3,13 @@
 
 use alloc::collections::BTreeSet;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::constant::ConstId;
+use super::declare::Role;
 use super::generics::*;
 use super::resolve::{
     attr_str, extract_link_attrs, extract_link_lib_and_kind, fn_head, has_attr, is_test_attr,
@@ -20,7 +23,11 @@ use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
 use crate::rust::names;
+use crate::rust::span::Span;
 use crate::rust::types::*;
+
+/// The length of the longest chain of imports of one name.
+const MAX_ROUNDS: usize = 1000;
 
 impl Sema {
     /// Collects the items of `blocks`, each into a scope of its own inside `mod_id`.
@@ -64,7 +71,8 @@ impl Sema {
                     let TypeAliasDecl { name, generics, ty } = __ta.as_ref();
                     // Resolve TAIT (`pub type Foo<T> = Outer<impl Trait>;`) using any same-module
                     // `#[define_opaque(Foo)]` function's concrete return constructor type args.
-                    let (eff_ty, is_opaque_tait) = if super::type_expr_has_impl_trait(ty) {
+                    let is_guessed = !crate::rust::next() && super::type_expr_has_impl_trait(ty);
+                    let (eff_ty, is_opaque_tait) = if is_guessed {
                         fn replace_first_impl_trait(te: &TypeExpr, repl: &TypeExpr) -> TypeExpr {
                             match &te.kind {
                                 TypeExprKind::ImplTrait(_) | TypeExprKind::ImplFn(_) => {
@@ -171,7 +179,7 @@ impl Sema {
                     } else {
                         (ty.clone(), false)
                     };
-                    if !generics.is_empty() {
+                    if !generics.is_empty() || crate::rust::next() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
                         let kind = if is_opaque_tait {
                             GenericTypeKind::OpaqueAlias(eff_ty)
@@ -206,6 +214,14 @@ impl Sema {
                     if matches!(item.vis, Vis::Private) {
                         self.modules[mod_id].private_consts.insert(c.name.clone());
                     }
+                    if crate::rust::next() {
+                        let id = self.constants.declare(mod_id, c);
+                        if c.name != "_" {
+                            let named = &mut self.modules[mod_id].const_items;
+                            named.insert(c.name.clone(), id);
+                        }
+                        continue;
+                    }
                     self.pending_consts.push(PendingConst {
                         mod_id,
                         self_ty: None,
@@ -234,19 +250,25 @@ impl Sema {
                     self.modules[mod_id]
                         .statics
                         .insert(s.name.clone(), (gid, TY_UNIT));
-                    self.pending_statics.push(PendingStatic {
-                        mod_id,
-                        global_id: gid,
-                        decl: s.as_ref().clone(),
-                        is_extern: false,
-                    });
+                    if crate::rust::next() {
+                        self.constants.declare_static(gid, mod_id, s);
+                    } else {
+                        self.pending_statics.push(PendingStatic {
+                            mod_id,
+                            global_id: gid,
+                            decl: s.as_ref().clone(),
+                            is_extern: false,
+                        });
+                    }
                     if has_attr(&item.attrs, "global_allocator") {
                         self.global_allocator_static = Some(gid);
                     }
                 }
                 ItemKind::Fn(f) => {
-                    if !f.generics.is_empty() {
+                    if !f.generics.is_empty() || crate::rust::next() {
                         let gid = GenericFnId(self.generic_fns.len() as u32);
+                        self.roles
+                            .extend(self.role_of(mod_id, f, &item.attrs).map(|r| (gid, r)));
                         self.generic_fns.push(GenericFnTemplate {
                             mod_id,
                             name: f.name.clone(),
@@ -312,6 +334,11 @@ impl Sema {
                                     link_kind,
                                 });
                                 self.modules[mod_id].extern_fns.insert(ef.name.clone(), eid);
+                                if crate::rust::next() {
+                                    let decl = Rc::new(ef.as_ref().clone());
+                                    self.extern_decls.push((mod_id, decl));
+                                    continue;
+                                }
                                 self.pending_extern_fns.push(PendingExternFn {
                                     mod_id,
                                     id: eid,
@@ -337,6 +364,10 @@ impl Sema {
                                 self.modules[mod_id]
                                     .statics
                                     .insert(es.name.clone(), (gid, TY_UNIT));
+                                if crate::rust::next() {
+                                    self.constants.declare_static(gid, mod_id, es);
+                                    continue;
+                                }
                                 self.pending_statics.push(PendingStatic {
                                     mod_id,
                                     global_id: gid,
@@ -449,6 +480,44 @@ impl Sema {
         }
     }
 
+    /// The constant item that `path` names in the module `mod_id`.
+    fn const_item_path(&self, path: &[String], mut mod_id: usize) -> Option<ConstId> {
+        let (name, owner) = path.split_last()?;
+        if !owner.is_empty() {
+            mod_id = self.resolve_module_path(owner, mod_id)?;
+            return self.modules[mod_id].const_items.get(name).copied();
+        }
+        let name = names::written(name);
+        loop {
+            let module = &self.modules[mod_id];
+            match (module.const_items.get(name), module.parent) {
+                (Some(&id), _) => return Some(id),
+                (None, Some(parent)) if module.is_transparent_scope => mod_id = parent,
+                _ => return None,
+            }
+        }
+    }
+
+    /// What the program needs the function for, if its attributes say so.
+    fn role_of(&self, mod_id: usize, f: &FnDecl, attrs: &[Attr]) -> Option<Role> {
+        if !crate::rust::next() {
+            return None;
+        }
+        if has_attr(attrs, "panic_handler") {
+            return Some(Role::PanicHandler);
+        }
+        let module = &self.modules[mod_id];
+        let is_test = is_test_attr(attrs) && !module.is_transparent_scope;
+        is_test.then(|| Role::Test {
+            name: match module.path_prefix.as_str() {
+                "" => f.name.clone(),
+                prefix => format!("{prefix}::{}", f.name),
+            },
+            should_panic: has_attr(attrs, "should_panic"),
+            ignored: has_attr(attrs, "ignore"),
+        })
+    }
+
     pub(super) fn reserve_fn(
         &mut self,
         mod_id: usize,
@@ -503,11 +572,15 @@ impl Sema {
         }
     }
 
+    /// Binds the names of the imports. One that names another import needs a round after it.
     pub(super) fn resolve_uses(&mut self) {
         let uses = core::mem::take(&mut self.pending_uses);
         let mut prefix = Vec::with_capacity(8);
-        for _ in 0..16 {
-            let mut changed = false;
+        let mut changed = true;
+        // The old checker has more rounds after each of its passes.
+        let rounds = if crate::rust::next() { MAX_ROUNDS } else { 16 };
+        for _ in 0..rounds {
+            changed = false;
             for u in &uses {
                 prefix.clear();
                 self.apply_use_tree(u.mod_id, &mut prefix, &u.tree, u.is_pub, &mut changed);
@@ -515,6 +588,11 @@ impl Sema {
             if !changed {
                 break;
             }
+        }
+        if changed && crate::rust::next() {
+            let message = "the imports of the program name one another without an end";
+            let error = RustError::new(Phase::Sema, Span::DUMMY, message);
+            self.errors.push(error);
         }
         self.pending_uses = uses;
     }
@@ -541,13 +619,13 @@ impl Sema {
             UseTree::Glob => {
                 // `use Enum::*;` (concrete or generic) or `use mod_path::*;`
                 if let Some(ty) = self.resolve_type_path(prefix, mod_id, None)
-                    && let TypeKind::Enum(e) = self.types.get(ty).clone()
+                    && let Some(variants) = self.plain_variants(ty)
                 {
                     let dst = &mut self.modules[mod_id];
-                    for (vi, v) in e.variants.iter().enumerate() {
-                        if !dst.enum_variants.contains_key(&v.name) {
-                            dst.enum_variants.insert(v.name.clone(), (ty, vi));
-                            dst.glob_variants.insert(v.name.clone());
+                    for (index, name) in variants.into_iter().enumerate() {
+                        if !dst.enum_variants.contains_key(&name) {
+                            dst.enum_variants.insert(name.clone(), (ty, index));
+                            dst.glob_variants.insert(name);
                             *changed = true;
                         }
                     }
@@ -620,6 +698,15 @@ impl Sema {
                         }
                         if !dst.consts.contains_key(k) {
                             dst.consts.insert(k.clone(), v.clone());
+                            *changed = true;
+                        }
+                    }
+                    for (k, &v) in &src.const_items {
+                        if !can_see_priv && src.private_consts.contains(k) {
+                            continue;
+                        }
+                        if !dst.const_items.contains_key(k) {
+                            dst.const_items.insert(k.clone(), v);
                             *changed = true;
                         }
                     }
@@ -741,6 +828,7 @@ impl Sema {
                         let gfid = self.modules[tm].generic_fns.get(last).copied();
                         let eid = self.modules[tm].extern_fns.get(last).copied();
                         let cv = self.modules[tm].consts.get(last).cloned();
+                        let ci = self.modules[tm].const_items.get(last).copied();
                         let st = self.modules[tm]
                             .statics
                             .get(last)
@@ -845,6 +933,12 @@ impl Sema {
                             dst.consts.insert(String::from(bind_name), v);
                             *changed = true;
                         }
+                        if let Some(v) = ci
+                            && dst.const_items.get(bind_name) != Some(&v)
+                        {
+                            dst.const_items.insert(String::from(bind_name), v);
+                            *changed = true;
+                        }
                         if let Some(v) = st
                             && dst.statics.get(bind_name) != Some(&v)
                         {
@@ -880,8 +974,8 @@ impl Sema {
                         // Parent path is not a module; check enum/generic-enum variants,
                         // inherent consts/methods, and `char::*` items.
                         if let Some(ty) = self.resolve_type_path(parent_segs, mod_id, None) {
-                            if let TypeKind::Enum(e) = self.types.get(ty)
-                                && let Some(idx) = e.variants.iter().position(|v| v.name == *last)
+                            if let Some(variants) = self.plain_variants(ty)
+                                && let Some(idx) = variants.iter().position(|v| v == last)
                                 && self.modules[mod_id].enum_variants.get(bind_name)
                                     != Some(&(ty, idx))
                             {
@@ -1017,6 +1111,14 @@ impl Sema {
                         self.modules[mod_id]
                             .consts
                             .insert(String::from(bind_name), cv);
+                        *changed = true;
+                    }
+                    if let Some(id) = self.const_item_path(prefix, mod_id)
+                        && self.modules[mod_id].const_items.get(bind_name) != Some(&id)
+                    {
+                        self.modules[mod_id]
+                            .const_items
+                            .insert(String::from(bind_name), id);
                         *changed = true;
                     }
                     if let Some(st) = self.resolve_static_path(prefix, mod_id)
@@ -1200,7 +1302,7 @@ impl Sema {
                     block: alloc::rc::Rc::new(imp.block),
                     is_derived: false,
                 });
-            } else if !imp.block.generics.is_empty() {
+            } else if !imp.block.generics.is_empty() || crate::rust::next() {
                 // Register generic inherent impls early so associated constants on
                 // monomorphized generic type aliases (e.g. `ri8<-25, 25>::MAX`)
                 // are available during Pass 2 (`resolve_type_aliases`).

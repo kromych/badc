@@ -4,6 +4,7 @@ use super::super::FnSig;
 use super::super::async_lower::AsyncFutureInfo;
 use super::super::generics::MonoArg;
 use super::super::resolve::{has_attr, inline_of};
+use super::super::typeck::body::Body;
 use super::super::typeck::capture::Mode;
 use super::super::typeck::defs::ClosureDef;
 use super::super::typeck::ty::{Arg, TyKind};
@@ -34,6 +35,13 @@ impl Sema {
         let Some(owner) = self.closure_def(id)?.owner else {
             return Ok(());
         };
+        if self
+            .body_of(self.def(owner))
+            .is_some_and(|(_, b)| matches!(b, Body::Value(_)))
+        {
+            // The closure exists only because its constant was lowered.
+            return Ok(());
+        }
         let f = self.fn_instance(owner, args)?;
         if let Some(pf) = self.discarded_pending_fns.remove(&f) {
             self.mono_worklist.push_back(pf);

@@ -120,7 +120,7 @@ mod __range {
     }
 
     impl<T: Clone> Bound<&T> {
-        pub fn cloned(self) -> Bound<T> {
+        pub const fn cloned(self) -> Bound<T> {
             self.map(T::clone)
         }
     }
@@ -266,7 +266,7 @@ mod __range {
 
     impl<Idx: PartialOrd<Idx>> Range<Idx> {
         #[inline]
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             !(self.start < self.end)
         }
     }
@@ -292,14 +292,14 @@ mod __range {
         }
 
         #[inline]
-        pub fn into_inner(self) -> (Idx, Idx) {
+        pub const fn into_inner(self) -> (Idx, Idx) {
             (self.start, self.end)
         }
     }
 
     impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> {
         #[inline]
-        pub fn contains<U>(&self, item: &U) -> bool
+        pub const fn contains<U>(&self, item: &U) -> bool
         where
             Idx: PartialOrd<U>,
             U: ?Sized + PartialOrd<Idx>,
@@ -308,7 +308,7 @@ mod __range {
         }
 
         #[inline]
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             self.exhausted || !(self.start <= self.end)
         }
     }
@@ -802,14 +802,14 @@ pub mod range {
 
     impl<Idx: PartialOrd<Idx>> Range<Idx> {
         #[inline]
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             !(self.start < self.end)
         }
     }
 
     impl<Idx: PartialOrd<Idx>> RangeInclusive<Idx> {
         #[inline]
-        pub fn is_empty(&self) -> bool {
+        pub const fn is_empty(&self) -> bool {
             !(self.start <= self.last)
         }
     }

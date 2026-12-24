@@ -1134,6 +1134,29 @@ pub fn main() u8 {
 }
 
 #[test]
+fn c_pointer_access_does_not_propagate_the_null_address_to_the_pointee() {
+    run_zig_both(
+        r#"
+fn read(p: [*c]const u8, n: usize) u8 {
+    const s = p[0..n];
+    if (@TypeOf(s) != []const u8) return 1;
+    if (@TypeOf(&p.*) != *const u8) return 2;
+    if (@TypeOf(p[0..1]) != *const [1]u8) return 3;
+    if (@TypeOf(&@as(*allowzero u8, @ptrFromInt(1)).*) != *allowzero u8) return 4;
+    return s[0];
+}
+pub fn main() u8 {
+    const p: [*c]const u8 = "a";
+    if (comptime @TypeOf(&p.*) != *const u8) return 5;
+    if (comptime @TypeOf(p[0..1]) != *const [1]u8) return 6;
+    return read("a", 1);
+}
+"#,
+        97,
+    );
+}
+
+#[test]
 fn reified_pointer_attributes_keep_the_c_null_address_and_typed_null_sentinel() {
     run_zig_both(
         r#"

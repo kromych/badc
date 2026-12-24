@@ -90,7 +90,9 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - `--zig-test` builds a runner for the reachable `test` declarations.
   Semantic analysis reports errors across the suite without the usual
   32-error limit. `--zig-test-filter=<text>` selects named tests containing
-  the text and keeps unnamed tests. See the [upstream behavior suite](../../demos/zig/README.md#zigs-behavior-suite).
+  the text and keeps unnamed tests. The [upstream behavior suite](../../demos/zig/README.md#zigs-behavior-suite)
+  runs directly under `--zig-test` with Zig 0.17.1's standard library
+  and test runner.
 - `--zig-test-runner=<path>`: the root module of a `--zig-test` build, which
   runs the tests through `builtin.test_functions`; with `--zig-std`, Zig's
   `compiler/test_runner.zig` is the default.

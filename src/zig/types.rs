@@ -166,7 +166,8 @@ impl PtrTypeInfo {
         PlaceAttrs {
             is_const: self.is_const,
             is_volatile: self.is_volatile,
-            is_allowzero: self.is_allowzero,
+            // A C pointer admits zero, but accessing its pointee requires a nonzero address.
+            is_allowzero: self.is_allowzero && self.size != PtrSize::C,
             align: self.align.map(u64::from),
             packed: self.packed,
         }

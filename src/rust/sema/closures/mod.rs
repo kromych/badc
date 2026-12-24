@@ -2904,6 +2904,7 @@ impl<'a> BodyChecker<'a> {
                     file: self.file,
                     trait_id: Some(clone_tid),
                     resolved_target: Some(env_ty),
+                    is_derived: false,
                     block: alloc::rc::Rc::new(ImplBlock {
                         is_negative: false,
                         is_default: false,

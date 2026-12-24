@@ -1332,9 +1332,6 @@ impl Sema {
                 span: D,
             }
         });
-        if name == "Clone" {
-            self.derived_clone_impls.insert(self.trait_impls.len());
-        }
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,
             file: pd.file,
@@ -1351,6 +1348,7 @@ impl Sema {
                 items: items.into_iter().collect(),
                 span: D,
             }),
+            is_derived: true,
         });
     }
 }

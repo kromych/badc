@@ -38,12 +38,14 @@ impl Join {
 }
 
 impl Cx<'_> {
-    /// `ty` with its outermost constructor known, if the obligations determine it.
+    /// `ty` as far as the obligations determine it.
     pub fn structural(&mut self, ty: Ty) -> Res<Ty> {
-        if self.is_var(ty) && !self.pending.is_empty() {
-            self.solve()?;
+        let ty = self.resolve(ty);
+        if self.pending.is_empty() || !self.sema.tys.has(ty, HAS_VAR) {
+            return Ok(ty);
         }
-        Ok(self.shallow(ty))
+        self.solve()?;
+        Ok(self.resolve(ty))
     }
 
     pub fn known(&mut self, ty: Ty) -> Res<Ty> {

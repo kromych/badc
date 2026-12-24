@@ -321,7 +321,7 @@ impl Checker<'_> {
                 let AssocItem::Fn(def) = found.item else {
                     return self.err("`write_fmt` is not a function");
                 };
-                self.complete_args(def, &found.args, &[])?;
+                self.complete_assoc(def, &found.args, &[])?;
                 let info = self.sema.def_info(def)?;
                 let (_, ret) = self.instantiate_sig(&info.sig, &found.args);
                 let args = found.args.into();
@@ -708,7 +708,7 @@ impl Checker<'_> {
         let AssocItem::Fn(def) = found.item else {
             return self.err("the item is not a method");
         };
-        self.complete_args(def, &found.args, &m.ty_args)?;
+        self.complete_assoc(def, &found.args, &m.ty_args)?;
         let info = self.sema.def_info(def)?;
         let (params, ret) = self.instantiate_sig(&info.sig, &found.args);
         let args = found.args.into();

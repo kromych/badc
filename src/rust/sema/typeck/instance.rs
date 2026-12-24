@@ -16,6 +16,8 @@ use super::infer::parts;
 use super::select::*;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
 use crate::rust::types::TypeId;
 
 /// The nesting of types that need each other beyond which an instance is an error.
@@ -282,6 +284,33 @@ impl Sema {
         let providers = &mut self.defs.instances.providers;
         providers.insert(tr.clone(), found.clone());
         Ok(found)
+    }
+
+    /// The impls of the trait for the struct, enum, or union `ty`, whatever its arguments are.
+    pub(crate) fn declared_impls(&mut self, trait_id: TraitId, ty: TypeId) -> Vec<usize> {
+        let ty = self.ty_of(ty);
+        match self.head_of(ty) {
+            Some(head @ Head::Adt(_)) => self.impls_for(trait_id, Some(head), false),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The method of a trait of `core`, by the names of the module, the trait, and the method.
+    pub(crate) fn core_method(&mut self, path: (&str, &str, &str)) -> Res<DefId> {
+        let (module, name, method) = path;
+        let found = self.core_trait_id(module, name);
+        let Some((t, item)) = found.and_then(|t| Some((t, self.trait_item(t, method)?))) else {
+            let message = format!("missing `core::{module}::{name}::{method}`");
+            return Err(RustError::new(Phase::Sema, Span::DUMMY, message));
+        };
+        Ok(self.def_id(Def::Trait(t, item)))
+    }
+
+    /// The function that is this method of a trait of `core` for the type `ty`.
+    pub(crate) fn core_method_of(&mut self, path: (&str, &str, &str), ty: TypeId) -> Res<FnId> {
+        let def = self.core_method(path)?;
+        let args: Args = Rc::new([Arg::Ty(self.ty_of(ty))]);
+        self.fn_value(def, &args)
     }
 
     /// The function that `def` is for the concrete arguments `args`.

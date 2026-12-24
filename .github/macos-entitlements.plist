@@ -5,7 +5,7 @@
 	<!-- The JIT maps its code with MAP_JIT (src/badc_backend/jit/jit_impl.rs). -->
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
-	<!-- --jit opens the dylibs a program's bindings and -l name, which need
+	<!-- The JIT opens the dylibs a program's bindings and -l name, which need
 	     not be signed by Apple or by this team. -->
 	<key>com.apple.security.cs.disable-library-validation</key>
 	<true/>

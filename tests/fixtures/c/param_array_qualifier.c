@@ -1,8 +1,8 @@
 // C99 6.7.5.3p7 + 6.7.5.2p1: `[`'s contents inside a parameter
 // declarator may carry `static` and / or any type qualifier
 // (`const` / `volatile` / `restrict`) before the dimension
-// expression. The keywords are hints to the compiler; badc
-// records the dimension as if they were absent and continues.
+// expression. The qualifiers apply to the adjusted pointer, so
+// each use of xs in sum_volatile reads a volatile pointer.
 
 static int sum_static(int xs[static 3]) {
     return xs[0] + xs[1] + xs[2];

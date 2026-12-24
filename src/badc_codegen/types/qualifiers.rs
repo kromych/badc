@@ -212,6 +212,13 @@ impl QualifierTable {
         (q & C != 0, q & V != 0, q & A != 0)
     }
 
+    /// The prototype dump omits a parameter's own `restrict`, which
+    /// governs accesses in the definition (C17 6.7.3.1). A pointee's
+    /// `restrict` is part of the type the probe must check.
+    pub(super) fn prototype_param_ty(&self, ty: i64) -> i64 {
+        self.change(ty, ptr_depth_of(ty), R, 0)
+    }
+
     pub(crate) fn unqualified_at_level(&self, ty: i64, level: i64) -> i64 {
         self.change(ty, level, C | V | R | A, 0)
     }

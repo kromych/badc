@@ -852,6 +852,8 @@ impl QualifierTable {
 #[derive(Clone, Copy)]
 pub(crate) enum TypeText<'a> {
     Spelling,
+    /// The address type for a C prototype compatibility probe.
+    Prototype,
     Class(&'a core::cell::RefCell<alloc::vec::Vec<usize>>),
 }
 
@@ -864,7 +866,7 @@ impl QualifierTable {
         how: TypeText,
     ) -> alloc::string::String {
         match how {
-            TypeText::Spelling => self.format_type(ty, structs),
+            TypeText::Spelling | TypeText::Prototype => self.format_type(ty, structs),
             TypeText::Class(open) => self.type_class(ty, structs, open),
         }
     }
@@ -1126,7 +1128,7 @@ impl QualifierTable {
             level = f.ret.as_ref().map(|(r, d)| (&**r, *d));
         }
         let ret = match how {
-            TypeText::Spelling => ret,
+            TypeText::Spelling | TypeText::Prototype => ret,
             TypeText::Class(_) => self.unqualified_version_ty(ret),
         };
         alloc::format!("{} {decl}", self.type_text(ret, structs, how))
@@ -1181,6 +1183,7 @@ impl QualifierTable {
             .map(|(i, &t)| {
                 let t = match how {
                     TypeText::Spelling => t,
+                    TypeText::Prototype => self.prototype_param_ty(t),
                     TypeText::Class(_) => self.unqualified_version_ty(t),
                 };
                 match p.fn_type(i) {

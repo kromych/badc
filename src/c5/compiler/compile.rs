@@ -696,11 +696,13 @@ impl Compiler {
                 && s.fn_type.params.prototyped
                 && !s.name.is_empty()
         });
+        let prototype = |tag, f: &crate::badc_codegen::symbol::FnType, depth| {
+            self.quals
+                .fn_type_text_as(tag, f, depth, &structs, types::TypeText::Prototype)
+        };
         let mut out = Vec::new();
         for s in functions {
-            let mut text =
-                self.quals
-                    .fn_type_spelling(self.ptr_level(s.type_), &s.fn_type, 1, &structs);
+            let mut text = prototype(self.ptr_level(s.type_), &s.fn_type, 1);
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
@@ -742,13 +744,8 @@ impl Compiler {
             let tagged = (types::is_struct_ty(ty) && types::struct_ptr_depth(ty) == 0)
                 || (types::enum_id_of(ty).is_some() && types::ptr_depth_of(ty) == 0);
             let mut text = match (self.symbol_fn(idx), s.array_size) {
-                (Some((f, _)), 0) if s.is_function_type => {
-                    self.quals.fn_type_spelling(ty, &f, 1, &structs)
-                }
-                (Some((f, depth)), 0) => {
-                    self.quals
-                        .fn_type_spelling(self.ptr_level(ty), &f, depth + 1, &structs)
-                }
+                (Some((f, _)), 0) if s.is_function_type => prototype(ty, &f, 1),
+                (Some((f, depth)), 0) => prototype(self.ptr_level(ty), &f, depth + 1),
                 (Some(_), _) => continue,
                 (None, 0) if tagged => continue,
                 (None, 0) => alloc::format!("{}*", self.quals.format_type(ty, &structs)),
@@ -783,12 +780,7 @@ impl Compiler {
                     (0, 0) => alloc::format!("{elem}*"),
                     (0, n) if n < 0 => alloc::format!("{elem} (*)[]"),
                     (0, n) => alloc::format!("{elem} (*)[{n}]"),
-                    (k, 0) => self.quals.fn_type_spelling(
-                        self.ptr_level(f.ty),
-                        &f.fn_type,
-                        k + 1,
-                        &structs,
-                    ),
+                    (k, 0) => prototype(self.ptr_level(f.ty), &f.fn_type, k + 1),
                     _ => continue,
                 };
                 for (spelled, name) in &names {

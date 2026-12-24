@@ -159,37 +159,6 @@ impl<'a> BodyChecker<'a> {
                     })
             })
         }
-        fn type_expr_has_infer(te: &TypeExpr) -> bool {
-            match &te.kind {
-                TypeExprKind::Infer => true,
-                TypeExprKind::Path { args, .. } => args.iter().any(|ga| match ga {
-                    GenericArg::Type(t) => type_expr_has_infer(t),
-                    _ => false,
-                }),
-                TypeExprKind::Ref { inner, .. }
-                | TypeExprKind::Ptr { inner, .. }
-                | TypeExprKind::Slice(inner)
-                | TypeExprKind::Array(inner, _) => type_expr_has_infer(inner),
-                TypeExprKind::Tuple(es) => es.iter().any(type_expr_has_infer),
-                TypeExprKind::DynTrait(__dt) => {
-                    let DynTraitTypeExpr {
-                        args,
-                        assoc_bindings,
-                        fn_bound,
-                        ..
-                    } = __dt.as_ref();
-                    args.iter().any(|ga| match ga {
-                        GenericArg::Type(t) => type_expr_has_infer(t),
-                        _ => false,
-                    }) || assoc_bindings.iter().any(|(_, t)| type_expr_has_infer(t))
-                        || fn_bound.as_ref().is_some_and(|fb| {
-                            fb.params.iter().any(type_expr_has_infer)
-                                || fb.ret.as_deref().is_some_and(type_expr_has_infer)
-                        })
-                }
-                _ => false,
-            }
-        }
         fn args_missing_or_infer(args: &[GenericArg]) -> bool {
             args.is_empty()
                 || args.iter().any(|ga| match ga {

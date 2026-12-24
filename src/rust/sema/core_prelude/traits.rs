@@ -1,5 +1,5 @@
 pub mod clone {
-    pub trait Clone {
+    pub trait Clone: Sized {
         fn clone(&self) -> Self;
         fn clone_from(&mut self, source: &Self) {
             *self = source.clone();
@@ -172,10 +172,15 @@ pub mod convert {
         };
     }
 
+    impl From<bool> for f32 {
+        fn from(v: bool) -> f32 { v as u8 as f32 }
+    }
+    impl From<bool> for f64 {
+        fn from(v: bool) -> f64 { v as u8 as f64 }
+    }
     impl_prim_from!(
         (bool => u8), (bool => u16), (bool => u32), (bool => u64), (bool => u128), (bool => usize),
         (bool => i8), (bool => i16), (bool => i32), (bool => i64), (bool => i128), (bool => isize),
-        (bool => f32), (bool => f64),
         (u8 => u16), (u8 => u32), (u8 => u64), (u8 => u128), (u8 => usize),
         (u8 => i16), (u8 => i32), (u8 => i64), (u8 => i128), (u8 => isize),
         (u8 => f32), (u8 => f64), (u8 => char),

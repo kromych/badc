@@ -205,14 +205,14 @@ pub mod hash {
     impl<T: Hash, const N: usize> Hash for [T; N] {
         #[inline]
         fn hash<H: Hasher>(&self, state: &mut H) {
-            Hash::hash(self.as_slice(), state);
+            Hash::hash(&self[..], state);
         }
     }
     macro_rules! impl_hash_tuple {
         ($($t:ident : $i:tt),+) => {
             impl<$($t: Hash),+> Hash for ($($t,)+) {
                 #[inline]
-                fn hash<H: Hasher>(&self, state: &mut H) {
+                fn hash<S: Hasher>(&self, state: &mut S) {
                     $(Hash::hash(&self.$i, state);)+
                 }
             }
@@ -1407,6 +1407,13 @@ pub mod array {
         }
     }
     impl crate::error::Error for TryFromSliceError {}
+
+    pub const fn as_slice<T, const N: usize>(s: &[T; N]) -> &[T] {
+        s
+    }
+    pub const fn as_mut_slice<T, const N: usize>(s: &mut [T; N]) -> &mut [T] {
+        s
+    }
 
     pub fn from_ref<T>(s: &T) -> &[T; 1] {
         unsafe { &*(s as *const T as *const [T; 1]) }

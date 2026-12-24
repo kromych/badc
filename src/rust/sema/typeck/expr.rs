@@ -1,0 +1,1213 @@
+//! Expressions, statements, and blocks.
+
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::body::*;
+use super::coerce::Join;
+use super::defs::*;
+use super::infer::VarKind;
+use super::method::AssocItem;
+use super::select::{Answer, Callable};
+use super::ty::*;
+use crate::rust::ast::*;
+use crate::rust::types::IntKind;
+
+/// Whether `e` is `..`.
+pub(crate) fn is_rest(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Range {
+            start: None,
+            end: None,
+            ..
+        }
+    )
+}
+
+impl Checker<'_> {
+    pub(super) fn expr(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
+        let outer = core::mem::replace(&mut self.diverges, false);
+        let span = core::mem::replace(&mut self.cx.span, e.span);
+        let ty = self.expr_kind(e, exp)?;
+        let ty = self.shallow(ty);
+        self.diverges |= outer || ty == self.sema.tys.never;
+        self.out.exprs.insert(expr_key(e), ty);
+        self.cx.span = span;
+        Ok(ty)
+    }
+
+    /// Checks `e` where a value of type `ty` is expected.
+    pub(super) fn expr_to(&mut self, e: &Expr, ty: Ty) -> Res<Ty> {
+        let t = self.expr(e, Expect::Has(ty))?;
+        self.coerce_expr(e, t, ty)?;
+        Ok(t)
+    }
+
+    pub(super) fn condition(&mut self, e: &Expr) -> Res<()> {
+        let bool_ty = self.sema.tys.bool;
+        self.expr_to(e, bool_ty)?;
+        Ok(())
+    }
+
+    fn expr_kind(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
+        let key = expr_key(e);
+        match &e.kind {
+            ExprKind::IntLit { suffix, .. } => self.int_literal(suffix.as_ref(), exp),
+            ExprKind::FloatLit(f) => {
+                if let (None, Some(t)) = (&f.suffix, exp.any()) {
+                    let t = self.structural(t)?;
+                    if let TyKind::Float(_) = self.kind(t) {
+                        return Ok(t);
+                    }
+                }
+                Ok(self.float_ty(f.suffix.as_ref()))
+            }
+            ExprKind::BoolLit(_) => Ok(self.sema.tys.bool),
+            ExprKind::CharLit(_) => Ok(self.sema.tys.char),
+            ExprKind::ByteLit(_) => Ok(self.sema.tys.int(IntKind::U8)),
+            ExprKind::StrLit(_) => {
+                let t = self.sema.tys.str;
+                Ok(self.sema.tys.reference(false, t))
+            }
+            ExprKind::ByteStrLit(b) => {
+                let u8_ty = self.sema.tys.int(IntKind::U8);
+                let len = Const::Value(b.len() as i128);
+                let array = self.sema.tys.mk(TyKind::Array(u8_ty, len));
+                Ok(self.sema.tys.reference(false, array))
+            }
+            ExprKind::CStrLit(_) => {
+                let id = self.core_adt("ffi", "CStr")?;
+                let t = self.sema.tys.adt(id, Vec::new());
+                Ok(self.sema.tys.reference(false, t))
+            }
+            ExprKind::Path { segs, args } => {
+                let (value, ty) = self.value_path(segs, args, e.span)?;
+                self.out.values.insert(key, value);
+                Ok(ty)
+            }
+            ExprKind::QualifiedPath(q) => {
+                let (value, ty) = self.qualified_path(q, e.span)?;
+                self.out.values.insert(key, value);
+                Ok(ty)
+            }
+            ExprKind::Block { label, block, .. } => match label {
+                Some(l) => self.labeled_block(l, block, exp),
+                None => self.block(block, exp),
+            },
+            ExprKind::ConstBlock(b) => {
+                let ret = self.target_of(exp);
+                self.names.push(InScope::Barrier);
+                let ty = self.nested_body(None, ret, |s| s.block(b, exp));
+                self.names.pop();
+                ty?;
+                Ok(ret)
+            }
+            ExprKind::If {
+                cond,
+                then_blk,
+                else_expr,
+            } => {
+                let names = self.names.len();
+                self.condition(cond)?;
+                self.if_arms(
+                    names,
+                    exp,
+                    |s, x| s.block(then_blk, x),
+                    else_expr.as_deref(),
+                )
+            }
+            ExprKind::IfLet(i) => {
+                let names = self.names.len();
+                self.let_condition(&i.pat, &i.scrutinee)?;
+                let then = |s: &mut Self, x| s.block(&i.then_blk, x);
+                self.if_arms(names, exp, then, i.else_expr.as_deref())
+            }
+            ExprKind::Let { pat, scrutinee } => {
+                self.let_condition(pat, scrutinee)?;
+                Ok(self.sema.tys.bool)
+            }
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, exp),
+            ExprKind::Loop { label, body } => {
+                let join = Join::new(self.target_of(exp));
+                self.enter_loop(label.as_ref(), Some(join));
+                self.unit_block(body)?;
+                let exit = self.leave_exit()?;
+                self.diverges = !exit.is_used;
+                let never = self.sema.tys.never;
+                Ok(exit.join.map_or(never, |j| j.ty(never)))
+            }
+            ExprKind::While(w) => {
+                let names = self.names.len();
+                self.enter_loop(w.label.as_ref(), None);
+                self.condition(&w.cond)?;
+                self.unit_block(&w.body)?;
+                self.leave_exit()?;
+                self.names.truncate(names);
+                self.diverges = false;
+                Ok(self.sema.tys.unit)
+            }
+            ExprKind::WhileLet(w) => {
+                let names = self.names.len();
+                self.enter_loop(w.label.as_ref(), None);
+                self.let_condition(&w.pat, &w.scrutinee)?;
+                self.unit_block(&w.body)?;
+                self.leave_exit()?;
+                self.names.truncate(names);
+                self.diverges = false;
+                Ok(self.sema.tys.unit)
+            }
+            ExprKind::For(f) => self.for_loop(f),
+            ExprKind::Break { label, value } => self.break_expr(label.as_ref(), value.as_deref()),
+            ExprKind::Continue { label } => {
+                self.find_exit(label.as_ref(), true)?;
+                Ok(self.sema.tys.never)
+            }
+            ExprKind::Return { value } => {
+                let Some(f) = self.frames.last() else {
+                    return self.err("`return` outside of a function");
+                };
+                let ret = f.ret.target;
+                let ty = match value {
+                    Some(v) => {
+                        let ty = self.expr(v, Expect::Has(ret))?;
+                        self.reborrow(v, ty, ret);
+                        ty
+                    }
+                    None => self.sema.tys.unit,
+                };
+                self.returns(ty)?;
+                Ok(self.sema.tys.never)
+            }
+            ExprKind::Unary { op, expr } => self.unary(key, *op, expr, exp),
+            ExprKind::Binary { op, lhs, rhs } => self.binary(key, *op, lhs, rhs, false),
+            ExprKind::CompoundAssign { op, lhs, rhs } => {
+                self.binary(key, *op, lhs, rhs, true)?;
+                Ok(self.sema.tys.unit)
+            }
+            ExprKind::Assign { lhs, rhs } => {
+                if self.is_pattern(lhs) {
+                    let ty = self.expr(rhs, Expect::None)?;
+                    self.assign_to(lhs, ty)?;
+                } else {
+                    let ty = self.expr(lhs, Expect::None)?;
+                    self.expr_to(rhs, ty)?;
+                }
+                Ok(self.sema.tys.unit)
+            }
+            ExprKind::Cast { expr, ty } => {
+                let to = self.lower_ty(ty)?;
+                let from = self.expr(expr, Expect::Cast(to))?;
+                let span = e.span;
+                self.casts.push(Cast { from, to, span });
+                Ok(to)
+            }
+            ExprKind::Call { callee, args } => self.call(callee, args, exp),
+            ExprKind::MethodCall(m) => self.method_call(key, m, exp),
+            ExprKind::Field { base, field } => self.field(key, base, field),
+            ExprKind::Index { base, index } => self.index(e, base, index),
+            ExprKind::Tuple(es) => {
+                let wanted = match exp.only_has() {
+                    Some(t) => {
+                        let t = self.structural(t)?;
+                        match self.kind(t) {
+                            TyKind::Tuple(ts) => Some(ts),
+                            _ => None,
+                        }
+                    }
+                    None => None,
+                };
+                let mut ts = Vec::with_capacity(es.len());
+                for (i, x) in es.iter().enumerate() {
+                    ts.push(match wanted.as_ref().and_then(|w| w.get(i)) {
+                        Some(&t) => {
+                            self.expr_to(x, t)?;
+                            t
+                        }
+                        None => {
+                            let t = self.expr(x, Expect::None)?;
+                            self.value_ty(t)
+                        }
+                    });
+                }
+                Ok(self.sema.tys.tuple(ts))
+            }
+            ExprKind::Array(es) => {
+                let target = match self.expected_elem(exp)? {
+                    Some(t) => t,
+                    None => self.fresh(),
+                };
+                let mut join = Join::new(target);
+                for x in es {
+                    let t = self.expr(x, Expect::Has(target))?;
+                    self.span = x.span;
+                    self.reborrow(x, t, target);
+                    self.join(&mut join, t)?;
+                }
+                let elem = join.ty(target);
+                let len = Const::Value(es.len() as i128);
+                Ok(self.sema.tys.mk(TyKind::Array(elem, len)))
+            }
+            ExprKind::ArrayRepeat { value, count } => {
+                let elem = match self.expected_elem(exp)? {
+                    Some(t) => t,
+                    None => self.fresh(),
+                };
+                self.expr_to(value, elem)?;
+                let len = self.lower_with(|l| l.konst(count, crate::rust::types::TY_USIZE))?;
+                Ok(self.sema.tys.mk(TyKind::Array(elem, len)))
+            }
+            ExprKind::StructLit(s) => self.struct_literal(e, s, exp),
+            ExprKind::Closure {
+                params, ret, body, ..
+            } => self.closure(key, params, ret.as_deref(), body, exp),
+            ExprKind::Async(a) => self.coroutine(e, a, exp),
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => self.range(start.as_deref(), end.as_deref(), *inclusive, exp),
+            ExprKind::Try(x) => self.try_expr(x),
+            ExprKind::TryBlock(t) => {
+                let target = match &t.ty {
+                    Some(te) => self.lower_ty(te)?,
+                    None => self.target_of(exp),
+                };
+                let last = self.frames.len() - 1;
+                self.frames[last].tries.push(Join::new(target));
+                let trait_id = self.core_trait("ops", "Try")?;
+                let output = self.assoc_type(trait_id, "Output", alloc::vec![target]);
+                let ty = self.block(&t.body, Expect::Has(output))?;
+                self.coerce(ty, output)?;
+                self.frames[last].tries.pop();
+                let goal = self.trait_goal(trait_id, alloc::vec![target]);
+                self.require(goal, 0);
+                self.diverges = false;
+                Ok(target)
+            }
+            ExprKind::FormatPrint(f) => {
+                self.exprs(&f.args)?;
+                Ok(self.sema.tys.unit)
+            }
+            ExprKind::FormatWrite(f) => {
+                let target = self.expr(&f.target, Expect::None)?;
+                self.exprs(&f.args)?;
+                if !f.is_method {
+                    let unit = self.sema.tys.unit;
+                    let error = self.core_adt("fmt", "Error")?;
+                    let result = self.core_adt("result", "Result")?;
+                    let tys = &mut self.sema.tys;
+                    let error = tys.adt(error, Vec::new());
+                    return Ok(tys.adt(result, alloc::vec![Arg::Ty(unit), Arg::Ty(error)]));
+                }
+                let Some((found, adjust, _)) = self.find_method(target, "write_fmt")? else {
+                    let t = self.show(target);
+                    return self.err(alloc::format!("no method `write_fmt` for `{t}`"));
+                };
+                let AssocItem::Fn(def) = found.item else {
+                    return self.err("`write_fmt` is not a function");
+                };
+                self.complete_args(def, &found.args, &[])?;
+                let info = self.sema.def_info(def)?;
+                let (_, ret) = self.instantiate_sig(&info.sig, &found.args);
+                let args = found.args.into();
+                self.out.callees.insert(key, Callee { def, args, adjust });
+                Ok(ret)
+            }
+            ExprKind::Panic(p) => {
+                self.exprs(&p.args)?;
+                Ok(self.sema.tys.never)
+            }
+            ExprKind::AssertEq(a) => {
+                let l = self.expr(&a.lhs, Expect::None)?;
+                let r = self.expr(&a.rhs, Expect::None)?;
+                let (l, r) = (self.value_ty(l), self.value_ty(r));
+                let ret = self.operator(BinOpKind::Eq, l, r, false)?;
+                self.builtin_operator(BinOpKind::Eq, l, r, ret, false)?;
+                Ok(self.sema.tys.unit)
+            }
+            ExprKind::OffsetOf { ty, .. } => {
+                self.lower_ty(ty)?;
+                Ok(self.sema.tys.usize())
+            }
+            ExprKind::NakedAsm(a) => {
+                self.asm_operands(&a.operands)?;
+                Ok(self.sema.tys.never)
+            }
+            ExprKind::InlineAsm(a) => {
+                self.asm_operands(&a.operands)?;
+                Ok(match a.options.noreturn {
+                    true => self.sema.tys.never,
+                    false => self.sema.tys.unit,
+                })
+            }
+        }
+    }
+
+    fn exprs(&mut self, es: &[Expr]) -> Res<()> {
+        for e in es {
+            self.expr(e, Expect::None)?;
+        }
+        Ok(())
+    }
+
+    /// The type of the variable that would hold a value of type `ty`: a diverging expression
+    /// has a value of any type.
+    pub(super) fn value_ty(&mut self, ty: Ty) -> Ty {
+        match ty == self.sema.tys.never {
+            true => self.var(VarKind::Diverging),
+            false => ty,
+        }
+    }
+
+    fn int_literal(
+        &mut self,
+        suffix: Option<&crate::rust::token::IntSuffix>,
+        exp: Expect,
+    ) -> Res<Ty> {
+        if let Some(s) = suffix {
+            let t = self.sema.int_suffix_to_type(*s);
+            return Ok(self.sema.ty_of(t));
+        }
+        if let Some(t) = exp.any() {
+            let t = self.structural(t)?;
+            match self.kind(t) {
+                TyKind::Int(_) => return Ok(t),
+                TyKind::Char => return Ok(self.sema.tys.int(IntKind::U8)),
+                TyKind::Ptr(..) | TyKind::FnDef(..) | TyKind::FnPtr(_) => {
+                    return Ok(self.sema.tys.usize());
+                }
+                _ => {}
+            }
+        }
+        Ok(self.var(VarKind::Int))
+    }
+
+    /// The element type of the array or slice that is expected.
+    fn expected_elem(&mut self, exp: Expect) -> Res<Option<Ty>> {
+        let Some(t) = exp.any() else {
+            return Ok(None);
+        };
+        let t = self.structural(t)?;
+        Ok(match self.kind(t) {
+            TyKind::Array(t, _) | TyKind::Slice(t) => {
+                let t = self.structural(t)?;
+                (!self.is_var(t)).then_some(t)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn block(&mut self, b: &Block, exp: Expect) -> Res<Ty> {
+        self.in_block(b, |s| {
+            s.stmts(b)?;
+            match &b.tail {
+                Some(tail) => {
+                    let ty = s.expr(tail, exp)?;
+                    let Some(target) = exp.only_has() else {
+                        return Ok(ty);
+                    };
+                    s.coerce_expr(tail, ty, target)?;
+                    Ok(match ty == s.sema.tys.never {
+                        true => ty,
+                        false => target,
+                    })
+                }
+                None if s.diverges => Ok(s.sema.tys.never),
+                None => {
+                    let unit = s.sema.tys.unit;
+                    if let Some(target) = exp.only_has() {
+                        s.span = b.span;
+                        s.coerce(unit, target)?;
+                    }
+                    Ok(unit)
+                }
+            }
+        })
+    }
+
+    fn labeled_block(&mut self, label: &str, b: &Block, exp: Expect) -> Res<Ty> {
+        let target = self.target_of(exp);
+        self.push_exit(Some(String::from(label)), false, Some(Join::new(target)));
+        self.in_block(b, |s| {
+            s.stmts(b)?;
+            let ty = match &b.tail {
+                Some(tail) => Some(s.expr(tail, Expect::Has(target))?),
+                None if s.diverges => None,
+                None => Some(s.sema.tys.unit),
+            };
+            if let Some(ty) = ty {
+                s.join_exit(None, ty)?;
+            }
+            Ok(())
+        })?;
+        let exit = self.leave_exit()?;
+        if exit.is_used {
+            self.diverges = false;
+        }
+        let never = self.sema.tys.never;
+        Ok(exit.join.map_or(never, |j| j.ty(never)))
+    }
+
+    /// A block whose value is `()`.
+    fn unit_block(&mut self, b: &Block) -> Res<()> {
+        let unit = self.sema.tys.unit;
+        self.block(b, Expect::Has(unit))?;
+        Ok(())
+    }
+
+    fn stmts(&mut self, b: &Block) -> Res<()> {
+        for s in &b.stmts {
+            let diverges = self.diverges;
+            match &s.kind {
+                StmtKind::Expr { expr, has_semi } => {
+                    let ty = self.expr(expr, Expect::None)?;
+                    if !has_semi {
+                        let unit = self.sema.tys.unit;
+                        self.span = expr.span;
+                        self.coerce(ty, unit)?;
+                    }
+                }
+                StmtKind::Let(l) => self.let_stmt(l)?,
+            }
+            self.diverges |= diverges;
+        }
+        Ok(())
+    }
+
+    fn let_stmt(&mut self, l: &LetStmt) -> Res<()> {
+        let ty = match &l.ty {
+            Some(te) => self.lower_ty(te)?,
+            None => self.fresh(),
+        };
+        if let Some(init) = &l.init {
+            self.expr_to(init, ty)?;
+        }
+        if let Some(b) = &l.else_blk {
+            let diverges = self.diverges;
+            let t = self.block(b, Expect::None)?;
+            if t != self.sema.tys.never {
+                return self.err("the `else` block of a `let` statement must diverge");
+            }
+            self.diverges = diverges;
+        }
+        let bindings = self.pattern(&l.pat, ty)?;
+        self.bind(bindings);
+        Ok(())
+    }
+
+    /// `let pat = scrutinee` in a condition. Its variables stay in scope.
+    fn let_condition(&mut self, pat: &Pat, scrutinee: &Expr) -> Res<()> {
+        let ty = self.expr(scrutinee, Expect::None)?;
+        let ty = self.value_ty(ty);
+        let bindings = self.pattern(pat, ty)?;
+        self.bind(bindings);
+        Ok(())
+    }
+
+    /// The arms of an `if` whose condition declared the names after `names`.
+    fn if_arms(
+        &mut self,
+        names: usize,
+        exp: Expect,
+        then: impl FnOnce(&mut Self, Expect) -> Res<Ty>,
+        otherwise: Option<&Expr>,
+    ) -> Res<Ty> {
+        let cond_diverges = core::mem::replace(&mut self.diverges, false);
+        let hint = self.branch(exp)?;
+        let ty = then(self, hint)?;
+        self.names.truncate(names);
+        let then_diverges = core::mem::replace(&mut self.diverges, false);
+        let mut join = Join::new(self.target_of(hint));
+        let Some(otherwise) = otherwise else {
+            self.join_unit(&mut join)?;
+            self.join(&mut join, ty)?;
+            self.diverges = cond_diverges;
+            return Ok(self.sema.tys.unit);
+        };
+        self.join(&mut join, ty)?;
+        let ty = self.expr(otherwise, hint)?;
+        self.join(&mut join, ty)?;
+        self.diverges = cond_diverges || then_diverges && self.diverges;
+        self.joined(join, self.diverges)
+    }
+
+    /// The type of an expression whose branches met at `join`.
+    fn joined(&mut self, join: Join, diverges: bool) -> Res<Ty> {
+        let never = self.sema.tys.never;
+        Ok(match diverges {
+            true => never,
+            false => join.ty(never),
+        })
+    }
+
+    fn match_expr(&mut self, scrutinee: &Expr, arms: &[MatchArm], exp: Expect) -> Res<Ty> {
+        let ty = self.expr(scrutinee, Expect::None)?;
+        if arms.is_empty() {
+            return Ok(self.sema.tys.never);
+        }
+        let ty = self.value_ty(ty);
+        let outer = core::mem::replace(&mut self.diverges, false);
+        let mut bindings = Vec::with_capacity(arms.len());
+        for arm in arms {
+            bindings.push(self.pattern(&arm.pat, ty)?);
+        }
+        let hint = self.branch(exp)?;
+        let unit = self.sema.tys.unit;
+        let target = match hint.only_has() {
+            Some(t) if t != unit => t,
+            _ => self.fresh(),
+        };
+        let mut join = Join::new(target);
+        let mut all_diverge = true;
+        for (arm, bindings) in arms.iter().zip(bindings) {
+            let names = self.names.len();
+            self.bind(bindings);
+            if let Some(g) = &arm.guard {
+                self.condition(g)?;
+            }
+            self.diverges = false;
+            let ty = self.expr(&arm.body, hint)?;
+            all_diverge &= self.diverges;
+            self.span = arm.body.span;
+            self.reborrow(&arm.body, ty, join.target);
+            self.join(&mut join, ty)?;
+            self.names.truncate(names);
+        }
+        self.diverges = outer || all_diverge;
+        self.joined(join, all_diverge)
+    }
+
+    pub(super) fn push_exit(&mut self, label: Option<String>, is_loop: bool, join: Option<Join>) {
+        let last = self.frames.len() - 1;
+        self.frames[last].exits.push(Exit {
+            label,
+            is_loop,
+            join,
+            is_used: false,
+        });
+    }
+
+    fn enter_loop(&mut self, label: Option<&String>, join: Option<Join>) {
+        self.push_exit(label.cloned(), true, join);
+    }
+
+    fn leave_exit(&mut self) -> Res<Exit> {
+        let last = self.frames.len() - 1;
+        match self.frames[last].exits.pop() {
+            Some(e) => Ok(e),
+            None => self.err("unbalanced loops"),
+        }
+    }
+
+    /// The loop, or the labeled block, that a jump leaves.
+    fn find_exit(&self, label: Option<&String>, needs_loop: bool) -> Res<usize> {
+        let exits = self.frames.last().map_or(&[][..], |f| &f.exits);
+        let fits = |e: &Exit| match label {
+            Some(l) => e.label.as_ref() == Some(l) && (e.is_loop || !needs_loop),
+            None => e.is_loop,
+        };
+        match exits.iter().rposition(fits) {
+            Some(i) => Ok(i),
+            None => self.err("`break` or `continue` outside of a loop, or an undeclared label"),
+        }
+    }
+
+    /// Adds a value to those of the loop or block at `at`, by default the innermost.
+    fn join_exit(&mut self, at: Option<usize>, ty: Ty) -> Res<()> {
+        let last = self.frames.len() - 1;
+        let at = at.unwrap_or(self.frames[last].exits.len() - 1);
+        if let Some(mut join) = self.frames[last].exits[at].join {
+            self.join(&mut join, ty)?;
+            self.frames[last].exits[at].join = Some(join);
+        }
+        Ok(())
+    }
+
+    fn break_expr(&mut self, label: Option<&String>, value: Option<&Expr>) -> Res<Ty> {
+        let at = self.find_exit(label, false)?;
+        let last = self.frames.len() - 1;
+        let target = self.frames[last].exits[at].join.map(|j| j.target);
+        let ty = match value {
+            Some(v) => match target {
+                Some(t) => self.expr(v, Expect::Has(t))?,
+                None => return self.err("`break` with a value from a loop that has none"),
+            },
+            None => self.sema.tys.unit,
+        };
+        self.frames[last].exits[at].is_used |= !self.diverges;
+        self.join_exit(Some(at), ty)?;
+        Ok(self.sema.tys.never)
+    }
+
+    fn for_loop(&mut self, f: &ForExpr) -> Res<Ty> {
+        let ty = self.expr(&f.iter, Expect::None)?;
+        let ty = self.value_ty(ty);
+        let into = self.core_trait("iter", "IntoIterator")?;
+        let goal = self.trait_goal(into, alloc::vec![ty]);
+        self.require(goal, 0);
+        let iter = self.assoc_type(into, "IntoIter", alloc::vec![ty]);
+        let next = self.core_trait("iter", "Iterator")?;
+        let item = self.assoc_type(next, "Item", alloc::vec![iter]);
+        let names = self.names.len();
+        self.enter_loop(f.label.as_ref(), None);
+        let bindings = self.pattern(&f.pat, item)?;
+        self.bind(bindings);
+        self.unit_block(&f.body)?;
+        self.leave_exit()?;
+        self.names.truncate(names);
+        self.diverges = false;
+        Ok(self.sema.tys.unit)
+    }
+
+    fn call(&mut self, callee: &Expr, args: &[Expr], exp: Expect) -> Res<Ty> {
+        let ty = self.expr(callee, Expect::None)?;
+        let ty = self.known(ty)?;
+        for (n, t) in self.derefs(ty).into_iter().enumerate() {
+            let is_variadic = match self.kind(t) {
+                TyKind::FnPtr(f) => f.is_variadic,
+                TyKind::FnDef(d, _) => self.sema.def_info(d)?.sig.is_variadic,
+                _ => false,
+            };
+            match self.callable(t, None, 0) {
+                Answer::Yes(c) => {
+                    self.out.calls.insert(expr_key(callee), (n as u32, c.kind));
+                    self.args(&c.params, c.ret, args, is_variadic, exp)?;
+                    return Ok(c.ret);
+                }
+                Answer::Maybe => return self.err("type annotations needed for the callee"),
+                Answer::No => {}
+            }
+        }
+        let ty = self.show(ty);
+        self.err(alloc::format!("expected function, found `{ty}`"))
+    }
+
+    fn method_call(&mut self, key: Key, m: &MethodCallExpr, exp: Expect) -> Res<Ty> {
+        let recv = self.expr(&m.receiver, Expect::None)?;
+        let Some((found, adjust, _)) = self.find_method(recv, &m.method)? else {
+            let ty = self.show(recv);
+            let msg = alloc::format!("no method named `{}` found for type `{ty}`", m.method);
+            return self.err(msg);
+        };
+        let AssocItem::Fn(def) = found.item else {
+            return self.err("the item is not a method");
+        };
+        self.complete_args(def, &found.args, &m.ty_args)?;
+        let info = self.sema.def_info(def)?;
+        let (params, ret) = self.instantiate_sig(&info.sig, &found.args);
+        let args = found.args.into();
+        self.out.callees.insert(key, Callee { def, args, adjust });
+        self.args(&params[1..], ret, &m.args, false, exp)?;
+        Ok(ret)
+    }
+
+    /// Checks the arguments of a call whose signature is `formal` to `ret`.
+    fn args(
+        &mut self,
+        formal: &[Ty],
+        ret: Ty,
+        args: &[Expr],
+        is_variadic: bool,
+        exp: Expect,
+    ) -> Res<()> {
+        if args.len() < formal.len() || args.len() > formal.len() && !is_variadic {
+            let (n, m) = (formal.len(), args.len());
+            return self.err(alloc::format!("expected {n} arguments, found {m}"));
+        }
+        // What the expected result says about the parameters.
+        let mut expected = None;
+        if let Some(t) = exp.only_has() {
+            let (t, ret) = (self.structural(t)?, self.structural(ret)?);
+            if !self.is_var(t) {
+                expected = self.probe(|s| {
+                    let fits = s.unify(t, ret);
+                    fits.then(|| formal.iter().map(|&f| s.resolve(f)).collect::<Vec<Ty>>())
+                });
+            }
+        }
+        let is_closure = |e: &Expr| matches!(e.kind, ExprKind::Closure { .. });
+        for closures in [false, true] {
+            if closures {
+                if !args.iter().any(is_closure) {
+                    break;
+                }
+                self.solve()?;
+            }
+            for (i, a) in args.iter().enumerate() {
+                if is_closure(a) != closures {
+                    continue;
+                }
+                let Some(&f) = formal.get(i) else {
+                    self.expr(a, Expect::None)?;
+                    continue;
+                };
+                let want = expected.as_ref().map_or(f, |e| e[i]);
+                let want = self.structural(want)?;
+                let hint = self.rvalue_hint(want);
+                let ty = self.expr(a, hint)?;
+                let to = hint.only_has().unwrap_or(f);
+                self.coerce_expr(a, ty, to)?;
+                self.equate(f, to)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn field(&mut self, key: Key, base: &Expr, field: &FieldName) -> Res<Ty> {
+        let ty = self.expr(base, Expect::None)?;
+        let ty = self.known(ty)?;
+        let name = match field {
+            FieldName::Named(n) => n.clone(),
+            FieldName::Index(i) => alloc::format!("{i}"),
+        };
+        if name == "await" {
+            let into = self.core_trait("future", "IntoFuture")?;
+            let goal = self.trait_goal(into, alloc::vec![ty]);
+            self.require(goal, 0);
+            return Ok(self.assoc_type(into, "Output", alloc::vec![ty]));
+        }
+        let symbol = self.sema.tys.symbol(&name);
+        for (n, t) in self.derefs(ty).into_iter().enumerate() {
+            match self.kind(t) {
+                TyKind::Tuple(ts) => {
+                    if let FieldName::Index(i) = field
+                        && let Some(&t) = ts.get(*i as usize)
+                    {
+                        self.out.fields.insert(key, (*i, n as u32));
+                        return Ok(t);
+                    }
+                }
+                TyKind::Adt(id, args) => {
+                    let info = self.sema.adt_info(id)?;
+                    if info.kind == AdtKind::Enum {
+                        continue;
+                    }
+                    let Some(v) = info.variants.first() else {
+                        continue;
+                    };
+                    let use_mod = self.mod_id();
+                    let found = v.fields.iter().position(|f| {
+                        f.name == symbol
+                            && self.sema.is_vis_accessible(&f.vis, info.mod_id, use_mod)
+                    });
+                    if let Some(i) = found {
+                        self.out.fields.insert(key, (i as u32, n as u32));
+                        let t = self.sema.tys.subst(v.fields[i].ty, &args);
+                        return Ok(self.normalize(t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ty = self.show(ty);
+        self.err(alloc::format!("no field `{name}` on type `{ty}`"))
+    }
+
+    fn struct_literal(&mut self, e: &Expr, s: &StructLitExpr, exp: Expect) -> Res<Ty> {
+        let (variant, args) = self.variant_path(&s.path, &s.ty_args, e.span)?;
+        let ty = self.sema.tys.adt(variant.adt, args.clone());
+        if let Some(t) = exp.only_has() {
+            self.unify(t, ty);
+        }
+        let fields = self.variant_fields(&variant, &args)?;
+        self.out.variants.insert(expr_key(e), variant);
+        for (name, value) in &s.fields {
+            let symbol = self.sema.tys.symbol(name);
+            let Some((_, t)) = fields.iter().find(|(n, _)| *n == symbol) else {
+                let ty = self.show(ty);
+                return self.err(alloc::format!("`{ty}` has no field named `{name}`"));
+            };
+            self.expr_to(value, *t)?;
+        }
+        if let Some(b) = &s.base {
+            // `..` without a value takes the default values of the fields.
+            if !is_rest(b) {
+                self.expr_to(b, ty)?;
+            }
+        }
+        Ok(ty)
+    }
+
+    fn range(
+        &mut self,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+        inclusive: bool,
+        exp: Expect,
+    ) -> Res<Ty> {
+        let name = match (start, end, inclusive) {
+            (Some(_), Some(_), false) => "Range",
+            (Some(_), Some(_), true) => "RangeInclusive",
+            (Some(_), None, _) => "RangeFrom",
+            (None, Some(_), false) => "RangeTo",
+            (None, Some(_), true) => "RangeToInclusive",
+            (None, None, _) => "RangeFull",
+        };
+        let id = self.core_adt("ops", name)?;
+        let info = self.sema.adt_info(id)?;
+        let args = self.fresh_args(&info.generics);
+        let ty = self.sema.tys.adt(id, args.clone());
+        if let Some(t) = exp.only_has() {
+            self.unify(t, ty);
+        }
+        if let Some(Arg::Ty(idx)) = args.first() {
+            for e in [start, end].into_iter().flatten() {
+                self.expr_to(e, *idx)?;
+            }
+        }
+        Ok(ty)
+    }
+
+    fn try_expr(&mut self, x: &Expr) -> Res<Ty> {
+        let ty = self.expr(x, Expect::None)?;
+        let ty = self.value_ty(ty);
+        let trait_id = self.core_trait("ops", "Try")?;
+        let goal = self.trait_goal(trait_id, alloc::vec![ty]);
+        self.require(goal, 0);
+        let output = self.assoc_type(trait_id, "Output", alloc::vec![ty]);
+        let residual = self.assoc_type(trait_id, "Residual", alloc::vec![ty]);
+        let Some(frame) = self.frames.last() else {
+            return self.err("`?` outside of a function");
+        };
+        let target = frame.tries.last().unwrap_or(&frame.ret).target;
+        let from = self.core_trait("ops", "FromResidual")?;
+        let goal = self.trait_goal(from, alloc::vec![target, residual]);
+        self.require(goal, 0);
+        Ok(output)
+    }
+
+    /// Checks a body inside the current one, with the result type `ret`.
+    pub(super) fn nested_body(
+        &mut self,
+        closure: Option<u32>,
+        ret: Ty,
+        f: impl FnOnce(&mut Self) -> Res<Ty>,
+    ) -> Res<()> {
+        let first_local = self.out.locals.len() as u32;
+        self.frames.push(Frame {
+            ret: Join::new(ret),
+            exits: Vec::new(),
+            tries: Vec::new(),
+            closure,
+            first_local,
+        });
+        let diverges = core::mem::replace(&mut self.diverges, false);
+        let ty = f(self)?;
+        self.returns(ty)?;
+        let never = self.sema.tys.never;
+        if let Some(f) = self.frames.pop() {
+            let joined = f.ret.ty(never);
+            self.equate(ret, joined)?;
+        }
+        if let Some(c) = closure.and_then(|id| self.out.closures.get_mut(&id)) {
+            c.locals = first_local..self.out.locals.len() as u32;
+        }
+        self.diverges = diverges;
+        Ok(())
+    }
+
+    fn closure(
+        &mut self,
+        key: Key,
+        params: &[ClosureParam],
+        ret: Option<&TypeExpr>,
+        body: &Expr,
+        exp: Expect,
+    ) -> Res<Ty> {
+        let mut expected = None;
+        if let Some(t) = exp.any() {
+            let t = self.structural(t)?;
+            expected = self.expected_callable(t);
+        }
+        let expected = expected.filter(|c| c.params.len() == params.len());
+        let id = self.next_local_type();
+        let mut types = Vec::with_capacity(params.len());
+        for (i, p) in params.iter().enumerate() {
+            let want = expected.as_ref().map(|c| c.params[i]);
+            let given = match &p.ty {
+                Some(te) => Some(self.lower_ty(te)?),
+                None => None,
+            };
+            if let (Some(w), Some(g)) = (want, given) {
+                self.equate(w, g)?;
+            }
+            types.push(match given.or(want) {
+                Some(t) => t,
+                None => self.fresh(),
+            });
+        }
+        let ret = match (ret, &expected) {
+            (Some(te), _) => self.lower_ty(te)?,
+            (None, Some(c)) => c.ret,
+            (None, None) => self.fresh(),
+        };
+        let kind = expected.as_ref().map(|c| c.kind);
+        self.out.nested.insert(key, id);
+        let args = self.own_args();
+        let ty = self.sema.tys.mk(TyKind::Closure(id, args));
+        self.cx.closures.insert(
+            id,
+            Callable {
+                kind: FnKind::Fn,
+                params: types.clone(),
+                ret,
+            },
+        );
+        self.out.closures.insert(
+            id,
+            ClosureInfo {
+                params: types.clone(),
+                ret,
+                kind,
+                captures: false,
+                locals: 0..0,
+            },
+        );
+        let names = self.names.len();
+        self.nested_body(Some(id), ret, |s| {
+            for (p, t) in params.iter().zip(types) {
+                s.param(&p.pat, t)?;
+            }
+            s.expr(body, Expect::Has(ret))
+        })?;
+        self.names.truncate(names);
+        Ok(ty)
+    }
+
+    /// The signature that the expected type demands of a closure.
+    fn expected_callable(&mut self, ty: Ty) -> Option<Callable> {
+        let preds: Vec<Pred> = match self.kind(ty) {
+            TyKind::Var(_) => self.pending_bounds(ty),
+            TyKind::Dyn(_) | TyKind::Opaque(..) => self.bounds_of(ty).to_vec(),
+            TyKind::FnPtr(f) => {
+                return Some(Callable {
+                    kind: FnKind::Fn,
+                    params: f.params.clone(),
+                    ret: f.ret,
+                });
+            }
+            _ => return None,
+        };
+        let mut found: Option<Callable> = None;
+        for p in preds {
+            let Pred::Fn(f) = p else {
+                continue;
+            };
+            match &mut found {
+                Some(c) => c.kind = c.kind.min(f.kind),
+                None => {
+                    found = Some(Callable {
+                        kind: f.kind,
+                        params: f.params,
+                        ret: f.ret,
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// What the open obligations say about the variable `ty`, with the supertraits.
+    fn pending_bounds(&mut self, ty: Ty) -> Vec<Pred> {
+        let mut out = Vec::new();
+        for o in self.pending.clone() {
+            let of = o.pred.self_ty(&self.sema.tys);
+            if self.shallow(of) == ty {
+                out.push(o.pred);
+            }
+        }
+        self.elaborate(&mut out);
+        out
+    }
+
+    /// The arguments of the closure types of this body: the parameters of its function.
+    fn own_args(&mut self) -> Args {
+        let generics = Rc::clone(&self.scope.generics);
+        generics.identity(&mut self.cx.sema.tys).into()
+    }
+
+    fn coroutine(&mut self, e: &Expr, a: &AsyncExpr, exp: Expect) -> Res<Ty> {
+        let output = match (&a.ret, exp.any()) {
+            (Some(te), _) => self.lower_ty(te)?,
+            (None, Some(t)) => {
+                let t = self.structural(t)?;
+                match self.expected_output(t) {
+                    Some(t) => t,
+                    None => self.fresh(),
+                }
+            }
+            (None, None) => self.fresh(),
+        };
+        let id = self.next_local_type();
+        let sig = Callable {
+            kind: FnKind::FnOnce,
+            params: Vec::new(),
+            ret: output,
+        };
+        self.cx.closures.insert(id, sig);
+        self.out.nested.insert(expr_key(e), id);
+        self.out.closures.insert(
+            id,
+            ClosureInfo {
+                params: Vec::new(),
+                ret: output,
+                kind: Some(FnKind::FnOnce),
+                captures: false,
+                locals: 0..0,
+            },
+        );
+        self.nested_body(Some(id), output, |s| s.block(&a.body, Expect::Has(output)))?;
+        let args = self.own_args();
+        Ok(self.sema.tys.mk(TyKind::Coroutine(id, args)))
+    }
+
+    /// The output that the expected type demands of an `async` block.
+    fn expected_output(&mut self, ty: Ty) -> Option<Ty> {
+        let preds = match self.kind(ty) {
+            TyKind::Var(_) => self.pending_bounds(ty),
+            _ => self.bounds_of(ty).to_vec(),
+        };
+        let future = self.lang.future?;
+        preds.into_iter().find_map(|p| match p {
+            Pred::Proj(p, t)
+                if matches!(self.sema.tys.kind(p), TyKind::Proj(f, ..) if *f == future) =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether the left side of an assignment takes a value apart.
+    fn is_pattern(&mut self, lhs: &Expr) -> bool {
+        match &lhs.kind {
+            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::StructLit(_) => true,
+            ExprKind::Path { segs, .. } => segs.len() == 1 && segs[0] == "_",
+            ExprKind::Call { .. } => true,
+            _ => is_rest(lhs),
+        }
+    }
+
+    /// Checks the assignment of a value of type `ty` to the places in `lhs`.
+    fn assign_to(&mut self, lhs: &Expr, ty: Ty) -> Res<()> {
+        self.span = lhs.span;
+        self.out.exprs.insert(expr_key(lhs), ty);
+        match &lhs.kind {
+            _ if !self.is_pattern(lhs) => {
+                let to = self.expr(lhs, Expect::None)?;
+                self.coerce(ty, to)
+            }
+            ExprKind::Tuple(es) => {
+                let rest = es.iter().position(is_rest);
+                let ty = self.structural(ty)?;
+                let types: Vec<Ty> = match self.kind(ty) {
+                    TyKind::Tuple(ts) => ts.to_vec(),
+                    _ => {
+                        let ts: Vec<Ty> = es.iter().map(|_| self.fresh()).collect();
+                        let tuple = self.sema.tys.tuple(ts.clone());
+                        self.equate(ty, tuple)?;
+                        ts
+                    }
+                };
+                self.assign_elems(es, rest, &types)
+            }
+            ExprKind::Array(es) => {
+                let ty = self.known(ty)?;
+                let elem = match self.kind(ty) {
+                    TyKind::Array(t, _) => t,
+                    _ => return self.err("mismatched types: expected an array"),
+                };
+                for e in es.iter().filter(|e| !is_rest(e)) {
+                    self.assign_to(e, elem)?;
+                }
+                Ok(())
+            }
+            ExprKind::StructLit(s) => {
+                let (variant, args) = self.variant_path(&s.path, &s.ty_args, lhs.span)?;
+                let own = self.sema.tys.adt(variant.adt, args.clone());
+                self.equate(ty, own)?;
+                let fields = self.variant_fields(&variant, &args)?;
+                self.out.variants.insert(expr_key(lhs), variant);
+                for (name, e) in &s.fields {
+                    let symbol = self.sema.tys.symbol(name);
+                    match fields.iter().find(|(n, _)| *n == symbol) {
+                        Some((_, t)) => self.assign_to(e, *t)?,
+                        None => return self.err(alloc::format!("no field `{name}`")),
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::Call { callee, args } => {
+                let ExprKind::Path { segs, args: given } = &callee.kind else {
+                    return self.err("invalid left-hand side of assignment");
+                };
+                let (variant, own) = self.variant_path(segs, given.ty_args(), callee.span)?;
+                let adt = self.sema.tys.adt(variant.adt, own.clone());
+                self.equate(ty, adt)?;
+                let fields = self.variant_fields(&variant, &own)?;
+                self.out.variants.insert(expr_key(lhs), variant);
+                let types: Vec<Ty> = fields.iter().map(|(_, t)| *t).collect();
+                self.assign_elems(args, args.iter().position(is_rest), &types)
+            }
+            // The parser drops the parentheses of `(..) = value`.
+            ExprKind::Range { .. } => match self.known(ty).map(|t| self.kind(t))? {
+                TyKind::Tuple(_) => Ok(()),
+                _ => self.err("mismatched types: expected a tuple"),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    fn assign_elems(&mut self, es: &[Expr], rest: Option<usize>, types: &[Ty]) -> Res<()> {
+        let count = es.len() - usize::from(rest.is_some());
+        if count > types.len() || rest.is_none() && count != types.len() {
+            return self.err("the number of elements differs");
+        }
+        let skipped = types.len() - count;
+        for (i, e) in es.iter().enumerate() {
+            match rest {
+                Some(r) if i == r => {}
+                Some(r) if i > r => self.assign_to(e, types[i - 1 + skipped])?,
+                _ => self.assign_to(e, types[i])?,
+            }
+        }
+        Ok(())
+    }
+
+    fn asm_operands(&mut self, operands: &[AsmOperandSpec]) -> Res<()> {
+        for o in operands {
+            match &o.kind {
+                AsmOperandKind::In { expr, .. } => {
+                    self.expr(expr, Expect::None)?;
+                }
+                AsmOperandKind::Out { expr, .. } => {
+                    if let Some(e) = expr {
+                        self.expr(e, Expect::None)?;
+                    }
+                }
+                AsmOperandKind::InOut {
+                    in_expr, out_expr, ..
+                } => {
+                    self.expr(in_expr, Expect::None)?;
+                    if let Some(e) = out_expr {
+                        self.expr(e, Expect::None)?;
+                    }
+                }
+                AsmOperandKind::Const(e) => {
+                    self.names.push(InScope::Barrier);
+                    self.expr(e, Expect::None)?;
+                    self.names.pop();
+                }
+                AsmOperandKind::Sym { .. } => {}
+                AsmOperandKind::Label(b) => {
+                    let diverges = self.diverges;
+                    self.block(b, Expect::None)?;
+                    self.diverges = diverges;
+                }
+            }
+        }
+        Ok(())
+    }
+}

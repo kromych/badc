@@ -423,6 +423,13 @@ pub struct FnBound {
     pub is_async: bool,
 }
 
+impl FnBound {
+    fn any(&self, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
+        let mut types = self.params.iter().chain(self.ret.as_deref());
+        types.any(|t| t.any(f))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TypeGenericParam {
     pub name: String,
@@ -537,6 +544,7 @@ pub enum FnParam {
 pub struct StructDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_bounds: WhereBounds,
     pub kind: StructKind,
     pub span: Span,
 }
@@ -570,6 +578,7 @@ pub struct TupleFieldDecl {
 pub struct EnumDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_bounds: WhereBounds,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
 }
@@ -588,6 +597,7 @@ pub struct VariantDecl {
 pub struct UnionDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_bounds: WhereBounds,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
 }
@@ -682,6 +692,37 @@ impl TypeExpr {
         }
     }
 
+    /// Whether `f` holds for this type or for a type or constant written inside it.
+    pub fn any(&self, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
+        if f(TypePart::Type(self)) {
+            return true;
+        }
+        match &self.kind {
+            TypeExprKind::Path { args, .. } => any_arg(args, f),
+            TypeExprKind::Qualified(q) => {
+                q.self_ty.any(f) || any_arg(&q.trait_args, f) || any_arg(&q.args, f)
+            }
+            TypeExprKind::Tuple(ts) => ts.iter().any(|t| t.any(f)),
+            TypeExprKind::Array(t, len) => t.any(f) || f(TypePart::Const(len)),
+            TypeExprKind::Slice(t)
+            | TypeExprKind::Ptr { inner: t, .. }
+            | TypeExprKind::Ref { inner: t, .. } => t.any(f),
+            TypeExprKind::FnPtr(p) => p.params.iter().chain(p.ret.as_deref()).any(|t| t.any(f)),
+            TypeExprKind::ImplFn(b) => b.any(f),
+            TypeExprKind::ImplTrait(t) => {
+                t.bound_args.iter().any(|(_, args)| any_arg(args, f))
+                    || t.assoc_bounds.iter().any(|(_, _, t)| t.any(f))
+                    || t.where_bounds.any(f)
+            }
+            TypeExprKind::DynTrait(t) => {
+                any_arg(&t.args, f)
+                    || t.assoc_bindings.iter().any(|(_, t)| t.any(f))
+                    || t.fn_bound.as_ref().is_some_and(|b| b.any(f))
+            }
+            TypeExprKind::Never | TypeExprKind::Infer => false,
+        }
+    }
+
     /// The name that is the whole type.
     pub fn as_ident(&self) -> Option<&str> {
         match &self.kind {
@@ -691,6 +732,19 @@ impl TypeExpr {
             _ => None,
         }
     }
+}
+
+/// A part of a type that [`TypeExpr::any`] looks at.
+pub enum TypePart<'a> {
+    Type(&'a TypeExpr),
+    Const(&'a Expr),
+}
+
+fn any_arg(args: &[GenericArg], f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
+    args.iter().any(|a| match a {
+        GenericArg::Type(t) => t.any(f),
+        GenericArg::Const(e) => f(TypePart::Const(e)),
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -752,6 +806,14 @@ pub struct WhereBounds {
 }
 
 impl WhereBounds {
+    fn any(&self, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
+        self.assocs.iter().any(|(t, _, _, b)| t.any(f) || b.any(f))
+            || self
+                .traits
+                .iter()
+                .any(|(t, _, args)| t.any(f) || any_arg(args, f))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.assocs.is_empty() && self.traits.is_empty()
     }
@@ -830,6 +892,28 @@ pub enum TypeExprKind {
 pub struct Pat {
     pub kind: PatKind,
     pub span: Span,
+}
+
+impl Pat {
+    /// Whether `f` holds for the pattern or for one inside of it.
+    pub fn any(&self, f: &mut dyn FnMut(&Pat) -> bool) -> bool {
+        if f(self) {
+            return true;
+        }
+        match &self.kind {
+            PatKind::Ident { subpat, .. } => subpat.iter().any(|p| p.any(f)),
+            PatKind::TupleStruct(t) => t.elems.iter().any(|p| p.any(f)),
+            PatKind::Struct(s) => s.fields.iter().any(|p| p.pat.any(f)),
+            PatKind::Tuple { elems: ps, .. } | PatKind::Or(ps) => ps.iter().any(|p| p.any(f)),
+            PatKind::Slice(s) => s.prefix.iter().chain(&s.suffix).any(|p| p.any(f)),
+            PatKind::Ref { inner, .. } => inner.any(f),
+            PatKind::Wildcard
+            | PatKind::Lit(_)
+            | PatKind::Range { .. }
+            | PatKind::Path(_)
+            | PatKind::QualifiedPath(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -989,6 +1073,13 @@ pub enum BinOpKind {
     LogOr,
 }
 
+impl BinOpKind {
+    pub fn is_comparison(self) -> bool {
+        use BinOpKind::*;
+        matches!(self, Eq | Ne | Lt | Le | Gt | Ge)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum FieldName {
     Named(String),
@@ -1090,6 +1181,8 @@ pub struct FormatPrintExpr {
 #[derive(Debug, Clone)]
 pub struct FormatWriteExpr {
     pub target: Box<Expr>,
+    /// Whether `write_fmt` is looked up as a method, or is the one of `core::fmt::Write`.
+    pub is_method: bool,
     pub newline: bool,
     pub fmt: String,
     pub args: Vec<Expr>,

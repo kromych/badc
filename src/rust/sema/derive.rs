@@ -12,6 +12,7 @@ use super::generics::TraitImplTemplate;
 use super::{Sema, has_derive, has_derive_const};
 use crate::rust::FileId;
 use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::TypeId;
 
@@ -30,6 +31,42 @@ pub(crate) struct PendingDerive {
     pub decl: DeriveDecl,
     pub resolved_target: Option<TypeId>,
 }
+
+impl DeriveDecl {
+    fn span(&self) -> Span {
+        match self {
+            DeriveDecl::Struct(s) => s.span,
+            DeriveDecl::Enum(e) => e.span,
+            DeriveDecl::Union(u) => u.span,
+        }
+    }
+
+    fn field_types(&self) -> Vec<&TypeExpr> {
+        let of = |kind| match kind {
+            &StructKind::Unit => Vec::new(),
+            StructKind::Tuple(fs) => fs.iter().map(|f| &f.ty).collect(),
+            StructKind::Named(fs) => fs.iter().map(|f| &f.ty).collect(),
+        };
+        match self {
+            DeriveDecl::Struct(s) => of(&s.kind),
+            DeriveDecl::Enum(e) => e.variants.iter().flat_map(|v| of(&v.kind)).collect(),
+            DeriveDecl::Union(u) => u.fields.iter().map(|f| &f.ty).collect(),
+        }
+    }
+}
+
+/// The derivable traits and their modules, in the order of expansion.
+const DERIVABLE: [(&str, &str); 9] = [
+    ("marker", "Copy"),
+    ("fmt", "Debug"),
+    ("clone", "Clone"),
+    ("default", "Default"),
+    ("cmp", "PartialEq"),
+    ("cmp", "Eq"),
+    ("cmp", "PartialOrd"),
+    ("cmp", "Ord"),
+    ("hash", "Hash"),
+];
 
 const D: Span = Span::DUMMY;
 
@@ -134,49 +171,87 @@ pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
     }
 }
 
-fn strip_impl_generics(generics: &[GenericParam]) -> (Vec<GenericParam>, Vec<GenericArg>) {
-    let mut impl_gens = Vec::with_capacity(generics.len());
-    let mut target_args = Vec::with_capacity(generics.len());
-    for g in generics {
-        match g {
-            GenericParam::Type(__tp) => {
-                let TypeGenericParam { name, span, .. } = __tp.as_ref();
-                impl_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
-                    name: name.clone(),
-                    trait_bounds: Vec::new(),
-                    trait_bound_args: Vec::new(),
-                    assoc_bounds: Vec::new(),
-                    fn_bound: None,
-                    default: None,
-                    span: *span,
-                })));
-                target_args.push(GenericArg::Type(TypeExpr {
-                    kind: TypeExprKind::Path {
-                        segs: vec![name.clone()],
-                        args: ThinVec::new(),
-                    },
-                    span: D,
-                }));
-            }
-            GenericParam::Const(__cp) => {
-                let ConstGenericParam { name, ty, span, .. } = __cp.as_ref();
-                impl_gens.push(GenericParam::Const(Box::new(ConstGenericParam {
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    default: None,
-                    span: *span,
-                })));
-                target_args.push(GenericArg::Const(Expr {
-                    kind: ExprKind::Path {
-                        segs: vec![name.clone()],
-                        args: PathArgs::EMPTY,
-                    },
-                    span: D,
-                }));
-            }
+/// The declared parts of a derived impl.
+struct Header {
+    generics: Vec<GenericParam>,
+    where_bounds: WhereBounds,
+    target: TypeExpr,
+    /// The types of fields that are associated types of a parameter, `T::Name`. The derived
+    /// trait must hold for them and for the parameters.
+    projections: Vec<TypeExpr>,
+}
+
+impl Header {
+    fn new(decl: &DeriveDecl) -> Self {
+        let (name, generics, where_bounds) = match decl {
+            DeriveDecl::Struct(s) => (&s.name, &s.generics, &s.where_bounds),
+            DeriveDecl::Enum(e) => (&e.name, &e.generics, &e.where_bounds),
+            DeriveDecl::Union(u) => (&u.name, &u.generics, &u.where_bounds),
+        };
+        let mut generics = generics.clone();
+        let mut args = Vec::with_capacity(generics.len());
+        for g in &mut generics {
+            args.push(match g {
+                GenericParam::Type(p) => {
+                    p.default = None;
+                    GenericArg::Type(TypeExpr::ident(&p.name, D))
+                }
+                GenericParam::Const(p) => {
+                    p.default = None;
+                    GenericArg::Const(path_expr(&[&p.name]))
+                }
+            });
+        }
+        let is_param = |n: &String| {
+            let mut params = generics.iter();
+            params.any(|g| matches!(g, GenericParam::Type(p) if p.name == *n))
+        };
+        let mut projections = Vec::new();
+        for ty in decl.field_types() {
+            ty.any(&mut |part| {
+                if let TypePart::Type(t) = part
+                    && let TypeExprKind::Path { segs, .. } = &t.kind
+                    && segs.len() > 1
+                    && is_param(&segs[0])
+                {
+                    projections.push(t.clone());
+                }
+                false
+            });
+        }
+        let kind = TypeExprKind::Path {
+            segs: vec![name.clone()],
+            args: args.into(),
+        };
+        Self {
+            generics,
+            where_bounds: where_bounds.clone(),
+            target: TypeExpr { kind, span: D },
+            projections,
         }
     }
-    (impl_gens, target_args)
+
+    fn has_type_params(&self) -> bool {
+        let mut params = self.generics.iter();
+        params.any(|g| matches!(g, GenericParam::Type(_)))
+    }
+
+    /// The generics and the where clause of an impl that requires `traits` of the parameters.
+    fn bounded(&self, traits: &[Vec<String>]) -> (Vec<GenericParam>, WhereBounds) {
+        let mut generics = self.generics.clone();
+        for g in &mut generics {
+            if let GenericParam::Type(p) = g {
+                p.trait_bounds.extend_from_slice(traits);
+            }
+        }
+        let mut where_bounds = self.where_bounds.clone();
+        for t in traits {
+            let own = self.projections.iter();
+            let own = own.map(|p| (p.clone(), t.clone(), Vec::new()));
+            where_bounds.traits.extend(own);
+        }
+        (generics, where_bounds)
+    }
 }
 
 fn self_ref_param() -> FnParam {
@@ -1066,413 +1141,208 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
     }
 }
 
-impl Sema {
-    pub(crate) fn synthesize_all_derived_impls(&mut self) {
-        let pending = core::mem::take(&mut self.pending_derives);
-        for pd in pending {
-            self.synthesize_derives_for(
-                pd.mod_id,
-                pd.file,
-                &pd.attrs,
-                &pd.decl,
-                pd.resolved_target,
-            );
+/// `&mut` of a type of the core library.
+fn mut_ref_param(name: &str, ty: &[&str]) -> FnParam {
+    FnParam::Typed {
+        pat: ident_pat(name),
+        ty: TypeExpr {
+            kind: TypeExprKind::Ref {
+                mutable: true,
+                inner: Box::new(path_ty(ty)),
+            },
+            span: D,
+        },
+        span: D,
+    }
+}
+
+/// The parameters and the return type of the method of a derived trait.
+fn signature(name: &str) -> (Vec<FnParam>, Option<TypeExpr>) {
+    let two = || vec![self_ref_param(), other_ref_param()];
+    let this = || Some(path_ty(&["Self"]));
+    let ordering = path_ty(&["core", "cmp", "Ordering"]);
+    match name {
+        "fmt" => (
+            vec![
+                self_ref_param(),
+                mut_ref_param("f", &["core", "fmt", "Formatter"]),
+            ],
+            Some(path_ty(&["core", "fmt", "Result"])),
+        ),
+        "hash" => (
+            vec![self_ref_param(), mut_ref_param("__state", &["__H"])],
+            None,
+        ),
+        "clone" => (vec![self_ref_param()], this()),
+        "default" => (Vec::new(), this()),
+        "eq" => (two(), Some(path_ty(&["bool"]))),
+        "cmp" => (two(), Some(ordering)),
+        _ => {
+            let mut option = path_ty(&["core", "option", "Option"]);
+            if let TypeExprKind::Path { args, .. } = &mut option.kind {
+                *args = vec![GenericArg::Type(ordering)].into();
+            }
+            (two(), Some(option))
         }
     }
+}
 
-    pub(crate) fn synthesize_derives_for(
+impl Sema {
+    /// Records the traits to derive for the type that `item` declares, which is `target` unless
+    /// it has generics.
+    pub(crate) fn queue_derives(
         &mut self,
         mod_id: usize,
         file: FileId,
-        attrs: &[Attr],
-        decl: &DeriveDecl,
-        resolved_target: Option<TypeId>,
+        item: &Item,
+        target: Option<TypeId>,
     ) {
-        let Some(core_mod) = self.core_mod_id else {
+        let mut traits = DERIVABLE.iter();
+        if !traits.any(|(_, name)| has_derive(&item.attrs, name)) {
+            return;
+        }
+        let decl = match &item.kind {
+            ItemKind::Struct(d) => DeriveDecl::Struct(d.as_ref().clone()),
+            ItemKind::Enum(d) => DeriveDecl::Enum(d.as_ref().clone()),
+            ItemKind::Union(d) => DeriveDecl::Union(d.as_ref().clone()),
+            _ => return,
+        };
+        self.pending_derives.push(PendingDerive {
+            mod_id,
+            file,
+            attrs: item.attrs.clone(),
+            decl,
+            resolved_target: target,
+        });
+    }
+
+    pub(crate) fn synthesize_all_derived_impls(&mut self) {
+        for pd in core::mem::take(&mut self.pending_derives) {
+            let header = Header::new(&pd.decl);
+            for (module, name) in DERIVABLE {
+                if has_derive(&pd.attrs, name) {
+                    self.derive_impl(&pd, &header, module, name);
+                }
+            }
+        }
+    }
+
+    /// Adds the impl of the trait `name` that `pd` derives. The bounds of its parameters are the
+    /// declared ones and the trait itself.
+    fn derive_impl(&mut self, pd: &PendingDerive, header: &Header, module: &str, name: &str) {
+        let Some(trait_id) = self.core_trait_id(module, name) else {
             return;
         };
-        let (type_name, raw_generics) = match decl {
-            DeriveDecl::Struct(s) => (s.name.clone(), &s.generics[..]),
-            DeriveDecl::Enum(e) => (e.name.clone(), &e.generics[..]),
-            DeriveDecl::Union(u) => (u.name.clone(), &u.generics[..]),
+        let decl = &pd.decl;
+        let mut reject = |message: String| {
+            let file = self.files[pd.file.0 as usize].name.clone();
+            let e = RustError::new(Phase::Sema, decl.span(), message);
+            self.errors.push(e.with_file(file));
         };
-        let (impl_gens, target_args) = strip_impl_generics(raw_generics);
-        let target_ty_expr = TypeExpr {
-            kind: TypeExprKind::Path {
-                segs: vec![type_name],
-                args: target_args.into(),
+        let is_union = matches!(decl, DeriveDecl::Union(_));
+        // A `Copy` type without type parameters is cloned by copying it.
+        let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !header.has_type_params();
+        let method = match name {
+            "Copy" | "Eq" => None,
+            "Clone" if by_copy => {
+                let this = Box::new(path_expr(&["self"]));
+                let kind = ExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: this,
+                };
+                let copy = Expr { kind, span: D };
+                Some(("clone", block_of(Vec::new(), Some(copy))))
+            }
+            _ if is_union => {
+                return reject(format!("`{name}` cannot be derived for unions"));
+            }
+            "Clone" => Some(("clone", build_clone_body(decl))),
+            "Debug" => Some(("fmt", build_debug_body(decl))),
+            "Default" => match build_default_body(decl) {
+                Some(body) => Some(("default", body)),
+                None => return reject(String::from("no variant is the `#[default]`")),
             },
-            span: D,
+            "PartialEq" => Some(("eq", build_partial_eq_body(decl))),
+            "PartialOrd" => Some(("partial_cmp", build_ord_body(decl, &pd.attrs, true))),
+            "Ord" => Some(("cmp", build_ord_body(decl, &pd.attrs, false))),
+            _ => Some(("hash", build_hash_body(decl))),
         };
-
-        let push_impl = |this: &mut Sema, trait_path: &[&str], items: Vec<Item>| {
-            let tpath_vec: Vec<String> = trait_path.iter().map(|&s| String::from(s)).collect();
-            let Some(tid) = this.resolve_trait_path(&tpath_vec, core_mod) else {
-                return;
-            };
-            if let Some(rt) = resolved_target {
-                let already = match trait_path.last().copied() {
-                    Some("PartialEq") => this
-                        .find_trait_impl_method_with_trait_args(rt, "eq", Some(tid), &[rt])
-                        .is_some(),
-                    Some("PartialOrd") => this
-                        .find_trait_impl_method_with_trait_args(rt, "partial_cmp", Some(tid), &[rt])
-                        .is_some(),
-                    _ => this.type_implements_trait(rt, tid),
-                };
-                if already {
-                    return;
-                }
-            }
-            let mut stored_tpath = Vec::with_capacity(tpath_vec.len() + 1);
-            if trait_path.first() == Some(&"core") {
-                stored_tpath.push(String::new());
-            }
-            stored_tpath.extend(tpath_vec);
-            this.trait_impls.push(TraitImplTemplate {
-                mod_id,
-                file,
-                trait_id: Some(tid),
-                resolved_target,
-                block: alloc::rc::Rc::new(ImplBlock {
-                    is_negative: false,
-                    is_default: false,
-                    generics: impl_gens.clone(),
-                    where_assoc_bounds: Vec::new(),
-                    where_trait_bounds: Vec::new(),
-                    trait_path: Some((stored_tpath, Vec::new())),
-                    target: target_ty_expr.clone(),
-                    items,
-                    span: D,
-                }),
-            });
+        let path = |module: &str, name: &str| -> Vec<String> {
+            let segs = ["", "core", module, name];
+            segs.iter().map(|&s| String::from(s)).collect()
         };
-
-        if matches!(decl, DeriveDecl::Union(_)) {
-            if has_derive(attrs, "Clone") {
-                let clone_fn = FnDecl {
-                    name: String::from("clone"),
-                    generics: Vec::new(),
-                    where_assoc_bounds: Vec::new(),
-                    where_trait_bounds: Vec::new(),
-                    is_unsafe: false,
-                    is_const: false,
-                    abi: None,
-                    params: vec![self_ref_param()],
-                    is_variadic: false,
-                    ret: Some(path_ty(&["Self"])),
-                    body: Some(alloc::rc::Rc::new(build_clone_body(decl))),
-                    span: D,
-                };
-                let before = self.trait_impls.len();
-                push_impl(
-                    self,
-                    &["core", "clone", "Clone"],
-                    vec![Item {
-                        blocks: ThinVec::new(),
-                        attrs: vec![Attr {
-                            path: vec![String::from("inline")],
-                            args: AttrArgs::Empty,
-                            span: D,
-                        }],
-                        vis: Vis::Private,
-                        is_default: false,
-                        kind: ItemKind::Fn(Box::new(clone_fn)),
-                        span: D,
-                    }],
-                );
-                if self.trait_impls.len() > before {
-                    self.derived_clone_impls.insert(before);
-                }
-            }
-            return;
-        }
-
-        if has_derive(attrs, "Debug") {
-            let fmt_fn = FnDecl {
-                name: String::from("fmt"),
-                generics: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
-                is_unsafe: false,
-                is_const: false,
-                abi: None,
-                params: vec![
-                    self_ref_param(),
-                    FnParam::Typed {
-                        pat: ident_pat("f"),
-                        ty: TypeExpr {
-                            kind: TypeExprKind::Ref {
-                                mutable: true,
-                                inner: Box::new(path_ty(&["core", "fmt", "Formatter"])),
-                            },
-                            span: D,
-                        },
-                        span: D,
-                    },
-                ],
-                is_variadic: false,
-                ret: Some(path_ty(&["core", "fmt", "Result"])),
-                body: Some(alloc::rc::Rc::new(build_debug_body(decl))),
-                span: D,
-            };
-            push_impl(
-                self,
-                &["core", "fmt", "Debug"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: Vec::new(),
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(fmt_fn)),
-                    span: D,
-                }],
-            );
-        }
-
-        if has_derive(attrs, "Clone") {
-            let is_copy_non_generic = has_derive(attrs, "Copy") && impl_gens.is_empty();
-            let clone_body = if is_copy_non_generic {
-                block_of(
-                    Vec::new(),
-                    Some(Expr {
-                        kind: ExprKind::Unary {
-                            op: UnaryOp::Deref,
-                            expr: Box::new(path_expr(&["self"])),
-                        },
-                        span: D,
-                    }),
-                )
-            } else {
-                build_clone_body(decl)
-            };
-            let clone_attrs = if is_copy_non_generic {
-                vec![Attr {
-                    path: vec![String::from("inline")],
-                    args: AttrArgs::Empty,
-                    span: D,
-                }]
-            } else {
-                Vec::new()
-            };
-            let clone_fn = FnDecl {
-                name: String::from("clone"),
-                generics: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
-                is_unsafe: false,
-                is_const: has_derive_const(attrs, "Clone"),
-                abi: None,
-                params: vec![self_ref_param()],
-                is_variadic: false,
-                ret: Some(path_ty(&["Self"])),
-                body: Some(alloc::rc::Rc::new(clone_body)),
-                span: D,
-            };
-            let before = self.trait_impls.len();
-            push_impl(
-                self,
-                &["core", "clone", "Clone"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: clone_attrs,
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(clone_fn)),
-                    span: D,
-                }],
-            );
-            if self.trait_impls.len() > before {
-                self.derived_clone_impls.insert(before);
-            }
-        }
-
-        if has_derive(attrs, "Default")
-            && let Some(body) = build_default_body(decl)
-        {
-            let def_fn = FnDecl {
-                name: String::from("default"),
-                generics: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
-                is_unsafe: false,
-                is_const: has_derive_const(attrs, "Default"),
-                abi: None,
-                params: Vec::new(),
-                is_variadic: false,
-                ret: Some(path_ty(&["Self"])),
-                body: Some(alloc::rc::Rc::new(body)),
-                span: D,
-            };
-            push_impl(
-                self,
-                &["core", "default", "Default"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: Vec::new(),
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(def_fn)),
-                    span: D,
-                }],
-            );
-        }
-
-        if has_derive(attrs, "PartialEq") {
-            let eq_fn = FnDecl {
-                name: String::from("eq"),
-                generics: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
-                is_unsafe: false,
-                is_const: has_derive_const(attrs, "PartialEq"),
-                abi: None,
-                params: vec![self_ref_param(), other_ref_param()],
-                is_variadic: false,
-                ret: Some(path_ty(&["bool"])),
-                body: Some(alloc::rc::Rc::new(build_partial_eq_body(decl))),
-                span: D,
-            };
-            push_impl(
-                self,
-                &["core", "cmp", "PartialEq"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: Vec::new(),
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(eq_fn)),
-                    span: D,
-                }],
-            );
-        }
-
-        if has_derive(attrs, "Eq") {
-            push_impl(self, &["core", "cmp", "Eq"], Vec::new());
-        }
-
-        if has_derive(attrs, "PartialOrd") {
-            let pcmp_fn = FnDecl {
-                name: String::from("partial_cmp"),
-                generics: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
-                is_unsafe: false,
-                is_const: has_derive_const(attrs, "PartialOrd"),
-                abi: None,
-                params: vec![self_ref_param(), other_ref_param()],
-                is_variadic: false,
-                ret: Some(TypeExpr {
-                    kind: TypeExprKind::Path {
-                        segs: vec![
-                            String::new(),
-                            String::from("core"),
-                            String::from("option"),
-                            String::from("Option"),
-                        ],
-                        args: vec![GenericArg::Type(path_ty(&["core", "cmp", "Ordering"]))].into(),
-                    },
-                    span: D,
-                }),
-                body: Some(alloc::rc::Rc::new(build_ord_body(decl, attrs, true))),
-                span: D,
-            };
-            push_impl(
-                self,
-                &["core", "cmp", "PartialOrd"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: Vec::new(),
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(pcmp_fn)),
-                    span: D,
-                }],
-            );
-        }
-
-        if has_derive(attrs, "Ord") {
-            let cmp_fn = FnDecl {
-                name: String::from("cmp"),
-                generics: Vec::new(),
-                where_assoc_bounds: Vec::new(),
-                where_trait_bounds: Vec::new(),
-                is_unsafe: false,
-                is_const: has_derive_const(attrs, "Ord"),
-                abi: None,
-                params: vec![self_ref_param(), other_ref_param()],
-                is_variadic: false,
-                ret: Some(path_ty(&["core", "cmp", "Ordering"])),
-                body: Some(alloc::rc::Rc::new(build_ord_body(decl, attrs, false))),
-                span: D,
-            };
-            push_impl(
-                self,
-                &["core", "cmp", "Ord"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: Vec::new(),
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(cmp_fn)),
-                    span: D,
-                }],
-            );
-        }
-
-        if has_derive(attrs, "Hash") {
-            let hash_fn = FnDecl {
-                name: String::from("hash"),
-                generics: vec![GenericParam::Type(Box::new(TypeGenericParam {
+        let own = path(module, name);
+        let (generics, where_bounds) = match name {
+            // The default variant of an enum has no fields.
+            "Default" if matches!(decl, DeriveDecl::Enum(_)) => header.bounded(&[]),
+            "Clone" if is_union => header.bounded(&[own.clone(), path("marker", "Copy")]),
+            _ => header.bounded(core::slice::from_ref(&own)),
+        };
+        let items = method.map(|(method, body)| {
+            let (params, ret) = signature(method);
+            let mut generics = Vec::new();
+            if method == "hash" {
+                generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("__H"),
-                    trait_bounds: vec![vec![
-                        String::new(),
-                        String::from("core"),
-                        String::from("hash"),
-                        String::from("Hasher"),
-                    ]],
+                    trait_bounds: vec![path("hash", "Hasher")],
                     trait_bound_args: Vec::new(),
                     assoc_bounds: Vec::new(),
                     fn_bound: None,
                     default: None,
                     span: D,
-                }))],
+                })));
+            }
+            let decl = FnDecl {
+                name: String::from(method),
+                generics,
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
-                is_const: false,
+                is_const: has_derive_const(&pd.attrs, name),
                 abi: None,
-                params: vec![
-                    self_ref_param(),
-                    FnParam::Typed {
-                        pat: ident_pat("__state"),
-                        ty: TypeExpr {
-                            kind: TypeExprKind::Ref {
-                                mutable: true,
-                                inner: Box::new(path_ty(&["__H"])),
-                            },
-                            span: D,
-                        },
-                        span: D,
-                    },
-                ],
+                params,
                 is_variadic: false,
-                ret: None,
-                body: Some(alloc::rc::Rc::new(build_hash_body(decl))),
+                ret,
+                body: Some(alloc::rc::Rc::new(body)),
                 span: D,
             };
-            push_impl(
-                self,
-                &["core", "hash", "Hash"],
-                vec![Item {
-                    blocks: ThinVec::new(),
-                    attrs: Vec::new(),
-                    vis: Vis::Private,
-                    is_default: false,
-                    kind: ItemKind::Fn(Box::new(hash_fn)),
-                    span: D,
-                }],
-            );
+            let inline = Attr {
+                path: vec![String::from("inline")],
+                args: AttrArgs::Empty,
+                span: D,
+            };
+            Item {
+                blocks: ThinVec::new(),
+                attrs: if name == "Clone" && by_copy {
+                    vec![inline]
+                } else {
+                    Vec::new()
+                },
+                vis: Vis::Private,
+                is_default: false,
+                kind: ItemKind::Fn(Box::new(decl)),
+                span: D,
+            }
+        });
+        if name == "Clone" {
+            self.derived_clone_impls.insert(self.trait_impls.len());
         }
+        self.trait_impls.push(TraitImplTemplate {
+            mod_id: pd.mod_id,
+            file: pd.file,
+            trait_id: Some(trait_id),
+            resolved_target: pd.resolved_target,
+            block: alloc::rc::Rc::new(ImplBlock {
+                is_negative: false,
+                is_default: false,
+                generics,
+                where_assoc_bounds: where_bounds.assocs,
+                where_trait_bounds: where_bounds.traits,
+                trait_path: Some((own, Vec::new())),
+                target: header.target.clone(),
+                items: items.into_iter().collect(),
+                span: D,
+            }),
+        });
     }
 }

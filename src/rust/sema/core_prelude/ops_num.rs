@@ -78,169 +78,155 @@ pub mod ops {
         fn shr_assign(&mut self, rhs: Rhs);
     }
 
-    macro_rules! impl_prim_assign_ops {
-        ($($t:ty),*) => {
+    /// A binary operator of primitive types, by value and by reference, and its assignment.
+    macro_rules! __operator {
+        ($Op:ident $op:ident $sym:tt $Assign:ident $assign:ident $asg:tt: $($t:ty)+) => {
             $(
-                impl AddAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
-                impl AddAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
-                impl SubAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
-                impl SubAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
-                impl MulAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
-                impl MulAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
-                impl DivAssign<$t> for $t { #[inline] fn div_assign(&mut self, rhs: $t) { *self /= rhs; } }
-                impl DivAssign<&$t> for $t { #[inline] fn div_assign(&mut self, rhs: &$t) { *self /= *rhs; } }
-                impl RemAssign<$t> for $t { #[inline] fn rem_assign(&mut self, rhs: $t) { *self %= rhs; } }
-                impl RemAssign<&$t> for $t { #[inline] fn rem_assign(&mut self, rhs: &$t) { *self %= *rhs; } }
-                impl BitAndAssign<$t> for $t { #[inline] fn bitand_assign(&mut self, rhs: $t) { *self &= rhs; } }
-                impl BitAndAssign<&$t> for $t { #[inline] fn bitand_assign(&mut self, rhs: &$t) { *self &= *rhs; } }
-                impl BitOrAssign<$t> for $t { #[inline] fn bitor_assign(&mut self, rhs: $t) { *self |= rhs; } }
-                impl BitOrAssign<&$t> for $t { #[inline] fn bitor_assign(&mut self, rhs: &$t) { *self |= *rhs; } }
-                impl BitXorAssign<$t> for $t { #[inline] fn bitxor_assign(&mut self, rhs: $t) { *self ^= rhs; } }
-                impl BitXorAssign<&$t> for $t { #[inline] fn bitxor_assign(&mut self, rhs: &$t) { *self ^= *rhs; } }
-                impl ShlAssign<u32> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shl_assign(&mut self, rhs: u32) { *self <<= rhs; } }
-                impl ShlAssign<usize> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shl_assign(&mut self, rhs: usize) { *self <<= rhs; } }
-                impl ShrAssign<u32> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shr_assign(&mut self, rhs: u32) { *self >>= rhs; } }
-                impl ShrAssign<usize> for $t { #[inline] #[rustc_inherit_overflow_checks] fn shr_assign(&mut self, rhs: usize) { *self >>= rhs; } }
-            )*
+                impl $Op for $t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $op(self, rhs: $t) -> $t { self $sym rhs }
+                }
+                impl $Op<&$t> for $t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $op(self, rhs: &$t) -> $t { self $sym *rhs }
+                }
+                impl $Op<$t> for &$t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $op(self, rhs: $t) -> $t { *self $sym rhs }
+                }
+                impl $Op<&$t> for &$t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $op(self, rhs: &$t) -> $t { *self $sym *rhs }
+                }
+                impl $Assign for $t {
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $assign(&mut self, rhs: $t) { *self $asg rhs; }
+                }
+                impl $Assign<&$t> for $t {
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $assign(&mut self, rhs: &$t) { *self $asg *rhs; }
+                }
+            )+
         };
     }
-    impl_prim_assign_ops!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
-    impl BitAndAssign<bool> for bool { #[inline] fn bitand_assign(&mut self, rhs: bool) { *self &= rhs; } }
-    impl BitAndAssign<&bool> for bool { #[inline] fn bitand_assign(&mut self, rhs: &bool) { *self &= *rhs; } }
-    impl BitOrAssign<bool> for bool { #[inline] fn bitor_assign(&mut self, rhs: bool) { *self |= rhs; } }
-    impl BitOrAssign<&bool> for bool { #[inline] fn bitor_assign(&mut self, rhs: &bool) { *self |= *rhs; } }
-    impl BitXorAssign<bool> for bool { #[inline] fn bitxor_assign(&mut self, rhs: bool) { *self ^= rhs; } }
-    impl BitXorAssign<&bool> for bool { #[inline] fn bitxor_assign(&mut self, rhs: &bool) { *self ^= *rhs; } }
+    __operator!(Add add + AddAssign add_assign +=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    __operator!(Sub sub - SubAssign sub_assign -=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    __operator!(Mul mul * MulAssign mul_assign *=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    __operator!(Div div / DivAssign div_assign /=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    __operator!(Rem rem % RemAssign rem_assign %=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
+    __operator!(BitAnd bitand & BitAndAssign bitand_assign &=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool);
+    __operator!(BitOr bitor | BitOrAssign bitor_assign |=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool);
+    __operator!(BitXor bitxor ^ BitXorAssign bitxor_assign ^=:
+        i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool);
 
-    macro_rules! impl_prim_bin_ops {
-        ($($t:ty),*) => {
+    /// The types of the right operand of a shift: every integer type and a reference to one.
+    pub trait __ShiftCount: Copy {
+        /// The count with its low bits kept. One that is out of the range of `u32` stays larger
+        /// than the width of every type.
+        fn __count(self) -> u32;
+    }
+    impl<N: __ShiftCount> __ShiftCount for &N {
+        #[inline]
+        fn __count(self) -> u32 { (*self).__count() }
+    }
+
+    macro_rules! __shifts {
+        ($($t:ty)+) => {
             $(
-                impl Add<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { self + rhs } }
-                impl Add<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { self + *rhs } }
-                impl Add<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { *self + rhs } }
-                impl Add<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
-                impl Sub<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { self - rhs } }
-                impl Sub<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
-                impl Sub<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { *self - rhs } }
-                impl Sub<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
-                impl Mul<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { self * rhs } }
-                impl Mul<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
-                impl Mul<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { *self * rhs } }
-                impl Mul<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
-                impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
-                impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
-                impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
-                impl Div<&$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { *self / *rhs } }
-                impl Rem<$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { self % rhs } }
-                impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
-                impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
-                impl Rem<&$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { *self % *rhs } }
-                impl BitAnd<$t> for $t { type Output = $t; #[inline] fn bitand(self, rhs: $t) -> $t { self & rhs } }
-                impl BitAnd<&$t> for $t { type Output = $t; #[inline] fn bitand(self, rhs: &$t) -> $t { self & *rhs } }
-                impl BitAnd<$t> for &$t { type Output = $t; #[inline] fn bitand(self, rhs: $t) -> $t { *self & rhs } }
-                impl BitOr<$t> for $t { type Output = $t; #[inline] fn bitor(self, rhs: $t) -> $t { self | rhs } }
-                impl BitOr<&$t> for $t { type Output = $t; #[inline] fn bitor(self, rhs: &$t) -> $t { self | *rhs } }
-                impl BitOr<$t> for &$t { type Output = $t; #[inline] fn bitor(self, rhs: $t) -> $t { *self | rhs } }
-                impl BitXor<$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { self ^ rhs } }
-                impl BitXor<&$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: &$t) -> $t { self ^ *rhs } }
-                impl BitXor<$t> for &$t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { *self ^ rhs } }
-                impl Shl<i8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i8) -> $t { self << rhs } }
-                impl Shl<i16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i16) -> $t { self << rhs } }
-                impl Shl<i32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i32) -> $t { self << rhs } }
-                impl Shl<i64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i64) -> $t { self << rhs } }
-                impl Shl<i128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: i128) -> $t { self << rhs } }
-                impl Shl<isize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: isize) -> $t { self << rhs } }
-                impl Shl<u8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u8) -> $t { self << rhs } }
-                impl Shl<u16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u16) -> $t { self << rhs } }
-                impl Shl<u32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u32) -> $t { self << rhs } }
-                impl Shl<u64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u64) -> $t { self << rhs } }
-                impl Shl<u128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: u128) -> $t { self << rhs } }
-                impl Shl<usize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shl(self, rhs: usize) -> $t { self << rhs } }
-                impl Shr<i8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i8) -> $t { self >> rhs } }
-                impl Shr<i16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i16) -> $t { self >> rhs } }
-                impl Shr<i32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i32) -> $t { self >> rhs } }
-                impl Shr<i64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i64) -> $t { self >> rhs } }
-                impl Shr<i128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: i128) -> $t { self >> rhs } }
-                impl Shr<isize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: isize) -> $t { self >> rhs } }
-                impl Shr<u8> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u8) -> $t { self >> rhs } }
-                impl Shr<u16> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u16) -> $t { self >> rhs } }
-                impl Shr<u32> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u32) -> $t { self >> rhs } }
-                impl Shr<u64> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u64) -> $t { self >> rhs } }
-                impl Shr<u128> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: u128) -> $t { self >> rhs } }
-                impl Shr<usize> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn shr(self, rhs: usize) -> $t { self >> rhs } }
-                impl Not for $t { type Output = $t; #[inline] fn not(self) -> $t { !self } }
-                impl Not for &$t { type Output = $t; #[inline] fn not(self) -> $t { !*self } }
-            )*
+                impl __ShiftCount for $t {
+                    #[inline]
+                    fn __count(self) -> u32 {
+                        let low = self as u32;
+                        if low as $t == self { low } else { low | 1 << 31 }
+                    }
+                }
+                impl<N: __ShiftCount> Shl<N> for $t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn shl(self, rhs: N) -> $t { self << rhs.__count() }
+                }
+                impl<N: __ShiftCount> Shl<N> for &$t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn shl(self, rhs: N) -> $t { *self << rhs.__count() }
+                }
+                impl<N: __ShiftCount> Shr<N> for $t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn shr(self, rhs: N) -> $t { self >> rhs.__count() }
+                }
+                impl<N: __ShiftCount> Shr<N> for &$t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn shr(self, rhs: N) -> $t { *self >> rhs.__count() }
+                }
+                impl<N: __ShiftCount> ShlAssign<N> for $t {
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn shl_assign(&mut self, rhs: N) { *self <<= rhs.__count(); }
+                }
+                impl<N: __ShiftCount> ShrAssign<N> for $t {
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn shr_assign(&mut self, rhs: N) { *self >>= rhs.__count(); }
+                }
+            )+
         };
     }
-    impl_prim_bin_ops!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
-    macro_rules! impl_prim_float_ops {
-        ($($t:ty),*) => {
+    __shifts!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
+
+    macro_rules! __unary_operator {
+        ($Op:ident $op:ident $sym:tt: $($t:ty)+) => {
             $(
-                impl Add<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { self + rhs } }
-                impl Add<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { self + *rhs } }
-                impl Add<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: $t) -> $t { *self + rhs } }
-                impl Add<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
-                impl Sub<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { self - rhs } }
-                impl Sub<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
-                impl Sub<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: $t) -> $t { *self - rhs } }
-                impl Sub<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
-                impl Mul<$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { self * rhs } }
-                impl Mul<&$t> for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
-                impl Mul<$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: $t) -> $t { *self * rhs } }
-                impl Mul<&$t> for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
-                impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
-                impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
-                impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
-                impl Div<&$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { *self / *rhs } }
-                impl Rem<$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { self % rhs } }
-                impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
-                impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
-                impl Rem<&$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { *self % *rhs } }
-                impl AddAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
-                impl AddAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
-                impl SubAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
-                impl SubAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn sub_assign(&mut self, rhs: &$t) { *self -= *rhs; } }
-                impl MulAssign<$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: $t) { *self *= rhs; } }
-                impl MulAssign<&$t> for $t { #[inline] #[rustc_inherit_overflow_checks] fn mul_assign(&mut self, rhs: &$t) { *self *= *rhs; } }
-                impl DivAssign<$t> for $t { #[inline] fn div_assign(&mut self, rhs: $t) { *self /= rhs; } }
-                impl DivAssign<&$t> for $t { #[inline] fn div_assign(&mut self, rhs: &$t) { *self /= *rhs; } }
-                impl RemAssign<$t> for $t { #[inline] fn rem_assign(&mut self, rhs: $t) { *self %= rhs; } }
-                impl RemAssign<&$t> for $t { #[inline] fn rem_assign(&mut self, rhs: &$t) { *self %= *rhs; } }
-            )*
+                impl $Op for $t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $op(self) -> $t { $sym self }
+                }
+                impl $Op for &$t {
+                    type Output = $t;
+                    #[inline]
+                    #[rustc_inherit_overflow_checks]
+                    fn $op(self) -> $t { $sym *self }
+                }
+            )+
         };
     }
-    impl_prim_float_ops!(f32, f64);
-    macro_rules! impl_prim_neg {
-        ($($t:ty),*) => {
-            $(
-                impl Neg for $t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn neg(self) -> $t { -self } }
-                impl Neg for &$t { type Output = $t; #[inline] #[rustc_inherit_overflow_checks] fn neg(self) -> $t { -*self } }
-            )*
-        };
-    }
-    impl_prim_neg!(i8, i16, i32, i64, i128, isize, f32, f64);
-    impl Not for bool { type Output = bool; #[inline] fn not(self) -> bool { !self } }
-    impl Not for &bool { type Output = bool; #[inline] fn not(self) -> bool { !*self } }
-    impl BitAnd<bool> for bool { type Output = bool; #[inline] fn bitand(self, rhs: bool) -> bool { self & rhs } }
-    impl BitAnd<&bool> for bool { type Output = bool; #[inline] fn bitand(self, rhs: &bool) -> bool { self & *rhs } }
-    impl BitAnd<bool> for &bool { type Output = bool; #[inline] fn bitand(self, rhs: bool) -> bool { *self & rhs } }
-    impl BitAnd<&bool> for &bool { type Output = bool; #[inline] fn bitand(self, rhs: &bool) -> bool { *self & *rhs } }
-    impl BitOr<bool> for bool { type Output = bool; #[inline] fn bitor(self, rhs: bool) -> bool { self | rhs } }
-    impl BitOr<&bool> for bool { type Output = bool; #[inline] fn bitor(self, rhs: &bool) -> bool { self | *rhs } }
-    impl BitOr<bool> for &bool { type Output = bool; #[inline] fn bitor(self, rhs: bool) -> bool { *self | rhs } }
-    impl BitOr<&bool> for &bool { type Output = bool; #[inline] fn bitor(self, rhs: &bool) -> bool { *self | *rhs } }
-    impl BitXor<bool> for bool { type Output = bool; #[inline] fn bitxor(self, rhs: bool) -> bool { self ^ rhs } }
-    impl BitXor<&bool> for bool { type Output = bool; #[inline] fn bitxor(self, rhs: &bool) -> bool { self ^ *rhs } }
-    impl BitXor<bool> for &bool { type Output = bool; #[inline] fn bitxor(self, rhs: bool) -> bool { *self ^ rhs } }
-    impl BitXor<&bool> for &bool { type Output = bool; #[inline] fn bitxor(self, rhs: &bool) -> bool { *self ^ *rhs } }
+    __unary_operator!(Neg neg -: i8 i16 i32 i64 i128 isize f32 f64);
+    __unary_operator!(Not not !: i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize bool);
 
     pub trait Drop {
         fn drop(&mut self);
     }
 
+    /// Holds for pointers that can be made to point to an unsized type. The compiler implements
+    /// it for references and raw pointers.
+    pub trait CoerceUnsized<T: ?Sized> {}
+
     pub trait Deref {
-        type Target;
+        type Target: ?Sized;
         fn deref(&self) -> &Self::Target;
     }
 
@@ -248,12 +234,12 @@ pub mod ops {
         fn deref_mut(&mut self) -> &mut Self::Target;
     }
 
-    pub trait Index<Idx> {
-        type Output;
+    pub trait Index<Idx: ?Sized> {
+        type Output: ?Sized;
         fn index(&self, index: Idx) -> &Self::Output;
     }
 
-    pub trait IndexMut<Idx>: Index<Idx> {
+    pub trait IndexMut<Idx: ?Sized>: Index<Idx> {
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output;
     }
 
@@ -494,8 +480,16 @@ pub mod ops {
         fn from_residual(residual: R) -> Self;
     }
 
-    pub trait Residual<O> {
-        type TryType;
+    pub trait Residual<O>: Sized {
+        type TryType: Try<Output = O, Residual = Self>;
+    }
+
+    /// Holds for function pointer types only. The compiler decides it.
+    pub trait FnPtr: crate::marker::Copy {
+        #[inline]
+        fn addr(self) -> usize {
+            unsafe { crate::mem::transmute_copy::<Self, usize>(&self) }
+        }
     }
 
     pub trait Try: FromResidual {

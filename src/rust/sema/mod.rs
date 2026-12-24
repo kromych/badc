@@ -132,6 +132,9 @@ pub(crate) struct ModuleScope {
     pub private_generic_types: HashSet<String>,
     pub explicit_types: HashSet<String>,
     pub explicit_generic_types: HashSet<String>,
+    /// The types and the variants that only glob imports provide. Other names take precedence.
+    pub glob_types: HashSet<String>,
+    pub glob_variants: HashSet<String>,
 }
 
 impl ModuleScope {
@@ -529,6 +532,7 @@ pub(crate) struct Sema {
     /// The types and items of the body checker.
     pub(crate) tys: typeck::ty::TyTable,
     pub(crate) defs: typeck::defs::DefTable,
+    pub(crate) bodies: typeck::owner::Bodies,
     /// The module and the visibility of the fields of the structs and unions without generics.
     pub(crate) field_vis: HashMap<TypeId, (usize, Vec<Vis>)>,
     /// The heads of the functions without generics whose return type has an `impl Trait`.
@@ -705,6 +709,7 @@ impl Sema {
             fn_def_zst_types: BTreeMap::new(),
             tys: typeck::ty::TyTable::new(),
             defs: typeck::defs::DefTable::default(),
+            bodies: typeck::owner::Bodies::default(),
             field_vis: HashMap::new(),
             rpit_decls: HashMap::new(),
             next_closure_id: 0,
@@ -1076,6 +1081,9 @@ impl Sema {
 
     fn run(&mut self) -> Result<HirProgram, Vec<RustError>> {
         self.declare_items()?;
+        if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
+            self.check_all_bodies();
+        }
 
         // Pass 8: type-check primary-crate and root concrete bodies eagerly; defer
         // non-exported `<core>`/`<std>`/`--extern` concrete bodies to demand-driven

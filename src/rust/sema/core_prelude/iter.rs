@@ -855,7 +855,7 @@ pub mod iter {
 
     pub trait IntoIterator {
         type Item;
-        type IntoIter;
+        type IntoIter: Iterator<Item = Self::Item>;
         fn into_iter(self) -> Self::IntoIter;
     }
 

@@ -489,6 +489,23 @@ pub mod option {
         }
     }
 
+    impl<T> Option<T> {
+        #[inline]
+        pub fn as_pin_ref(self: crate::pin::Pin<&Self>) -> Option<crate::pin::Pin<&T>> {
+            match crate::pin::Pin::get_ref(self).as_ref() {
+                Option::Some(x) => Option::Some(unsafe { crate::pin::Pin::new_unchecked(x) }),
+                Option::None => Option::None,
+            }
+        }
+        #[inline]
+        pub fn as_pin_mut(self: crate::pin::Pin<&mut Self>) -> Option<crate::pin::Pin<&mut T>> {
+            match unsafe { crate::pin::Pin::get_unchecked_mut(self) }.as_mut() {
+                Option::Some(x) => Option::Some(unsafe { crate::pin::Pin::new_unchecked(x) }),
+                Option::None => Option::None,
+            }
+        }
+    }
+
     impl<T: crate::ops::DerefMut> Option<T> {
         #[inline]
         pub fn as_deref_mut(&mut self) -> Option<&mut T::Target> {

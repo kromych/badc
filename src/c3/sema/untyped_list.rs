@@ -37,6 +37,11 @@ impl Analyzer {
     /// A brace list checked with no expected type. Its elements are
     /// constants; one read as bytes keeps the list on the typed path.
     pub(crate) fn check_untyped_list(&mut self, elems: &[InitElem], span: Span) -> TypedExpr {
+        if elems.iter().any(|e| e.is_splat)
+            && let Some(items) = self.const_list_items(elems)
+        {
+            return untyped_list(items, span);
+        }
         if elems.iter().any(|e| e.designator.is_some() || e.is_splat) {
             return self.check_init_list(elems, TypeId::INT, span);
         }

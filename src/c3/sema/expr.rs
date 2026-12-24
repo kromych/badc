@@ -1364,9 +1364,9 @@ impl Analyzer {
                 span,
             };
         }
-        if name.starts_with('$')
-            && let Some(cv) = self.ct_var_env.get(name).cloned()
-        {
+        // Static contracts bind ordinary parameter names in the same
+        // environment as compile-time variables.
+        if let Some(cv) = self.ct_var_env.get(name).cloned() {
             let explicit_ty = self.ct_var_types.get(name).copied();
             return self.materialize_const_val(cv, explicit_ty, expected, span);
         }
@@ -2957,7 +2957,7 @@ impl Analyzer {
                 .is_some_and(|(re, rlen)| rlen == len && self.types.is_int(re));
             if r_is_int_vec || self.types.is_int(r.ty) {
                 let ivec_ty = self.types.make_vector(TypeId::ISZ, len);
-                let rv = self.coerce_expr(r, ivec_ty);
+                let rv = self.coerce_vector_operand(r, ivec_ty);
                 let out_ty = l.ty;
                 let (stmts, al, bl) = self.materialize_vec_pair(l, rv, span);
                 let mut lanes = Vec::with_capacity(len as usize);
@@ -3139,8 +3139,8 @@ impl Analyzer {
         {
             return self.wrap_vector_shift_safety(op, l, r, vty, lbits, len, span);
         }
-        let lv = self.coerce_expr(l, vty);
-        let rv = self.coerce_expr(r, vty);
+        let lv = self.coerce_vector_operand(l, vty);
+        let rv = self.coerce_vector_operand(r, vty);
         let res_ty = if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             TypeId::BOOL
         } else {
@@ -6771,12 +6771,18 @@ impl Analyzer {
                     body_ct_types.push((String::from(bname), tid));
                 } else {
                     let exp = frame.param_types.get(i).copied().flatten();
-                    if let Some(et) = exp
-                        && let Some(cv) = self.eval_const_for_type(&a.value, et)
-                    {
-                        body_ct_vars.push((String::from(bname), Some(et), cv));
-                    } else if let Some((ety, cv)) = self.eval_const_typed(&a.value) {
-                        body_ct_vars.push((String::from(bname), exp.or(Some(ety)), cv));
+                    let mark = self.errors.len();
+                    if let Some((ty, cv)) = self.macro_const_arg(&a.value, exp) {
+                        body_ct_vars.push((
+                            String::from(bname),
+                            (ty != TypeId::VOID).then_some(ty),
+                            cv,
+                        ));
+                    } else if self.errors.len() == mark {
+                        self.err(
+                            a.span,
+                            "A compile-time parameter requires a value known at compile time.",
+                        );
                     }
                 }
                 arg_vals.push(None);
@@ -7102,15 +7108,16 @@ impl Analyzer {
         out
     }
 
-    fn macro_const_arg_type(
-        &self,
+    fn macro_const_arg(
+        &mut self,
+        expr: &Expr,
         param: Option<TypeId>,
-        actual: TypeId,
-        value: &ConstVal,
-    ) -> TypeId {
+    ) -> Option<(TypeId, ConstVal)> {
         if let Some(ty) = param {
-            return ty;
+            let value = self.checked_ct_initializer(expr, ty)?;
+            return Some((ty, value));
         }
+        let (actual, value) = self.eval_const_typed(expr)?;
         // A list representing a typed sequence retains its element type.
         if matches!(value, ConstVal::List(_))
             && !matches!(
@@ -7118,9 +7125,9 @@ impl Analyzer {
                 TypeKind::Array { .. } | TypeKind::Vector { .. } | TypeKind::Slice(_)
             )
         {
-            return TypeId::VOID;
+            return Some((TypeId::VOID, value));
         }
-        actual
+        Some((actual, value))
     }
 
     fn resolve_macro_param_ty(
@@ -7229,8 +7236,7 @@ impl Analyzer {
                     new_ct_vars.push((mp.name.clone(), pt, ev));
                 } else {
                     let err_before = self.errors.len();
-                    if let Some((eval_ty, cv)) = self.eval_const_typed(&arg.value) {
-                        let stored_ty = self.macro_const_arg_type(param_ty, eval_ty, &cv);
+                    if let Some((stored_ty, cv)) = self.macro_const_arg(&arg.value, param_ty) {
                         new_ct_vars.push((mp.name.clone(), stored_ty, cv));
                     } else if self.errors.len() == err_before {
                         self.err(
@@ -8067,6 +8073,20 @@ impl Analyzer {
                 .and_then(|o| o.as_ref())
                 .map(|te| self.resolve_type(te));
             self.cur_mod = prev_mod;
+            if let (Some(declared), Some(actual)) = (decl_t, caller_t)
+                && declared != actual
+                && names.get(i).is_some_and(|name| name.starts_with('$'))
+                && let Some(Some(te)) = tb.param_types.get(i)
+            {
+                self.err(
+                    te.span,
+                    format!(
+                        "This parameter should be '{}' but was '{}'",
+                        self.types.type_name(declared),
+                        self.types.type_name(actual),
+                    ),
+                );
+            }
             param_types.push(caller_t.or(decl_t));
         }
         self.macro_body_frames.push(super::MacroBodyFrame {
@@ -8228,11 +8248,10 @@ impl Analyzer {
                         {
                             Some((pt, ev))
                         } else {
-                            self.eval_const_typed(def)
+                            self.macro_const_arg(def, param_ty)
                         };
                         self.cur_mod = prev;
-                        if let Some((eval_ty, cv)) = evaluated {
-                            let stored_ty = self.macro_const_arg_type(param_ty, eval_ty, &cv);
+                        if let Some((stored_ty, cv)) = evaluated {
                             new_ct_vars.push((mp.name.clone(), stored_ty, cv));
                         }
                     } else {
@@ -11462,25 +11481,12 @@ impl Analyzer {
         let mut out_vals: Vec<TypedExpr> = Vec::new();
         for el in elems {
             if el.is_splat {
-                if let Some((sty, cv)) = self.eval_const_typed(&el.value) {
-                    let unpacked = if self.types.unwrap_distinct(sty) == TypeId::STRING
-                        && let ConstVal::String(ref b) = cv
-                    {
-                        Some((
-                            Some(TypeId::CHAR),
-                            b.iter().map(|&c| ConstVal::Uint(u128::from(c))).collect(),
-                        ))
-                    } else {
-                        self.unpack_ct_seq(sty, &cv)
-                    };
-                    if let Some((se_opt, items)) = unpacked {
-                        for item in items {
-                            let ch =
-                                self.materialize_const_val(item, se_opt, Some(elem_ty), el.span);
-                            out_vals.push(self.coerce_expr(ch, elem_ty));
-                        }
-                        continue;
+                if let Some((se_opt, items)) = self.const_splat(&el.value) {
+                    for item in items {
+                        let ch = self.materialize_const_val(item, se_opt, Some(elem_ty), el.span);
+                        out_vals.push(self.coerce_expr(ch, elem_ty));
                     }
+                    continue;
                 }
                 let sv = self.check_expr(&el.value, None);
                 if let Some((se, slen)) = self
@@ -17297,8 +17303,8 @@ impl Analyzer {
         let sw = core::mem::replace(&mut self.in_write_lhs, 0);
         let r = self.check_expr(rhs, Some(swiz_ty));
         self.in_write_lhs = sw;
-        let r = self.coerce_expr(r, swiz_ty);
         if op == AssignOp::Assign {
+            let r = self.coerce_expr(r, swiz_ty);
             return TypedExpr {
                 kind: TypedExprKind::VectorSwizzleAssign {
                     base: Box::new(bobj),
@@ -17309,6 +17315,7 @@ impl Analyzer {
                 span,
             };
         }
+        let r = self.coerce_vector_operand(r, swiz_ty);
         let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
         let bin_op = assign_to_binary_op(op);
         let cur = TypedExpr {

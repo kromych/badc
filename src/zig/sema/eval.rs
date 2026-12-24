@@ -551,6 +551,9 @@ impl Sema {
                 break;
             };
             let coerced = match p.ty {
+                _ if let Some(ty) = self.signature_type(key, Some(i)) => {
+                    self.coerce_comptime(site.file, site.span, arg, ty)
+                }
                 ParamType::Expr(te) => {
                     if let Some(pty) = self.eval_type_expr(key.file, key.container, &env, te) {
                         self.coerce_comptime(site.file, site.span, arg, pty)
@@ -589,13 +592,7 @@ impl Sema {
                 let (_, _, memo) = self.instance_params(key, &fdecl.proto, &specs, site)?;
                 Some(self.inferred_error_set(&memo, &specs))
             });
-        let ret_ty = self.eval_return_type(
-            key.file,
-            key.container,
-            &env,
-            fdecl.proto.ret_ty,
-            inferred.flatten(),
-        );
+        let ret_ty = self.instance_return_type(key, &env, fdecl.proto.ret_ty, inferred.flatten());
         if self.reports > diags {
             return None;
         }
@@ -1915,6 +1912,13 @@ impl Sema {
             let ptr_ty = self.types.place_ptr(val.ty, attrs);
             return EvalFlow::Value(TypedComptime::new(ptr_ty, ComptimeVal::RuntimeValue));
         }
+        if let ComptimeVal::ExternFn(id) = val.val {
+            let ptr_ty = self.extern_fn_ptr_type(id, val.ty);
+            return EvalFlow::Value(TypedComptime::new(
+                ptr_ty,
+                ComptimeVal::Ptr(ComptimePtr::ExternFn(id)),
+            ));
+        }
         if let ComptimeVal::FnTemplate(ref key) = val.val {
             let span = self.files[file.0 as usize].ast.expr(operand).span;
             if let Some(fid) = self.instantiate_concrete(key, CallSite::at(file, span)) {
@@ -2097,7 +2101,9 @@ impl Sema {
         };
         match expr.kind {
             ExprKind::Ident(name) => {
-                if frame.lookup(&name).is_some() {
+                if frame.lookup(&name).is_some()
+                    || self.bare_primitive(file, expr_id, &name).is_some()
+                {
                     return None;
                 }
                 let owner = self.declaring_container(cid, &name)?;
@@ -2464,6 +2470,7 @@ impl Sema {
         let root =
             |s: &Self, slot: u32, ty: TypeId| Some((slot, Vec::new(), ty, s.slot_attrs(slot)));
         match expr.kind {
+            ExprKind::Ident(name) if self.bare_primitive(file, expr_id, &name).is_some() => None,
             ExprKind::Ident(name) => match frame.lookup(&name) {
                 Some(LocalSlot::Var { slot, ty }) => root(self, slot, ty),
                 _ if !consts => None,
@@ -2847,6 +2854,7 @@ impl Sema {
                     EvalFlow::Value(v) => self.null_tested(v),
                     other => return other,
                 };
+                let lv = self.c_pointer_optional(lv);
                 let inner_ty = match self.types.get(lv.ty) {
                     TypeKind::Optional(c) => Some(*c),
                     TypeKind::Null => None,
@@ -4131,13 +4139,13 @@ impl Sema {
                             TypeKind::Fn(sig) => Some(sig.clone()),
                             _ => None,
                         });
-                    let needs_ptr = match key {
-                        Some(k) => self.first_param_is_ptr(k),
-                        None => sig
-                            .as_ref()
-                            .and_then(|f| f.params.first())
-                            .is_some_and(|&ty| matches!(self.types.get(ty), TypeKind::Pointer(_))),
+                    let first = match key {
+                        Some(k) => self.param_result_type(k, 0, &[]),
+                        None => sig.as_ref().and_then(|f| f.params.first().copied()),
                     };
+                    let needs_ptr = first.is_some_and(|ty| {
+                        matches!(self.types.get(self.receiver_type(ty)), TypeKind::Pointer(_))
+                    });
                     let self_arg = if needs_ptr
                         && !matches!(self.types.get(base_val.ty), TypeKind::Pointer(_))
                     {
@@ -4226,8 +4234,7 @@ impl Sema {
                 _ => callee_val.ty,
             };
             if let TypeKind::Fn(sig) = self.types.get(ty).clone()
-                && !sig.is_generic()
-                && !self.comptime_only(sig.ret)
+                && !sig.is_generic(&self.types)
             {
                 return self.eval_call_type(file, cid, frame, span, &sig, arg_exprs);
             }
@@ -4324,6 +4331,9 @@ impl Sema {
         idx: usize,
         prior: &[TypedComptime],
     ) -> Option<TypeId> {
+        if let Some(t) = self.signature_type(key, Some(idx)) {
+            return Some(t);
+        }
         let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
             return None;
         };
@@ -4347,21 +4357,34 @@ impl Sema {
         ty.filter(|&t| t != TypeId::GENERIC)
     }
 
-    pub fn first_param_is_ptr(&self, key: &FnTemplateKey) -> bool {
-        let decl = self.files[key.file.0 as usize].ast.decl(key.decl);
-        let DeclKind::Fn(fdecl) = &decl.kind else {
-            return false;
+    /// A C pointer tests as an optional whose payload is the pointer itself.
+    pub(super) fn c_pointer_optional(&mut self, cv: TypedComptime) -> TypedComptime {
+        if !self.types.is_c_ptr(cv.ty) {
+            return cv;
+        }
+        let payload = match cv.val {
+            ComptimeVal::Null | ComptimeVal::Ptr(ComptimePtr::Null) | ComptimeVal::Int(0) => None,
+            ComptimeVal::Ptr(_) | ComptimeVal::Bytes(_) | ComptimeVal::Int(_) => {
+                Some(Box::new(cv.val))
+            }
+            _ => return cv,
         };
-        let Some(p) = fdecl.proto.params.first() else {
-            return false;
-        };
-        let ParamType::Expr(te) = p.ty else {
-            return false;
-        };
-        matches!(
-            self.files[key.file.0 as usize].ast.expr(te).kind,
-            ExprKind::PtrType(_)
+        TypedComptime::new(
+            self.types.intern_optional(cv.ty),
+            ComptimeVal::Optional(payload),
         )
+    }
+
+    pub(super) fn capture_condition(
+        &mut self,
+        cv: TypedComptime,
+        capture: Option<&Capture>,
+    ) -> TypedComptime {
+        if capture.is_some_and(|c| !c.is_ptr) {
+            self.c_pointer_optional(cv)
+        } else {
+            cv
+        }
     }
 
     fn eval_comptime_init(
@@ -4911,6 +4934,7 @@ impl Sema {
             EvalFlow::Value(v) => self.null_tested(v),
             other => return other,
         };
+        let cv = self.capture_condition(cv, capture);
         if self.typeof_operand && matches!(cv.val, ComptimeVal::RuntimeValue) {
             let branches = [(Some(then_expr), capture), (else_expr, else_capture)];
             return self.typeof_branches(file, cid, frame, cv.ty, &branches, target_ty);
@@ -5071,6 +5095,7 @@ impl Sema {
                 EvalFlow::Value(v) => self.null_tested(v),
                 other => return other,
             };
+            let cv = self.capture_condition(cv, capture);
             if self.runtime_cond(file, cond, &cv) {
                 return EvalFlow::Err;
             }

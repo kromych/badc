@@ -2171,12 +2171,17 @@ impl Sema {
                     let id = if let Some(&existing) = self.extern_fn_by_link.get(&fname) {
                         existing
                     } else {
+                        let align = fdecl
+                            .proto
+                            .align
+                            .and_then(|e| self.resolve_align(file, cid, &BTreeMap::new(), e));
                         let id = ExternFnId(self.hir_extern_fns.len() as u32);
                         self.hir_extern_fns.push(HirExternFn {
                             id,
                             name: fname.clone(),
                             link_name: fname.clone(),
                             extern_lib: fdecl.proto.extern_lib.clone(),
+                            align,
                             sym: Default::default(),
                             params,
                             ret,
@@ -2192,6 +2197,7 @@ impl Sema {
                         file,
                         container: cid,
                         decl: decl_id,
+                        signature: None,
                     }))
                 }
             }
@@ -2261,6 +2267,12 @@ impl Sema {
                             if let Some(id) = self.heap.const_global(slot) {
                                 self.set_const_init(id, &coerced.val, file, vdecl.span);
                             }
+                        }
+                        // A container-level function alias names the original
+                        // declaration after checking the initializer.
+                        if let ComptimeVal::FnTemplate(mut key) = coerced.val {
+                            key.signature = None;
+                            return Some(DeclBinding::FnTemplate(key));
                         }
                         // The stated alignment is that of the declaration's
                         // object, which its address points to.
@@ -2440,6 +2452,7 @@ impl Sema {
                             file,
                             container: cid,
                             decl: did,
+                            signature: None,
                         };
                         let _ = self.instantiate_fn(&key, &[], CallSite::root(file, f.span));
                     }
@@ -2646,14 +2659,7 @@ impl Sema {
                 ParamType::Expr(e) => self.eval_type_expr(file, cid, env, e)?,
                 ParamType::Anytype => TypeId::GENERIC,
             };
-            // A function type can be a field's type through a pointer and take
-            // its owner by value. Forming it does not require the owner's layout.
-            let owner = key.is_none()
-                && self.types.container_id_of(pt) == Some(cid)
-                && self.field_uses_open_decl(cid);
-            if i < 32
-                && (p.is_comptime || pt != TypeId::GENERIC && !owner && self.comptime_only(pt))
-            {
+            if i < 32 && p.is_comptime {
                 comptime_params |= 1 << i;
             }
             if i < 32 && p.is_noalias {
@@ -2662,7 +2668,15 @@ impl Sema {
             params.push(pt);
         }
         let all: Vec<&str> = names.iter().map(String::as_str).collect();
-        let generic = comptime_params != 0 || params.contains(&TypeId::GENERIC);
+        // A function pointer field can take its own container by value
+        // without requiring its layout to be resolved here.
+        let generic = comptime_params != 0
+            || params.iter().any(|&t| {
+                let owner = key.is_none()
+                    && self.types.container_id_of(t) == Some(cid)
+                    && self.field_uses_open_decl(cid);
+                !owner && self.comptime_only(t)
+            });
         let inferred = match key {
             Some(k) if !generic && self.infers_error_set(file, proto.ret_ty) => {
                 let args: Vec<_> = params.iter().map(|&t| (t, None)).collect();
@@ -2678,8 +2692,11 @@ impl Sema {
         } else {
             self.eval_return_type(file, cid, env, proto.ret_ty, inferred)?
         };
-        let (cc, stack_align) =
-            self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?;
+        let (cc, stack_align) = if proto.is_inline {
+            (CallConvKind::Inline, None)
+        } else {
+            self.eval_callconv(file, cid, env, proto.callconv, proto.linkage)?
+        };
         Some(self.types.intern_fn(FnTypeInfo {
             params,
             ret,
@@ -2839,16 +2856,25 @@ impl Sema {
     /// The type of `&f`: `*const fn ...`, aligned as `f` declares.
     pub fn fn_ptr_type(&mut self, fid: FnId) -> TypeId {
         let child = self.instance_fn_type(fid);
-        self.types.intern_ptr(PtrTypeInfo {
-            size: PtrSize::One,
-            is_const: true,
-            is_volatile: false,
-            is_allowzero: false,
-            align: self.hir_fns[fid.0 as usize].align.map(|a| a as u32),
-            sentinel: None,
+        self.types.place_ptr(
             child,
-            packed: None,
-        })
+            PlaceAttrs {
+                is_const: true,
+                align: self.hir_fns[fid.0 as usize].align,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn extern_fn_ptr_type(&mut self, id: ExternFnId, child: TypeId) -> TypeId {
+        self.types.place_ptr(
+            child,
+            PlaceAttrs {
+                is_const: true,
+                align: self.hir_extern_fns[id.0 as usize].align,
+                ..Default::default()
+            },
+        )
     }
 
     /// The function type of instance `fid`.
@@ -3096,6 +3122,18 @@ impl Sema {
         let DeclKind::Fn(fdecl) = &self.files[key.file.0 as usize].ast.decl(key.decl).kind else {
             return None;
         };
+        let names: Vec<_> = fdecl
+            .proto
+            .params
+            .iter()
+            .filter_map(|p| p.name.as_deref())
+            .collect();
+        if self.files[key.file.0 as usize]
+            .ast
+            .mentions(fdecl.proto.ret_ty, &names)
+        {
+            return None;
+        }
         let params: Vec<_> = fdecl
             .proto
             .params
@@ -3159,6 +3197,40 @@ impl Sema {
         self.comptime_depth -= 1;
     }
 
+    /// Concrete slots of a coerced generic signature decide the argument
+    /// and result types. Only the generic slots consult the declaration.
+    fn signature_type(&self, key: &FnTemplateKey, param: Option<usize>) -> Option<TypeId> {
+        let TypeKind::Fn(sig) = self.types.get(key.signature?) else {
+            return None;
+        };
+        let ty = match param {
+            Some(i) => *sig.params.get(i)?,
+            None => sig.ret,
+        };
+        (ty != TypeId::GENERIC).then_some(ty)
+    }
+
+    fn instance_return_type(
+        &mut self,
+        key: &FnTemplateKey,
+        env: &EvalEnv,
+        ret: ExprId,
+        inferred: Option<TypeId>,
+    ) -> Option<TypeId> {
+        self.signature_type(key, None)
+            .or_else(|| self.eval_return_type(key.file, key.container, env, ret, inferred))
+    }
+
+    /// The receiver is addressed or dereferenced before wrapping the argument.
+    fn receiver_type(&self, mut ty: TypeId) -> TypeId {
+        while let TypeKind::Optional(payload) | TypeKind::ErrorUnion { payload, .. } =
+            self.types.get(ty)
+        {
+            ty = *payload;
+        }
+        ty
+    }
+
     /// The declared type of parameter `i` of `key`'s function in `env`, `None`
     /// for `anytype`. One that fails before any argument can decide it fails
     /// the function, as its declaration's type fails in Zig.
@@ -3169,6 +3241,9 @@ impl Sema {
         i: usize,
         env: &BTreeMap<String, TypedComptime>,
     ) -> Result<Option<TypeId>, ()> {
+        if let Some(t) = self.signature_type(key, Some(i)) {
+            return Ok(Some(t));
+        }
         let ParamType::Expr(te) = proto.params[i].ty else {
             return Ok(None);
         };
@@ -3304,13 +3379,7 @@ impl Sema {
         let inferred = self.infers_error_set(key.file, proto.ret_ty);
         let inferred = inferred.then(|| self.inferred_error_set(&memo_key, arg_specs));
         let ret_ty = self
-            .eval_return_type(
-                key.file,
-                key.container,
-                &const_env(&env),
-                proto.ret_ty,
-                inferred,
-            )
+            .instance_return_type(key, &const_env(&env), proto.ret_ty, inferred)
             .unwrap_or(TypeId::VOID);
 
         let fn_align = (proto.align)
@@ -4283,7 +4352,7 @@ impl Sema {
                 self.err_coercion(file, span, src.ty, dst_ty);
                 return TypedComptime::new(dst_ty, ComptimeVal::Undef);
             }
-            return TypedComptime::new(dst_ty, ComptimeVal::Ptr(ptr.clone()));
+            return TypedComptime::new(dst_ty, ptr.clone().into_val());
         }
         self.note_error_flow(src.ty, dst_ty);
         if src.ty == dst_ty {
@@ -4305,6 +4374,12 @@ impl Sema {
         }
         self.ensure_fields(dst_ty);
         match self.types.get(dst_ty).clone() {
+            TypeKind::Fn(f) if f.is_generic(&self.types) => {
+                if let ComptimeVal::FnTemplate(mut key) = src.val {
+                    key.signature = Some(dst_ty);
+                    return TypedComptime::new(dst_ty, ComptimeVal::FnTemplate(key));
+                }
+            }
             TypeKind::ComptimeInt => {
                 let v = match src.val {
                     ComptimeVal::Float(fv) => self.int_from_float(file, span, fv, dst_ty, true),
@@ -4485,6 +4560,11 @@ impl Sema {
                 if dp.size == PtrSize::Slice {
                     // Coerce `*[N]T` or `*const [N:0]u8` or `Bytes` to `[]T`.
                     match &src.val {
+                        ComptimeVal::Int(addr) if self.types.is_array_ptr(src.ty) => {
+                            let ptr = ComptimePtr::Address(*addr);
+                            let len = self.array_ptr_len(src.ty, &ptr);
+                            return TypedComptime::new(dst_ty, ComptimeVal::Slice { ptr, len });
+                        }
                         ComptimeVal::Bytes(b) => {
                             return TypedComptime::new(
                                 dst_ty,

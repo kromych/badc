@@ -206,10 +206,7 @@ impl Sema {
                     };
                     peers.push((ty, Some(self.files[file.0 as usize].ast.expr(a).span)));
                 }
-                let mut res_ty = self.peer_types_at(file, span, &peers);
-                if res_ty == TypeId::NORETURN {
-                    res_ty = TypeId::VOID;
-                }
+                let res_ty = self.peer_types_at(file, span, &peers);
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(res_ty)))
             }
             "typeInfo" => {
@@ -443,6 +440,11 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "setRuntimeSafety" | "setFloatMode" | "branchHint" | "prefetch" | "export" => {
+                // A speculative argument evaluation must not install a symbol
+                // that checking the same expression will export again.
+                if name == "export" && self.folding_runtime {
+                    return None;
+                }
                 let opt = match name {
                     "setRuntimeSafety" => options::RUNTIME_SAFETY,
                     "setFloatMode" => options::FLOAT_MODE,
@@ -551,6 +553,13 @@ impl Sema {
                 Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
             }
             "src" => self.eval_comptime_src(file, span),
+            "breakpoint" if self.typeof_operand => {
+                Some(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+            }
+            "trap" | "panic" if self.typeof_operand => Some(TypedComptime::new(
+                TypeId::NORETURN,
+                ComptimeVal::RuntimeValue,
+            )),
             "panic" => {
                 let msg = args
                     .first()
@@ -1595,7 +1604,7 @@ impl Sema {
                             },
                             _ => ComptimePtr::Null,
                         };
-                        return Some(TypedComptime::new(mptr_ty, ComptimeVal::Ptr(ptr)));
+                        return Some(TypedComptime::new(mptr_ty, ptr.into_val()));
                     }
                     _ => {}
                 }

@@ -1420,7 +1420,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     _ => inner.ty,
                 };
                 if self.types().optional_null_is_zero(child) {
-                    IrVal::Scalar(self.as_scalar(iv, child))
+                    iv
                 } else {
                     let dst = self.alloc_temp_addr(ty);
                     self.copy_val_to_addr(iv, dst, child);
@@ -1444,7 +1444,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.check_non_null(ov, inner.ty);
                 }
                 let child = ty;
-                if self.types().optional_null_is_zero(child) {
+                if !self.types().is_aggregate(inner.ty) {
                     IrVal::Scalar(self.as_scalar(ov, inner.ty))
                 } else {
                     let addr = self.as_addr(ov, inner.ty);
@@ -1847,7 +1847,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             // As Zig's `opt_eu_base_ptr_init`, the optional is non-null and the
             // error union holds a payload before a literal is built in it.
-            HirExprKind::OptionalWrap(inner) if in_place && builds_in_place(inner) => {
+            HirExprKind::OptionalWrap(inner)
+                if in_place
+                    && builds_in_place(inner)
+                    && !self.types().optional_null_is_zero(inner.ty) =>
+            {
                 let foff = self.types().optional_flag_offset(inner.ty) as i64;
                 let faddr = self.b.binop_imm(BinOp::Add, dst, foff);
                 let one = self.b.imm(1);
@@ -3336,7 +3340,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return self.b.imm(1);
         };
         if self.types().optional_null_is_zero(child) {
-            let p = self.as_scalar(ov, opt_ty);
+            let p = if self.types().is_slice(child) {
+                let addr = self.as_addr(ov, opt_ty);
+                self.b.load(addr, self.m.ptr_load_kind())
+            } else {
+                self.as_scalar(ov, opt_ty)
+            };
             return self.b.binop_imm(BinOp::Ne, p, 0);
         }
         let addr = self.as_addr(ov, opt_ty);

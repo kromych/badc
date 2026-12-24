@@ -9844,6 +9844,156 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_coerced_generic_function_uses_its_signature_at_the_call() {
+    run_zig_both(
+        r#"
+fn fixed(_: anytype, x: u8) u8 { return x; }
+fn inferred(_: anytype, x: anytype) @TypeOf(x) {
+    comptime if (@TypeOf(x) != u8) @compileError("parameter type");
+    return x;
+}
+fn dependent(noalias _: *u8, x: usize) struct { x } {}
+const alias: fn (anytype, u8) u16 = inferred;
+pub fn main() u8 {
+    _ = dependent;
+    comptime if (@TypeOf(alias) != @TypeOf(inferred)) @compileError("alias");
+    const a: fn (anytype, anytype) u8 = fixed;
+    const b: fn (comptime_int, u8) u8 = a;
+    const c: fn (anytype, u8) u16 = inferred;
+    const n = comptime c({}, 10);
+    var x: u8 = 12;
+    _ = &x;
+    return @intCast(b(0, 20) + n + c({}, x));
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn generic_function_coercion_checks_fixed_parameters_and_attributes() {
+    for (params, dst) in [
+        ("_: anytype", "u8"),
+        ("_: u8", "anytype"),
+        ("_: anytype", "comptime anytype"),
+        ("_: type", "comptime type"),
+        ("_: anytype, _: u8", "anytype, u16"),
+        ("_: anytype, noalias _: *u8", "anytype, *u8"),
+    ] {
+        let src = alloc::format!(
+            "fn g({params}) void {{}} pub fn main() void {{ const f: fn ({dst}) void = g; _ = f; }}"
+        );
+        let errors = compile_errors(&src);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("expected type `fn")),
+            "{src}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn an_optional_receiver_takes_an_address_and_an_inline_type_result_keeps_effects() {
+    run_zig_both(
+        r#"
+const S = struct {
+    n: u8,
+    fn inc(self: ?*@This()) void { self.?.n += 1; }
+};
+inline fn bump(p: *u8) type {
+    p.* += 1;
+    return u8;
+}
+pub fn main() u8 {
+    var s: S = .{ .n = 39 };
+    s.inc();
+    (&s).inc();
+    const T = bump(&s.n);
+    return @as(T, s.n);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn an_optional_slice_uses_its_pointer_as_the_null_indicator() {
+    run_zig_both(
+        r#"
+fn choose(p: ?[]const u8) ?[]const u8 { return p; }
+pub fn main() u8 {
+    if (@sizeOf(?[]u8) != 2 * @sizeOf(usize)) return 1;
+    if (@sizeOf(?[]allowzero u8) != 3 * @sizeOf(usize)) return 2;
+    if (choose(null) != null or choose("") == null) return 3;
+    const p = choose("abc") orelse return 4;
+    return @intCast(p.len + 39);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_comptime_slice_preserves_its_address_and_length() {
+    run_zig_both(
+        r#"
+fn save(comptime s: []const u8) *const []const u8 {
+    return &struct { const data = s; }.data;
+}
+const a: []const u8 = @as(*const [2]u8, @ptrFromInt(0x1000));
+pub fn main() u8 {
+    const s = "abab";
+    if (save(s[0..2]) == save(s[2..4])) return 1;
+    if (save(s[2..4]) != save(s[2..4])) return 2;
+    if (@intFromPtr(a.ptr) != 0x1000) return 3;
+    return @intCast(a.len + 40);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn a_c_pointer_orelse_takes_only_the_selected_branch() {
+    run_zig_both(
+        r#"
+const Holder = struct { const @"void": ?*const type = &void; };
+pub fn main() u8 {
+    comptime if (Holder.void.?.* != void) @compileError("primitive");
+    const p: [*c]const u8 = "*";
+    const q: [*c]const u8 = null;
+    if (q) |_| @compileError("null");
+    const r = q orelse (p orelse @compileError("unreachable"));
+    if (r) |ptr| return ptr[0] else @compileError("present");
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn type_info_preserves_function_alignment_and_error_name_order() {
+    run_zig_both(
+        r#"
+extern fn aligned() align(32) callconv(.c) void;
+pub fn main() u8 {
+    const attrs = @typeInfo(@TypeOf(&aligned)).pointer.attrs;
+    if (attrs.@"align" != 32 or attrs.@"addrspace" != .generic) return 1;
+    if (@TypeOf(@breakpoint()) != void) return 2;
+    if (@TypeOf(if (true) @panic("") else {}) != noreturn) return 3;
+    const a: error{ Zebra, Ant } = undefined;
+    const b: error{Bear} = undefined;
+    const names = @typeInfo(@TypeOf(a, b)).error_set.error_names.?;
+    if (names[0][0] != 'Z' or names[1][0] != 'A' or names[2][0] != 'B') return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn generic_functions_have_function_types_with_generic_slots() {
     run_zig_both(
         r#"
@@ -15066,6 +15216,35 @@ comptime {
             format_errors(src, &errs)
         );
     }
+}
+
+#[test]
+fn checking_an_argument_does_not_export_its_symbol_twice() {
+    run_zig_both(
+        r#"
+var a: u8 = 41;
+fn accept(expected: anytype, actual: @TypeOf(expected)) void {
+    _ = actual;
+}
+pub fn main() u8 {
+    accept({}, @export(&a, .{ .name = "answer" }));
+    return @extern(*const u8, .{ .name = "answer" }).*;
+}
+"#,
+        41,
+    );
+    let errs = compile_errors(
+        r#"
+var a: u8 = 1;
+comptime {
+    for (0..2) |_| @export(&a, .{ .name = "twice" });
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "exported symbol collision: twice")
+    );
 }
 
 #[test]

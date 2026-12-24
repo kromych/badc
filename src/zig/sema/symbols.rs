@@ -405,6 +405,7 @@ impl Sema {
                             name: name.clone(),
                             link_name: name.clone(),
                             extern_lib: lib,
+                            align: ptr.align.map(u64::from),
                             sym,
                             params: f.params,
                             ret: f.ret,

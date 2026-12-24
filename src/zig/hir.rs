@@ -302,6 +302,7 @@ pub struct HirExternFn {
     pub name: String,
     pub link_name: String,
     pub extern_lib: Option<String>,
+    pub align: Option<u64>,
     pub sym: HirSymbolOptions,
     pub params: Vec<TypeId>,
     pub ret: TypeId,

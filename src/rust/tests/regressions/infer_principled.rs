@@ -29,7 +29,7 @@ mod unsized_wrap {
     impl<'a, S: ?Sized, D: ?Sized> ConvertSlice<'a> for Holder<&'a S, &'a D> {
         type Out = D;
         fn convert(self) -> &'a D {
-            unsafe { &*(self.0 as *const S as *const [u16] as *const D) }
+            unsafe { core::mem::transmute_copy::<&'a S, &'a D>(&self.0) }
         }
     }
     pub trait ConvertMutSlice<'a> {
@@ -39,7 +39,7 @@ mod unsized_wrap {
     impl<'a, S: ?Sized, D: ?Sized> ConvertMutSlice<'a> for Holder<&'a mut S, &'a mut D> {
         type Out = D;
         fn convert_mut(self) -> &'a mut D {
-            unsafe { &mut *(self.0 as *mut S as *mut [u16] as *mut D) }
+            unsafe { core::mem::transmute_copy::<&'a mut S, &'a mut D>(&self.0) }
         }
     }
 }
@@ -331,15 +331,15 @@ fn ok_unit<I, E>(_i: &mut I) -> Result<(), E> {
 }
 fn test_dispatch_and_take(i: &mut WrapInput<&[u8]>) -> Result<(), i32> {
     if false {
-        let _ = trace_p("d", move |i: &mut _| {
-            let tok = peek_p(any_tok).parse_next(i)?;
+        let _ = trace_p::<_, (), i32, _>("d", move |i: &mut _| {
+            let tok = peek_p(any_tok::<WrapInput<&[u8]>, i32>).parse_next(i)?;
             match tok {
                 b'a' => ok_unit.parse_next(i),
                 _ => ok_unit.parse_next(i),
             }
         })
         .parse_next(i)?;
-        let _ = (peek_p(any_tok), any_tok)
+        let _ = (peek_p(any_tok::<_, i32>), any_tok)
             .take()
             .map(|b: &[u8]| b.len())
             .parse_next(i)?;

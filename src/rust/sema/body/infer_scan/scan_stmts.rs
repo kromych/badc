@@ -68,7 +68,7 @@ impl<'a> BodyChecker<'a> {
             matches!(
                 &te.kind,
                 ExprKind::MethodCall(__mc)
-                    if { let MethodCallExpr { receiver, method, ty_args, args } = __mc.as_ref(); method == "into"
+                    if { let MethodCallExpr { receiver, method, ty_args, args, .. } = __mc.as_ref(); method == "into"
                         && ty_args.is_empty()
                         && args.is_empty()
                         && is_var_path(receiver, name) })
@@ -180,6 +180,7 @@ impl<'a> BodyChecker<'a> {
                         ty,
                         init,
                         else_blk,
+                        ..
                     } = __ls.as_ref();
                     let init_mentions = init
                         .as_ref()
@@ -389,6 +390,7 @@ impl<'a> BodyChecker<'a> {
                                             method,
                                             ty_args,
                                             args,
+                                            ..
                                         } = __mc.as_ref(); ty_args.is_empty()
                                             && args.is_empty()
                                             && is_var_path(receiver, name)
@@ -2033,6 +2035,7 @@ impl<'a> BodyChecker<'a> {
                                 ty,
                                 init,
                                 else_blk,
+                                ..
                             } = __ls.as_ref();
                             let bt = ty
                                 .as_ref()

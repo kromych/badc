@@ -3,13 +3,16 @@
 
 mod builtin_macros;
 mod expr;
+mod format_args;
 mod item;
 mod pat;
+mod stringify;
 mod ty;
 
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -19,7 +22,7 @@ use crate::c5::codegen::Target;
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::lexer;
-use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef};
+use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef, StdMacros};
 use super::span::{LineMap, Span};
 use super::token::{Delim, Kw, Token, TokenKind};
 
@@ -33,6 +36,7 @@ pub struct CfgContext {
     pub test_mode: bool,
     pub flags: BTreeSet<String>,
     pub key_values: BTreeMap<String, Vec<String>>,
+    pub macros: Rc<StdMacros>,
 }
 
 impl Default for CfgContext {
@@ -49,6 +53,7 @@ impl CfgContext {
             test_mode: false,
             flags: BTreeSet::new(),
             key_values: BTreeMap::new(),
+            macros: Rc::default(),
         }
     }
 
@@ -1303,7 +1308,7 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
             let s = match &tok.kind {
-                TokenKind::StrLit(lit) => {
+                TokenKind::StrLit(lit) if tok.spelling.is_none() => {
                     let mut out = String::with_capacity(lit.len() + 2);
                     out.push('"');
                     for ch in lit.chars() {
@@ -1679,6 +1684,16 @@ impl<'a> Parser<'a> {
             return Some(def.clone());
         }
         None
+    }
+
+    /// The macro of the standard library that `segs` names, if it is defined by rules.
+    pub(crate) fn std_macro(&self, segs: &[String]) -> Result<Option<MacroDef>, RustError> {
+        match segs.last() {
+            Some(name) if crate::rust::next() && Self::is_builtin_macro_path(segs) => {
+                self.cfg.macros.get(name)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Returns true if a path-qualified macro invocation refers to a `core` / `std`
@@ -2230,7 +2245,7 @@ impl<'a> Parser<'a> {
                 let (_, inner, _) = self.parse_delim_group()?;
                 let raw = inner
                     .iter()
-                    .map(|t| t.kind.to_source_string())
+                    .map(Token::to_source_string)
                     .collect::<Vec<_>>()
                     .join(" ");
                 AttrArgs::Raw(raw)
@@ -2239,7 +2254,7 @@ impl<'a> Parser<'a> {
             let (_, inner, _) = self.parse_delim_group()?;
             let raw = inner
                 .iter()
-                .map(|t| t.kind.to_source_string())
+                .map(Token::to_source_string)
                 .collect::<Vec<_>>()
                 .join(" ");
             AttrArgs::Raw(raw)
@@ -2456,7 +2471,7 @@ impl<'a> Parser<'a> {
             let (_, inner, _) = self.parse_delim_group()?;
             let raw = inner
                 .iter()
-                .map(|t| t.kind.to_source_string())
+                .map(Token::to_source_string)
                 .collect::<Vec<_>>()
                 .join(" ");
             return Ok(AttrMeta::RawList {

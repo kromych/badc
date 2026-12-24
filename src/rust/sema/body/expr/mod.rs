@@ -753,6 +753,7 @@ impl<'a> BodyChecker<'a> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 self.check_method_call(receiver, method, ty_args, args, expected, span)
             }

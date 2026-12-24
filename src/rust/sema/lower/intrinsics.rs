@@ -38,6 +38,8 @@ impl Lowerer<'_> {
         let ty = tys.first().copied().unwrap_or(TY_UNIT);
         let types = &self.sema.types;
         let kind = match name {
+            "caller_location" => HirExprKind::CallerLocation,
+            "panic_impl" => return self.panic_impl(values, span),
             "size_of" => HirExprKind::SizeOf(ty),
             "align_of" => HirExprKind::AlignOf(ty),
             "needs_drop" => HirExprKind::BoolLit(self.sema.type_needs_drop(ty)),
@@ -73,6 +75,9 @@ impl Lowerer<'_> {
                 let v = values.remove(0);
                 match (types.get(v.ty), types.get(ret)) {
                     _ if v.ty == ret => return Ok(v),
+                    _ if types.is_fat_ptr(v.ty) && types.is_fat_ptr(ret) => {
+                        return Ok(cast(v, ret));
+                    }
                     (TypeKind::Float(_), TypeKind::Int(_)) => HirExprKind::BuiltinFloat {
                         op: BuiltinFloatOp::ToBits,
                         lhs: Box::new(v),
@@ -94,6 +99,20 @@ impl Lowerer<'_> {
                     relocs: Vec::new(),
                 })),
             },
+            "float_to_int_unchecked" => return Ok(cast(values.remove(0), ret)),
+            "ptr_add" | "ptr_sub" => {
+                let count = cast(values.remove(1), TY_USIZE);
+                let ptr = values.remove(0);
+                let elem = types.deref_inner(ptr.ty).unwrap_or(TY_UNIT);
+                let size = hir(HirExprKind::SizeOf(elem), TY_USIZE, span);
+                let bytes = HirExpr::wrapping(BuiltinIntOp::WrappingMul, count, size);
+                let op = match name {
+                    "ptr_add" => BuiltinIntOp::WrappingAdd,
+                    _ => BuiltinIntOp::WrappingSub,
+                };
+                let addr = HirExpr::wrapping(op, cast(ptr, TY_USIZE), bytes);
+                return Ok(cast(addr, ret));
+            }
             "read_via_copy" => return self.hir_step(values.remove(0), Step::Deref),
             "write_via_move" | "write_unaligned" => {
                 let val = Box::new(values.remove(1));
@@ -105,13 +124,14 @@ impl Lowerer<'_> {
                     unaligned,
                 }
             }
-            "slice_from_raw_parts" | "slice_from_raw_parts_mut" => {
+            "slice_from_raw_parts" => {
                 let len = Box::new(values.remove(1));
                 let ptr = Box::new(values.remove(0));
                 HirExprKind::MakeSlice { ptr, len }
             }
             // The word after the address in a wide pointer.
-            "ptr_metadata" => HirExprKind::SliceLen(Box::new(values.remove(0))),
+            "ptr_metadata" | "slice_len" => HirExprKind::SliceLen(Box::new(values.remove(0))),
+            "slice_ptr" => HirExprKind::SlicePtr(Box::new(values.remove(0))),
             "spin_loop" => {
                 return Ok(self.atomic(
                     HirAtomicOp::CpuRelax,
@@ -127,6 +147,27 @@ impl Lowerer<'_> {
             }
         };
         Ok(hir(kind, ret, span))
+    }
+
+    /// Calls the `#[panic_handler]` of the program, else the one of the standard library. The
+    /// program stops if there is neither.
+    fn panic_impl(&mut self, args: Vec<HirExpr>, span: Span) -> Res<HirExpr> {
+        let handler = match self.sema.panic_handler {
+            None if !self.sema.config.freestanding => {
+                let std = self.sema.core_module("__std_panicking");
+                std.and_then(|m| self.sema.modules[m].fns.get("panic_handler").copied())
+            }
+            own => own,
+        };
+        let kind = match handler {
+            Some(callee) => HirExprKind::CallDirect { callee, args },
+            None => HirExprKind::Match(Box::new(HirMatch {
+                scrutinee: Box::new(unit(span)),
+                arms: Vec::new(),
+                drop_before_else: false,
+            })),
+        };
+        Ok(hir(kind, TY_NEVER, span))
     }
 
     fn atomic(
@@ -302,10 +343,10 @@ fn int_op(name: &str) -> Option<BuiltinIntOp> {
         "wrapping_mul" | "unchecked_mul" => BuiltinIntOp::WrappingMul,
         "saturating_add" => BuiltinIntOp::SaturatingAdd,
         "saturating_sub" => BuiltinIntOp::SaturatingSub,
-        "ctpop" => BuiltinIntOp::CountOnes,
-        "ctlz" => BuiltinIntOp::LeadingZeros,
-        "cttz" => BuiltinIntOp::TrailingZeros,
-        "bswap" => BuiltinIntOp::SwapBytes,
+        "count_ones" => BuiltinIntOp::CountOnes,
+        "leading_zeros" => BuiltinIntOp::LeadingZeros,
+        "trailing_zeros" => BuiltinIntOp::TrailingZeros,
+        "swap_bytes" => BuiltinIntOp::SwapBytes,
         "rotate_left" => BuiltinIntOp::RotateLeft,
         "rotate_right" => BuiltinIntOp::RotateRight,
         _ => return None,
@@ -313,7 +354,6 @@ fn int_op(name: &str) -> Option<BuiltinIntOp> {
 }
 
 fn float_op(name: &str) -> Option<BuiltinFloatOp> {
-    let name = name.strip_suffix("f32").or(name.strip_suffix("f64"))?;
     Some(match name {
         "fabs" => BuiltinFloatOp::Abs,
         "sqrt" => BuiltinFloatOp::Sqrt,

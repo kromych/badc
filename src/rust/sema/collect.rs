@@ -739,7 +739,7 @@ impl Sema {
         };
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
-        self.record_fn_attrs(fid, attrs);
+        self.record_fn_attrs(fid, &f.name, attrs);
 
         self.fn_sigs.push(FnSig {
             name: f.name.clone(),
@@ -2031,7 +2031,7 @@ impl Sema {
         for (mod_id, self_ty, fid, decl) in fns {
             let mut param_tys = Vec::new();
             let mut self_param = None;
-            for p in &decl.params {
+            for p in decl.params.iter() {
                 match p {
                     FnParam::SelfParam {
                         is_ref,
@@ -2119,6 +2119,9 @@ impl Sema {
                 },
                 None => (TY_UNIT, None, false),
             };
+            if crate::rust::next() && self.track_caller_fns.contains(&fid) {
+                param_tys.push(self.location_ref());
+            }
             let sig = &mut self.fn_sigs[fid.0 as usize];
             sig.self_param = self_param;
             sig.params = param_tys;
@@ -2144,7 +2147,7 @@ impl Sema {
         let ext_fns = core::mem::take(&mut self.pending_extern_fns);
         for ef in ext_fns {
             let mut param_tys = Vec::new();
-            for p in &ef.decl.params {
+            for p in ef.decl.params.iter() {
                 if let FnParam::Typed { ty, .. } = p {
                     match self.resolve_type(ty, ef.mod_id, None) {
                         Ok(pt) => param_tys.push(pt),

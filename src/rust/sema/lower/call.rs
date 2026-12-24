@@ -41,18 +41,16 @@ impl Sema {
     }
 
     pub(super) fn intrinsic_name(&self, def: DefId) -> Option<String> {
-        match self.def(def) {
-            Def::Fn(id) => {
-                let is_it = self.intrinsic_fns.contains(&id);
-                is_it.then(|| self.fn_sigs[id.0 as usize].name.clone())
-            }
-            Def::Free(g) => {
-                let f = &self.generic_fns[g.0 as usize];
-                let is_it = super::super::has_attr(&f.attrs, "rustc_intrinsic");
-                is_it.then(|| f.name.clone())
-            }
-            _ => None,
-        }
+        let name = match self.def(def) {
+            Def::Fn(id) => return self.intrinsic_fns.get(&id).cloned(),
+            Def::Free(g) => &self.generic_fns[g.0 as usize].name,
+            Def::Inherent(i, k) => match &self.generic_impls[i].block.items[k as usize].kind {
+                ItemKind::Fn(f) => &f.name,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        super::super::intrinsic_of(self.attrs_of(self.def(def)), name)
     }
 }
 
@@ -107,7 +105,7 @@ impl Lowerer<'_> {
         let recv = self.receiver(&m.receiver, c.adjust)?;
         let mut values = alloc::vec![self.coerce(recv, params[0])?];
         values.extend(self.arguments(&m.args, &params[1..])?);
-        self.call_fn(c.def, &given, values, e.span)
+        self.call_fn(c.def, &given, values, m.span)
     }
 
     /// Calls `def` for concrete arguments with values of the types of its parameters.
@@ -136,13 +134,18 @@ impl Lowerer<'_> {
                     let fields = values.into_iter().enumerate().collect();
                     return self.aggregate(ret, variant, fields, span);
                 }
-                _ => match self.sema.intrinsic_name(d) {
-                    Some(name) => return self.intrinsic(&name, &a, values, ret, span),
-                    None => HirExprKind::CallDirect {
-                        callee: self.sema.fn_instance(d, &a)?,
-                        args: values,
-                    },
-                },
+                _ => {
+                    if let Some(name) = self.sema.intrinsic_name(d) {
+                        return self.intrinsic(&name, &a, values, ret, span);
+                    }
+                    let callee = self.sema.fn_instance(d, &a)?;
+                    let mut args = values;
+                    if self.sema.track_caller_fns.contains(&callee) {
+                        let ty = self.sema.location_ref();
+                        args.push(hir(HirExprKind::CallerLocation, ty, span));
+                    }
+                    HirExprKind::CallDirect { callee, args }
+                }
             },
         };
         Ok(hir(kind, ret, span))

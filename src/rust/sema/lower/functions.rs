@@ -40,6 +40,19 @@ impl Sema {
         module.generic_types.get(name).copied()
     }
 
+    /// `core::panic::Location`
+    pub(crate) fn location_ty(&self) -> Option<TypeId> {
+        let core = &self.modules[self.core_mod_id?];
+        let module = &self.modules[*core.submodules.get("panic")?];
+        module.types.get("Location").copied()
+    }
+
+    /// The type of the parameter that a function with `#[track_caller]` has after its own.
+    pub(crate) fn location_ref(&mut self) -> TypeId {
+        let ty = self.location_ty().unwrap_or(TY_UNIT);
+        self.types.intern_ref(false, ty)
+    }
+
     /// The parameters and the result of `def` for the concrete arguments `args`.
     pub(crate) fn fn_types(&mut self, def: DefId, args: &Args) -> Res<(Vec<TypeId>, TypeId)> {
         let info = self.def_info(def)?;
@@ -96,11 +109,17 @@ impl Sema {
         sig.is_c_abi = info.sig.is_c_abi;
         (sig.is_inline, sig.is_always_inline, sig.is_noinline) = parse_inline_attrs(&attrs);
         sig.is_cold = has_attr(&attrs, "cold");
-        self.record_fn_attrs(id, &attrs);
+        self.record_fn_attrs(id, &sig.name, &attrs);
+        if self.is_tracked_by_trait(declared) {
+            self.track_caller_fns.insert(id);
+        }
         self.fn_sigs.push(sig);
         // Entered before its types, which can need the function itself.
         self.defs.instances.fns.insert(key.clone(), id);
-        let (params, ret) = self.fn_types(def, args)?;
+        let (mut params, ret) = self.fn_types(def, args)?;
+        if self.track_caller_fns.contains(&id) {
+            params.push(self.location_ref());
+        }
         let sig = &mut self.fn_sigs[id.0 as usize];
         (sig.params, sig.ret) = (params, ret);
         let env = self.subst_env(&info.generics, args)?;
@@ -118,13 +137,29 @@ impl Sema {
         Ok(id)
     }
 
-    fn attrs_of(&self, def: Def) -> &[Attr] {
+    pub(super) fn attrs_of(&self, def: Def) -> &[Attr] {
         match def {
             Def::Free(g) => &self.generic_fns[g.0 as usize].attrs,
             Def::Inherent(i, k) => &self.generic_impls[i].block.items[k as usize].attrs,
             Def::ImplMethod(i, k) => &self.trait_impls[i].block.items[k as usize].attrs,
+            Def::Trait(t, k) => &self.traits[t.0 as usize].decl.item_attrs[k as usize],
             _ => &[],
         }
+    }
+
+    /// `#[track_caller]` on a method of a trait applies to every implementation of it.
+    fn is_tracked_by_trait(&self, def: Def) -> bool {
+        let Def::ImplMethod(i, k) = def else {
+            return false;
+        };
+        let t = &self.trait_impls[i];
+        let (Some(id), ItemKind::Fn(f)) = (t.trait_id, &t.block.items[k as usize].kind) else {
+            return false;
+        };
+        let decl = &self.traits[id.0 as usize].decl;
+        let is_it = |it: &TraitItem| matches!(it, TraitItem::Fn(g) if g.name == f.name);
+        let item = decl.items.iter().position(is_it);
+        item.is_some_and(|k| has_attr(&decl.item_attrs[k], "track_caller"))
     }
 
     /// The arguments of an instance by the names of its parameters.
@@ -196,17 +231,26 @@ impl Sema {
             }
         };
         let def = self.def_id(def);
-        self.fn_instance(def, &args)
+        self.fn_value(def, &args)
     }
 
     /// The function to which a pointer to `def` points, unless the function is foreign.
+    /// To a function with `#[track_caller]` it seems to be called from its own definition.
     pub(crate) fn fn_value(&mut self, def: DefId, args: &Args) -> Res<FnId> {
         let (params, ret) = self.fn_types(def, args)?;
+        let mut place = (FileId(0), Span::DUMMY);
         match self.resolve_def(def, args)? {
             Resolved::Def(d, a) => {
                 let is_ctor = matches!(self.def(d), Def::Ctor(..));
                 if !is_ctor && self.intrinsic_name(d).is_none() {
-                    return self.fn_instance(d, &a);
+                    let id = self.fn_instance(d, &a)?;
+                    if !self.track_caller_fns.contains(&id) {
+                        return Ok(id);
+                    }
+                    let declared = self.def(d);
+                    if let Some(pf) = self.pending_of(declared) {
+                        place = (pf.file, pf.decl.span);
+                    }
                 }
             }
             Resolved::Builtin(tr, item) => return self.builtin_fn(&tr, item),
@@ -216,8 +260,8 @@ impl Sema {
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
         }
-        let id = self.shim("call_item", params, ret, |l, values| {
-            l.call_fn(def, args, values, Span::DUMMY)
+        let id = self.shim_at(place, "call_item", params, ret, |l, values| {
+            l.call_fn(def, args, values, place.1)
         })?;
         self.defs.instances.fns.insert(key, id);
         Ok(id)
@@ -231,13 +275,23 @@ impl Sema {
         ret: TypeId,
         make: impl FnOnce(&mut Lowerer<'_>, Vec<HirExpr>) -> Res<HirExpr>,
     ) -> Res<FnId> {
+        self.shim_at((FileId(0), Span::DUMMY), name, params, ret, make)
+    }
+
+    fn shim_at(
+        &mut self,
+        (file, span): (FileId, Span),
+        name: &str,
+        params: Vec<TypeId>,
+        ret: TypeId,
+        make: impl FnOnce(&mut Lowerer<'_>, Vec<HirExpr>) -> Res<HirExpr>,
+    ) -> Res<FnId> {
         let id = FnId(self.fn_sigs.len() as u32);
         let mut sig = FnSig::internal(name, alloc::format!("__rs_{name}_{}", id.0));
         (sig.params, sig.ret) = (params.clone(), ret);
         sig.is_inline = true;
         self.fn_sigs.push(sig);
-        let span = Span::DUMMY;
-        let mut l = Lowerer::new(self, (FileId(0), 0), ret);
+        let mut l = Lowerer::new(self, (file, 0), ret);
         let mut ids = Vec::with_capacity(params.len());
         let mut values = Vec::with_capacity(params.len());
         for (i, ty) in params.into_iter().enumerate() {
@@ -255,7 +309,7 @@ impl Sema {
             tail: Some(Box::new(tail)),
             span,
         };
-        let f = self.hir_fn(id, ids, locals, body, (FileId(0), span));
+        let f = self.hir_fn(id, ids, locals, body, (file, span));
         self.completed_hir_fns.push(f);
         Ok(id)
     }

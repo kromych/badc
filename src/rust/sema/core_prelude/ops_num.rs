@@ -1731,6 +1731,7 @@ pub mod num {
         NonZeroUsize: NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128;
     }
 
+    #[cfg(not(badc_next))]
     pub fn __parse_u64_radix(src: &str, radix: u32, max_val: u64) -> Result<u64, ParseIntError> {
         let bytes = src.as_bytes();
         if bytes.is_empty() {
@@ -1772,6 +1773,7 @@ pub mod num {
         Result::Ok(acc)
     }
 
+    #[cfg(not(badc_next))]
     pub fn __parse_i64_radix(src: &str, radix: u32, min_val: i64, max_val: i64) -> Result<i64, ParseIntError> {
         let bytes = src.as_bytes();
         if bytes.is_empty() {
@@ -1805,6 +1807,7 @@ pub mod num {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub fn __parse_u128_radix(src: &str, radix: u32, max_val: u128) -> Result<u128, ParseIntError> {
         let bytes = src.as_bytes();
         if bytes.is_empty() {
@@ -1846,6 +1849,7 @@ pub mod num {
         Result::Ok(acc)
     }
 
+    #[cfg(not(badc_next))]
     pub fn __parse_i128_radix(src: &str, radix: u32) -> Result<i128, ParseIntError> {
         let bytes = src.as_bytes();
         if bytes.is_empty() {
@@ -1880,6 +1884,24 @@ pub mod num {
     }
 }
 
+impl bool {
+    #[cfg(not(badc_next))]
+    pub fn cmp(&self, other: &bool) -> crate::cmp::Ordering {
+        if !*self && *other { crate::cmp::Ordering::Less } else if *self && !*other { crate::cmp::Ordering::Greater } else { crate::cmp::Ordering::Equal }
+    }
+    #[cfg(not(badc_next))]
+    pub fn partial_cmp(&self, other: &bool) -> crate::option::Option<crate::cmp::Ordering> {
+        crate::option::Option::Some(self.cmp(other))
+    }
+    pub fn ok_or<E>(self, err: E) -> crate::result::Result<(), E> {
+        if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err) }
+    }
+    pub fn ok_or_else<E, F: crate::ops::FnOnce() -> E>(self, err: F) -> crate::result::Result<(), E> {
+        if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err()) }
+    }
+}
+#[cfg(not(badc_next))]
+mod __number_methods {
 impl u8 {
     pub const fn min_value() -> u8 { u8::MIN }
     pub const fn max_value() -> u8 { u8::MAX }
@@ -2058,20 +2080,6 @@ impl i128 {
     }
     pub fn partial_cmp(&self, other: &i128) -> crate::option::Option<crate::cmp::Ordering> {
         crate::option::Option::Some(self.cmp(other))
-    }
-}
-impl bool {
-    pub fn cmp(&self, other: &bool) -> crate::cmp::Ordering {
-        if !*self && *other { crate::cmp::Ordering::Less } else if *self && !*other { crate::cmp::Ordering::Greater } else { crate::cmp::Ordering::Equal }
-    }
-    pub fn partial_cmp(&self, other: &bool) -> crate::option::Option<crate::cmp::Ordering> {
-        crate::option::Option::Some(self.cmp(other))
-    }
-    pub fn ok_or<E>(self, err: E) -> crate::result::Result<(), E> {
-        if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err) }
-    }
-    pub fn ok_or_else<E, F: crate::ops::FnOnce() -> E>(self, err: F) -> crate::result::Result<(), E> {
-        if self { crate::result::Result::Ok(()) } else { crate::result::Result::Err(err()) }
     }
 }
 impl char {
@@ -2253,5 +2261,4 @@ impl f64 {
         f64::from_bits(next_bits)
     }
 }
-
-
+}

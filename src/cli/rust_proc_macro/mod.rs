@@ -23,6 +23,7 @@ mod driver;
 mod render;
 
 use collect::*;
+pub(super) use driver::crate_cfg_for;
 use driver::*;
 use render::*;
 #[derive(Clone, Debug)]

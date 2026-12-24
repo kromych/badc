@@ -120,6 +120,7 @@ pub(super) fn is_untyped_int_expr(e: &Expr) -> bool {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc1.as_ref()
                 && ty_args.is_empty()
                 && ((method == "unwrap_or"

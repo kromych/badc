@@ -1515,6 +1515,7 @@ pub(super) fn stmts_have_push_on(name: &str, stmts: &[Stmt], tail: Option<&Expr>
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 if matches!(
                     method.as_str(),

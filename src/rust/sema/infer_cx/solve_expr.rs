@@ -1776,7 +1776,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             .lower_type_expr(self.bc.sema, &cblock.target, *cmod, None, &csubst);
                     let mut ok = true;
                     let mut ai = 0usize;
-                    for p in &cfd.params {
+                    for p in cfd.params.iter() {
                         let FnParam::Typed { ty: pte, .. } = p else {
                             continue;
                         };
@@ -2299,7 +2299,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             let snap = self.cx.snapshot_light();
                             if self.cx.unify(self.bc.sema, imp_self, adt_ty).is_ok() {
                                 let mut p_tys = Vec::with_capacity(fdecl.params.len());
-                                for p in &fdecl.params {
+                                for p in fdecl.params.iter() {
                                     match p {
                                         FnParam::SelfParam { is_ref, is_mut, .. } => {
                                             if *is_ref {
@@ -2952,6 +2952,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 let rty = self.lower_value_expr(receiver, env);
                 if let Some(ret) = self.unify_method_call(

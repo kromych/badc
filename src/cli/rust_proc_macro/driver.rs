@@ -361,7 +361,7 @@ pub(super) fn collect_ast_crate_refs(
                 collect_ast_crate_refs(inner, all_names, &inner_locals, out);
             }
             ItemKind::Fn(f) => {
-                for p in &f.params {
+                for p in f.params.iter() {
                     if let FnParam::Typed { ty, .. } = p {
                         collect_ty_crate_refs(ty, all_names, locals, out);
                     }
@@ -432,7 +432,7 @@ pub(super) fn collect_ast_crate_refs(
             ItemKind::Trait(t) => {
                 for ti in &t.items {
                     if let TraitItem::Fn(f) = ti {
-                        for p in &f.params {
+                        for p in f.params.iter() {
                             if let FnParam::Typed { ty, .. } = p {
                                 collect_ty_crate_refs(ty, all_names, locals, out);
                             }
@@ -1231,11 +1231,17 @@ pub(super) fn invoke_dispatcher(
     Some(results)
 }
 
-pub(super) fn crate_cfg_for(cli: &Cli, base_cfg: &CfgContext, owner: Option<&str>) -> CfgContext {
+/// The configuration of the external crate `owner`, or `base_cfg` for the primary crate.
+pub(in crate::cli) fn crate_cfg_for(
+    cli: &Cli,
+    base_cfg: &CfgContext,
+    owner: Option<&str>,
+) -> CfgContext {
     let Some(cname) = owner else {
         return base_cfg.clone();
     };
     let mut ec = CfgContext::for_target(cli.target);
+    ec.macros = base_cfg.macros.clone();
     ec.debug_assertions = super::super::rust::rust_debug_assertions_enabled(cli);
     ec.test_mode = false;
     for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
@@ -1588,32 +1594,7 @@ pub(super) fn run_and_splice(
             let crate_name = file_crates[call.fid].as_deref();
             let file_cfg = cfg_cache
                 .entry(file_crates[call.fid].clone())
-                .or_insert_with(|| {
-                    if let Some(cname) = crate_name {
-                        let mut ec = CfgContext::for_target(cli.target);
-                        ec.debug_assertions =
-                            super::super::rust::rust_debug_assertions_enabled(cli);
-                        ec.test_mode = false;
-                        for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
-                            if target_crate == cname {
-                                match v {
-                                    Some(val) => {
-                                        ec.key_values
-                                            .entry(k.clone())
-                                            .or_default()
-                                            .push(val.clone());
-                                    }
-                                    None => {
-                                        ec.flags.insert(k.clone());
-                                    }
-                                }
-                            }
-                        }
-                        ec
-                    } else {
-                        cfg.clone()
-                    }
-                })
+                .or_insert_with(|| crate_cfg_for(cli, cfg, crate_name))
                 .clone();
             let env_lookup = |key: &str| {
                 if let Some(cname) = crate_name

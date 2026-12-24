@@ -557,32 +557,8 @@ fn analyze_rust_sources(
                     owner_for_deps,
                 ),
             };
-            let mut file_cfg = if is_extern {
-                let mut ec = badc::rust::CfgContext::for_target(cli.target);
-                ec.debug_assertions = rust_debug_assertions_enabled(cli);
-                ec.test_mode = false;
-                if let Some(cname) = crate_name {
-                    for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
-                        if target_crate == cname {
-                            match v {
-                                Some(val) => {
-                                    ec.key_values
-                                        .entry(k.clone())
-                                        .or_default()
-                                        .push(val.clone());
-                                }
-                                None => {
-                                    ec.flags.insert(k.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                ec
-            } else {
-                cfg.clone()
-            };
-            let _ = &mut file_cfg;
+            let file_cfg =
+                super::rust_proc_macro::crate_cfg_for(cli, &cfg, crate_name.filter(|_| is_extern));
             let out = match parse_with_env(&src, &display_path, &file_cfg, &env) {
                 Ok(o) => o,
                 Err(errs) => return Err((display_path, src, map, errs)),
@@ -1296,27 +1272,9 @@ fn analyze_rust_sources(
             existing
         } else {
             if let Some(src_dir) = canon_dir.as_deref() {
-                let mut ec = badc::rust::CfgContext::for_target(cli.target);
-                ec.debug_assertions = rust_debug_assertions_enabled(cli);
-                ec.test_mode = false;
-                for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
-                    if target_crate == crate_name {
-                        match v {
-                            Some(val) => {
-                                ec.key_values
-                                    .entry(k.clone())
-                                    .or_default()
-                                    .push(val.clone());
-                            }
-                            None => {
-                                ec.flags.insert(k.clone());
-                            }
-                        }
-                    }
-                }
                 prescan_dir_exported_macros(
                     src_dir,
-                    &ec,
+                    &super::rust_proc_macro::crate_cfg_for(cli, &cfg, Some(crate_name)),
                     Some(crate_name.as_str()),
                     &dep_map,
                     &all_extern_skip,

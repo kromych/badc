@@ -1384,6 +1384,7 @@ impl<'a> BodyChecker<'a> {
                     method: mmeth,
                     ty_args: mta,
                     args: margs,
+                    ..
                 } = __mc.as_ref();
                 if !mta.is_empty()
                     || !margs.is_empty()
@@ -2031,6 +2032,7 @@ impl<'a> BodyChecker<'a> {
                             method: imethod,
                             ty_args: ita,
                             args: iargs,
+                            ..
                         } = __mc.as_ref();
                         if imethod != "into" || !ita.is_empty() || !iargs.is_empty() {
                             return None;

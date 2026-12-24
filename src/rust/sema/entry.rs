@@ -57,7 +57,7 @@ impl Sema {
             is_unsafe: false,
             is_const: false,
             abi: None,
-            params: Vec::new(),
+            params: alloc::rc::Rc::new([]),
             is_variadic: false,
             ret: Some(path_ty(&["i32"])),
             body: Some(Rc::new(block_of(Vec::new(), Some(call)))),

@@ -338,6 +338,7 @@ impl<'a> BodyChecker<'a> {
                 method: slice_m,
                 args: slice_args,
                 ty_args: slice_targs,
+                ..
             } = __mc.as_ref()
             && matches!(slice_m.as_str(), "as_slice" | "as_mut_slice")
             && slice_args.is_empty()

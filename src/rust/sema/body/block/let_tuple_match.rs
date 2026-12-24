@@ -37,6 +37,7 @@ impl<'a> BodyChecker<'a> {
                     method: a_m,
                     ty_args: a_ta,
                     args: a_args,
+                    ..
                 } = __mc.as_ref()
                 && matches!(a_m.as_str(), "align_to" | "align_to_mut")
                 && a_ta.is_empty()
@@ -120,6 +121,7 @@ impl<'a> BodyChecker<'a> {
                     method: m_name,
                     ty_args: m_ta,
                     args: m_args,
+                    ..
                 } = __mc.as_ref()
                 && let Some(raw_rty) = self.quick_infer_expr_ty(m_recv)
             {
@@ -1041,7 +1043,7 @@ impl<'a> BodyChecker<'a> {
                                             }
                                             let linit = found_call?;
                                             let (tpl_mod, tpl_self, imp_subst, fgens, ret_te) = match &linit.kind {
-                                                ExprKind::MethodCall(__mc) if let MethodCallExpr { receiver, method, ty_args, args } = __mc.as_ref() && ty_args.is_empty() => {
+                                                ExprKind::MethodCall(__mc) if let MethodCallExpr { receiver, method, ty_args, args, .. } = __mc.as_ref() && ty_args.is_empty() => {
                                                     let rty_raw = self.quick_infer_expr_ty(receiver)?;
                                                     let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
                                                     let (_, imp_subst, fdecl, _, fn_mod, _) =
@@ -1263,6 +1265,7 @@ impl<'a> BodyChecker<'a> {
                                     method,
                                     ty_args,
                                     args: margs,
+                                    ..
                                 } = __mc.as_ref()
                                     && ty_args.is_empty()
                                     && margs.is_empty()
@@ -1538,6 +1541,7 @@ impl<'a> BodyChecker<'a> {
                         method,
                         ty_args,
                         args,
+                        ..
                     } = __mc.as_ref()
                     && method == "try_into"
                     && ty_args.is_empty()

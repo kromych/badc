@@ -1,6 +1,7 @@
 //! Rust token definitions for parsing and declarative macro expansion.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -228,7 +229,6 @@ pub enum TokenKind {
     IntLit {
         value: u128,
         suffix: Option<IntSuffix>,
-        leading_zeros: u8,
     },
     FloatLit {
         value: f64,
@@ -311,6 +311,8 @@ pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
     pub is_raw: bool,
+    /// The text of a literal that is not the one which `kind` alone gives.
+    pub spelling: Option<Rc<String>>,
 }
 
 impl Token {
@@ -319,10 +321,14 @@ impl Token {
             kind,
             span,
             is_raw: false,
+            spelling: None,
         }
     }
 
     pub fn to_source_string(&self) -> String {
+        if let Some(text) = &self.spelling {
+            return String::clone(text);
+        }
         if self.is_raw {
             match &self.kind {
                 TokenKind::Ident(s) => return format!("r#{s}"),
@@ -359,20 +365,8 @@ impl TokenKind {
             TokenKind::Kw(k) => String::from(k.as_str()),
             TokenKind::Ident(s) => s.clone(),
             TokenKind::Lifetime(s) => format!("'{s}"),
-            TokenKind::IntLit {
-                value,
-                suffix,
-                leading_zeros,
-            } => {
-                let mut out = String::new();
-                for _ in 0..*leading_zeros {
-                    out.push('0');
-                }
-                match suffix {
-                    Some(sfx) => out.push_str(&format!("{value}{}", sfx.as_str())),
-                    None => out.push_str(&format!("{value}")),
-                }
-                out
+            TokenKind::IntLit { value, suffix } => {
+                format!("{value}{}", suffix.map_or("", IntSuffix::as_str))
             }
             TokenKind::FloatLit { value, suffix, raw } => {
                 let s = if raw.is_empty() {

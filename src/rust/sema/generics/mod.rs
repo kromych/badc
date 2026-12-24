@@ -1612,7 +1612,7 @@ impl Sema {
         let is_c_abi = is_c_abi(decl.abi.as_deref());
         let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
         let is_cold = has_attr(attrs, "cold");
-        self.record_fn_attrs(fid, attrs);
+        self.record_fn_attrs(fid, &decl.name, attrs);
         let prefix = if let Some(st) = self_ty {
             self.types.type_name(st)
         } else {
@@ -1853,7 +1853,7 @@ impl Sema {
         let sig_res: Result<(ResolvedMonoSig, bool), RustError> = (|| {
             let mut param_tys = Vec::new();
             let mut self_param = None;
-            for p in &decl.params {
+            for p in decl.params.iter() {
                 match p {
                     FnParam::SelfParam {
                         is_ref,

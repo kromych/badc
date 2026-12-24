@@ -565,6 +565,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref(); ty_args.is_empty()
                 && ((method == "map"
                     && args.len() == 1
@@ -581,6 +582,7 @@ impl<'a> BodyChecker<'a> {
                 method: sm,
                 ty_args: sta,
                 args: sargs,
+                ..
             } = __mc.as_ref()
             && sm == "enumerate"
             && sta.is_empty()
@@ -666,6 +668,7 @@ impl<'a> BodyChecker<'a> {
                 method: sm,
                 ty_args: sta,
                 args: sargs,
+                ..
             } = __mc.as_ref()
             && sm == "into_iter"
             && sta.is_empty()
@@ -677,6 +680,7 @@ impl<'a> BodyChecker<'a> {
                 method: cm,
                 ty_args: cta,
                 args: cargs,
+                ..
             } = __mc.as_ref()
             && cm == "collect"
             && cargs.is_empty()
@@ -772,6 +776,7 @@ impl<'a> BodyChecker<'a> {
                 method: sm,
                 ty_args: sta,
                 args: sargs,
+                ..
             } = __mc.as_ref()
             && sm == "into_iter"
             && sta.is_empty()
@@ -811,6 +816,7 @@ impl<'a> BodyChecker<'a> {
                 method: sm,
                 ty_args: sta,
                 args: sargs,
+                ..
             } = __mc.as_ref()
             && sm == "sample_iter"
             && sta.is_empty()
@@ -888,6 +894,7 @@ impl<'a> BodyChecker<'a> {
                 method: fm,
                 ty_args: fta,
                 args: fargs,
+                ..
             } = __mc.as_ref()
             && fm == "flatten"
             && fta.is_empty()
@@ -1105,6 +1112,7 @@ impl<'a> BodyChecker<'a> {
                         ty: None,
                         init: Some(_),
                         else_blk: None,
+                        ..
                     } if name == &segs[0]))
             })
         {
@@ -1153,6 +1161,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && ty_args.is_empty()
         {
@@ -1334,6 +1343,7 @@ impl<'a> BodyChecker<'a> {
                             method: awm,
                             ty_args: awta,
                             args: awargs,
+                            ..
                         } = __mc.as_ref()
                         && awm == "array_windows"
                         && awta.is_empty()
@@ -1368,6 +1378,7 @@ impl<'a> BodyChecker<'a> {
                             method: awm,
                             ty_args: awta,
                             args: awargs,
+                            ..
                         } = __mc.as_ref()
                         && awm == "array_windows"
                         && awta.is_empty()
@@ -1637,6 +1648,7 @@ impl<'a> BodyChecker<'a> {
                             method: awm,
                             ty_args: awta,
                             args: awargs,
+                            ..
                         } = __mc.as_ref()
                         && awm == "array_windows"
                         && awta.is_empty()
@@ -1671,6 +1683,7 @@ impl<'a> BodyChecker<'a> {
                             method: awm,
                             ty_args: awta,
                             args: awargs,
+                            ..
                         } = __mc.as_ref()
                         && awm == "array_windows"
                         && awta.is_empty()
@@ -1782,6 +1795,7 @@ impl<'a> BodyChecker<'a> {
                     method: cm,
                     ty_args: cta,
                     args: cargs,
+                    ..
                 } = __mc.as_ref()
                 && cm == "as_chunks"
                 && cta.is_empty()
@@ -2380,6 +2394,7 @@ impl<'a> BodyChecker<'a> {
                 method,
                 ty_args,
                 args,
+                ..
             } = __mc.as_ref()
             && ty_args.is_empty()
             && (super::super::ast_util::expr_needs_inference_hint(receiver)

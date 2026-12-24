@@ -172,6 +172,7 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                     method,
                     ty_args,
                     args,
+                    ..
                 } = __mc.as_ref();
                 let mut s = format!("{}.{method}", fmt_expr(receiver));
                 if !ty_args.is_empty() {

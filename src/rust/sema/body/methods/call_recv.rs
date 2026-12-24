@@ -119,6 +119,7 @@ impl<'a> BodyChecker<'a> {
                 method: ii_m,
                 ty_args: ii_ta,
                 args: ii_args,
+                ..
             } = __mc.as_ref()
             && ii_m == "into_iter"
             && ii_ta.is_empty()
@@ -246,6 +247,7 @@ impl<'a> BodyChecker<'a> {
                         method: m,
                         ty_args: mta,
                         args: ma,
+                        ..
                     } = __mc.as_ref();
                     if matches!(
                         m.as_str(),
@@ -610,6 +612,7 @@ impl<'a> BodyChecker<'a> {
                         method: om,
                         args: oargs,
                         ty_args: ota,
+                        ..
                     } = __mc.as_ref();
                     if om != "map" || !ota.is_empty() || oargs.len() != 1 {
                         return None;
@@ -728,6 +731,7 @@ impl<'a> BodyChecker<'a> {
                                 method: m,
                                 args: ma,
                                 ty_args: mta,
+                                ..
                             } = __mc2.as_ref()
                                 && m == "iter"
                                 && ma.is_empty()
@@ -870,6 +874,7 @@ impl<'a> BodyChecker<'a> {
                                 method: awm,
                                 ty_args: awta,
                                 args: awargs,
+                                ..
                             } = __mc.as_ref()
                             && awm == "array_windows"
                             && awta.is_empty()

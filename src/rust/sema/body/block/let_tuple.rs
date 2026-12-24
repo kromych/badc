@@ -213,6 +213,7 @@ impl<'a> BodyChecker<'a> {
                         method: ct_m,
                         ty_args: ct_ta,
                         args: ct_args,
+                        ..
                     } = __mc.as_ref()
                     && ct_m == "collect_tuple"
                     && ct_ta.is_empty()
@@ -243,6 +244,7 @@ impl<'a> BodyChecker<'a> {
                     method: chunk_m,
                     ty_args: chunk_ta,
                     args: chunk_args,
+                    ..
                 } = __mc.as_ref()
                 && chunk_ta.is_empty()
                 && chunk_args.is_empty()
@@ -300,6 +302,7 @@ impl<'a> BodyChecker<'a> {
                             method,
                             ty_args,
                             args,
+                            ..
                         } = __mc.as_ref()
                             && ty_args.is_empty() =>
                     {

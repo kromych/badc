@@ -1940,7 +1940,8 @@ pub mod any {
     }
 
     impl TypeId {
-        pub const fn of<T>() -> TypeId {
+        #[rustc_intrinsic = "type_id"]
+        pub const fn of<T: ?Sized>() -> TypeId {
             TypeId { __id: 0 }
         }
     }
@@ -1982,11 +1983,12 @@ pub mod any {
     }
 
 
+    #[rustc_intrinsic]
     pub const fn type_name<T: ?Sized>() -> &'static str {
         ""
     }
 
-    pub const fn type_name_of_val<T>(_val: &T) -> &str {
+    pub const fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str {
         ""
     }
 }

@@ -9,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
+use super::stringify::stringify;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
@@ -71,23 +72,14 @@ impl<'a> Parser<'a> {
         span: Span,
     ) -> Result<Option<Expr>, RustError> {
         match name {
-            "stringify" => {
-                let mut out = String::new();
-                for (i, t) in arg_tokens.iter().enumerate() {
-                    let s = t.to_source_string();
-                    if s.is_empty() {
-                        continue;
-                    }
-                    if i > 0 && !out.is_empty() {
-                        out.push(' ');
-                    }
-                    out.push_str(&s);
-                }
-                Ok(Some(Expr {
-                    kind: ExprKind::StrLit(out),
-                    span,
-                }))
+            "format_args" | "const_format_args" | "format_args_nl" if crate::rust::next() => {
+                let newline = name == "format_args_nl";
+                self.format_args(arg_tokens, span, newline).map(Some)
             }
+            "stringify" => Ok(Some(Expr {
+                kind: ExprKind::StrLit(stringify(&arg_tokens)),
+                span,
+            })),
             "concat" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let mut out = String::new();
@@ -1034,6 +1026,7 @@ impl<'a> Parser<'a> {
                                         ty: None,
                                         init: Some(init_buf),
                                         else_blk: None,
+                                        is_super: false,
                                     })),
                                     span,
                                 },
@@ -1142,6 +1135,7 @@ impl<'a> Parser<'a> {
                                         ty: None,
                                         init: Some(init_buf),
                                         else_blk: None,
+                                        is_super: false,
                                     })),
                                     span,
                                 },
@@ -1154,6 +1148,7 @@ impl<'a> Parser<'a> {
                                         ty: None,
                                         init: Some(write_expr),
                                         else_blk: None,
+                                        is_super: false,
                                     })),
                                     span,
                                 },
@@ -1248,12 +1243,14 @@ impl<'a> Parser<'a> {
                                         kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                                             receiver: Box::new(path_var(&v_id)),
                                             method: String::from("push"),
+                                            span,
                                             ty_args: Vec::new(),
                                             args: vec![Expr {
                                                 kind: ExprKind::MethodCall(Box::new(
                                                     MethodCallExpr {
                                                         receiver: Box::new(path_var(&val_id)),
                                                         method: String::from("clone"),
+                                                        span,
                                                         ty_args: Vec::new(),
                                                         args: Vec::new(),
                                                     },
@@ -1324,6 +1321,7 @@ impl<'a> Parser<'a> {
                                             ty: None,
                                             init: Some(first),
                                             else_blk: None,
+                                            is_super: false,
                                         })),
                                         span,
                                     },
@@ -1347,6 +1345,7 @@ impl<'a> Parser<'a> {
                                                 span,
                                             }),
                                             else_blk: None,
+                                            is_super: false,
                                         })),
                                         span,
                                     },
@@ -1378,6 +1377,7 @@ impl<'a> Parser<'a> {
                                                     MethodCallExpr {
                                                         receiver: Box::new(path_var(&v_id)),
                                                         method: String::from("push"),
+                                                        span,
                                                         ty_args: Vec::new(),
                                                         args: vec![path_var(&val_id)],
                                                     },
@@ -1417,6 +1417,7 @@ impl<'a> Parser<'a> {
                                             ty: Some(usize_ty),
                                             init: Some(count),
                                             else_blk: None,
+                                            is_super: false,
                                         })),
                                         span,
                                     },
@@ -1434,6 +1435,7 @@ impl<'a> Parser<'a> {
                                             ty: None,
                                             init: Some(mk_vec),
                                             else_blk: None,
+                                            is_super: false,
                                         })),
                                         span,
                                     },
@@ -1521,6 +1523,7 @@ impl<'a> Parser<'a> {
                             span,
                         }),
                         else_blk: None,
+                        is_super: false,
                     })),
                     span,
                 }];
@@ -1538,6 +1541,7 @@ impl<'a> Parser<'a> {
                                         span: esp,
                                     }),
                                     method: String::from("push"),
+                                    span,
                                     ty_args: Vec::new(),
                                     args: vec![e],
                                 })),
@@ -1606,6 +1610,7 @@ impl<'a> Parser<'a> {
                                             ty: None,
                                             init: Some(e),
                                             else_blk: None,
+                                            is_super: false,
                                         })),
                                         span,
                                     },
@@ -1937,7 +1942,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn strip_hygiene_suffix(s: &str) -> &str {
+pub(super) fn strip_hygiene_suffix(s: &str) -> &str {
     if let Some((base, rest)) = s.rsplit_once("__hyg_")
         && !rest.is_empty()
         && rest.bytes().all(|b| b.is_ascii_digit())

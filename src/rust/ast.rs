@@ -287,7 +287,7 @@ pub struct Item {
     pub kind: ItemKind,
     pub span: Span,
     /// The items that blocks in this one declare.
-    pub blocks: Vec<BlockItems>,
+    pub blocks: ThinVec<BlockItems>,
 }
 
 impl Item {
@@ -298,7 +298,7 @@ impl Item {
             vis: Vis::Private,
             kind,
             span,
-            blocks: Vec::new(),
+            blocks: ThinVec::new(),
         }
     }
 }

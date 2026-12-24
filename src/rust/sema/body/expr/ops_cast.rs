@@ -1629,9 +1629,57 @@ impl<'a> BodyChecker<'a> {
         {
             return Ok(coerced);
         }
+        self.primitive_cast(hi, target, span)
+    }
+
+    /// Converts between primitive types, pointers, and enums without fields. `f16` is a
+    /// library type, converted through `f64`.
+    fn primitive_cast(
+        &mut self,
+        value: HirExpr,
+        target: TypeId,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let half = self.sema.core_f16_ty();
+        if half == Some(value.ty) {
+            let wide = self.convert_half("__to_f64", value, span)?;
+            return self.primitive_cast(wide, target, span);
+        }
+        if half == Some(target) && self.sema.types.is_numeric(value.ty) {
+            let wide = self.primitive_cast(value, TY_F64, span)?;
+            return self.convert_half("__from_f64", wide, span);
+        }
+        if value.ty != target && !self.sema.types.is_primitive_cast(value.ty, target) {
+            let types = &self.sema.types;
+            let (from, to) = (types.type_name(value.ty), types.type_name(target));
+            let message = format!("non-primitive cast: `{from}` as `{to}`");
+            return Err(RustError::new(Phase::Sema, span, message));
+        }
         Ok(HirExpr {
-            kind: HirExprKind::Cast { expr: Box::new(hi) },
+            kind: HirExprKind::Cast {
+                expr: Box::new(value),
+            },
             ty: target,
+            span,
+        })
+    }
+
+    fn convert_half(
+        &mut self,
+        function: &str,
+        value: HirExpr,
+        span: Span,
+    ) -> Result<HirExpr, RustError> {
+        let half = self.sema.core_f16_ty();
+        let callee = half.and_then(|ty| self.sema.get_inherent_method(ty, function));
+        let callee = callee
+            .ok_or_else(|| RustError::new(Phase::Sema, span, "`f16` needs the core library"))?;
+        Ok(HirExpr {
+            kind: HirExprKind::CallDirect {
+                callee,
+                args: vec![value],
+            },
+            ty: self.sema.fn_sigs[callee.0 as usize].ret,
             span,
         })
     }

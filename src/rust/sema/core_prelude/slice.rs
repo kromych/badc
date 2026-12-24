@@ -1892,7 +1892,7 @@ pub mod slice {
         Result::Err(lo)
     }
 
-    pub fn binary_search_by_key<T, K, F: FnMut(&T) -> K>(
+    pub fn binary_search_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(
         s: &[T],
         b: &K,
         mut f: F,

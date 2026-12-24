@@ -1485,6 +1485,7 @@ impl<'a> BodyChecker<'a> {
                     newline,
                     fmt,
                     args,
+                    ..
                 } = __fw.as_ref();
                 self.check_format_write(target, *newline, fmt, args, span)
             }

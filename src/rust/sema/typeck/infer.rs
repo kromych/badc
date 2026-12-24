@@ -70,7 +70,109 @@ impl Folder for Resolve<'_> {
     }
 }
 
+/// Where the variables of canonical goals start. They belong to no body.
+const CANONICAL: u32 = 1 << 28;
+
+/// Numbers the open variables of a goal in the order in which they occur.
+struct Canonical<'a> {
+    infer: &'a Infer,
+    types: Vec<u32>,
+    consts: Vec<u32>,
+    memo: HashMap<Ty, Ty>,
+}
+
+impl Folder for Canonical<'_> {
+    fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty> {
+        let t = self.infer.shallow(table, ty);
+        let TyKind::Var(i) = *table.kind(t) else {
+            return (t != ty).then(|| table.fold(t, self));
+        };
+        let kind = match self.infer.vars[i as usize] {
+            Slot::Free(VarKind::Int) => 1,
+            Slot::Free(VarKind::Float) => 2,
+            _ => 0,
+        };
+        let n = number(&mut self.types, i);
+        Some(table.mk(TyKind::Var(CANONICAL + n * 4 + kind)))
+    }
+
+    fn konst(&mut self, c: Const) -> Const {
+        match self.infer.shallow_const(c) {
+            Const::Var(i) => Const::Var(CANONICAL + number(&mut self.consts, i)),
+            c => c,
+        }
+    }
+
+    fn flags(&self) -> u8 {
+        HAS_VAR
+    }
+
+    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+        &mut self.memo
+    }
+}
+
+fn number(seen: &mut Vec<u32>, i: u32) -> u32 {
+    let n = seen.iter().position(|&s| s == i).unwrap_or_else(|| {
+        seen.push(i);
+        seen.len() - 1
+    });
+    n as u32
+}
+
+/// Whether some types for the variables of the canonical `pattern` make it `args`.
+pub(crate) fn is_instance(tys: &TyTable, args: &[Arg], pattern: &[Arg]) -> bool {
+    args.len() == pattern.len()
+        && args.iter().zip(pattern).all(|(a, p)| match (a, p) {
+            (Arg::Ty(a), Arg::Ty(p)) => ty_is_instance(tys, *a, *p),
+            (_, Arg::Const(Const::Var(_))) => true,
+            _ => a == p,
+        })
+}
+
+fn ty_is_instance(tys: &TyTable, ty: Ty, pattern: Ty) -> bool {
+    let list = |a: &[Ty], b: &[Ty]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ty_is_instance(tys, *a, *b))
+    };
+    match (tys.kind(ty), tys.kind(pattern)) {
+        _ if ty == pattern => true,
+        (_, TyKind::Var(v)) => v % 4 == 0,
+        (TyKind::Slice(a), TyKind::Slice(b)) => ty_is_instance(tys, *a, *b),
+        (TyKind::Array(a, m), TyKind::Array(b, n)) => {
+            (m == n || matches!(n, Const::Var(_))) && ty_is_instance(tys, *a, *b)
+        }
+        (TyKind::Ptr(m, a), TyKind::Ptr(n, b)) | (TyKind::Ref(m, a), TyKind::Ref(n, b)) => {
+            m == n && ty_is_instance(tys, *a, *b)
+        }
+        (TyKind::Tuple(a), TyKind::Tuple(b)) => list(a, b),
+        (TyKind::FnPtr(f), TyKind::FnPtr(g)) => {
+            list(&f.params, &g.params) && ty_is_instance(tys, f.ret, g.ret)
+        }
+        (TyKind::Adt(i, a), TyKind::Adt(j, b)) => i == j && is_instance(tys, a, b),
+        (TyKind::Proj(t, n, a), TyKind::Proj(u, m, b)) => {
+            (t, n) == (u, m) && is_instance(tys, a, b)
+        }
+        (TyKind::FnDef(d, a), TyKind::FnDef(e, b)) => d == e && is_instance(tys, a, b),
+        (TyKind::Opaque(d, i, a), TyKind::Opaque(e, j, b)) => {
+            (d, i) == (e, j) && is_instance(tys, a, b)
+        }
+        _ => false,
+    }
+}
+
 impl Infer {
+    /// The arguments of a goal, resolved and with the open variables numbered from the same start
+    /// for every goal: goals that differ only in their variables become equal.
+    pub fn canonical(&self, tys: &mut TyTable, args: &[Arg]) -> Vec<Arg> {
+        let mut f = Canonical {
+            infer: self,
+            types: Vec::new(),
+            consts: Vec::new(),
+            memo: HashMap::new(),
+        };
+        tys.fold_args(args, &mut f)
+    }
+
     pub fn var(&mut self, tys: &mut TyTable, kind: VarKind) -> Ty {
         self.vars.push(Slot::Free(kind));
         tys.mk(TyKind::Var(self.vars.len() as u32 - 1))
@@ -256,6 +358,10 @@ impl Infer {
             (TyKind::Opaque(d, i, a), TyKind::Opaque(e, j, b)) => {
                 d == e && i == j && self.unify_args(tys, &a, &b)
             }
+            (TyKind::Closure(i, a), TyKind::Closure(j, b))
+            | (TyKind::Coroutine(i, a), TyKind::Coroutine(j, b)) => {
+                i == j && self.unify_args(tys, &a, &b)
+            }
             (TyKind::Dyn(d), TyKind::Dyn(e)) => {
                 let principal = match (&d.principal, &e.principal) {
                     (Principal::Trait(t, a), Principal::Trait(u, b)) => {
@@ -335,6 +441,8 @@ pub(crate) fn parts(kind: &TyKind, f: &mut dyn FnMut(Ty)) {
         TyKind::Adt(_, a)
         | TyKind::Proj(_, _, a)
         | TyKind::FnDef(_, a)
+        | TyKind::Closure(_, a)
+        | TyKind::Coroutine(_, a)
         | TyKind::Opaque(_, _, a) => {
             args(a, f);
         }

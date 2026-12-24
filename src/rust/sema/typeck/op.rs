@@ -1,0 +1,291 @@
+//! Operators: each is a method of a trait, with rules for the builtin types.
+
+use alloc::vec::Vec;
+
+use super::super::TraitId;
+use super::body::*;
+use super::defs::*;
+use super::infer::VarKind;
+use super::select::Holds;
+use super::ty::*;
+use crate::rust::ast::*;
+
+/// The trait of `core::ops` or `core::cmp` for a binary operator, and its method.
+pub(crate) fn binary_trait(
+    op: BinOpKind,
+    is_assign: bool,
+) -> (&'static str, &'static str, &'static str) {
+    let (name, assign, method, assign_method) = match op {
+        BinOpKind::Add => ("Add", "AddAssign", "add", "add_assign"),
+        BinOpKind::Sub => ("Sub", "SubAssign", "sub", "sub_assign"),
+        BinOpKind::Mul => ("Mul", "MulAssign", "mul", "mul_assign"),
+        BinOpKind::Div => ("Div", "DivAssign", "div", "div_assign"),
+        BinOpKind::Rem => ("Rem", "RemAssign", "rem", "rem_assign"),
+        BinOpKind::BitAnd => ("BitAnd", "BitAndAssign", "bitand", "bitand_assign"),
+        BinOpKind::BitOr => ("BitOr", "BitOrAssign", "bitor", "bitor_assign"),
+        BinOpKind::BitXor => ("BitXor", "BitXorAssign", "bitxor", "bitxor_assign"),
+        BinOpKind::Shl => ("Shl", "ShlAssign", "shl", "shl_assign"),
+        BinOpKind::Shr => ("Shr", "ShrAssign", "shr", "shr_assign"),
+        BinOpKind::Eq => return ("cmp", "PartialEq", "eq"),
+        BinOpKind::Ne => return ("cmp", "PartialEq", "ne"),
+        BinOpKind::Lt => return ("cmp", "PartialOrd", "lt"),
+        BinOpKind::Le => return ("cmp", "PartialOrd", "le"),
+        BinOpKind::Gt => return ("cmp", "PartialOrd", "gt"),
+        BinOpKind::Ge => return ("cmp", "PartialOrd", "ge"),
+        BinOpKind::LogAnd | BinOpKind::LogOr => return ("ops", "", ""),
+    };
+    match is_assign {
+        true => ("ops", assign, assign_method),
+        false => ("ops", name, method),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scalar {
+    Int,
+    Float,
+    Bool,
+    Other,
+}
+
+impl Checker<'_> {
+    pub(super) fn core_trait(&self, module: &str, name: &str) -> Res<TraitId> {
+        match self.sema.core_trait_id(module, name) {
+            Some(t) => Ok(t),
+            None => self.err(alloc::format!("cannot find trait `{module}::{name}`")),
+        }
+    }
+
+    /// Records that `key` calls the method `name` of the trait `trait_id` for `args`.
+    fn call_method(&mut self, key: Key, trait_id: TraitId, name: &str, args: &[Ty]) -> Res<()> {
+        let Some(item) = self.sema.trait_item(trait_id, name) else {
+            return self.err(alloc::format!("cannot find the method `{name}`"));
+        };
+        let callee = Callee {
+            def: self.sema.def_id(Def::Trait(trait_id, item)),
+            args: args.iter().map(|&t| Arg::Ty(t)).collect(),
+            adjust: Adjust::NONE,
+        };
+        self.out.callees.insert(key, callee);
+        Ok(())
+    }
+
+    /// The class of the type, or of what one reference to it points to, if operators on it are
+    /// built in.
+    fn scalar(&mut self, ty: Ty) -> Option<(Scalar, Ty)> {
+        let ty = match self.kind(ty) {
+            TyKind::Ref(_, t) => self.shallow(t),
+            _ => self.shallow(ty),
+        };
+        let class = match self.kind(ty) {
+            TyKind::Int(_) => Scalar::Int,
+            TyKind::Float(_) => Scalar::Float,
+            TyKind::Bool => Scalar::Bool,
+            TyKind::Char | TyKind::Ptr(..) | TyKind::FnDef(..) | TyKind::FnPtr(_) => Scalar::Other,
+            TyKind::Var(_) => match self.cx.infer.var_kind(&self.cx.sema.tys, ty) {
+                Some(VarKind::Int) => Scalar::Int,
+                Some(VarKind::Float) => Scalar::Float,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some((class, ty))
+    }
+
+    pub(super) fn binary(
+        &mut self,
+        key: Key,
+        op: BinOpKind,
+        lhs: &Expr,
+        rhs: &Expr,
+        is_assign: bool,
+    ) -> Res<Ty> {
+        let bool_ty = self.sema.tys.bool;
+        if matches!(op, BinOpKind::LogAnd | BinOpKind::LogOr) {
+            self.condition(lhs)?;
+            let diverges = self.diverges;
+            self.condition(rhs)?;
+            self.diverges = diverges;
+            return Ok(bool_ty);
+        }
+        let l = self.expr(lhs, Expect::None)?;
+        let r = self.fresh();
+        let ret = self.operator(op, l, r, is_assign)?;
+        let (module, name, method) = binary_trait(op, is_assign);
+        let trait_id = self.core_trait(module, name)?;
+        self.call_method(key, trait_id, method, &[l, r])?;
+        let t = self.expr(rhs, Expect::Has(r))?;
+        self.coerce_expr(rhs, t, r)?;
+        self.builtin_operator(op, l, r, ret, is_assign)?;
+        Ok(ret)
+    }
+
+    /// The result type of `l op r` by the trait of the operator. `r` can be a variable.
+    pub(super) fn operator(&mut self, op: BinOpKind, l: Ty, r: Ty, is_assign: bool) -> Res<Ty> {
+        let l = self.structural(l)?;
+        let (module, name, _) = binary_trait(op, is_assign);
+        let trait_id = self.core_trait(module, name)?;
+        let goal = self.trait_goal(trait_id, alloc::vec![l, r]);
+        if self.holds(&goal, 0) == Holds::No {
+            let l = self.show(l);
+            return self.err(alloc::format!("no implementation of `{name}` for `{l}`"));
+        }
+        self.require(goal, 0);
+        let ret = if module == "cmp" {
+            self.sema.tys.bool
+        } else if is_assign {
+            self.sema.tys.unit
+        } else {
+            self.assoc_type(trait_id, "Output", alloc::vec![l, r])
+        };
+        if self.is_var(r) {
+            self.solve()?;
+        }
+        Ok(ret)
+    }
+
+    /// Applies the rules for operands of builtin types, which determine open literal types.
+    pub(super) fn builtin_operator(
+        &mut self,
+        op: BinOpKind,
+        l: Ty,
+        r: Ty,
+        ret: Ty,
+        is_assign: bool,
+    ) -> Res<()> {
+        use BinOpKind::*;
+        let (l, r) = (self.structural(l)?, self.structural(r)?);
+        let (Some((a, l)), Some((b, r))) = (self.scalar(l), self.scalar(r)) else {
+            return Ok(());
+        };
+        let is_builtin = match op {
+            Shl | Shr => a == Scalar::Int && b == Scalar::Int,
+            Add | Sub | Mul | Div | Rem => a == b && matches!(a, Scalar::Int | Scalar::Float),
+            BitAnd | BitOr | BitXor => a == b && matches!(a, Scalar::Int | Scalar::Bool),
+            _ => true,
+        };
+        if !is_builtin {
+            return Ok(());
+        }
+        if !matches!(op, Shl | Shr) {
+            self.equate(l, r)?;
+        }
+        let is_cmp = matches!(op, Eq | Ne | Lt | Le | Gt | Ge);
+        match is_cmp || is_assign {
+            true => Ok(()),
+            false => self.equate(l, ret),
+        }
+    }
+
+    /// `<args[0] as Trait<args[1..]>>::name`.
+    pub(super) fn assoc_type(&mut self, trait_id: TraitId, name: &str, args: Vec<Ty>) -> Ty {
+        let name = self.sema.tys.symbol(name);
+        let args: Args = args.into_iter().map(Arg::Ty).collect();
+        let proj = self.sema.tys.mk(TyKind::Proj(trait_id, name, args));
+        self.normalize(proj)
+    }
+
+    pub(super) fn unary(&mut self, key: Key, op: UnaryOp, operand: &Expr, exp: Expect) -> Res<Ty> {
+        let (name, mutable) = match op {
+            UnaryOp::AddrOf | UnaryOp::RawAddrOfConst => ("", false),
+            UnaryOp::AddrOfMut | UnaryOp::RawAddrOfMut => ("", true),
+            UnaryOp::Deref => {
+                let t = self.expr(operand, Expect::None)?;
+                let t = self.known(t)?;
+                let target = match self.kind(t) {
+                    TyKind::Ptr(_, inner) => Some(inner),
+                    _ => self.deref(t),
+                };
+                return match target {
+                    Some(t) => Ok(t),
+                    None => {
+                        let t = self.show(t);
+                        self.err(alloc::format!("type `{t}` cannot be dereferenced"))
+                    }
+                };
+            }
+            UnaryOp::Neg => ("Neg", false),
+            UnaryOp::Not => ("Not", false),
+        };
+        if name.is_empty() {
+            let mut hint = Expect::None;
+            if let Some(t) = exp.only_has() {
+                let t = self.structural(t)?;
+                if let TyKind::Ref(_, inner) | TyKind::Ptr(_, inner) = self.kind(t) {
+                    let inner = self.structural(inner)?;
+                    hint = match operand.is_place() {
+                        true => Expect::Has(inner),
+                        false => self.rvalue_hint(inner),
+                    };
+                }
+            }
+            let t = self.expr(operand, hint)?;
+            let is_raw = matches!(op, UnaryOp::RawAddrOfConst | UnaryOp::RawAddrOfMut);
+            let kind = match is_raw {
+                true => TyKind::Ptr(mutable, t),
+                false => TyKind::Ref(mutable, t),
+            };
+            return Ok(self.sema.tys.mk(kind));
+        }
+        let t = self.expr(operand, exp)?;
+        let t = self.known(t)?;
+        let is_literal = self.cx.infer.var_kind(&self.cx.sema.tys, t).is_some();
+        let is_builtin = match self.kind(t) {
+            TyKind::Int(_) => true,
+            TyKind::Bool => op == UnaryOp::Not,
+            TyKind::Float(_) => op == UnaryOp::Neg,
+            _ => is_literal,
+        };
+        if is_builtin {
+            return Ok(t);
+        }
+        let trait_id = self.core_trait("ops", name)?;
+        let goal = self.trait_goal(trait_id, alloc::vec![t]);
+        self.require(goal, 0);
+        let method = if op == UnaryOp::Neg { "neg" } else { "not" };
+        self.call_method(key, trait_id, method, &[t])?;
+        Ok(self.assoc_type(trait_id, "Output", alloc::vec![t]))
+    }
+
+    pub(super) fn index(&mut self, e: &Expr, base: &Expr, index: &Expr) -> Res<Ty> {
+        let b = self.expr(base, Expect::None)?;
+        let i = self.expr(index, Expect::None)?;
+        let b = self.known(b)?;
+        let i = self.structural(i)?;
+        let usize_ty = self.sema.tys.usize();
+        let is_int =
+            i == usize_ty || self.cx.infer.var_kind(&self.cx.sema.tys, i) == Some(VarKind::Int);
+        let trait_id = self.core_trait("ops", "Index")?;
+        for (n, t) in self.derefs(b).into_iter().enumerate() {
+            let elem = match self.kind(t) {
+                TyKind::Array(t, _) | TyKind::Slice(t) => Some(t),
+                _ => None,
+            };
+            if let (Some(elem), true) = (elem, is_int) {
+                self.equate(usize_ty, i)?;
+                self.out.fields.insert(expr_key(e), (0, n as u32));
+                return Ok(elem);
+            }
+            let mut forms = alloc::vec![t];
+            if let (Some(elem), TyKind::Array(..)) = (elem, self.kind(t)) {
+                forms.push(self.sema.tys.mk(TyKind::Slice(elem)));
+            }
+            for t in forms {
+                let arg = self.fresh();
+                let goal = self.trait_goal(trait_id, alloc::vec![t, arg]);
+                if self.holds(&goal, 0) == Holds::No {
+                    continue;
+                }
+                self.require(goal, 0);
+                self.solve()?;
+                self.coerce(i, arg)?;
+                self.out.fields.insert(expr_key(e), (1, n as u32));
+                self.call_method(expr_key(e), trait_id, "index", &[t, arg])?;
+                let out = self.assoc_type(trait_id, "Output", alloc::vec![t, arg]);
+                return Ok(out);
+            }
+        }
+        let b = self.show(b);
+        self.err(alloc::format!("cannot index into a value of type `{b}`"))
+    }
+}

@@ -88,9 +88,9 @@ pub(crate) enum TyKind {
     /// `<Args[0] as Trait<Args[1..]>>::Name`.
     Proj(TraitId, Symbol, Args),
     FnDef(DefId, Args),
-    /// Closures and coroutines have an id in the body that they belong to.
-    Closure(u32),
-    Coroutine(u32),
+    /// The closure or coroutine with this id, and the arguments of the function that contains it.
+    Closure(u32, Args),
+    Coroutine(u32, Args),
     /// The `impl Trait` type with this index in the signature of a function.
     Opaque(DefId, u32, Args),
     Dyn(Rc<DynTy>),
@@ -101,9 +101,10 @@ pub(crate) enum TyKind {
 pub(crate) const HAS_VAR: u8 = 1;
 pub(crate) const HAS_PARAM: u8 = 2;
 pub(crate) const HAS_PROJ: u8 = 4;
-/// Closures, coroutines, and opaque types, which only an instance makes concrete.
+/// Closures and coroutines, which only an instance makes concrete.
 pub(crate) const HAS_LOCAL: u8 = 8;
 pub(crate) const HAS_ERROR: u8 = 16;
+pub(crate) const HAS_OPAQUE: u8 = 32;
 
 struct Entry {
     kind: TyKind,
@@ -268,8 +269,8 @@ impl TyTable {
             TyKind::FnDef(_, a) => args(a),
             TyKind::Param(..) => HAS_PARAM,
             TyKind::Proj(_, _, a) => args(a) | HAS_PROJ,
-            TyKind::Closure(_) | TyKind::Coroutine(_) => HAS_LOCAL,
-            TyKind::Opaque(_, _, a) => args(a) | HAS_LOCAL,
+            TyKind::Closure(_, a) | TyKind::Coroutine(_, a) => args(a) | HAS_LOCAL,
+            TyKind::Opaque(_, _, a) => args(a) | HAS_OPAQUE,
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
                     Principal::Trait(_, a) => args(a),
@@ -350,6 +351,8 @@ impl TyTable {
             TyKind::Proj(t, n, a) => TyKind::Proj(t, n, self.fold_args(&a, f).into()),
             TyKind::FnDef(d, a) => TyKind::FnDef(d, self.fold_args(&a, f).into()),
             TyKind::Opaque(d, i, a) => TyKind::Opaque(d, i, self.fold_args(&a, f).into()),
+            TyKind::Closure(i, a) => TyKind::Closure(i, self.fold_args(&a, f).into()),
+            TyKind::Coroutine(i, a) => TyKind::Coroutine(i, self.fold_args(&a, f).into()),
             TyKind::Dyn(d) => {
                 let principal = match &d.principal {
                     Principal::Trait(t, a) => Principal::Trait(*t, self.fold_args(a, f)),
@@ -501,8 +504,8 @@ impl TyTable {
             TyKind::FnDef(d, a) => {
                 alloc::format!("fn {}{}", names(Name::Def(*d)), self.show_args(a, names))
             }
-            TyKind::Closure(i) => alloc::format!("{{closure#{i}}}"),
-            TyKind::Coroutine(i) => alloc::format!("{{async block#{i}}}"),
+            TyKind::Closure(i, _) => alloc::format!("{{closure#{i}}}"),
+            TyKind::Coroutine(i, _) => alloc::format!("{{async block#{i}}}"),
             TyKind::Opaque(d, i, _) => alloc::format!("impl#{i} of {}", names(Name::Def(*d))),
             TyKind::Dyn(d) => match &d.principal {
                 Principal::Trait(t, a) => {

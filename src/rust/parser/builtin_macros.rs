@@ -915,6 +915,7 @@ impl<'a> Parser<'a> {
                 };
                 let write_expr = Expr {
                     kind: ExprKind::FormatWrite(Box::new(FormatWriteExpr {
+                        is_method: false,
                         target: Box::new(Expr {
                             kind: ExprKind::Unary {
                                 op: UnaryOp::AddrOfMut,
@@ -1062,6 +1063,7 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Some(Expr {
                     kind: ExprKind::FormatWrite(Box::new(FormatWriteExpr {
+                        is_method: true,
                         target: Box::new(target),
                         newline,
                         fmt,
@@ -1099,6 +1101,7 @@ impl<'a> Parser<'a> {
                 };
                 let write_expr = Expr {
                     kind: ExprKind::FormatWrite(Box::new(FormatWriteExpr {
+                        is_method: false,
                         target: Box::new(Expr {
                             kind: ExprKind::Unary {
                                 op: UnaryOp::AddrOfMut,

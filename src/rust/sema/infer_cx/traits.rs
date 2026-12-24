@@ -753,6 +753,9 @@ impl InferCx {
         if Some(pred.trait_id) == sema.core_trait_id("marker", "Copy") {
             return Some(!sema.type_is_non_copy_for_capture(self_ty));
         }
+        if Some(pred.trait_id) == sema.core_trait_id("ops", "FnPtr") {
+            return Some(matches!(sema.types.get(self_ty), TypeKind::FnPtr(_)));
+        }
         if sema.is_marker_trait(pred.trait_id) || sema.is_callable_trait(pred.trait_id) {
             return None;
         }

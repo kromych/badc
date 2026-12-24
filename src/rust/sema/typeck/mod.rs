@@ -1,8 +1,18 @@
 //! Type checking of function bodies. A body is checked once, with the type parameters of the
 //! function abstract, and lowered for each instance with the types found here.
 
+pub(crate) mod body;
+pub(crate) mod capture;
+mod coerce;
+mod coherence;
 pub(crate) mod defs;
+mod expr;
 pub(crate) mod infer;
 pub(crate) mod lower;
+mod method;
+pub(crate) mod op;
+pub(crate) mod owner;
+mod pat;
+mod path;
 pub(crate) mod select;
 pub(crate) mod ty;

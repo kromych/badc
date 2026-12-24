@@ -99,9 +99,6 @@ impl Sema {
             TypeExprKind::DynTrait(_) => ImplTargetHead::DynTrait,
             TypeExprKind::Never => ImplTargetHead::Concrete(TY_NEVER),
             TypeExprKind::Path { segs, args } => {
-                if segs.last().map(String::as_str) == Some("__FnPtrImpl") && args.len() == 1 {
-                    return ImplTargetHead::FnPtr;
-                }
                 if segs.len() == 1 && args.is_empty() {
                     let s = segs[0].as_str();
                     if let Some(prim) = match s {
@@ -257,6 +254,9 @@ impl Sema {
         }
         if trait_arg_tys.is_empty() && self.traits[trait_id.0 as usize].decl.is_auto {
             return true;
+        }
+        if self.core_trait_id("ops", "FnPtr") == Some(trait_id) {
+            return matches!(self.types.get(concrete_ty), TypeKind::FnPtr(_));
         }
         let cur_len = self.trait_impls.len();
         let can_cache_neg = self.assoc_type_active.is_empty();

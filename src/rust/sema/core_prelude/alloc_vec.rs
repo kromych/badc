@@ -532,6 +532,11 @@ pub mod boxed {
         pub __ptr: *mut T,
     }
 
+    impl<T: ?Sized + crate::marker::Unsize<U>, U: ?Sized> crate::ops::CoerceUnsized<Box<U>>
+        for Box<T>
+    {
+    }
+
     impl<T> Box<T> {
         pub fn new(x: T) -> Box<T> {
             let p = crate::alloc::__allocate(crate::alloc::Layout::new::<T>()) as *mut T;

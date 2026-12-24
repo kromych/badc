@@ -28,6 +28,17 @@ macro_rules! __shared_pointer {
             $ptr: *mut $Inner<T>,
         }
 
+        impl<T: ?Sized, U: ?Sized> crate::ops::CoerceUnsized<$Rc<U>> for $Rc<T>
+        where
+            T: crate::marker::Unsize<U>,
+        {
+        }
+        impl<T: ?Sized, U: ?Sized> crate::ops::CoerceUnsized<Weak<U>> for Weak<T>
+        where
+            T: crate::marker::Unsize<U>,
+        {
+        }
+
         /// Memory for a value of the given layout, owned by one strong pointer. The value has
         /// the metadata of `like` and is not initialized.
         unsafe fn __allocate<T: ?Sized>(value: Layout, like: *const T) -> *mut $Inner<T> {

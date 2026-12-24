@@ -1,58 +1,3 @@
-impl str {
-    pub fn to_string(&self) -> crate::string::String {
-        crate::string::String::from(self)
-    }
-    pub fn trim(&self) -> &str {
-        crate::str::trim(self)
-    }
-    pub fn len(&self) -> usize {
-        self.as_bytes().len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    pub fn is_char_boundary(&self, index: usize) -> bool {
-        crate::str::is_char_boundary(self, index)
-    }
-    pub fn starts_with(&self, pat: &str) -> bool {
-        crate::str::starts_with(self, pat)
-    }
-    pub fn ends_with(&self, pat: &str) -> bool {
-        crate::str::ends_with(self, pat)
-    }
-    pub fn contains(&self, pat: &str) -> bool {
-        crate::str::contains(self, pat)
-    }
-    pub fn make_ascii_lowercase(&mut self) {
-        let len = self.len();
-        let ptr = self.as_ptr() as *mut u8;
-        let mut i: usize = 0;
-        while i < len {
-            unsafe {
-                let b = *ptr.add(i);
-                if b >= b'A' && b <= b'Z' {
-                    *ptr.add(i) = b + 32;
-                }
-            }
-            i += 1;
-        }
-    }
-    pub fn make_ascii_uppercase(&mut self) {
-        let len = self.len();
-        let ptr = self.as_ptr() as *mut u8;
-        let mut i: usize = 0;
-        while i < len {
-            unsafe {
-                let b = *ptr.add(i);
-                if b >= b'a' && b <= b'z' {
-                    *ptr.add(i) = b - 32;
-                }
-            }
-            i += 1;
-        }
-    }
-}
-
 const fn __positive_log(log: crate::option::Option<u32>) -> u32 {
     match log {
         crate::option::Option::Some(n) => n,
@@ -980,7 +925,7 @@ pub mod prelude {
     pub use crate::future::{Future, IntoFuture};
     pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
     pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
-    pub use crate::mem::drop;
+    pub use crate::mem::{align_of, align_of_val, drop, size_of, size_of_val};
     pub use crate::ops::Drop;
     pub use crate::option::Option;
     pub use crate::option::Option::*;

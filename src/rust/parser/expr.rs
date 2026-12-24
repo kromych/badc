@@ -1364,7 +1364,12 @@ impl<'a> Parser<'a> {
                                     String::from("Result"),
                                     String::from("Err"),
                                 ],
-                                args: PathArgs::EMPTY,
+                                args: PathArgs::new(
+                                    [TypeExprKind::Never, TypeExprKind::Infer]
+                                        .map(|kind| GenericArg::Type(TypeExpr { kind, span: sp }))
+                                        .into(),
+                                    Vec::new(),
+                                ),
                             },
                             span: sp,
                         }),

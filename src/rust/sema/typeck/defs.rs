@@ -11,6 +11,7 @@ use hashbrown::HashMap;
 use super::super::builtin_methods::BuiltinClass;
 use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind, MonoArg};
 use super::super::{ExternFnId, FnId, Sema, TraitId};
+use super::capture::Capture;
 use super::lower::Lower;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -29,6 +30,8 @@ pub(crate) enum Def {
     Free(GenericFnId),
     /// An item of the generic inherent impl with this index.
     Inherent(usize, u32),
+    /// An item of the trait impl with this index, with the signature that the impl writes.
+    ImplMethod(usize, u32),
     Trait(TraitId, u32),
     /// A method of a primitive type that the compiler implements.
     Builtin(BuiltinClass, u32),
@@ -41,6 +44,7 @@ pub(crate) struct Param {
     pub name: Symbol,
     /// The type of a constant parameter.
     pub konst: Option<Ty>,
+    pub is_sized: bool,
 }
 
 /// The parameters of an item, after those of the impl or trait that contains it.
@@ -154,6 +158,16 @@ pub(crate) struct ImplInfo {
     pub scope: Rc<Scope>,
 }
 
+/// A closure or an `async` block of a checked body, in the parameters of its function.
+#[derive(Debug, Clone)]
+pub(crate) struct ClosureDef {
+    pub params: Vec<Ty>,
+    /// The result, or the output of an `async` block.
+    pub ret: Ty,
+    pub kind: FnKind,
+    pub captures: Rc<[Capture]>,
+}
+
 /// The outermost constructor of a type, by which impls are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Head {
@@ -188,6 +202,10 @@ pub(crate) struct DefTable {
     by_item_len: usize,
     from_ids: HashMap<TypeId, Ty>,
     to_ids: HashMap<Ty, TypeId>,
+    /// The closures and coroutines, by their ids.
+    pub(crate) closures: HashMap<u32, Rc<ClosureDef>>,
+    /// The next id of a closure or a coroutine.
+    pub(super) next_local: u32,
 }
 
 pub(crate) type Res<T> = Result<T, RustError>;
@@ -397,16 +415,23 @@ impl Sema {
             outer.generics.parent
         };
         for gp in &decls.generics {
-            let (name, konst) = match gp {
-                GenericParam::Type(p) => (&p.name, None),
-                GenericParam::Const(p) => (&p.name, Some(&p.ty)),
+            let (name, konst, is_sized) = match gp {
+                GenericParam::Type(p) => {
+                    let may_be_unsized = p.may_be_unsized(&decls.where_bounds.traits);
+                    (&p.name, None, !may_be_unsized)
+                }
+                GenericParam::Const(p) => (&p.name, Some(&p.ty), true),
             };
             let name = self.tys.symbol(name);
             let konst = match konst {
                 Some(te) => Some(Lower::new(self, &Rc::new(scope.clone())).ty(te)?),
                 None => None,
             };
-            params.push(Param { name, konst });
+            params.push(Param {
+                name,
+                konst,
+                is_sized,
+            });
         }
         scope.generics = Rc::new(Generics { params, parent });
         scope.bounds.push(Rc::new(decls));
@@ -483,6 +508,15 @@ impl Sema {
                 };
                 let vis = Some((it.vis, mod_id));
                 self.decl_info(id, decl, &imp.scope, mod_id, vis)
+            }
+            Def::ImplMethod(idx, item) => {
+                let imp = self.trait_impl(idx).ok_or_else(|| self.bad_impl())?;
+                let tpl = &self.trait_impls[idx];
+                let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
+                let ItemKind::Fn(decl) = &block.items[item as usize].kind else {
+                    return Err(self.bad_impl());
+                };
+                self.decl_info(id, decl, &imp.scope, mod_id, None)
             }
             Def::Trait(tid, item) => {
                 let tr = self.trait_info(tid)?;
@@ -664,7 +698,11 @@ impl Sema {
         let outer = Scope {
             mod_id,
             generics: Rc::new(Generics {
-                params: alloc::vec![Param { name, konst: None }],
+                params: alloc::vec![Param {
+                    name,
+                    konst: None,
+                    is_sized: false,
+                }],
                 parent: 0,
             }),
             self_ty: Some(self_ty),
@@ -819,15 +857,34 @@ impl Sema {
         }
         let trait_ref = info.trait_ref.clone()?;
         let decl = Rc::clone(&self.traits[trait_ref.trait_id.0 as usize].decl);
-        let default = decl.items.iter().find_map(|it| match it {
+        let (generics, default) = decl.items.iter().find_map(|it| match it {
             TraitItem::Type {
-                name: n, default, ..
-            } if n == self.tys.name(name) => default.as_ref(),
+                name: n,
+                generics,
+                default,
+                ..
+            } if n == self.tys.name(name) => Some((generics.clone(), default.as_ref()?)),
             _ => None,
         })?;
-        let scope = Rc::clone(&self.trait_info(trait_ref.trait_id).ok()?.scope);
+        let tr = self.trait_info(trait_ref.trait_id).ok()?;
+        let bounds = BoundDecls {
+            mod_id: tr.scope.mod_id,
+            generics,
+            where_bounds: WhereBounds::default(),
+        };
+        let scope = self.extend_scope(&tr.scope, bounds, true).ok()?;
         let ty = Lower::new(self, &scope).ty(default).ok()?;
-        Some(self.tys.subst(ty, &trait_ref.args))
+        // The parameters of the type itself follow those of the impl.
+        let own = scope.generics.params[scope.generics.parent..].to_vec();
+        let mut args = trait_ref.args.to_vec();
+        let first = info.generics.params.len() as u32;
+        for (i, p) in (first..).zip(own) {
+            args.push(match p.konst {
+                Some(_) => Arg::Const(Const::Param(i, p.name)),
+                None => Arg::Ty(self.tys.mk(TyKind::Param(i, p.name))),
+            });
+        }
+        Some(self.tys.subst(ty, &args))
     }
 
     pub(crate) fn head_of(&self, ty: Ty) -> Option<Head> {
@@ -851,6 +908,15 @@ impl Sema {
             },
             _ => return None,
         })
+    }
+
+    /// The impls of `tid` for any type, and the others in groups by the head of `Self`.
+    pub(super) fn impls_by_head(&mut self, tid: TraitId) -> (Vec<usize>, Vec<Vec<usize>>) {
+        self.impls_for(tid, None, false);
+        match self.defs.by_trait.get(&tid) {
+            Some((blanket, heads)) => (blanket.clone(), heads.values().cloned().collect()),
+            None => Default::default(),
+        }
     }
 
     /// The impls of `tid` whose `Self` can be a type with the head `head`, or a literal of open
@@ -932,7 +998,12 @@ impl Sema {
         let bounds = BoundDecls {
             mod_id: tpl.mod_id,
             generics: tpl.generics.clone(),
-            where_bounds: WhereBounds::default(),
+            where_bounds: match &tpl.kind {
+                GenericTypeKind::Struct(d) => d.where_bounds.clone(),
+                GenericTypeKind::Enum(d) => d.where_bounds.clone(),
+                GenericTypeKind::Union(d) => d.where_bounds.clone(),
+                _ => WhereBounds::default(),
+            },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
         if matches!(
@@ -957,6 +1028,18 @@ impl Sema {
         });
         self.defs.adts.insert(id, Rc::clone(&info));
         Ok(info)
+    }
+
+    pub(crate) fn is_packed_adt(&self, id: AdtId) -> bool {
+        let repr = match id {
+            AdtId::Generic(gid) => &self.generic_types[gid.0 as usize].repr,
+            AdtId::Plain(tid) => match self.types.get(tid) {
+                TypeKind::Struct(s) => &s.repr,
+                TypeKind::Union(u) => &u.repr,
+                _ => return false,
+            },
+        };
+        repr.packed.is_some()
     }
 
     fn plain_adt(&mut self, tid: TypeId) -> AdtInfo {
@@ -1071,12 +1154,8 @@ impl Sema {
 impl Scope {
     /// Whether `Self` is the parameter of a trait declaration.
     pub fn self_is_param(&self, table: &TyTable) -> bool {
-        self.self_ty
-            .is_some_and(|t| matches!(table.kind(t), TyKind::Param(0, _)))
-            && self
-                .self_trait
-                .as_ref()
-                .is_some_and(|t| Some(t.self_ty()) == self.self_ty)
+        let is_self = |t| matches!(table.kind(t), TyKind::Param(0, n) if table.name(*n) == "Self");
+        self.self_trait.is_some() && self.self_ty.is_some_and(is_self)
     }
 }
 

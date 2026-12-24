@@ -1,0 +1,487 @@
+//! The state of the check of one body, and what the check finds out.
+
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
+
+use hashbrown::HashMap;
+
+use super::super::GlobalId;
+use super::super::const_eval::ConstVal;
+use super::super::{Sema, TraitId};
+use super::coerce::Join;
+use super::defs::*;
+use super::lower::Lower;
+use super::select::Cx;
+use super::ty::*;
+use crate::rust::ast::*;
+use crate::rust::diag::{Phase, RustError};
+use crate::rust::span::Span;
+use crate::rust::types::TypeId;
+
+/// The address of a node of the syntax tree, which the results are recorded by.
+pub(crate) type Key = usize;
+
+pub(crate) fn expr_key(e: &Expr) -> Key {
+    core::ptr::from_ref(e) as usize
+}
+
+pub(crate) fn pat_key(p: &Pat) -> Key {
+    core::ptr::from_ref(p) as usize
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LocalId(pub u32);
+
+#[derive(Debug, Clone)]
+pub(crate) struct LocalInfo {
+    pub name: String,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+/// What an expression path names.
+#[derive(Debug, Clone)]
+pub(crate) enum Value {
+    Local(LocalId),
+    Const(ConstVal, TypeId),
+    ConstParam(u32),
+    Static(GlobalId),
+    /// A constant of a trait, or of the generic inherent impl with this index.
+    TraitConst(TraitRef, u32),
+    ImplConst(usize, u32, Args),
+    /// A function or the constructor of a tuple struct or variant.
+    Fn(DefId, Args),
+    /// A unit struct or unit variant.
+    Unit(AdtId, u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Autoref {
+    None,
+    Ref(bool),
+    /// `*mut T` is taken as `*const T`.
+    ConstPtr,
+}
+
+/// How the receiver of a method call becomes the `self` argument.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Adjust {
+    pub derefs: u32,
+    /// After the dereferences, an array becomes a slice.
+    pub unsize: bool,
+    pub autoref: Autoref,
+}
+
+impl Adjust {
+    pub const NONE: Self = Self {
+        derefs: 0,
+        unsize: false,
+        autoref: Autoref::None,
+    };
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Callee {
+    pub def: DefId,
+    pub args: Args,
+    pub adjust: Adjust,
+}
+
+/// The variant that a struct literal or a struct pattern names.
+#[derive(Debug, Clone)]
+pub(crate) struct Variant {
+    pub adt: AdtId,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClosureInfo {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    /// The kind that the context demands.
+    pub kind: Option<FnKind>,
+    /// Whether the body names a local variable of the enclosing body.
+    pub captures: bool,
+    /// The variables that the closure declares.
+    pub locals: core::ops::Range<u32>,
+}
+
+/// The types of a body, in the type parameters of its function.
+#[derive(Debug, Default)]
+pub(crate) struct BodyTypes {
+    /// The type of each expression before the coercion to the type that its context expects.
+    pub exprs: HashMap<Key, Ty>,
+    pub values: HashMap<Key, Value>,
+    /// The functions of method calls, and of the traits that operators stand for.
+    pub callees: HashMap<Key, Callee>,
+    /// How called values that are not functions are called: after this many dereferences, by
+    /// this trait.
+    pub calls: HashMap<Key, (u32, FnKind)>,
+    /// The type of the values that each outermost pattern takes apart.
+    pub pats: HashMap<Key, Ty>,
+    pub variants: HashMap<Key, Variant>,
+    /// The fields that field expressions name, after this many dereferences.
+    pub fields: HashMap<Key, (u32, u32)>,
+    pub locals: Vec<LocalInfo>,
+    /// The variable that an identifier pattern, or the rest of a slice pattern, binds.
+    pub bindings: HashMap<Key, LocalId>,
+    pub closures: HashMap<u32, ClosureInfo>,
+    /// The ids of the closures and coroutines that expressions make.
+    pub nested: HashMap<Key, u32>,
+    /// The `&mut` expressions that a coercion reborrows, by `&mut` or `&`.
+    pub reborrows: HashMap<Key, bool>,
+    /// The types that the `impl Trait` types in the return type of the function stand for.
+    pub opaques: Vec<Ty>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Expect {
+    None,
+    Has(Ty),
+    /// The expression is the operand of a cast to this type.
+    Cast(Ty),
+    /// The expression becomes a value of this unsized type behind a pointer.
+    Unsized(Ty),
+}
+
+/// Something that `break` leaves.
+pub(super) struct Exit {
+    pub label: Option<String>,
+    pub is_loop: bool,
+    /// The type of the values that `break` takes, if it can take one.
+    pub join: Option<Join>,
+    pub is_used: bool,
+}
+
+/// The body of a function, a closure, an `async` block, or a `const` block.
+pub(super) struct Frame {
+    pub ret: Join,
+    pub exits: Vec<Exit>,
+    /// The targets of `?` that `try` blocks make.
+    pub tries: Vec<Join>,
+    /// The closure or coroutine, and the first of its variables.
+    pub closure: Option<u32>,
+    pub first_local: u32,
+}
+
+pub(super) enum InScope {
+    Local(String, LocalId),
+    /// The items of the block with this module hide the variables before it.
+    Items(usize),
+    /// A constant body cannot name the variables before it.
+    Barrier,
+}
+
+pub(super) struct Cast {
+    pub from: Ty,
+    pub to: Ty,
+    pub span: Span,
+}
+
+pub(crate) struct Checker<'a> {
+    pub cx: Cx<'a>,
+    pub(super) scope: Rc<Scope>,
+    pub(super) names: Vec<InScope>,
+    pub(super) frames: Vec<Frame>,
+    pub(super) diverges: bool,
+    pub(super) casts: Vec<Cast>,
+    pub(super) out: BodyTypes,
+}
+
+impl<'a> Deref for Checker<'a> {
+    type Target = Cx<'a>;
+    fn deref(&self) -> &Cx<'a> {
+        &self.cx
+    }
+}
+
+impl<'a> DerefMut for Checker<'a> {
+    fn deref_mut(&mut self) -> &mut Cx<'a> {
+        &mut self.cx
+    }
+}
+
+/// A body with the parameters and the result type that it is checked against.
+pub(crate) struct BodyDecl<'a> {
+    pub scope: Rc<Scope>,
+    pub preds: Rc<[Pred]>,
+    pub def: Option<DefId>,
+    pub params: &'a [FnParam],
+    pub sig: Sig,
+    pub opaques: Vec<Rc<[Pred]>>,
+    pub body: &'a Block,
+}
+
+impl Sema {
+    pub(crate) fn check_body_types(&mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
+        let cx = Cx::new(self, &decl.preds);
+        let c = Checker {
+            cx,
+            scope: Rc::clone(&decl.scope),
+            names: Vec::new(),
+            frames: Vec::new(),
+            diverges: false,
+            casts: Vec::new(),
+            out: BodyTypes::default(),
+        };
+        c.run(decl)
+    }
+}
+
+struct RevealOpaque {
+    def: DefId,
+    vars: Vec<Ty>,
+    memo: HashMap<Ty, Ty>,
+}
+
+impl Folder for RevealOpaque {
+    fn ty(&mut self, table: &mut TyTable, ty: Ty) -> Option<Ty> {
+        match *table.kind(ty) {
+            TyKind::Opaque(d, i, _) if d == self.def => Some(self.vars[i as usize]),
+            _ => None,
+        }
+    }
+    fn flags(&self) -> u8 {
+        HAS_OPAQUE
+    }
+    fn memo(&mut self) -> &mut HashMap<Ty, Ty> {
+        &mut self.memo
+    }
+}
+
+impl Checker<'_> {
+    pub(super) fn mod_id(&self) -> usize {
+        self.scope.mod_id
+    }
+
+    /// Runs `f` and undoes its bindings and obligations.
+    pub(super) fn probe<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let s = self.cx.infer.snapshot();
+        let pending = core::mem::take(&mut self.cx.pending);
+        let r = f(self);
+        self.cx.pending = pending;
+        self.cx.infer.rollback(s);
+        r
+    }
+
+    pub(super) fn err<T>(&self, msg: impl Into<String>) -> Res<T> {
+        Err(RustError::new(Phase::Sema, self.span, msg.into()))
+    }
+
+    /// The type that `te` writes. `_` and omitted arguments are variables.
+    pub(super) fn lower_ty(&mut self, te: &TypeExpr) -> Res<Ty> {
+        let ty = self.lower_with(|l| l.ty(te))?;
+        Ok(self.normalize(ty))
+    }
+
+    pub(super) fn lower_with<R>(&mut self, f: impl FnOnce(&mut Lower<'_>) -> Res<R>) -> Res<R> {
+        let mut lower = Lower::new(self.cx.sema, &self.scope);
+        lower.holes = Some(&mut self.cx.infer);
+        f(&mut lower)
+    }
+
+    fn run(mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
+        // The body gives the opaque types of its own signature their types.
+        let vars: Vec<Ty> = decl.opaques.iter().map(|_| self.fresh()).collect();
+        let mut ret = decl.sig.ret;
+        let mut params = decl.sig.params.clone();
+        if let Some(def) = decl.def
+            && !vars.is_empty()
+        {
+            let memo = HashMap::new();
+            let mut f = RevealOpaque {
+                def,
+                vars: vars.clone(),
+                memo,
+            };
+            ret = self.cx.sema.tys.fold(ret, &mut f);
+            for preds in &decl.opaques {
+                for p in preds.iter() {
+                    let p = p.fold(&mut self.cx.sema.tys, &mut f);
+                    let p = self.normalize_goal(&p);
+                    self.require(p, 0);
+                }
+            }
+        }
+        let ret = self.normalize(ret);
+        for p in &mut params {
+            *p = self.normalize(*p);
+        }
+        for (p, &ty) in decl.params.iter().zip(&params) {
+            match p {
+                FnParam::SelfParam { span, .. } => {
+                    self.declare("self", ty, *span);
+                }
+                FnParam::Typed { pat, .. } => self.param(pat, ty)?,
+            }
+        }
+        self.frames.push(Frame {
+            ret: Join::new(ret),
+            exits: Vec::new(),
+            tries: Vec::new(),
+            closure: None,
+            first_local: 0,
+        });
+        let ty = self.block(decl.body, Expect::Has(ret))?;
+        self.returns(ty)?;
+        self.finish(vars, decl.body)
+    }
+
+    /// Joins the type of the value of a body or of `return` with the result type.
+    pub(super) fn returns(&mut self, ty: Ty) -> Res<()> {
+        let last = self.frames.len() - 1;
+        let mut join = self.frames[last].ret;
+        self.join(&mut join, ty)?;
+        self.frames[last].ret = join;
+        Ok(())
+    }
+
+    fn finish(mut self, opaques: Vec<Ty>, body: &Block) -> Res<BodyTypes> {
+        self.solve()?;
+        let never = self.sema.tys.never;
+        self.cx.infer.apply_defaults(&mut self.cx.sema.tys, never);
+        self.solve()?;
+        self.check_casts()?;
+        self.solve()?;
+        if let Some(o) = self.pending.first().cloned() {
+            let goal = self.show_pred(&o.pred);
+            let msg = alloc::format!("type annotations needed: cannot satisfy `{goal}`");
+            return Err(RustError::new(Phase::Sema, o.span, msg));
+        }
+        let mut out = core::mem::take(&mut self.out);
+        out.opaques = opaques;
+        let mut open = None;
+        let mut resolve = |t: &mut Ty, what: Key| {
+            *t = self.cx.infer.resolve(&mut self.cx.sema.tys, *t);
+            if self.cx.sema.tys.has(*t, HAS_VAR) {
+                open.get_or_insert((*t, what));
+            }
+        };
+        for (k, t) in &mut out.exprs {
+            resolve(t, *k);
+        }
+        for (k, t) in &mut out.pats {
+            resolve(t, *k);
+        }
+        for l in &mut out.locals {
+            resolve(&mut l.ty, 0);
+        }
+        for t in &mut out.opaques {
+            resolve(t, 0);
+        }
+        for c in out.closures.values_mut() {
+            c.params.iter_mut().for_each(|t| resolve(t, 0));
+            resolve(&mut c.ret, 0);
+        }
+        let args = |s: &mut Self, args: &mut Args| {
+            *args = s.cx.infer.resolve_args(&mut s.cx.sema.tys, args).into();
+            s.cx.sema.tys.args_have(args, HAS_VAR)
+        };
+        let mut open_args = false;
+        for v in out.values.values_mut() {
+            open_args |= match v {
+                Value::Fn(_, a) | Value::ImplConst(_, _, a) => args(&mut self, a),
+                Value::TraitConst(t, _) => args(&mut self, &mut t.args),
+                _ => false,
+            };
+        }
+        for c in out.callees.values_mut() {
+            open_args |= args(&mut self, &mut c.args);
+        }
+        if let Some((t, _)) = open {
+            let what = self.sema.show_ty(t);
+            return self.err(alloc::format!("type annotations needed for `{what}`"));
+        }
+        if open_args {
+            return self.err("type annotations needed for the arguments of a function");
+        }
+        super::capture::analyze(&mut self.cx, &out, body)?;
+        Ok(out)
+    }
+
+    pub(super) fn declare(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
+        let id = self.new_local(name, ty, span);
+        self.names.push(InScope::Local(String::from(name), id));
+        id
+    }
+
+    pub(super) fn new_local(&mut self, name: &str, ty: Ty, span: Span) -> LocalId {
+        let id = LocalId(self.out.locals.len() as u32);
+        let name = String::from(name);
+        self.out.locals.push(LocalInfo { name, ty, span });
+        id
+    }
+
+    /// The variable that `name` means here.
+    pub(super) fn find_local(&mut self, name: &str) -> Option<LocalId> {
+        for n in self.names.iter().rev() {
+            match n {
+                InScope::Local(n, id) if n == name => {
+                    let id = *id;
+                    for f in &self.frames {
+                        if let Some(c) = f.closure
+                            && id.0 < f.first_local
+                            && let Some(c) = self.out.closures.get_mut(&c)
+                        {
+                            c.captures = true;
+                        }
+                    }
+                    return Some(id);
+                }
+                InScope::Items(m) if self.cx.sema.declares_value(*m, name) => return None,
+                InScope::Barrier => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Runs `f` with the scope of `block`, and drops the names that it declares.
+    pub(super) fn in_block<R>(
+        &mut self,
+        block: &Block,
+        f: impl FnOnce(&mut Self) -> Res<R>,
+    ) -> Res<R> {
+        let names = self.names.len();
+        let outer = Rc::clone(&self.scope);
+        if block.items.is_some() {
+            let mut scope = Scope::clone(&outer);
+            scope.mod_id = self.sema.block_scope(outer.mod_id, block);
+            self.names.push(InScope::Items(scope.mod_id));
+            self.scope = Rc::new(scope);
+        }
+        let r = f(self)?;
+        self.names.truncate(names);
+        self.scope = outer;
+        Ok(r)
+    }
+
+    pub(super) fn next_local_type(&mut self) -> u32 {
+        let n = &mut self.sema.defs.next_local;
+        *n += 1;
+        *n - 1
+    }
+
+    pub(super) fn trait_goal(&self, trait_id: TraitId, args: Vec<Ty>) -> Pred {
+        let args = args.into_iter().map(Arg::Ty).collect();
+        Pred::Trait(TraitRef { trait_id, args })
+    }
+}
+
+impl Expect {
+    pub(super) fn only_has(self) -> Option<Ty> {
+        match self {
+            Expect::Has(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub(super) fn any(self) -> Option<Ty> {
+        match self {
+            Expect::None => None,
+            Expect::Has(t) | Expect::Cast(t) | Expect::Unsized(t) => Some(t),
+        }
+    }
+}

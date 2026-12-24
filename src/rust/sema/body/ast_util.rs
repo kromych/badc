@@ -1103,43 +1103,10 @@ pub(super) fn is_dotdot_expr(e: &Expr) -> bool {
 }
 
 pub(in crate::rust::sema) fn type_expr_has_infer(te: &TypeExpr) -> bool {
-    match &te.kind {
-        TypeExprKind::Infer => true,
-        TypeExprKind::Ref { inner, .. }
-        | TypeExprKind::Ptr { inner, .. }
-        | TypeExprKind::Slice(inner) => type_expr_has_infer(inner),
-        TypeExprKind::Array(el, len_e) => {
-            type_expr_has_infer(el)
-                || matches!(len_e.kind, ExprKind::Path { ref segs, .. } if segs.as_slice() == ["_"])
-        }
-        TypeExprKind::Tuple(es) => es.iter().any(type_expr_has_infer),
-        TypeExprKind::Path { args, .. } => args.iter().any(|a| match a {
-            GenericArg::Type(t) => type_expr_has_infer(t),
-            GenericArg::Const(_) => false,
-        }),
-        TypeExprKind::FnPtr(__fp) => {
-            let FnPtrTypeExpr { params, ret, .. } = __fp.as_ref();
-            params.iter().any(type_expr_has_infer)
-                || ret.as_deref().is_some_and(type_expr_has_infer)
-        }
-        TypeExprKind::DynTrait(__dt) => {
-            let DynTraitTypeExpr {
-                args,
-                assoc_bindings,
-                fn_bound,
-                ..
-            } = __dt.as_ref();
-            args.iter().any(|a| match a {
-                GenericArg::Type(t) => type_expr_has_infer(t),
-                GenericArg::Const(_) => false,
-            }) || assoc_bindings.iter().any(|(_, t)| type_expr_has_infer(t))
-                || fn_bound.as_ref().is_some_and(|fb| {
-                    fb.params.iter().any(type_expr_has_infer)
-                        || fb.ret.as_deref().is_some_and(type_expr_has_infer)
-                })
-        }
-        _ => false,
-    }
+    te.any(&mut |part| match part {
+        TypePart::Type(t) => matches!(t.kind, TypeExprKind::Infer),
+        TypePart::Const(e) => is_var_path(e, "_"),
+    })
 }
 
 pub(in crate::rust::sema) fn expr_mentions_ident(expr: &Expr, name: &str) -> bool {
@@ -2009,90 +1976,12 @@ fn block_mentions_ident(block: &Block, name: &str) -> bool {
 }
 
 pub(in crate::rust::sema) fn type_expr_mentions_ident(te: &TypeExpr, ident: &str) -> bool {
-    match &te.kind {
-        TypeExprKind::Path { segs, args } => {
-            segs.first().is_some_and(|s| s == ident)
-                || args.iter().any(|a| match a {
-                    GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
-                    GenericArg::Const(ce) => is_var_path(ce, ident),
-                })
+    te.any(&mut |part| match part {
+        TypePart::Type(t) => {
+            matches!(&t.kind, TypeExprKind::Path { segs, .. } if segs.first().is_some_and(|s| s == ident))
         }
-        TypeExprKind::Ref { inner, .. }
-        | TypeExprKind::Ptr { inner, .. }
-        | TypeExprKind::Slice(inner) => type_expr_mentions_ident(inner, ident),
-        TypeExprKind::Array(el, len_e) => {
-            type_expr_mentions_ident(el, ident) || is_var_path(len_e, ident)
-        }
-        TypeExprKind::Tuple(es) => es.iter().any(|e| type_expr_mentions_ident(e, ident)),
-        TypeExprKind::FnPtr(__fp) => {
-            let FnPtrTypeExpr { params, ret, .. } = __fp.as_ref();
-            params.iter().any(|p| type_expr_mentions_ident(p, ident))
-                || ret
-                    .as_deref()
-                    .is_some_and(|r| type_expr_mentions_ident(r, ident))
-        }
-        TypeExprKind::ImplFn(fb) => {
-            fb.params.iter().any(|p| type_expr_mentions_ident(p, ident))
-                || fb
-                    .ret
-                    .as_deref()
-                    .is_some_and(|r| type_expr_mentions_ident(r, ident))
-        }
-        TypeExprKind::DynTrait(__dt) => {
-            let DynTraitTypeExpr {
-                args,
-                assoc_bindings,
-                fn_bound,
-                ..
-            } = __dt.as_ref();
-            args.iter().any(|a| match a {
-                GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
-                GenericArg::Const(_) => false,
-            }) || assoc_bindings
-                .iter()
-                .any(|(_, t)| type_expr_mentions_ident(t, ident))
-                || fn_bound.as_ref().is_some_and(|fb| {
-                    fb.params.iter().any(|p| type_expr_mentions_ident(p, ident))
-                        || fb
-                            .ret
-                            .as_deref()
-                            .is_some_and(|r| type_expr_mentions_ident(r, ident))
-                })
-        }
-        TypeExprKind::ImplTrait(__it) => {
-            let ImplTraitTypeExpr {
-                bound_args,
-                assoc_bounds,
-                ..
-            } = __it.as_ref();
-            bound_args.iter().any(|(_, args)| {
-                args.iter().any(|a| match a {
-                    GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
-                    GenericArg::Const(ce) => is_var_path(ce, ident),
-                })
-            }) || assoc_bounds
-                .iter()
-                .any(|(_, _, t)| type_expr_mentions_ident(t, ident))
-        }
-        TypeExprKind::Qualified(__qt) => {
-            let QualifiedTypeExpr {
-                self_ty,
-                trait_args,
-                args,
-                ..
-            } = __qt.as_ref();
-            type_expr_mentions_ident(self_ty, ident)
-                || trait_args.iter().any(|a| match a {
-                    GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
-                    GenericArg::Const(_) => false,
-                })
-                || args.iter().any(|a| match a {
-                    GenericArg::Type(t) => type_expr_mentions_ident(t, ident),
-                    GenericArg::Const(_) => false,
-                })
-        }
-        _ => false,
-    }
+        TypePart::Const(e) => is_var_path(e, ident),
+    })
 }
 
 pub(super) fn type_expr_mentions_ident_directly(te: &TypeExpr, ident: &str) -> bool {

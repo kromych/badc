@@ -1724,62 +1724,6 @@ impl Sema {
         impl_mod: usize,
         allow_unbound_trait_params: bool,
     ) -> Option<SubstEnv> {
-        // Built-in marker `core::__FnPtrImpl<__F>` matches any `TypeKind::FnPtr(_)`
-        // (binding `__F = concrete_ty` so each function pointer type gets its own
-        // monomorphization for `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`, `Debug`, `Pointer`).
-        if let TypeExprKind::Path { segs, args } = &impl_target.kind
-            && segs.last().map(String::as_str) == Some("__FnPtrImpl")
-            && args.len() == 1
-        {
-            if !matches!(self.types.get(concrete_ty), TypeKind::FnPtr(_)) {
-                return None;
-            }
-            if let GenericArg::Type(TypeExpr {
-                kind: TypeExprKind::Path { segs: ps, args: pa },
-                ..
-            }) = &args[0]
-                && ps.len() == 1
-                && pa.is_empty()
-            {
-                let mut subst = SubstEnv::default();
-                subst.types.insert(ps[0].clone(), concrete_ty);
-                let mut args_ok = true;
-                if !trait_arg_tys.is_empty() {
-                    let saved_stack = core::mem::take(&mut self.subst_stack);
-                    self.subst_stack.push(subst.clone());
-                    for (i, &aty) in trait_arg_tys.iter().enumerate() {
-                        if let Some(ga) = trait_args.get(i) {
-                            if let GenericArg::Type(te) = ga
-                                && self.resolve_type(te, impl_mod, Some(concrete_ty)).ok()
-                                    != Some(aty)
-                            {
-                                args_ok = false;
-                                break;
-                            }
-                        } else if let Some(tid) = trait_id
-                            && let Some(GenericParam::Type(__tp)) =
-                                self.traits[tid.0 as usize].decl.generics.get(i).cloned()
-                            && let TypeGenericParam {
-                                default: Some(def_te),
-                                ..
-                            } = __tp.as_ref()
-                        {
-                            let tmod = self.traits[tid.0 as usize].mod_id;
-                            if self.resolve_type(def_te, tmod, Some(concrete_ty)).ok() != Some(aty)
-                            {
-                                args_ok = false;
-                                break;
-                            }
-                        } else {
-                            args_ok = false;
-                            break;
-                        }
-                    }
-                    self.subst_stack = saved_stack;
-                }
-                return if args_ok { Some(subst) } else { None };
-            }
-        }
         // Fast structural head pre-check: `resolve_type(impl_target)` can only equal
         // `concrete_ty` when the outermost non-path syntactic shape matches exactly.
         match (&impl_target.kind, self.types.get(concrete_ty)) {

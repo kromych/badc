@@ -4,7 +4,10 @@ pub mod marker {
     pub trait MetaSized: PointeeSized {}
     impl<T: ?Sized> MetaSized for T {}
     pub trait Sized: MetaSized {}
-    pub trait Copy {}
+    /// Holds for the types that a pointer to `Self` can be made to point to by adding metadata.
+    /// The compiler decides it.
+    pub trait Unsize<T: ?Sized> {}
+    pub trait Copy: crate::clone::Clone {}
     pub trait Send {}
     pub trait Sync {}
     pub trait Unpin {}
@@ -916,6 +919,11 @@ pub mod ptr {
         pointer: *const T,
     }
 
+    impl<T: ?Sized, U: ?Sized> crate::ops::CoerceUnsized<NonNull<U>> for NonNull<T>
+    where
+        T: crate::marker::Unsize<U>,
+    {
+    }
     impl<T: ?Sized> crate::marker::Copy for NonNull<T> {}
     impl<T: ?Sized> crate::clone::Clone for NonNull<T> {
         fn clone(&self) -> NonNull<T> { *self }
@@ -1142,6 +1150,15 @@ pub mod ptr {
 }
 
 pub mod cell {
+    use crate::marker::Unsize;
+    use crate::ops::CoerceUnsized;
+
+    impl<T: CoerceUnsized<U>, U> CoerceUnsized<UnsafeCell<U>> for UnsafeCell<T> {}
+    impl<T: CoerceUnsized<U>, U> CoerceUnsized<Cell<U>> for Cell<T> {}
+    impl<T: CoerceUnsized<U>, U> CoerceUnsized<RefCell<U>> for RefCell<T> {}
+    impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<Ref<'b, U>> for Ref<'b, T> {}
+    impl<'b, T: ?Sized + Unsize<U>, U: ?Sized> CoerceUnsized<RefMut<'b, U>> for RefMut<'b, T> {}
+
     #[repr(transparent)]
     pub struct UnsafeCell<T: ?Sized> {
         value: T,
@@ -1846,161 +1863,155 @@ pub mod cell {
 }
 
 pub mod pin {
+    use crate::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
+    use crate::ops::{Deref, DerefMut};
+
     #[derive(Copy, Clone)]
     #[repr(transparent)]
-    pub struct Pin<P> {
-        pub pointer: P,
+    pub struct Pin<Ptr> {
+        pub pointer: Ptr,
     }
 
-    impl<P> Pin<P> {
+    impl<Ptr: crate::ops::CoerceUnsized<U>, U> crate::ops::CoerceUnsized<Pin<U>> for Pin<Ptr> {}
+
+    impl<Ptr: Deref<Target: crate::marker::Unpin>> Pin<Ptr> {
         #[inline]
-        pub const fn new(pointer: P) -> Pin<P> {
+        pub const fn new(pointer: Ptr) -> Pin<Ptr> {
             Pin { pointer }
         }
         #[inline]
-        pub const unsafe fn new_unchecked(pointer: P) -> Pin<P> {
-            Pin { pointer }
-        }
-        #[inline]
-        pub const fn into_inner(pin: Pin<P>) -> P {
-            pin.pointer
-        }
-        #[inline]
-        pub const unsafe fn into_inner_unchecked(pin: Pin<P>) -> P {
+        pub const fn into_inner(pin: Pin<Ptr>) -> Ptr {
             pin.pointer
         }
     }
 
-    impl<T: ?Sized> Pin<&T> {
+    impl<Ptr: Deref> Pin<Ptr> {
         #[inline]
-        pub const fn get_ref(self) -> &T {
-            self.pointer
+        pub const unsafe fn new_unchecked(pointer: Ptr) -> Pin<Ptr> {
+            Pin { pointer }
         }
         #[inline]
-        pub unsafe fn map_unchecked<U: ?Sized, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&U> {
-            Pin {
-                pointer: func(self.pointer),
-            }
+        pub const unsafe fn into_inner_unchecked(pin: Pin<Ptr>) -> Ptr {
+            pin.pointer
+        }
+        #[inline]
+        pub fn as_ref(&self) -> Pin<&Ptr::Target> {
+            Pin { pointer: &*self.pointer }
         }
     }
 
-    impl<T: ?Sized> Pin<&mut T> {
+    impl<Ptr: DerefMut> Pin<Ptr> {
         #[inline]
-        pub fn as_ref(&self) -> Pin<&T> {
-            Pin {
-                pointer: self.pointer,
-            }
+        pub fn as_mut(&mut self) -> Pin<&mut Ptr::Target> {
+            Pin { pointer: &mut *self.pointer }
         }
         #[inline]
-        pub fn as_mut(&mut self) -> Pin<&mut T> {
-            Pin {
-                pointer: self.pointer,
-            }
+        pub fn as_deref_mut(self: Pin<&mut Self>) -> Pin<&mut Ptr::Target> {
+            unsafe { self.get_unchecked_mut() }.as_mut()
         }
         #[inline]
-        pub fn get_mut(self) -> &mut T {
+        pub fn set(&mut self, value: Ptr::Target)
+        where
+            Ptr::Target: Sized,
+        {
+            *self.pointer = value;
+        }
+    }
+
+    impl<'a, T: ?Sized> Pin<&'a T> {
+        #[inline]
+        pub const fn get_ref(self) -> &'a T {
             self.pointer
         }
         #[inline]
-        pub unsafe fn get_unchecked_mut(self) -> &mut T {
+        pub unsafe fn map_unchecked<U: ?Sized, F: FnOnce(&T) -> &U>(self, func: F) -> Pin<&'a U> {
+            Pin { pointer: func(self.pointer) }
+        }
+    }
+
+    impl<'a, T: ?Sized> Pin<&'a mut T> {
+        #[inline]
+        pub const fn into_ref(self) -> Pin<&'a T> {
+            Pin { pointer: self.pointer }
+        }
+        #[inline]
+        pub const fn get_mut(self) -> &'a mut T
+        where
+            T: crate::marker::Unpin,
+        {
+            self.pointer
+        }
+        #[inline]
+        pub const unsafe fn get_unchecked_mut(self) -> &'a mut T {
             self.pointer
         }
         #[inline]
         pub unsafe fn map_unchecked_mut<U: ?Sized, F: FnOnce(&mut T) -> &mut U>(
             self,
             func: F,
-        ) -> Pin<&mut U> {
-            Pin {
-                pointer: func(self.pointer),
-            }
+        ) -> Pin<&'a mut U> {
+            Pin { pointer: func(self.pointer) }
         }
     }
 
-    impl<T> Pin<&mut T> {
+    impl<T: ?Sized> Pin<&'static T> {
         #[inline]
-        pub fn set(&mut self, value: T) {
-            *self.pointer = value;
+        pub const fn static_ref(r: &'static T) -> Pin<&'static T> {
+            Pin { pointer: r }
         }
     }
 
-    impl<T> Pin<&crate::option::Option<T>> {
+    impl<T: ?Sized> Pin<&'static mut T> {
         #[inline]
-        pub fn as_pin_ref(self) -> crate::option::Option<Pin<&T>> {
-            match self.pointer {
-                crate::option::Option::Some(x) => crate::option::Option::Some(Pin { pointer: x }),
-                crate::option::Option::None => crate::option::Option::None,
-            }
+        pub const fn static_mut(r: &'static mut T) -> Pin<&'static mut T> {
+            Pin { pointer: r }
         }
     }
 
-    impl<T> Pin<&mut crate::option::Option<T>> {
+    impl<Ptr: Deref> Deref for Pin<Ptr> {
+        type Target = Ptr::Target;
         #[inline]
-        pub fn as_pin_mut(self) -> crate::option::Option<Pin<&mut T>> {
-            match self.pointer {
-                crate::option::Option::Some(x) => crate::option::Option::Some(Pin { pointer: x }),
-                crate::option::Option::None => crate::option::Option::None,
-            }
+        fn deref(&self) -> &Ptr::Target {
+            &*self.pointer
         }
     }
 
-    impl<T: ?Sized> Pin<crate::boxed::Box<T>> {
+    impl<Ptr: DerefMut<Target: crate::marker::Unpin>> DerefMut for Pin<Ptr> {
         #[inline]
-        pub fn as_ref(&self) -> Pin<&T> {
-            Pin {
-                pointer: unsafe { &*self.pointer.__ptr },
-            }
-        }
-        #[inline]
-        pub fn as_mut(&mut self) -> Pin<&mut T> {
-            Pin {
-                pointer: unsafe { &mut *self.pointer.__ptr },
-            }
+        fn deref_mut(&mut self) -> &mut Ptr::Target {
+            &mut *self.pointer
         }
     }
 
-    impl<T> Pin<crate::boxed::Box<T>> {
-        #[inline]
-        pub fn set(&mut self, value: T) {
-            unsafe {
-                *self.pointer.__ptr = value;
-            }
+    impl<Ptr: Deref, Q: Deref> PartialEq<Pin<Q>> for Pin<Ptr>
+    where
+        Ptr::Target: PartialEq<Q::Target>,
+    {
+        fn eq(&self, other: &Pin<Q>) -> bool {
+            PartialEq::eq(&*self.pointer, &*other.pointer)
         }
     }
 
-    impl<P: crate::ops::Deref> Pin<P> {
-        #[inline]
-        pub fn as_ref(&self) -> Pin<&P::Target> {
-            Pin {
-                pointer: crate::ops::Deref::deref(&self.pointer),
-            }
+    impl<Ptr: Deref<Target: Eq>> Eq for Pin<Ptr> {}
+
+    impl<Ptr: Deref, Q: Deref> PartialOrd<Pin<Q>> for Pin<Ptr>
+    where
+        Ptr::Target: PartialOrd<Q::Target>,
+    {
+        fn partial_cmp(&self, other: &Pin<Q>) -> crate::option::Option<Ordering> {
+            PartialOrd::partial_cmp(&*self.pointer, &*other.pointer)
         }
     }
 
-    impl<P: crate::ops::DerefMut> Pin<P> {
-        #[inline]
-        pub fn as_mut(&mut self) -> Pin<&mut P::Target> {
-            Pin {
-                pointer: crate::ops::DerefMut::deref_mut(&mut self.pointer),
-            }
-        }
-        #[inline]
-        pub fn set(&mut self, value: P::Target) {
-            *crate::ops::DerefMut::deref_mut(&mut self.pointer) = value;
+    impl<Ptr: Deref<Target: Ord>> Ord for Pin<Ptr> {
+        fn cmp(&self, other: &Self) -> Ordering {
+            Ord::cmp(&*self.pointer, &*other.pointer)
         }
     }
 
-    impl<P: crate::ops::Deref> crate::ops::Deref for Pin<P> {
-        type Target = P::Target;
-        #[inline]
-        fn deref(&self) -> &P::Target {
-            crate::ops::Deref::deref(&self.pointer)
-        }
-    }
-
-    impl<P: crate::ops::DerefMut> crate::ops::DerefMut for Pin<P> {
-        #[inline]
-        fn deref_mut(&mut self) -> &mut P::Target {
-            crate::ops::DerefMut::deref_mut(&mut self.pointer)
+    impl<Ptr: Deref<Target: crate::hash::Hash>> crate::hash::Hash for Pin<Ptr> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&*self.pointer, state);
         }
     }
 }

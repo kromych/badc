@@ -1,42 +1,52 @@
 //! Overlapping trait impls. Selection expects at most one impl for a type.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::rust::sema::{ImplTargetHead, Sema, TraitId};
-
-use super::InferCx;
-use super::traits::TraitPredicate;
+use super::super::{Sema, TraitId};
+use super::select::{Cx, Holds};
+use super::ty::TraitRef;
+use crate::rust::diag::{Phase, RustError};
 
 impl Sema {
+    /// One error for each impl that overlaps an earlier one.
+    pub(crate) fn check_overlaps(&mut self) -> Vec<RustError> {
+        let mut errors = Vec::new();
+        for (_, later) in self.overlapping_impls() {
+            let (span, file) = {
+                let imp = &self.trait_impls[later];
+                (imp.block.span, imp.file.0 as usize)
+            };
+            let header = self.trait_impl(later).and_then(|i| i.trait_ref.clone());
+            let Some(tr) = header else {
+                continue;
+            };
+            let (of, name) = (self.show_ty(tr.self_ty()), self.show_trait(&tr));
+            let msg = alloc::format!("conflicting implementations of trait `{name}` for `{of}`");
+            let path = self.files[file].path.clone();
+            errors.push(RustError::new(Phase::Sema, span, msg).with_file(path));
+        }
+        errors
+    }
+
     /// The pairs of impls of one trait that apply to a common type, which coherence forbids
     /// (E0119). Of an impl with `default` items and one that specializes it, none is listed.
     pub(crate) fn overlapping_impls(&mut self) -> Vec<(usize, usize)> {
-        self.sync_trait_impl_index();
-        let mut by_trait: BTreeMap<TraitId, Vec<(usize, ImplTargetHead, Option<ImplTargetHead>)>> =
-            BTreeMap::new();
-        for (&(tid, head), impls) in &self.trait_impls_by_trait_head {
-            let shape = match head {
-                ImplTargetHead::Concrete(ty) => self.secondary_head_for_ty(ty),
-                _ => None,
-            };
-            let entries = by_trait.entry(tid).or_default();
-            entries.extend(impls.iter().map(|&idx| (idx, head, shape)));
-        }
         let mut found = Vec::new();
-        for (tid, impls) in by_trait {
-            for (i, &(a, head_a, shape_a)) in impls.iter().enumerate() {
-                for &(b, head_b, shape_b) in &impls[..i] {
-                    let may_meet = head_a == head_b
-                        || head_a == ImplTargetHead::Blanket
-                        || head_b == ImplTargetHead::Blanket
-                        || shape_a == Some(head_b)
-                        || shape_b == Some(head_a);
-                    if may_meet && self.impls_overlap(tid, a, b) {
-                        found.push((a.min(b), a.max(b)));
-                    }
+        for i in 0..self.traits.len() {
+            let trait_id = TraitId(i as u32);
+            let (blanket, heads) = self.impls_by_head(trait_id);
+            let mut pairs = Vec::new();
+            for (n, &a) in blanket.iter().enumerate() {
+                let others = blanket[..n].iter().chain(heads.iter().flatten());
+                pairs.extend(others.map(|&b| (a.min(b), a.max(b))));
+            }
+            for impls in &heads {
+                for (n, &a) in impls.iter().enumerate() {
+                    pairs.extend(impls[..n].iter().map(|&b| (a.min(b), a.max(b))));
                 }
             }
+            pairs.retain(|&(a, b)| self.impls_overlap(trait_id, a, b));
+            found.extend(pairs);
         }
         found.sort_unstable();
         found
@@ -46,19 +56,16 @@ impl Sema {
         if self.trait_impls[a].block.is_default || self.trait_impls[b].block.is_default {
             return false;
         }
-        let mut cx = InferCx::new();
-        let self_ty = cx.fresh_ty_var();
-        let any = TraitPredicate::new(self_ty, trait_id, Vec::new());
-        let Some(first) = cx.try_match_impl(self, a, &any) else {
+        let mut cx = Cx::new(self, &[]);
+        let any = cx.fresh_trait_ref(trait_id);
+        let Some(first) = cx.match_impl(a, &any) else {
             return false;
         };
-        let common =
-            TraitPredicate::new(first.self_ty, trait_id, first.subst.self_trait_args.clone());
-        let Some(second) = cx.try_match_impl(self, b, &common) else {
+        let args = cx.infer.resolve_args(&mut cx.sema.tys, &any.args).into();
+        let Some(second) = cx.match_impl(b, &TraitRef { trait_id, args }) else {
             return false;
         };
-        // The bounds of both are checked with what the other's header binds.
-        cx.impl_bounds_may_hold(self, a, &first) && cx.impl_bounds_may_hold(self, b, &second)
+        cx.impls_hold(&[(a, first), (b, second)]) != Holds::No
     }
 }
 

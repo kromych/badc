@@ -2,8 +2,6 @@
 //! occurs check, generic type-alias expansion, and trait obligation solving.
 
 pub(crate) mod callee;
-#[cfg(test)]
-mod coherence;
 pub(crate) mod env;
 mod lower;
 pub(crate) mod queries;

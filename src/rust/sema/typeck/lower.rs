@@ -25,6 +25,9 @@ pub(crate) struct Lower<'a> {
     pub opaques: Vec<Rc<[Pred]>>,
     /// The type that [`OPAQUE_SELF`] names.
     opaque_self: Option<Ty>,
+    /// The next path is part of an expression: if it has no arguments, all are variables, also
+    /// those with defaults.
+    pub in_expr: bool,
 }
 
 type PathArgs = (Vec<String>, Vec<GenericArg>);
@@ -55,6 +58,10 @@ impl Sema {
                     ItemKind::Fn(f) => f.name.clone(),
                     _ => String::new(),
                 },
+                Def::ImplMethod(i, k) => match &self.trait_impls[i].block.items[k as usize].kind {
+                    ItemKind::Fn(f) => f.name.clone(),
+                    _ => String::new(),
+                },
                 Def::Trait(t, k) => match &self.traits[t.0 as usize].decl.items[k as usize] {
                     TraitItem::Fn(f) => f.name.clone(),
                     _ => String::new(),
@@ -75,6 +82,7 @@ impl<'a> Lower<'a> {
             opaque_of: None,
             opaques: Vec::new(),
             opaque_self: None,
+            in_expr: false,
         }
     }
 
@@ -246,15 +254,14 @@ impl<'a> Lower<'a> {
         mut args: Vec<Arg>,
         scope: impl Fn(&mut Sema) -> Res<Rc<Scope>>,
     ) -> Res<Vec<Arg>> {
+        let all_open = core::mem::take(&mut self.in_expr) && given.is_empty();
         for (i, gp) in params.iter().enumerate() {
             let arg = match (gp, given.get(i)) {
+                (GenericParam::Type(_), None) if all_open => Arg::Ty(self.hole()?),
                 (GenericParam::Type(_), Some(GenericArg::Type(te))) => Arg::Ty(self.ty(te)?),
                 (GenericParam::Const(p), Some(ga)) => {
                     let ty = self.const_param_ty(p, &scope)?;
-                    Arg::Const(match ga {
-                        GenericArg::Const(e) => self.konst(e, ty)?,
-                        GenericArg::Type(te) => self.const_of_type(te, ty)?,
-                    })
+                    Arg::Const(self.const_arg(ga, ty)?)
                 }
                 (GenericParam::Type(p), _) if let Some(te) = &p.default => {
                     let scope = scope(self.sema)?;
@@ -267,20 +274,34 @@ impl<'a> Lower<'a> {
                     let c = Lower::new(self.sema, &scope).konst(e, ty)?;
                     self.sema.tys.subst_args(&[Arg::Const(c)], &args)[0]
                 }
-                (gp, _) => {
-                    let Some(infer) = &mut self.holes else {
-                        let msg = String::from("missing generics for the type or trait");
-                        return self.err(Span::DUMMY, msg);
-                    };
-                    match gp {
-                        GenericParam::Type(_) => Arg::Ty(infer.fresh(&mut self.sema.tys)),
-                        GenericParam::Const(_) => Arg::Const(infer.fresh_const()),
-                    }
-                }
+                (GenericParam::Type(_), _) => Arg::Ty(self.hole()?),
+                (GenericParam::Const(_), None) => match &mut self.holes {
+                    Some(infer) => Arg::Const(infer.fresh_const()),
+                    None => return self.missing_generics(),
+                },
             };
             args.push(arg);
         }
         Ok(args)
+    }
+
+    fn hole(&mut self) -> Res<Ty> {
+        match &mut self.holes {
+            Some(infer) => Ok(infer.fresh(&mut self.sema.tys)),
+            None => self.missing_generics(),
+        }
+    }
+
+    fn missing_generics<T>(&self) -> Res<T> {
+        let msg = String::from("missing generics for the type or trait");
+        self.err(Span::DUMMY, msg)
+    }
+
+    pub fn const_arg(&mut self, ga: &GenericArg, ty: TypeId) -> Res<Const> {
+        match ga {
+            GenericArg::Const(e) => self.konst(e, ty),
+            GenericArg::Type(te) => self.const_of_type(te, ty),
+        }
     }
 
     fn const_param_ty(

@@ -50,6 +50,20 @@ impl RustError {
         self
     }
 
+    /// The error at `span`, unless it has a place already.
+    pub fn or_at(mut self, span: Span) -> Self {
+        if self.span == Span::DUMMY && self.file.is_none() {
+            self.span = span;
+        }
+        self
+    }
+
+    /// The error in `file`, unless it names a file already.
+    pub fn or_in(mut self, file: &str) -> Self {
+        self.file.get_or_insert_with(|| String::from(file));
+        self
+    }
+
     pub fn render_rich(&self, fallback_file: &str, source: &str, map: &LineMap) -> String {
         let fname = self.file.as_deref().unwrap_or(fallback_file);
         if source.is_empty() {

@@ -36,6 +36,13 @@ pub use sema::{SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};
 pub use types::FileId;
 
+/// TODO: remove with the old checker. Whether bodies are checked once with their type parameters
+/// and lowered for each instance.
+pub(crate) fn next() -> bool {
+    static NEXT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NEXT.get_or_init(|| std::env::var_os("BADC_RUST_NEXT").is_some())
+}
+
 /// Options for analyzing and compiling Rust sources.
 #[derive(Debug, Clone)]
 pub struct CompileOptions {

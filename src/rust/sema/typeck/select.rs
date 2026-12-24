@@ -29,12 +29,11 @@ pub(crate) struct Lang {
     pub copy: Option<TraitId>,
     pub clone: Option<TraitId>,
     pub future: Option<TraitId>,
-    pub into_future: Option<TraitId>,
     pub deref: Option<TraitId>,
     pub drop: Option<TraitId>,
     pub unsize: Option<TraitId>,
     pub coerce_unsized: Option<TraitId>,
-    fn_ptr: Option<TraitId>,
+    pub fn_ptr: Option<TraitId>,
     auto: Vec<TraitId>,
     pub boxed: Option<GenericTypeId>,
 }
@@ -92,7 +91,9 @@ pub(crate) struct Cx<'a> {
     /// The bounds in scope, with those that they imply.
     pub env: Rc<[Pred]>,
     pub pending: Vec<Obligation>,
-    pub lang: Lang,
+    pub lang: Rc<Lang>,
+    /// Whether `impl Trait` types are replaced by what they stand for.
+    pub reveals: bool,
     /// The signatures of the closures and coroutines of the body, by their ids.
     pub closures: HashMap<u32, Callable>,
     pub span: Span,
@@ -100,7 +101,7 @@ pub(crate) struct Cx<'a> {
     open: Vec<TraitRef>,
     /// The outermost of them that an answer so far depends on.
     reached: usize,
-    holds_cache: HashMap<TraitRef, Holds>,
+    pub(super) holds_cache: HashMap<TraitRef, Holds>,
     bounds_cache: HashMap<Ty, Rc<[Pred]>>,
 }
 
@@ -121,7 +122,6 @@ impl Lang {
             copy: get("marker", "Copy"),
             clone: get("clone", "Clone"),
             future: get("future", "Future"),
-            into_future: get("future", "IntoFuture"),
             deref: get("ops", "Deref"),
             drop: get("ops", "Drop"),
             unsize: get("marker", "Unsize"),
@@ -135,13 +135,14 @@ impl Lang {
 
 impl<'a> Cx<'a> {
     pub fn new(sema: &'a mut Sema, preds: &[Pred]) -> Self {
-        let lang = Lang::new(sema);
+        let lang = sema.lang();
         let mut cx = Self {
             sema,
             infer: Infer::default(),
             env: Rc::new([]),
             pending: Vec::new(),
             lang,
+            reveals: false,
             closures: HashMap::new(),
             span: Span::DUMMY,
             open: Vec::new(),
@@ -333,7 +334,7 @@ impl<'a> Cx<'a> {
         out
     }
 
-    pub(super) fn object_bounds(&mut self, ty: Ty, d: &DynTy) -> Vec<Pred> {
+    pub(crate) fn object_bounds(&mut self, ty: Ty, d: &DynTy) -> Vec<Pred> {
         let mut out = Vec::new();
         match &d.principal {
             Principal::Trait(trait_id, args) => {
@@ -452,6 +453,12 @@ impl<'a> Cx<'a> {
         }
     }
 
+    pub(super) fn unsatisfied(&mut self, tr: &TraitRef) -> RustError {
+        let goal = self.show_pred(&Pred::Trait(tr.clone()));
+        let msg = alloc::format!("the bound `{goal}` is not satisfied");
+        RustError::new(Phase::Sema, self.span, msg)
+    }
+
     pub fn is_error(&self, ty: Ty) -> bool {
         self.shallow(ty) == self.sema.tys.error
     }
@@ -491,7 +498,7 @@ impl<'a> Cx<'a> {
     }
 
     /// The bounds of the impl for `args`.
-    fn impl_bounds(&mut self, idx: usize, args: &[Arg]) -> Vec<Pred> {
+    pub(super) fn impl_bounds(&mut self, idx: usize, args: &[Arg]) -> Vec<Pred> {
         let Some(info) = self.sema.trait_impl(idx) else {
             return Vec::new();
         };
@@ -785,11 +792,14 @@ impl<'a> Cx<'a> {
             return Some(c.clone());
         }
         let c = Rc::clone(self.sema.defs.closures.get(&id)?);
-        let tys = &mut self.sema.tys;
+        let mut subst = |t: Ty| {
+            let t = self.sema.tys.subst(t, args);
+            self.normalize(t)
+        };
         Some(Callable {
             kind: c.kind,
-            params: c.params.iter().map(|&p| tys.subst(p, args)).collect(),
-            ret: tys.subst(c.ret, args),
+            params: c.params.iter().map(|&p| subst(p)).collect(),
+            ret: subst(c.ret),
         })
     }
 
@@ -800,8 +810,11 @@ impl<'a> Cx<'a> {
         };
         let types = c.captures.iter().map(|c| c.field_ty(&mut self.sema.tys));
         let types: Vec<Ty> = types.collect();
-        let types = types.into_iter();
-        types.map(|t| self.sema.tys.subst(t, args)).collect()
+        let subst = |t: Ty| {
+            let t = self.sema.tys.subst(t, args);
+            self.normalize(t)
+        };
+        types.into_iter().map(subst).collect()
     }
 
     pub fn instantiate_sig(&mut self, sig: &Sig, args: &[Arg]) -> (Vec<Ty>, Ty) {
@@ -1029,12 +1042,20 @@ impl<'a> Cx<'a> {
     /// `ty` with each projection replaced by its type, by a variable for one that is still
     /// open, or by itself if only an instance decides it.
     fn normalize_at(&mut self, ty: Ty, depth: u32) -> Ty {
-        if !self.sema.tys.has(ty, HAS_PROJ) {
+        let opaque = if self.reveals { HAS_OPAQUE } else { 0 };
+        if !self.sema.tys.has(ty, HAS_PROJ | opaque) {
             return ty;
         }
         let ty = self.normalize_parts(ty, depth);
-        if !matches!(self.sema.tys.kind(ty), TyKind::Proj(..)) {
-            return ty;
+        match self.sema.tys.kind(ty).clone() {
+            TyKind::Proj(..) => {}
+            TyKind::Opaque(def, i, args) if self.reveals && depth <= MAX_DEPTH => {
+                return match self.sema.opaque_ty(def, i, &args) {
+                    Ok(t) => self.normalize_at(t, depth + 1),
+                    Err(_) => ty,
+                };
+            }
+            _ => return ty,
         }
         match self.project(ty, depth) {
             Projected::Ty(t) => t,
@@ -1163,7 +1184,8 @@ impl<'a> Cx<'a> {
     }
 }
 
-struct Replace(HashMap<Ty, Ty>);
+/// Replaces the types in the map.
+pub(super) struct Replace(pub HashMap<Ty, Ty>);
 
 impl Folder for Replace {
     fn ty(&mut self, _: &mut TyTable, _: Ty) -> Option<Ty> {
@@ -1178,6 +1200,18 @@ impl Folder for Replace {
 }
 
 impl Sema {
+    /// The traits with rules of their own, once the library is declared.
+    pub(crate) fn lang(&mut self) -> Rc<Lang> {
+        if let Some(l) = &self.defs.lang {
+            return Rc::clone(l);
+        }
+        let lang = Rc::new(Lang::new(self));
+        if lang.sized.is_some() {
+            self.defs.lang = Some(Rc::clone(&lang));
+        }
+        lang
+    }
+
     pub(super) fn show_trait(&self, t: &TraitRef) -> String {
         let name = &self.traits[t.trait_id.0 as usize].decl.name;
         let args: Vec<String> = t.args[1..]

@@ -112,6 +112,7 @@ impl Sema {
                 decl: decl.clone(),
                 subst: None,
                 enclosing_generics: alloc::vec::Vec::new(),
+                instance: None,
             });
         };
         for f in &self.generic_fns {

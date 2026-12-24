@@ -1,0 +1,343 @@
+//! Calls: of functions, of methods through objects, and of callable values.
+
+use super::super::typeck::body::Value;
+use super::super::typeck::defs::*;
+use super::super::typeck::instance::Resolved;
+use super::super::typeck::ty::{Arg, TraitRef, TyKind};
+use super::vtable::Slot;
+use super::*;
+
+impl Sema {
+    /// The parameters and the result of a call of a value of type `ty`.
+    pub(super) fn callable_types(&mut self, ty: Ty) -> Res<(Vec<TypeId>, TypeId)> {
+        match self.tys.kind(ty).clone() {
+            TyKind::FnDef(def, args) => self.fn_types(def, &args),
+            TyKind::Closure(id, args) => self.closure_types(id, &args),
+            TyKind::Ref(_, t) => self.callable_types(t),
+            TyKind::FnPtr(f) => {
+                let params = f.params.iter().map(|&p| self.type_id_of(p));
+                Ok((params.collect::<Res<_>>()?, self.type_id_of(f.ret)?))
+            }
+            TyKind::Dyn(_) => {
+                let object = self.type_id_of(ty)?;
+                let layout = self.object_layout(object)?;
+                for s in &layout.slots {
+                    if let Slot::Call(_, params, ret) = s {
+                        let params = params.iter().map(|&p| self.type_id_of(p));
+                        return Ok((params.collect::<Res<_>>()?, self.type_id_of(*ret)?));
+                    }
+                }
+                Err(self.type_error("the object is not callable", ty))
+            }
+            TyKind::Adt(_, args) => {
+                let id = self.type_id_of(ty)?;
+                match args.first().and_then(Arg::ty) {
+                    Some(t) if self.box_inner_ty(id).is_some() => self.callable_types(t),
+                    _ => Err(self.type_error("the type is not callable", ty)),
+                }
+            }
+            _ => Err(self.type_error("the type is not callable", ty)),
+        }
+    }
+
+    pub(super) fn intrinsic_name(&self, def: DefId) -> Option<String> {
+        match self.def(def) {
+            Def::Fn(id) => {
+                let is_it = self.intrinsic_fns.contains(&id);
+                is_it.then(|| self.fn_sigs[id.0 as usize].name.clone())
+            }
+            Def::Free(g) => {
+                let f = &self.generic_fns[g.0 as usize];
+                let is_it = super::super::has_attr(&f.attrs, "rustc_intrinsic");
+                is_it.then(|| f.name.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Lowerer<'_> {
+    /// The arguments of an item for this instance.
+    pub(super) fn concrete(&mut self, args: &Args) -> Res<Args> {
+        self.sema.instance_args(args, &self.args)
+    }
+
+    /// The arguments of a call, coerced to the parameters. A variadic function takes more.
+    pub(super) fn arguments(&mut self, es: &[Expr], params: &[TypeId]) -> Res<Vec<HirExpr>> {
+        let mut values = Vec::with_capacity(es.len());
+        for (i, e) in es.iter().enumerate() {
+            values.push(match params.get(i) {
+                Some(&p) => self.expr_to(e, p)?,
+                None => self.expr(e)?,
+            });
+        }
+        Ok(values)
+    }
+
+    pub(super) fn call(&mut self, e: &Expr, callee: &Expr, args: &[Expr]) -> Res<HirExpr> {
+        let types = Rc::clone(&self.types);
+        if let Some(Value::Fn(def, given)) = types.values.get(&expr_key(callee)) {
+            let given = self.concrete(given)?;
+            let (params, _) = self.sema.fn_types(*def, &given)?;
+            let values = self.arguments(args, &params)?;
+            return self.call_fn(*def, &given, values, e.span);
+        }
+        let Some(&(derefs, kind)) = types.calls.get(&expr_key(callee)) else {
+            return self.err(e.span, "the callee was not checked");
+        };
+        let callee = self.derefs(callee, derefs, kind == FnKind::FnMut)?;
+        let callee = self.reached(callee)?;
+        let ty = self.sema.ty_of(callee.ty);
+        let (params, ret) = self.sema.callable_types(ty)?;
+        let values = self.arguments(args, &params)?;
+        let call = self.call_value(callee, kind, values, ret)?;
+        Ok(HirExpr {
+            span: e.span,
+            ..call
+        })
+    }
+
+    pub(super) fn method_call(&mut self, e: &Expr, m: &MethodCallExpr) -> Res<HirExpr> {
+        let types = Rc::clone(&self.types);
+        let Some(c) = types.callees.get(&expr_key(e)) else {
+            return self.err(e.span, "the method was not checked");
+        };
+        let given = self.concrete(&c.args)?;
+        let (params, _) = self.sema.fn_types(c.def, &given)?;
+        let recv = self.receiver(&m.receiver, c.adjust)?;
+        let mut values = alloc::vec![self.coerce(recv, params[0])?];
+        values.extend(self.arguments(&m.args, &params[1..])?);
+        self.call_fn(c.def, &given, values, e.span)
+    }
+
+    /// Calls `def` for concrete arguments with values of the types of its parameters.
+    pub(super) fn call_fn(
+        &mut self,
+        def: DefId,
+        args: &Args,
+        values: Vec<HirExpr>,
+        span: Span,
+    ) -> Res<HirExpr> {
+        let (params, ret) = self.sema.fn_types(def, args)?;
+        let kind = match self.sema.resolve_def(def, args)? {
+            Resolved::Virtual(tr, item) => {
+                return self.virtual_call(&tr, item, values, params, ret);
+            }
+            Resolved::Builtin(tr, item) => HirExprKind::CallDirect {
+                callee: self.sema.builtin_fn(&tr, item)?,
+                args: values,
+            },
+            Resolved::Def(d, a) => match self.sema.def(d) {
+                Def::Extern(callee) => HirExprKind::CallExtern {
+                    callee,
+                    args: values,
+                },
+                Def::Ctor(_, variant) => {
+                    let fields = values.into_iter().enumerate().collect();
+                    return self.aggregate(ret, variant, fields, span);
+                }
+                _ => match self.sema.intrinsic_name(d) {
+                    Some(name) => return self.intrinsic(&name, &a, values, ret, span),
+                    None => HirExprKind::CallDirect {
+                        callee: self.sema.fn_instance(d, &a)?,
+                        args: values,
+                    },
+                },
+            },
+        };
+        Ok(hir(kind, ret, span))
+    }
+
+    /// Calls the method of the `core` trait `(module, trait, method)` for these types.
+    pub(super) fn call_trait(
+        &mut self,
+        (module, name, method): (&str, &str, &str),
+        tys: &[TypeId],
+        values: Vec<HirExpr>,
+    ) -> Res<HirExpr> {
+        let span = values.first().map_or(Span::DUMMY, |v| v.span);
+        let found = self.sema.core_trait_id(module, name);
+        let Some((t, item)) = found.and_then(|t| Some((t, self.sema.trait_item(t, method)?)))
+        else {
+            return self.err(span, alloc::format!("missing `core::{module}::{name}`"));
+        };
+        let def = self.sema.def_id(Def::Trait(t, item));
+        let args = tys.iter().map(|&t| Arg::Ty(self.sema.ty_of(t))).collect();
+        self.call_fn(def, &args, values, span)
+    }
+
+    /// The function `def` as a value of the function pointer type `ty`.
+    pub(super) fn fn_ref(
+        &mut self,
+        def: DefId,
+        args: &Args,
+        ty: TypeId,
+        span: Span,
+    ) -> Res<HirExpr> {
+        let kind = match self.sema.def(def) {
+            Def::Extern(id) => HirExprKind::ExternFnRef(id),
+            _ => HirExprKind::FnRef(self.sema.fn_value(def, args)?),
+        };
+        Ok(hir(kind, ty, span))
+    }
+
+    /// Calls the method of an object, whose pointer is the first of `values`.
+    fn virtual_call(
+        &mut self,
+        tr: &TraitRef,
+        item: u32,
+        mut values: Vec<HirExpr>,
+        params: Vec<TypeId>,
+        ret_ty: TypeId,
+    ) -> Res<HirExpr> {
+        let object = self.sema.type_id_of(tr.self_ty())?;
+        let layout = self.sema.object_layout(object)?;
+        let is_it = |s: &Slot| matches!(s, Slot::Method(t, i) if t == tr && *i == item);
+        let Some(slot) = layout.slots.iter().position(is_it) else {
+            let ty = tr.self_ty();
+            return Err(self
+                .sema
+                .type_error("the object does not have the method", ty));
+        };
+        let args = values.split_off(1);
+        self.object_call(values.remove(0), slot, args, params[1..].to_vec(), ret_ty)
+    }
+
+    fn object_call(
+        &mut self,
+        receiver: HirExpr,
+        slot: usize,
+        args: Vec<HirExpr>,
+        param_tys: Vec<TypeId>,
+        ret_ty: TypeId,
+    ) -> Res<HirExpr> {
+        let span = receiver.span;
+        // The function takes the pointer of the receiver without its vtable.
+        let self_param_ty = match (
+            self.sema.pin_inner_ty(receiver.ty),
+            self.sema.core_pin_gid(),
+        ) {
+            (Some(_), Some(gid)) => {
+                let thin = self.reference(true, TY_UNIT);
+                let args = alloc::vec![super::super::generics::MonoArg::Type(thin)];
+                self.sema.adt_instance(gid, args)?
+            }
+            _ => TY_USIZE,
+        };
+        let kind = HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
+            receiver: Box::new(receiver),
+            slot,
+            args,
+            self_param_ty,
+            param_tys,
+            ret_ty,
+        }));
+        Ok(hir(kind, ret_ty, span))
+    }
+
+    /// Calls the value `callee` as the trait of `kind` does.
+    pub(super) fn call_value(
+        &mut self,
+        callee: HirExpr,
+        kind: FnKind,
+        mut args: Vec<HirExpr>,
+        ret: TypeId,
+    ) -> Res<HirExpr> {
+        let span = callee.span;
+        let ty = self.sema.ty_of(callee.ty);
+        match self.sema.tys.kind(ty).clone() {
+            TyKind::FnDef(def, given) => {
+                let writes = callee.may_write();
+                let call = self.call_fn(def, &given, args, span)?;
+                Ok(match writes {
+                    true => block(alloc::vec![stmt(callee)], call),
+                    false => call,
+                })
+            }
+            TyKind::FnPtr(_) => {
+                let callee = Box::new(callee);
+                let kind = HirExprKind::CallIndirect(Box::new(HirCallIndirect { callee, args }));
+                Ok(hir(kind, ret, span))
+            }
+            TyKind::Ref(mutable, _) => {
+                let target = self.hir_step(callee, Step::Deref)?;
+                let kind = if mutable { FnKind::FnMut } else { FnKind::Fn };
+                self.call_value(target, kind, args, ret)
+            }
+            TyKind::Closure(id, _) => {
+                let own = self.sema.defs.closures[&id].kind;
+                let (callee, f) = match (own, kind) {
+                    (FnKind::FnOnce, _) => (callee, self.sema.closure_fn(ty)?),
+                    (_, FnKind::FnOnce) => (callee, self.sema.closure_once(ty)?),
+                    _ => {
+                        let env = self.addr_of(callee, own == FnKind::FnMut);
+                        (env, self.sema.closure_fn(ty)?)
+                    }
+                };
+                args.insert(0, callee);
+                Ok(hir(HirExprKind::CallDirect { callee: f, args }, ret, span))
+            }
+            TyKind::Dyn(_) => {
+                let object = callee.ty;
+                let callee = self.addr_of(callee, true);
+                self.call_object(callee, object, args, ret)
+            }
+            _ => match self.sema.box_inner_ty(callee.ty) {
+                // The object consumes its box.
+                Some(t)
+                    if kind == FnKind::FnOnce
+                        && matches!(self.sema.types.get(t), TypeKind::DynTrait(_)) =>
+                {
+                    self.call_object(callee, t, args, ret)
+                }
+                Some(_) => {
+                    let target = self.hir_step(callee, Step::Deref)?;
+                    self.call_value(target, kind, args, ret)
+                }
+                None => Err(self.sema.type_error("the type is not callable", ty)),
+            },
+        }
+    }
+
+    fn call_object(
+        &mut self,
+        receiver: HirExpr,
+        object: TypeId,
+        args: Vec<HirExpr>,
+        ret: TypeId,
+    ) -> Res<HirExpr> {
+        let layout = self.sema.object_layout(object)?;
+        let is_call = |s: &Slot| matches!(s, Slot::Call(..));
+        let Some(slot) = layout.slots.iter().position(is_call) else {
+            let ty = self.sema.ty_of(object);
+            return Err(self.sema.type_error("the object is not callable", ty));
+        };
+        let params = args.iter().map(|a| a.ty).collect();
+        self.object_call(receiver, slot, args, params, ret)
+    }
+
+    /// The struct, union, or variant with these fields.
+    pub(super) fn aggregate(
+        &mut self,
+        ty: TypeId,
+        variant: u32,
+        mut fields: Vec<(usize, HirExpr)>,
+        span: Span,
+    ) -> Res<HirExpr> {
+        let kind = match self.kind(ty) {
+            TypeKind::Struct(_) => HirExprKind::StructInit { fields },
+            TypeKind::Enum(e) => HirExprKind::EnumInit(Box::new(HirEnumInit {
+                variant_idx: variant as usize,
+                discriminant: e.variants[variant as usize].discriminant,
+                fields,
+            })),
+            TypeKind::Union(_) if fields.len() == 1 => {
+                let (field_idx, value) = fields.remove(0);
+                let value = Box::new(value);
+                HirExprKind::UnionInit { field_idx, value }
+            }
+            _ => return self.err(span, "the type has no such literal"),
+        };
+        Ok(hir(kind, ty, span))
+    }
+}

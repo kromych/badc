@@ -1572,8 +1572,8 @@ impl Sema {
                                 continue;
                             }
                             if let Some((def_expr, def_mod)) = self
-                                .struct_field_defaults
-                                .get(&(struct_ty, fi.name.clone()))
+                                .field_defaults
+                                .get(&(struct_ty, 0, fi.name.clone()))
                                 .cloned()
                             {
                                 let (cv, cv_ty) = self.eval_const_expr(
@@ -2095,6 +2095,7 @@ impl Sema {
                         decl,
                         subst: self.subst_stack.last().cloned(),
                         enclosing_generics: Vec::new(),
+                        instance: None,
                     });
                     return Ok((ConstVal::FnRef(fid), fn_ty));
                 }

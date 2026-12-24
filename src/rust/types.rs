@@ -64,6 +64,15 @@ impl IntKind {
         u64::from(self.bits() / 8)
     }
 
+    /// The smallest and the largest value. That of `u128` has the bits of -1.
+    pub fn limits(self) -> (i128, i128) {
+        let unused = 128 - u32::from(self.bits());
+        match self.signed() {
+            true => (i128::MIN >> unused, i128::MAX >> unused),
+            false => (0, (u128::MAX >> unused) as i128),
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             IntKind::I8 => "i8",

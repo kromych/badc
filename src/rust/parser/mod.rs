@@ -62,6 +62,7 @@ impl CfgContext {
                 "debug_assertions" => self.debug_assertions,
                 "test" => self.test_mode,
                 "badc" => true,
+                "badc_next" => crate::rust::next(),
                 other => self.flags.contains(other),
             },
             AttrMeta::NameValue { key, val } => match key.as_str() {

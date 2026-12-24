@@ -26,6 +26,18 @@ pub(crate) fn is_rest(e: &Expr) -> bool {
     )
 }
 
+/// Whether the left side of an assignment takes a value apart.
+pub(crate) fn takes_apart(lhs: &Expr) -> bool {
+    match &lhs.kind {
+        ExprKind::Tuple(_)
+        | ExprKind::Array(_)
+        | ExprKind::StructLit(_)
+        | ExprKind::Call { .. } => true,
+        ExprKind::Path { segs, .. } => segs.len() == 1 && segs[0] == "_",
+        _ => is_rest(lhs),
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn expr(&mut self, e: &Expr, exp: Expect) -> Res<Ty> {
         let outer = core::mem::replace(&mut self.diverges, false);
@@ -187,7 +199,7 @@ impl Checker<'_> {
                 Ok(self.sema.tys.unit)
             }
             ExprKind::Assign { lhs, rhs } => {
-                if self.is_pattern(lhs) {
+                if takes_apart(lhs) {
                     let ty = self.expr(rhs, Expect::None)?;
                     self.assign_to(lhs, ty)?;
                 } else {
@@ -328,7 +340,8 @@ impl Checker<'_> {
                 Ok(self.sema.tys.unit)
             }
             ExprKind::OffsetOf { ty, .. } => {
-                self.lower_ty(ty)?;
+                let of = self.lower_ty(ty)?;
+                self.out.offsets.insert(expr_key(e), of);
                 Ok(self.sema.tys.usize())
             }
             ExprKind::NakedAsm(a) => {
@@ -1080,22 +1093,12 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether the left side of an assignment takes a value apart.
-    fn is_pattern(&mut self, lhs: &Expr) -> bool {
-        match &lhs.kind {
-            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::StructLit(_) => true,
-            ExprKind::Path { segs, .. } => segs.len() == 1 && segs[0] == "_",
-            ExprKind::Call { .. } => true,
-            _ => is_rest(lhs),
-        }
-    }
-
     /// Checks the assignment of a value of type `ty` to the places in `lhs`.
     fn assign_to(&mut self, lhs: &Expr, ty: Ty) -> Res<()> {
         self.span = lhs.span;
         self.out.exprs.insert(expr_key(lhs), ty);
         match &lhs.kind {
-            _ if !self.is_pattern(lhs) => {
+            _ if !takes_apart(lhs) => {
                 let to = self.expr(lhs, Expect::None)?;
                 self.coerce(ty, to)
             }

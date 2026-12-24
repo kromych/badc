@@ -109,18 +109,33 @@ struct Open {
 struct Uses<'u, 'a> {
     cx: &'u mut Cx<'a>,
     out: &'u BodyTypes,
+    owner: Option<DefId>,
     open: Vec<Open>,
+    calls: Vec<(Key, FnKind)>,
 }
 
-/// Records the captures of every closure in the body of `decl`.
-pub(super) fn analyze(cx: &mut Cx<'_>, out: &BodyTypes, body: &Block) -> Res<()> {
+/// Records the captures of every closure in the body of `owner`. Returns the traits by which
+/// callees are called, which depend on what the closures do with their captures.
+pub(super) fn analyze(
+    cx: &mut Cx<'_>,
+    out: &BodyTypes,
+    owner: Option<DefId>,
+    body: &Block,
+) -> Res<Vec<(Key, FnKind)>> {
     if out.closures.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // From here on the closures are looked up among the finished ones.
     cx.closures.clear();
-    let open = Vec::new();
-    Uses { cx, out, open }.block(body)
+    let mut uses = Uses {
+        cx,
+        out,
+        owner,
+        open: Vec::new(),
+        calls: Vec::new(),
+    };
+    uses.block(body)?;
+    Ok(uses.calls)
 }
 
 impl Uses<'_, '_> {
@@ -236,7 +251,7 @@ impl Uses<'_, '_> {
 
     /// `e` is used by value.
     fn consume(&mut self, e: &Expr) -> Res<()> {
-        if !self.is_place(e) {
+        if !self.out.is_place(e) {
             return self.walk(e);
         }
         if let Some(&mutable) = self.out.reborrows.get(&expr_key(e)) {
@@ -262,25 +277,12 @@ impl Uses<'_, '_> {
     }
 
     fn borrow(&mut self, e: &Expr, mutable: bool) -> Res<()> {
-        if !self.is_place(e) {
+        if !self.out.is_place(e) {
             return self.walk(e);
         }
         let place = self.place(e, mutable)?;
         self.record(place, if mutable { Mode::Mut } else { Mode::Ref });
         Ok(())
-    }
-
-    fn is_place(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Path { .. } | ExprKind::QualifiedPath(_) => matches!(
-                self.out.values.get(&expr_key(e)),
-                Some(Value::Local(_) | Value::Static(_))
-            ),
-            ExprKind::Field { field, .. } => !matches!(field, FieldName::Named(n) if n == "await"),
-            ExprKind::Index { .. } => true,
-            ExprKind::Unary { op, .. } => *op == UnaryOp::Deref,
-            _ => false,
-        }
     }
 
     /// The step from a pointer to its target.
@@ -309,6 +311,14 @@ impl Uses<'_, '_> {
         }
     }
 
+    /// The type of `*x` for an `x` of type `ty`.
+    fn target(&mut self, ty: Ty) -> Ty {
+        match self.cx.kind(ty) {
+            TyKind::Ptr(_, t) => t,
+            _ => self.cx.deref(ty).unwrap_or(ty),
+        }
+    }
+
     /// Dereferences a place of type `ty` `n` times. A call of `deref` borrows the place.
     fn derefs(
         &mut self,
@@ -324,10 +334,7 @@ impl Uses<'_, '_> {
             } else {
                 place = place.map(|p| self.deref_step(p));
             }
-            ty = match self.cx.kind(ty) {
-                TyKind::Ptr(_, t) => t,
-                _ => self.cx.deref(ty).unwrap_or(ty),
-            };
+            ty = self.target(ty);
         }
         (place, ty)
     }
@@ -387,7 +394,7 @@ impl Uses<'_, '_> {
     }
 
     fn place_or_walk(&mut self, e: &Expr, mutable: bool) -> Res<Option<Place>> {
-        if self.is_place(e) {
+        if self.out.is_place(e) {
             return self.place(e, mutable);
         }
         self.walk(e)?;
@@ -396,10 +403,15 @@ impl Uses<'_, '_> {
 
     /// The value that patterns take apart.
     fn scrutinee(&mut self, e: &Expr, pats: &[&Pat]) -> Res<()> {
-        if !self.is_place(e) || self.out.reborrows.contains_key(&expr_key(e)) {
+        if !self.out.is_place(e) || self.out.reborrows.contains_key(&expr_key(e)) {
             return self.consume(e);
         }
-        let mutable = pats.iter().any(|p| self.binds_mut(p, self.ty(e)));
+        let (mut ty, mut through) = (self.ty(e), None);
+        while let TyKind::Ref(m, t) = self.cx.kind(ty) {
+            through = Some(m && through.unwrap_or(true));
+            ty = t;
+        }
+        let mutable = pats.iter().any(|p| binds_mut(p, through == Some(true)));
         let Some(place) = self.place(e, mutable)? else {
             return Ok(());
         };
@@ -407,20 +419,6 @@ impl Uses<'_, '_> {
             self.pat(p, place.clone(), None)?;
         }
         Ok(())
-    }
-
-    /// Whether `pat` borrows from a value of type `ty` mutably.
-    fn binds_mut(&self, pat: &Pat, ty: Ty) -> bool {
-        let mut ty = ty;
-        let mut through_ref = false;
-        while let TyKind::Ref(m, t) = self.cx.kind(ty) {
-            through_ref = m;
-            ty = t;
-        }
-        pat.any(&mut |p| match &p.kind {
-            PatKind::Ident { is_mut, by_ref, .. } => *by_ref && *is_mut || through_ref,
-            _ => false,
-        })
     }
 
     /// The uses that matching `place` with `pat` makes. In a `mode`, names bind references.
@@ -717,29 +715,29 @@ impl Uses<'_, '_> {
 
     /// The callee, which the call takes by the kind of its function trait.
     fn callee(&mut self, callee: &Expr) -> Res<()> {
+        let Some(&(derefs, _)) = self.out.calls.get(&expr_key(callee)) else {
+            return self.consume(callee);
+        };
         let ty = self.ty(callee);
-        let steps = self.cx.derefs(ty);
-        for (n, t) in steps.into_iter().enumerate() {
-            if matches!(self.cx.kind(t), TyKind::Ref(..)) {
-                continue;
-            }
-            let Answer::Yes(c) = self.cx.callable(t, None, 0) else {
-                continue;
-            };
-            if matches!(self.cx.kind(t), TyKind::FnDef(..) | TyKind::FnPtr(_)) && n == 0 {
-                return self.consume(callee);
-            }
-            let mutable = c.kind == FnKind::FnMut;
-            let place = self.place_or_walk(callee, mutable)?;
-            let (place, _) = self.derefs(place, ty, n as u32, mutable);
-            match c.kind {
-                FnKind::Fn => self.record(place, Mode::Ref),
-                FnKind::FnMut => self.record(place, Mode::Mut),
-                FnKind::FnOnce => self.consume_place(place),
-            }
-            return Ok(());
+        let called = (0..derefs).fold(ty, |t, _| self.target(t));
+        let Answer::Yes(c) = self.cx.callable(called, None, 0) else {
+            return self.consume(callee);
+        };
+        self.calls.push((expr_key(callee), c.kind));
+        // A reference to a callable value is used as the value is.
+        let (mut target, mut inner) = (called, 0);
+        while let TyKind::Ref(_, t) = self.cx.kind(target) {
+            (target, inner) = (t, inner + 1);
         }
-        self.consume(callee)
+        let mutable = c.kind == FnKind::FnMut;
+        let place = self.place_or_walk(callee, mutable)?;
+        let (place, _) = self.derefs(place, ty, derefs + inner, mutable);
+        match c.kind {
+            FnKind::Fn => self.record(place, Mode::Ref),
+            FnKind::FnMut => self.record(place, Mode::Mut),
+            FnKind::FnOnce => self.consume_place(place),
+        }
+        Ok(())
     }
 
     /// The receiver of the method call with the results at `key`.
@@ -747,9 +745,16 @@ impl Uses<'_, '_> {
         let Some(adjust) = self.out.callees.get(&key).map(|c| c.adjust) else {
             return self.consume(recv);
         };
-        let mutable = adjust.autoref == Autoref::Ref(true);
-        let place = self.place_or_walk(recv, mutable)?;
         let ty = self.ty(recv);
+        let mutable = match adjust.autoref {
+            Autoref::Ref(m) => m,
+            // A mutable reference behind other pointers is borrowed from them.
+            _ => {
+                let target = (0..adjust.derefs).fold(ty, |t, _| self.target(t));
+                adjust.derefs > 0 && matches!(self.cx.kind(target), TyKind::Ref(true, _))
+            }
+        };
+        let place = self.place_or_walk(recv, mutable)?;
         let (place, ty) = self.derefs(place, ty, adjust.derefs, mutable);
         match adjust.autoref {
             Autoref::Ref(m) => self.record(place, if m { Mode::Mut } else { Mode::Ref }),
@@ -857,6 +862,7 @@ impl Uses<'_, '_> {
             ret: info.ret,
             kind: info.kind.unwrap_or(open.kind),
             captures: Rc::clone(&captures),
+            owner: self.owner,
         };
         self.cx.sema.defs.closures.insert(id, Rc::new(def));
         // Making the closure uses the captured places in the enclosing body.
@@ -868,6 +874,15 @@ impl Uses<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether `pat` borrows mutably from a value, which it reaches through mutable references if
+/// `through_mut` is set.
+pub(crate) fn binds_mut(pat: &Pat, through_mut: bool) -> bool {
+    pat.any(&mut |p| match &p.kind {
+        PatKind::Ident { is_mut, by_ref, .. } => *by_ref && *is_mut || through_mut,
+        _ => false,
+    })
 }
 
 /// The fields that the patterns of a tuple or tuple struct with `len` fields match.

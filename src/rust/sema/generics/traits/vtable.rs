@@ -1131,7 +1131,7 @@ impl Sema {
     }
 }
 
-fn is_dyn_dispatchable_method(f: &FnDecl) -> bool {
+pub(crate) fn is_dyn_dispatchable_method(f: &FnDecl) -> bool {
     if !f.generics.is_empty() {
         return false;
     }

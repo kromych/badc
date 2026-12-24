@@ -810,7 +810,18 @@ impl Sema {
         self_ty: Option<TypeId>,
         span: Span,
     ) -> Result<u64, RustError> {
-        let mut cur_ty = self.resolve_type(ty_expr, mod_id, self_ty)?;
+        let ty = self.resolve_type(ty_expr, mod_id, self_ty)?;
+        self.offset_of(ty, fields, span)
+    }
+
+    /// The offset of the field that `fields` name one after the other in `ty`.
+    pub(crate) fn offset_of(
+        &self,
+        ty: TypeId,
+        fields: &[FieldName],
+        span: Span,
+    ) -> Result<u64, RustError> {
+        let mut cur_ty = ty;
         let mut total_off = 0u64;
         for f in fields {
             match self.types.get(cur_ty).clone() {

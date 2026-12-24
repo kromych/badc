@@ -706,7 +706,10 @@ impl Sema {
                         .as_deref()
                         .is_some_and(Self::type_expr_has_assoc_proj)
             }
-            TypeExprKind::Never | TypeExprKind::Infer => false,
+            TypeExprKind::Impl(_)
+            | TypeExprKind::Dyn(_)
+            | TypeExprKind::Never
+            | TypeExprKind::Infer => false,
         }
     }
 

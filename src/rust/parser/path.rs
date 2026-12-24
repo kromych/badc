@@ -95,7 +95,6 @@ impl Parser<'_> {
     ) -> Result<QualifiedTypeExpr, RustError> {
         let (assoc, _) = self.expect_ident()?;
         Ok(QualifiedTypeExpr {
-            is_implied: false,
             self_ty: Box::new(self_ty),
             trait_path: None,
             trait_args: Vec::new(),

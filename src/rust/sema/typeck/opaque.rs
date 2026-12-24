@@ -38,13 +38,6 @@ impl Definers {
     }
 }
 
-fn is_opaque(ty: &TypeExpr) -> bool {
-    matches!(
-        ty.kind,
-        TypeExprKind::ImplTrait(_) | TypeExprKind::ImplFn(_)
-    )
-}
-
 impl Sema {
     pub(super) fn definers(&mut self) -> Rc<Definers> {
         if let Some(d) = &self.defs.definers {
@@ -122,7 +115,7 @@ impl Sema {
             && let GenericTypeKind::Alias(ty) = &self.generic_types[gid.0 as usize].kind
         {
             ty.any(&mut |part| match part {
-                TypePart::Type(t) if is_opaque(t) => {
+                TypePart::Type(t) if t.is_impl_trait() => {
                     span = t.span;
                     true
                 }
@@ -136,8 +129,9 @@ impl Sema {
     /// An error for each opaque type of an alias of this crate that no function defines.
     pub(super) fn check_own_aliases(&mut self) -> Vec<RustError> {
         let is_own = |a: &GenericTypeTemplate| {
-            let has_opaque =
-                |t: &TypeExpr| t.any(&mut |part| matches!(part, TypePart::Type(t) if is_opaque(t)));
+            let has_opaque = |t: &TypeExpr| {
+                t.any(&mut |part| matches!(part, TypePart::Type(t) if t.is_impl_trait()))
+            };
             self.modules[a.mod_id].crate_root == 0
                 && matches!(&a.kind, GenericTypeKind::Alias(t) if has_opaque(t))
         };

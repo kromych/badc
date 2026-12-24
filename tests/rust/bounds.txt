@@ -1,0 +1,199 @@
+== traits after a function trait
+fn is_clone<T: Clone>(t: &T) -> T { t.clone() }
+fn make(n: u8) -> impl Fn() -> u8 + Clone { move || n }
+fn twice(f: impl Fn() -> u8 + Clone) -> u8 { let g = f.clone(); f() + g() }
+fn both<F: Fn(u8) -> u8 + Clone>(f: F) -> u8 { is_clone(&f)(3) }
+fn main() { let f = make(4); println!("{} {} {}", is_clone(&f)(), twice(|| 5), both(|x| x + 1)); }
+-- prints
+4 10 4
+== a trait object with auto traits before its trait
+use std::panic::{RefUnwindSafe, UnwindSafe};
+trait Name { fn name(&self) -> String; }
+impl Name for u8 { fn name(&self) -> String { format!("u8 {self}") } }
+fn a(x: &(dyn UnwindSafe + Name)) -> String { x.name() }
+fn b(x: Box<dyn RefUnwindSafe + Send + Name + Sync>) -> String { x.name() }
+fn main() { println!("{} {}", a(&5u8), b(Box::new(6u8))); }
+-- prints
+u8 5 u8 6
+== bounds of associated types
+trait Sup { type Item; fn get(&self) -> Self::Item; }
+trait Sub: Sup<Item: std::fmt::Debug + Clone> { fn show(&self) -> String { format!("{:?}", self.get().clone()) } }
+impl Sup for u8 { type Item = [u8; 2]; fn get(&self) -> [u8; 2] { [*self, 1] } }
+impl Sub for u8 {}
+fn show<T: Sub>(t: &T) -> String { let x = t.get(); let y = x.clone(); format!("{y:?} {}", t.show()) }
+fn lens(v: &[u8]) -> impl Iterator<Item: Into<u32> + Copy> + Clone + '_ { v.iter().copied() }
+struct W<I: Iterator<Item: Copy>>(I);
+impl<I: Iterator<Item: Copy>> W<I> { fn twice(&mut self) -> Option<(I::Item, I::Item)> { self.0.next().map(|x| (x, x)) } }
+fn main() {
+    println!("{}", show(&7u8)); let l = lens(&[1, 2]); let s: u32 = l.clone().map(|x| { let y = x; x.into() + y.into() }).sum(); println!("{s}");
+    println!("{:?}", W([1u8, 2].into_iter()).twice());
+}
+-- prints
+[7, 1] [7, 1]
+6
+Some((1, 1))
+== a trait object with two traits
+trait A { fn a(&self) -> u8 { 1 } } trait B { fn b(&self) -> u8 { 2 } }
+impl A for u8 {} impl B for u8 {}
+fn f(x: &(dyn A + B)) -> u8 { x.a() }
+fn main() { f(&1u8); }
+-- error
+3:19 only auto traits can be used as additional traits in a trait object
+== bounds in where clauses
+fn g(x: &dyn Send) -> usize { std::mem::size_of_val(x) }
+fn h<F>(f: F) -> u8 where F: FnOnce(u8) -> u8, F: Copy { f(1) + f(2) }
+fn two<F>(f: F) -> u16 where F: Fn(u8) -> u16 + Send, for<'a> &'a F: Send { let g = &f; g(1) + f(2) }
+fn main() { println!("{} {} {}", g(&5u32), h(|x| x), two(|x| x as u16)); }
+-- prints
+4 3 3
+== one trait twice with other arguments
+use std::ops::Index;
+struct A;
+impl Index<usize> for A { type Output = u8; fn index(&self, _: usize) -> &u8 { &1 } }
+impl Index<char> for A { type Output = u16; fn index(&self, _: char) -> &u16 { &1000 } }
+fn f<T: Index<usize, Output = u8> + Index<char, Output = u16>>(t: &T) -> u32 { t[0usize] as u32 + t['a'] as u32 }
+fn g<T>(t: &T) -> u32 where T: Index<usize, Output = u8>, T: Index<char, Output = u16> { t[0usize] as u32 + t['a'] as u32 }
+fn main() { println!("{} {}", f(&A), g(&A)); }
+-- prints
+1001 1001
+== a supertrait whose argument another one declares
+use std::ops::Add;
+trait Out { type X: Copy + std::fmt::Debug; type Y; fn x(&self) -> Self::X; }
+trait With<T> { fn with(&self, t: T) -> T; }
+trait Mid: Out {}
+trait Both: With<Self::X> + Mid + Add<Self::Y, Output = Self::X> { fn go(&self) -> Self::X { self.with(self.x()) } }
+impl Out for u8 { type X = u16; type Y = u8; fn x(&self) -> u16 { 7 } }
+impl With<u16> for u8 { fn with(&self, t: u16) -> u16 { t + *self as u16 } }
+impl Mid for u8 {}
+struct N(u8); impl Out for N { type X = u32; type Y = N; fn x(&self) -> u32 { self.0 as u32 } } impl Mid for N {}
+impl With<u32> for N { fn with(&self, t: u32) -> u32 { t * 2 } } impl Add<N> for N { type Output = u32; fn add(self, o: N) -> u32 { (self.0 + o.0) as u32 } }
+impl Both for N {}
+fn f<T: Both<Y = T>>(a: T, b: T) -> (T::X, T::X) { let g = a.go(); (g, a + b) }
+fn main() { println!("{:?} {}", f(N(4), N(5)), 3u8.with(2)); }
+-- prints
+(8, 9) 5
+== a supertrait that needs its own type
+trait B<T> { type X; }
+trait A: B<Self::X> {}
+fn main() {}
+-- error
+2:1 cycle detected when computing the super traits of `A` with associated type name `X`
+== traits that are each other's supertrait
+trait A: B {}
+trait B: A {}
+fn main() {}
+-- error
+1:10 cycle detected when computing the super clauses of `A`
+== an associated type of two bounds
+trait A { type X; } trait B { type X; }
+fn f<T: A + B>(x: <T as A>::X) -> T::X { loop {} }
+fn main() {}
+-- error
+2:35 ambiguous associated type `X` in bounds of `T`
+== a constraint that no supertrait declares
+trait A { type X; } trait B: A {}
+fn f<T: B<X = u8>>(x: T::X) -> u8 { x }
+fn g<T: B<Y = u8>>(x: T::X) {}
+fn main() {}
+-- error
+3:11 associated type `Y` not found for `B`
+== an associated type without a bound
+fn f<T: Clone>(x: T::X) {}
+fn main() {}
+-- error
+1:22 associated type `X` not found for `T`
+== an unknown trait in a where clause
+fn f<T>(x: T) where T: Clone, Vec<T>: Missing {}
+fn main() {}
+-- error
+1:39 cannot find trait `Missing` in this scope
+== a modifier for another trait than Sized
+fn f<T: ?Clone>(x: T) {}
+fn main() {}
+-- error
+1:9 bound modifier `?` can only be applied to `Sized`
+== an impl type without a trait
+fn f(x: &impl 'static) {}
+fn main() {}
+-- error
+1:10 at least one trait must be specified
+== an impl type that can be unsized
+fn f(x: &(impl ?Sized + std::fmt::Debug)) -> String { format!("{x:?}") }
+fn main() { println!("{} {}", f("a"), f(&[1, 2][..])); }
+-- prints
+"a" [1, 2]
+== a method or a constant of a supertrait through its subtrait
+trait Sup { fn a(&self) -> u8 { 1 } const K: u8 = 2; } trait Sub: Sup { fn b(&self) -> u8 { 3 } }
+impl Sup for u8 {} impl Sub for u8 {}
+fn main() { println!("{}", <u8 as Sub>::a(&1)); }
+-- error
+3:41 cannot find method or associated constant `a` in trait `Sub`
+== an associated function of a type to infer
+struct Map<K, V, S = std::hash::RandomState> { v: Vec<(K, V)>, s: S }
+impl<K, V> Map<K, V> {
+    fn new() -> Self { Self::with_capacity(0) }
+    fn with_capacity(n: usize) -> Self { Self::with_hasher(n, <_>::default()) }
+}
+impl<K, V, S> Map<K, V, S> { fn with_hasher(n: usize, s: S) -> Self { Map { v: Vec::with_capacity(n), s } } }
+fn main() {
+    let mut m = Map::<u8, u8>::with_capacity(3); m.v.push((1, 2)); println!("{} {}", m.v.len(), Map::<u8, u8>::new().v.len());
+    let x: u8 = <_>::default(); let y: Vec<u8> = <_>::from([1, 2]); println!("{x} {y:?}");
+}
+-- prints
+1 0
+0 [1, 2]
+== an associated function that two traits declare for a type to infer
+trait A { fn mk() -> Self; } trait B { fn mk() -> Self; }
+impl A for u8 { fn mk() -> u8 { 1 } } impl B for u16 { fn mk() -> u16 { 2 } }
+fn main() { let x: u8 = <_>::mk(); println!("{x}"); }
+-- error
+3:30 multiple applicable items in scope
+== an associated function that no trait declares for a type to infer
+struct S; impl S { fn only() -> u8 { 1 } }
+fn main() { let x: u8 = <_>::only(); println!("{x}"); }
+-- error
+2:30 no associated function or constant named `only` found for type `_` in the current scope
+== a method that a type does not have
+struct S; enum E { A }
+fn main() { let s = S; s.missing(); }
+-- error
+2:26 no method named `missing` found for struct `S` in the current scope
+== an associated function that an enum does not have
+enum E { A }
+fn main() { E::missing(); }
+-- error
+2:16 no variant, associated function, or constant named `missing` found for enum `E` in the current scope
+== conversions of lengths that a supertrait bounds
+mod sealed {
+    use std::fmt::Debug;
+    pub trait Sealed: Copy + TryInto<usize, Error: Debug> + TryFrom<usize, Error: Debug> {
+        const ZERO: Self;
+        fn into_usize(self) -> usize { self.try_into().unwrap() }
+        fn from_usize(v: usize) -> Self { v.try_into().unwrap() }
+    }
+}
+trait Len: sealed::Sealed {}
+impl sealed::Sealed for u8 { const ZERO: u8 = 0; } impl Len for u8 {}
+impl sealed::Sealed for usize { const ZERO: usize = 0; } impl Len for usize {}
+struct V<L: Len> { len: L }
+impl<L: Len> V<L> {
+    fn n(&self) -> usize { self.len.into_usize() + L::ZERO.into_usize() }
+    fn set(&mut self, n: usize) { self.len = L::from_usize(n); }
+}
+fn main() {
+    let mut v = V { len: 3u8 }; v.set(200); let mut w = V { len: 4usize }; w.set(300);
+    println!("{} {} {:?}", v.n(), w.n(), u8::try_from(300usize));
+}
+-- prints
+200 300 Err(TryFromIntError(PosOverflow))
+== a long chain of iterators
+static F: &[(&str, u8, &[&str])] = &[("a", 1, &[]), ("b", 2, &["a"])];
+fn all() -> impl Iterator<Item = (&'static str, u8)> {
+    std::iter::empty()
+        .chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F)
+        .chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F).chain(F)
+        .cloned().map(|(f, s, _)| (f, s))
+}
+fn main() { println!("{} {}", all().count(), all().map(|(_, n)| u32::from(n)).sum::<u32>()); }
+-- prints
+40 60

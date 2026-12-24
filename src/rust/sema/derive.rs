@@ -39,6 +39,11 @@ impl DeriveDecl {
         }
     }
 
+    /// Whether it is an enum without variants.
+    fn is_empty(&self) -> bool {
+        matches!(self, DeriveDecl::Enum(e) if e.variants.is_empty())
+    }
+
     fn field_types(&self) -> Vec<&TypeExpr> {
         let of = |kind| match kind {
             &StructKind::Unit => Vec::new(),
@@ -53,17 +58,17 @@ impl DeriveDecl {
     }
 }
 
-/// The derivable traits and their modules, in the order of expansion.
-const DERIVABLE: [(&str, &str); 9] = [
-    ("marker", "Copy"),
-    ("fmt", "Debug"),
-    ("clone", "Clone"),
-    ("default", "Default"),
-    ("cmp", "PartialEq"),
-    ("cmp", "Eq"),
-    ("cmp", "PartialOrd"),
-    ("cmp", "Ord"),
-    ("hash", "Hash"),
+/// The derivable traits with their modules and methods, in the order of expansion.
+const DERIVABLE: [(&str, &str, Option<&str>); 9] = [
+    ("marker", "Copy", None),
+    ("fmt", "Debug", Some("fmt")),
+    ("clone", "Clone", Some("clone")),
+    ("default", "Default", Some("default")),
+    ("cmp", "PartialEq", Some("eq")),
+    ("cmp", "Eq", None),
+    ("cmp", "PartialOrd", Some("partial_cmp")),
+    ("cmp", "Ord", Some("cmp")),
+    ("hash", "Hash", Some("hash")),
 ];
 
 const D: Span = Span::DUMMY;
@@ -171,8 +176,10 @@ pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
 }
 
 /// The declared parts of a derived impl.
+#[derive(Clone)]
 struct Header {
     generics: Vec<GenericParam>,
+    where_clause: Vec<WherePredicate>,
     where_bounds: WhereBounds,
     target: TypeExpr,
     /// The types of fields that are associated types of a parameter, `T::Name`. The derived
@@ -182,10 +189,10 @@ struct Header {
 
 impl Header {
     fn new(decl: &DeriveDecl) -> Self {
-        let (name, generics, where_bounds) = match decl {
-            DeriveDecl::Struct(s) => (&s.name, &s.generics, &s.where_bounds),
-            DeriveDecl::Enum(e) => (&e.name, &e.generics, &e.where_bounds),
-            DeriveDecl::Union(u) => (&u.name, &u.generics, &u.where_bounds),
+        let (name, generics, where_clause, where_bounds) = match decl {
+            DeriveDecl::Struct(s) => (&s.name, &s.generics, &s.where_clause, &s.where_bounds),
+            DeriveDecl::Enum(e) => (&e.name, &e.generics, &e.where_clause, &e.where_bounds),
+            DeriveDecl::Union(u) => (&u.name, &u.generics, &u.where_clause, &u.where_bounds),
         };
         let mut generics = generics.clone();
         let mut args = Vec::with_capacity(generics.len());
@@ -224,6 +231,7 @@ impl Header {
         };
         Self {
             generics,
+            where_clause: where_clause.clone(),
             where_bounds: where_bounds.clone(),
             target: TypeExpr { kind, span: D },
             projections,
@@ -235,22 +243,38 @@ impl Header {
         params.any(|g| matches!(g, GenericParam::Type(_)))
     }
 
-    /// The generics and the where clause of an impl that requires `traits` of the parameters.
-    fn bounded(&self, traits: &[Vec<String>]) -> (Vec<GenericParam>, WhereBounds) {
-        let mut generics = self.generics.clone();
-        for g in &mut generics {
+    /// This header for an impl that requires `traits` of the parameters and of the projections.
+    fn bounded(&self, traits: &[Vec<String>]) -> Self {
+        let mut out = self.clone();
+        let bounds: Vec<Bound> = traits.iter().cloned().map(trait_bound).collect();
+        for g in &mut out.generics {
             if let GenericParam::Type(p) = g {
+                p.bounds.extend_from_slice(&bounds);
                 p.trait_bounds.extend_from_slice(traits);
             }
         }
-        let mut where_bounds = self.where_bounds.clone();
+        for ty in &self.projections {
+            out.where_clause.push(WherePredicate {
+                ty: ty.clone(),
+                bounds: bounds.clone(),
+            });
+        }
         for t in traits {
             let own = self.projections.iter();
             let own = own.map(|p| (p.clone(), t.clone(), Vec::new()));
-            where_bounds.traits.extend(own);
+            out.where_bounds.traits.extend(own);
         }
-        (generics, where_bounds)
+        out
     }
+}
+
+fn trait_bound(path: Vec<String>) -> Bound {
+    Bound::Trait(TraitBound {
+        path,
+        args: Vec::new(),
+        assocs: Vec::new(),
+        span: D,
+    })
 }
 
 fn self_ref_param() -> FnParam {
@@ -741,18 +765,6 @@ fn build_partial_eq_body(decl: &DeriveDecl) -> Block {
             block_of(Vec::new(), Some(chain_eq_pairs(pairs)))
         }
         DeriveDecl::Enum(e) => {
-            if e.variants.is_empty() {
-                return block_of(
-                    Vec::new(),
-                    Some(Expr {
-                        kind: ExprKind::Match {
-                            scrutinee: Box::new(path_expr(&["self"])),
-                            arms: Vec::new(),
-                        },
-                        span: D,
-                    }),
-                );
-            }
             let mut arms = Vec::with_capacity(e.variants.len() + 1);
             for v in &e.variants {
                 let (pa, ba) = variant_pat(v, "a");
@@ -985,18 +997,6 @@ fn build_ord_body(decl: &DeriveDecl, attrs: &[Attr], is_partial: bool) -> Block 
             block_of(Vec::new(), Some(chain_cmp_pairs(pairs, is_partial)))
         }
         DeriveDecl::Enum(e) => {
-            if e.variants.is_empty() {
-                return block_of(
-                    Vec::new(),
-                    Some(Expr {
-                        kind: ExprKind::Match {
-                            scrutinee: Box::new(path_expr(&["self"])),
-                            arms: Vec::new(),
-                        },
-                        span: D,
-                    }),
-                );
-            }
             let mut arms = Vec::with_capacity(e.variants.len() + 1);
             for v in &e.variants {
                 let (pa, ba) = variant_pat(v, "a");
@@ -1198,7 +1198,7 @@ impl Sema {
     /// it has generics.
     pub(crate) fn queue_derives(&mut self, mod_id: usize, item: &Item, target: Option<TypeId>) {
         let mut traits = DERIVABLE.iter();
-        if !traits.any(|(_, name)| has_derive(&item.attrs, name)) {
+        if !traits.any(|(_, name, _)| has_derive(&item.attrs, name)) {
             return;
         }
         let decl = match &item.kind {
@@ -1218,9 +1218,9 @@ impl Sema {
     pub(crate) fn synthesize_all_derived_impls(&mut self) {
         for pd in core::mem::take(&mut self.pending_derives) {
             let header = Header::new(&pd.decl);
-            for (module, name) in DERIVABLE {
+            for (module, name, method) in DERIVABLE {
                 if has_derive(&pd.attrs, name) {
-                    self.derive_impl(&pd, &header, module, name);
+                    self.derive_impl(&pd, &header, (module, name), method);
                 }
             }
         }
@@ -1228,7 +1228,13 @@ impl Sema {
 
     /// Adds the impl of the trait `name` that `pd` derives. The bounds of its parameters are the
     /// declared ones and the trait itself.
-    fn derive_impl(&mut self, pd: &PendingDerive, header: &Header, module: &str, name: &str) {
+    fn derive_impl(
+        &mut self,
+        pd: &PendingDerive,
+        header: &Header,
+        (module, name): (&str, &str),
+        method: Option<&str>,
+    ) {
         let Some(trait_id) = self.core_trait_id(module, name) else {
             return;
         };
@@ -1240,48 +1246,54 @@ impl Sema {
         let is_union = matches!(decl, DeriveDecl::Union(_));
         // A `Copy` type without type parameters is cloned by copying it.
         let by_copy = is_union || has_derive(&pd.attrs, "Copy") && !header.has_type_params();
-        let method = match name {
-            "Copy" | "Eq" => None,
-            "Clone" if by_copy => {
-                let this = Box::new(path_expr(&["self"]));
-                let kind = ExprKind::Unary {
-                    op: UnaryOp::Deref,
-                    expr: this,
-                };
-                let copy = Expr { kind, span: D };
-                Some(("clone", block_of(Vec::new(), Some(copy))))
-            }
+        let this = || {
+            let expr = Box::new(path_expr(&["self"]));
+            let op = UnaryOp::Deref;
+            let kind = ExprKind::Unary { op, expr };
+            Expr { kind, span: D }
+        };
+        let value = |e: Expr| block_of(Vec::new(), Some(e));
+        let body = match name {
+            _ if method.is_none() => None,
+            "Clone" if by_copy => Some(value(this())),
             _ if is_union => {
                 return reject(format!("`{name}` cannot be derived for unions"));
             }
-            "Clone" => Some(("clone", build_clone_body(decl))),
-            "Debug" => Some(("fmt", build_debug_body(decl))),
             "Default" => match build_default_body(decl) {
-                Some(body) => Some(("default", body)),
+                Some(body) => Some(body),
                 None => return reject(String::from("no variant is the `#[default]`")),
             },
-            "PartialEq" => Some(("eq", build_partial_eq_body(decl))),
-            "PartialOrd" => Some(("partial_cmp", build_ord_body(decl, &pd.attrs, true))),
-            "Ord" => Some(("cmp", build_ord_body(decl, &pd.attrs, false))),
-            _ => Some(("hash", build_hash_body(decl))),
+            _ if decl.is_empty() => {
+                let scrutinee = Box::new(this());
+                let arms = Vec::new();
+                let kind = ExprKind::Match { scrutinee, arms };
+                Some(value(Expr { kind, span: D }))
+            }
+            "Clone" => Some(build_clone_body(decl)),
+            "Debug" => Some(build_debug_body(decl)),
+            "PartialEq" => Some(build_partial_eq_body(decl)),
+            "PartialOrd" => Some(build_ord_body(decl, &pd.attrs, true)),
+            "Ord" => Some(build_ord_body(decl, &pd.attrs, false)),
+            _ => Some(build_hash_body(decl)),
         };
         let path = |module: &str, name: &str| -> Vec<String> {
             let segs = ["", "core", module, name];
             segs.iter().map(|&s| String::from(s)).collect()
         };
         let own = path(module, name);
-        let (generics, where_bounds) = match name {
+        let header = match name {
             // The default variant of an enum has no fields.
             "Default" if matches!(decl, DeriveDecl::Enum(_)) => header.bounded(&[]),
             "Clone" if is_union => header.bounded(&[own.clone(), path("marker", "Copy")]),
             _ => header.bounded(core::slice::from_ref(&own)),
         };
-        let items = method.map(|(method, body)| {
+        let items = method.zip(body).map(|(method, body)| {
             let (params, ret) = signature(method);
             let mut generics = Vec::new();
             if method == "hash" {
                 generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("$H"),
+                    bounds: vec![trait_bound(path("hash", "Hasher"))],
                     trait_bounds: vec![path("hash", "Hasher")],
                     trait_bound_args: Vec::new(),
                     assoc_bounds: Vec::new(),
@@ -1293,6 +1305,7 @@ impl Sema {
             let decl = FnDecl {
                 name: String::from(method),
                 generics,
+                where_clause: Vec::new(),
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
@@ -1329,11 +1342,13 @@ impl Sema {
             block: alloc::rc::Rc::new(ImplBlock {
                 is_negative: false,
                 is_default: false,
-                generics,
-                where_assoc_bounds: where_bounds.assocs,
-                where_trait_bounds: where_bounds.traits,
+                generics: header.generics,
+                where_clause: header.where_clause,
+                where_assoc_bounds: header.where_bounds.assocs,
+                where_trait_bounds: header.where_bounds.traits,
                 trait_path: Some((own, Vec::new())),
-                target: header.target.clone(),
+                trait_span: Span::DUMMY,
+                target: header.target,
                 items: items.into_iter().collect(),
                 span: D,
             }),

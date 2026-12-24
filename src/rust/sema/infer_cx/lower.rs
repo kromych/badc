@@ -156,7 +156,9 @@ impl InferCx {
         }
         scope.depth += 1;
         match &te.kind {
-            TypeExprKind::Infer => self.fresh_ty_var(),
+            TypeExprKind::Impl(_) | TypeExprKind::Dyn(_) | TypeExprKind::Infer => {
+                self.fresh_ty_var()
+            }
             TypeExprKind::Never => self.concrete(TY_NEVER),
             TypeExprKind::Tuple(elems) if elems.is_empty() => self.concrete(TY_UNIT),
             TypeExprKind::Tuple(elems) => {

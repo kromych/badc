@@ -187,7 +187,11 @@ impl Sema {
                     }
                 }
             }
-            TypeExprKind::Infer | TypeExprKind::Never | TypeExprKind::ImplTrait(_) => {}
+            TypeExprKind::Impl(_)
+            | TypeExprKind::Dyn(_)
+            | TypeExprKind::Infer
+            | TypeExprKind::Never
+            | TypeExprKind::ImplTrait(_) => {}
             TypeExprKind::DynTrait(__dt) => {
                 let DynTraitTypeExpr {
                     path,

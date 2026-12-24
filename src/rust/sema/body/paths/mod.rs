@@ -1629,6 +1629,7 @@ impl<'a> BodyChecker<'a> {
                         let no_self = !matches!(tf.params.first(), Some(FnParam::SelfParam { .. }));
                         let mut sig_gens = vec![GenericParam::Type(Box::new(TypeGenericParam {
                             name: String::from("Self"),
+                            bounds: Vec::new(),
                             default: None,
                             trait_bounds: Vec::new(),
                             trait_bound_args: Vec::new(),

@@ -40,6 +40,15 @@ impl Span {
         }
     }
 
+    /// The last `len` bytes.
+    pub fn end_of(self, len: usize) -> Span {
+        let start = self.end.saturating_sub(len as u32);
+        Span {
+            start: start.max(self.start),
+            ..self
+        }
+    }
+
     /// The span of an offset pair in a text that starts at `base`.
     pub(super) fn shifted(self, base: u32) -> Span {
         Span {

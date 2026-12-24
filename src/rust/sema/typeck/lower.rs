@@ -23,15 +23,10 @@ pub(crate) struct Lower<'a> {
     /// The function whose return type is lowered: each `impl Trait` in it is an opaque type.
     pub opaque_of: Option<DefId>,
     pub opaques: Vec<Rc<[Pred]>>,
-    /// The type that [`OPAQUE_SELF`] names.
-    opaque_self: Option<Ty>,
     /// The next path is part of an expression: if it has no arguments, all are variables, also
     /// those with defaults.
     pub in_expr: bool,
 }
-
-type PathArgs = (Vec<String>, Vec<GenericArg>);
-type AssocArg = (Vec<String>, String, TypeExpr);
 
 impl Sema {
     pub(crate) fn type_error(&self, what: &str, ty: Ty) -> RustError {
@@ -64,7 +59,6 @@ impl<'a> Lower<'a> {
             holes: None,
             opaque_of: None,
             opaques: Vec::new(),
-            opaque_self: None,
             in_expr: false,
         }
     }
@@ -122,16 +116,11 @@ impl<'a> Lower<'a> {
                 is_c_abi: is_c_abi(f.abi.as_deref()),
                 is_variadic: f.is_variadic,
             })),
-            TypeExprKind::ImplFn(fb) => {
-                return self.opaque(te.span, |s, ty, out| s.fn_bound(ty, fb, out));
+            TypeExprKind::Impl(bounds) => return self.opaque(te.span, bounds),
+            TypeExprKind::Dyn(bounds) => self.dyn_ty(bounds, te.span)?,
+            TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) | TypeExprKind::DynTrait(_) => {
+                return self.err(te.span, String::from("a type of the old type checker"));
             }
-            TypeExprKind::ImplTrait(it) => {
-                return self.opaque(te.span, |s, ty, out| {
-                    s.bounds(ty, None, &it.bounds, &it.bound_args, &it.assoc_bounds, out)?;
-                    s.where_bounds(&it.where_bounds, out)
-                });
-            }
-            TypeExprKind::DynTrait(d) => self.dyn_ty(d, te.span)?,
             TypeExprKind::Qualified(q) => {
                 let Some(path) = &q.trait_path else {
                     return self.assoc_ty(&q.self_ty, &q.assoc, &q.args, te.span);
@@ -139,17 +128,12 @@ impl<'a> Lower<'a> {
                 let self_ty = self.ty(&q.self_ty)?;
                 let trait_id = self.trait_id(path, te.span)?;
                 let args = self.trait_args(trait_id, self_ty, &q.trait_args)?;
-                let tr = TraitRef { trait_id, args };
-                let declares = self.sema.declares_assoc_type(trait_id, &q.assoc);
-                let declaring = match declares || !q.is_implied {
-                    true => declares.then_some(tr),
-                    false => self.declaring_trait(tr, &q.assoc)?,
-                };
-                let Some(tr) = declaring else {
-                    let msg = "cannot find associated type";
+                if !self.sema.declares_assoc_type(trait_id, &q.assoc) {
                     let (name, path) = (&q.assoc, path.join("::"));
+                    let msg = "cannot find associated type";
                     return self.err(te.span, alloc::format!("{msg} `{name}` in trait `{path}`"));
-                };
+                }
+                let tr = TraitRef { trait_id, args };
                 return self.projection(&tr, &q.assoc, &q.args);
             }
             TypeExprKind::Path { segs, args } => return self.path(segs, args, te.span),
@@ -165,11 +149,8 @@ impl<'a> Lower<'a> {
         te.map_or(Ok(self.sema.tys.unit), |t| self.ty(t))
     }
 
-    fn opaque(
-        &mut self,
-        span: Span,
-        bounds: impl FnOnce(&mut Self, Ty, &mut Vec<Pred>) -> Res<()>,
-    ) -> Res<Ty> {
+    /// The type of the next `impl Trait` in the item.
+    fn opaque(&mut self, span: Span, bounds: &[Bound]) -> Res<Ty> {
         let Some(def) = self.opaque_of else {
             return self.err(span, String::from("`impl Trait` is not allowed here"));
         };
@@ -178,45 +159,79 @@ impl<'a> Lower<'a> {
         let args = self.scope.generics.identity(&mut self.sema.tys);
         let kind = TyKind::Opaque(def, index as u32, args.into());
         let ty = self.sema.tys.mk(kind);
-        let outer = self.opaque_self.replace(ty);
         let mut out = Vec::new();
-        bounds(self, ty, &mut out)?;
-        self.opaque_self = outer;
+        self.bounds(ty, bounds, &mut out)?;
         self.opaques[index] = out.into();
         Ok(ty)
     }
 
-    fn dyn_ty(&mut self, d: &DynTraitTypeExpr, span: Span) -> Res<TyKind> {
-        let (principal, mut assocs) = if let Some(fb) = &d.fn_bound {
-            let params = self.list(&fb.params)?;
-            let ret = self.ret(fb.ret.as_deref())?;
-            (Principal::Fn(fb.kind, params, ret), Vec::new())
-        } else {
-            let tid = self.trait_id(&d.path, span)?;
-            // The arguments cannot mention `Self`, for which the object has no name.
-            let error = self.sema.tys.error;
-            let args = self.trait_args(tid, error, &d.args)?;
-            let mut assocs = Vec::new();
-            for (name, te) in &d.assoc_bindings {
-                assocs.push((self.sema.tys.symbol(name), self.ty(te)?));
-            }
-            let supers = self.sema.trait_info(tid)?.supers.clone();
-            for p in supers.iter() {
-                let Pred::Proj(proj, ty) = p else {
-                    continue;
-                };
-                let TyKind::Proj(_, name, _) = *self.sema.tys.kind(*proj) else {
-                    continue;
-                };
-                if !assocs.iter().any(|(n, _)| *n == name) {
-                    assocs.push((name, self.sema.tys.subst(*ty, &args)));
+    /// The type of trait objects with these bounds. Auto traits are not a part of it, unless
+    /// there is no other trait.
+    // TODO: `dyn A` and `dyn A + Send` are different types.
+    fn dyn_ty(&mut self, bounds: &[Bound], span: Span) -> Res<TyKind> {
+        let (mut principal, mut auto) = (None, None);
+        for bound in bounds {
+            let at = match bound {
+                Bound::Fn(f) => f.span,
+                Bound::Trait(t) => {
+                    let id = self.trait_id(&t.path, t.span)?;
+                    if self.sema.traits[id.0 as usize].decl.is_auto {
+                        auto.get_or_insert(bound);
+                        continue;
+                    }
+                    t.span
                 }
+                Bound::MaybeUnsized => {
+                    let msg = "`?Trait` is not permitted in trait object types";
+                    return self.err(span, String::from(msg));
+                }
+            };
+            if principal.replace(bound).is_some() {
+                let msg = "only auto traits can be used as additional traits in a trait object";
+                return self.err(at, String::from(msg));
             }
-            (Principal::Trait(tid, args[1..].to_vec()), assocs)
+        }
+        let (principal, mut assocs) = match principal.or(auto) {
+            Some(Bound::Fn(fb)) => {
+                let params = self.list(&fb.params)?;
+                let ret = self.ret(fb.ret.as_deref())?;
+                (Principal::Fn(fb.kind, params, ret), Vec::new())
+            }
+            Some(Bound::Trait(t)) => self.principal(t)?,
+            _ => (Principal::None, Vec::new()),
         };
         let tys = &self.sema.tys;
         assocs.sort_by(|a, b| tys.name(a.0).cmp(tys.name(b.0)));
         Ok(TyKind::Dyn(Rc::new(DynTy { principal, assocs })))
+    }
+
+    /// The principal trait of a trait object, and the associated types that it fixes.
+    fn principal(&mut self, t: &TraitBound) -> Res<(Principal, Vec<(Symbol, Ty)>)> {
+        let tid = self.trait_id(&t.path, t.span)?;
+        // The arguments cannot mention `Self`, for which the object has no name.
+        let error = self.sema.tys.error;
+        let args = self.trait_args(tid, error, &t.args)?;
+        let mut assocs = Vec::new();
+        for a in &t.assocs {
+            let AssocConstraintKind::Is(te) = &a.kind else {
+                let msg = "associated type bounds are not allowed in `dyn` types";
+                return self.err(a.span, String::from(msg));
+            };
+            assocs.push((self.sema.tys.symbol(&a.name), self.ty(te)?));
+        }
+        let supers = self.sema.trait_info(tid)?.supers.clone();
+        for p in supers.iter() {
+            let Pred::Proj(proj, ty) = p else {
+                continue;
+            };
+            let TyKind::Proj(_, name, _) = *self.sema.tys.kind(*proj) else {
+                continue;
+            };
+            if !assocs.iter().any(|(n, _)| *n == name) {
+                assocs.push((name, self.sema.tys.subst(*ty, &args)));
+            }
+        }
+        Ok((Principal::Trait(tid, args[1..].to_vec()), assocs))
     }
 
     pub fn trait_id(&self, path: &[String], span: Span) -> Res<TraitId> {
@@ -224,7 +239,7 @@ impl<'a> Lower<'a> {
             Some(t) => Ok(t),
             None => self.err(
                 span,
-                alloc::format!("cannot find trait `{}`", path.join("::")),
+                alloc::format!("cannot find trait `{}` in this scope", path.join("::")),
             ),
         }
     }
@@ -346,15 +361,18 @@ impl<'a> Lower<'a> {
             }
             _ => {}
         }
-        let value = if crate::rust::next() {
-            self.sema.expr_value(e, ty, Rc::clone(&self.scope))?
-        } else {
-            let self_ty = self.scope.self_ty;
-            let self_ty = self_ty.and_then(|t| self.sema.type_id_of(t).ok());
-            let mod_id = self.scope.mod_id;
-            self.sema.eval_const_expr(e, Some(ty), mod_id, self_ty)?.0
-        };
-        match value.as_i128() {
+        if crate::rust::next() {
+            let c = self.sema.type_const(e, ty, &self.scope)?;
+            return match self.holes {
+                Some(_) => self.sema.evaluated(c),
+                None => Ok(c),
+            };
+        }
+        let self_ty = self.scope.self_ty;
+        let self_ty = self_ty.and_then(|t| self.sema.type_id_of(t).ok());
+        let mod_id = self.scope.mod_id;
+        let value = self.sema.eval_const_expr(e, Some(ty), mod_id, self_ty)?;
+        match value.0.as_i128() {
             Some(v) => Ok(Const::Value(v)),
             None => self.err(e.span, String::from("the constant is not an integer")),
         }
@@ -365,11 +383,6 @@ impl<'a> Lower<'a> {
         if let [name] = segs {
             if name == "Self" {
                 return self.self_ty(span);
-            }
-            if name == OPAQUE_SELF
-                && let Some(t) = self.opaque_self
-            {
-                return Ok(t);
             }
             if let Some(Arg::Ty(t)) = self.find_param(name) {
                 return Ok(t);
@@ -388,18 +401,18 @@ impl<'a> Lower<'a> {
             return self.nominal(gid, args);
         }
         if self.sema.resolve_trait_path(segs, mod_id).is_some() {
-            let d = DynTraitTypeExpr {
+            let bound = Bound::Trait(TraitBound {
                 path: segs.to_vec(),
                 args: args.to_vec(),
-                assoc_bindings: Vec::new(),
-                fn_bound: None,
-            };
-            let kind = self.dyn_ty(&d, span)?;
+                assocs: Vec::new(),
+                span,
+            });
+            let kind = self.dyn_ty(&[bound], span)?;
             return Ok(self.sema.tys.mk(kind));
         }
         self.err(
             span,
-            alloc::format!("cannot find type `{}`", segs.join("::")),
+            alloc::format!("cannot find type `{}` in this scope", segs.join("::")),
         )
     }
 
@@ -429,94 +442,99 @@ impl<'a> Lower<'a> {
         span: Span,
     ) -> Res<Ty> {
         let ty = self.ty(owner)?;
-        if owner.as_ident() == Some("Self")
+        let Some(of) = owner.as_ident() else {
+            return self.err(span, String::from("ambiguous associated type"));
+        };
+        let at = match args.is_empty() {
+            true => span.end_of(name.len()),
+            false => span,
+        };
+        let mut found = Vec::new();
+        if of == "Self"
             && let Some(tr) = self.scope.self_trait.clone()
-            && let Some(tr) = self.declaring_trait(tr, name)?
         {
-            return self.projection(&tr, name, args);
+            found = self.declaring(&tr, name)?;
         }
-        for decls in self.scope.bounds.clone().iter().rev() {
-            let own = decls.generics.iter().filter_map(|gp| match gp {
-                GenericParam::Type(p) if owner.as_ident() == Some(&p.name) => Some(p),
-                _ => None,
-            });
-            for p in own {
-                if let (Some(fb), "Output") = (&p.fn_bound, name) {
-                    return self.ret(fb.ret.as_deref());
+        for decls in self.scope.bounds.clone().iter() {
+            for bound in decls.bounds_of(of) {
+                let b = match bound {
+                    Bound::Trait(b) => b,
+                    Bound::Fn(fb) if name == "Output" => return self.ret(fb.ret.as_deref()),
+                    _ => continue,
+                };
+                // `trait_id` reports the traits that do not exist.
+                let Some(trait_id) = self.sema.resolve_trait_path(&b.path, decls.mod_id) else {
+                    continue;
+                };
+                let mut supers = self.sema.collect_supertraits(trait_id).into_iter();
+                if !supers.any(|t| self.sema.declares_assoc_type(t, name)) {
+                    continue;
                 }
-                for (path, targs) in p.declared_bounds() {
-                    if let Some(tr) = self.bound_with(ty, path, targs, name, decls.mod_id)? {
-                        return self.projection(&tr, name, args);
+                let targs = self.trait_args(trait_id, ty, &b.args)?;
+                let tr = TraitRef {
+                    trait_id,
+                    args: targs,
+                };
+                for tr in self.declaring(&tr, name)? {
+                    if !found.contains(&tr) {
+                        found.push(tr);
                     }
                 }
             }
-            for (lhs, path, targs) in &decls.where_bounds.traits {
-                if owner.as_ident().is_some()
-                    && lhs.as_ident() == owner.as_ident()
-                    && let Some(tr) = self.bound_with(ty, path, targs, name, decls.mod_id)?
-                {
-                    return self.projection(&tr, name, args);
-                }
+        }
+        match &found[..] {
+            [tr] => self.projection(tr, name, args),
+            [] => {
+                let msg = alloc::format!("associated type `{name}` not found for `{of}`");
+                self.err(at, msg)
+            }
+            _ => {
+                let msg = alloc::format!("ambiguous associated type `{name}` in bounds of `{of}`");
+                self.err(span, msg)
             }
         }
-        let msg = alloc::format!(
-            "ambiguous associated type `{}::{name}`",
-            self.sema.show_ty(ty)
-        );
-        self.err(span, msg)
     }
 
-    /// The bound `ty: path<args>` or a supertrait of it, if that declares the type `name`.
-    fn bound_with(
-        &mut self,
-        ty: Ty,
-        path: &[String],
-        args: &[GenericArg],
-        name: &str,
-        mod_id: usize,
-    ) -> Res<Option<TraitRef>> {
-        let Some(trait_id) = self.sema.resolve_trait_path(path, mod_id) else {
-            return Ok(None);
-        };
-        let supers = self.sema.collect_supertraits(trait_id);
-        if !supers
-            .iter()
-            .any(|&t| self.sema.declares_assoc_type(t, name))
-        {
-            return Ok(None);
+    /// `tr` and those of its supertraits that declare the associated type `name`.
+    pub fn declaring(&mut self, tr: &TraitRef, name: &str) -> Res<Vec<TraitRef>> {
+        let mut found = Vec::new();
+        if self.sema.declares_assoc_type(tr.trait_id, name) {
+            found.push(tr.clone());
         }
-        let args = self.trait_args(trait_id, ty, args)?;
-        self.declaring_trait(TraitRef { trait_id, args }, name)
+        let name = self.sema.tys.symbol(name);
+        for sup in self.sema.supers_with(tr.trait_id, name)?.iter() {
+            let sup = TraitRef {
+                trait_id: sup.trait_id,
+                args: self.sema.tys.subst_args(&sup.args, &tr.args).into(),
+            };
+            if !found.contains(&sup) {
+                found.push(sup);
+            }
+        }
+        Ok(found)
     }
 
-    /// `tr` or the supertrait of it that declares the associated type `name`.
-    pub fn declaring_trait(&mut self, tr: TraitRef, name: &str) -> Res<Option<TraitRef>> {
-        let mut open = alloc::vec![tr];
-        let mut seen = 0;
-        while seen < open.len() {
-            let tr = open[seen].clone();
-            seen += 1;
-            if self.sema.declares_assoc_type(tr.trait_id, name) {
-                return Ok(Some(tr));
+    /// The trait whose associated type the constraint `name` of a bound with `tr` means: `tr`
+    /// itself or its only supertrait that declares it.
+    fn constrained(&mut self, tr: &TraitRef, name: &str, span: Span) -> Res<TraitRef> {
+        let found = self.declaring(tr, name)?;
+        match &found[..] {
+            [first, rest @ ..] if rest.is_empty() || first.trait_id == tr.trait_id => {
+                Ok(first.clone())
             }
-            let supers = self.sema.collect_supertraits(tr.trait_id);
-            if !supers
-                .iter()
-                .any(|&t| self.sema.declares_assoc_type(t, name))
-            {
-                continue;
-            }
-            let supers = self.sema.trait_info(tr.trait_id)?.supers.clone();
-            for p in supers.iter() {
-                if let Pred::Trait(_) = p
-                    && let Pred::Trait(sup) = p.subst(&mut self.sema.tys, &tr.args)
-                    && !open.contains(&sup)
-                {
-                    open.push(sup);
-                }
+            found => {
+                let of = self.sema.name_of(Name::Trait(tr.trait_id));
+                self.err(
+                    span,
+                    match found.is_empty() {
+                        true => alloc::format!("associated type `{name}` not found for `{of}`"),
+                        false => {
+                            alloc::format!("ambiguous associated type `{name}` in bounds of `{of}`")
+                        }
+                    },
+                )
             }
         }
-        Ok(None)
     }
 
     /// The associated type `name` of `tr`, with its own arguments.
@@ -541,43 +559,32 @@ impl<'a> Lower<'a> {
         Ok(self.sema.tys.mk(TyKind::Proj(tr.trait_id, name, args)))
     }
 
-    pub fn param_bounds(&mut self, ty: Ty, p: &TypeGenericParam, out: &mut Vec<Pred>) -> Res<()> {
-        let (traits, args) = (&p.trait_bounds, &p.trait_bound_args);
-        self.bounds(ty, p.fn_bound.as_ref(), traits, args, &p.assoc_bounds, out)
-    }
-
-    /// Adds the bounds of `ty` that a declaration lists.
-    pub fn bounds(
+    /// Adds what the bounds of `ty` demand.
+    pub fn bounds<'b>(
         &mut self,
         ty: Ty,
-        fn_bound: Option<&FnBound>,
-        traits: &[Vec<String>],
-        with_args: &[PathArgs],
-        assocs: &[AssocArg],
+        bounds: impl IntoIterator<Item = &'b Bound>,
         out: &mut Vec<Pred>,
     ) -> Res<()> {
-        if let Some(fb) = fn_bound {
-            self.fn_bound(ty, fb, out)?;
-        }
-        let plain = traits
-            .iter()
-            .filter(|p| with_args.iter().all(|(q, _)| q != *p));
-        let plain = plain.map(|p| (p, &[][..]));
-        for (path, args) in with_args.iter().map(|(p, a)| (p, &a[..])).chain(plain) {
-            if path.last().is_some_and(|s| s == "?Sized") {
-                continue;
-            }
-            let trait_id = self.trait_id(path, Span::DUMMY)?;
-            let args = self.trait_args(trait_id, ty, args)?;
+        for bound in bounds {
+            let b = match bound {
+                Bound::Trait(b) => b,
+                Bound::Fn(fb) => {
+                    self.fn_bound(ty, fb, out)?;
+                    continue;
+                }
+                Bound::MaybeUnsized => continue,
+            };
+            let trait_id = self.trait_id(&b.path, b.span)?;
+            let args = self.trait_args(trait_id, ty, &b.args)?;
             let tr = TraitRef { trait_id, args };
-            for (_, name, te) in assocs.iter().filter(|(p, ..)| p == path) {
-                let bound = self.ty(te)?;
-                let Some(tr) = self.declaring_trait(tr.clone(), name)? else {
-                    let msg = alloc::format!("associated type `{name}` not found for the trait");
-                    return self.err(te.span, msg);
-                };
-                let proj = self.projection(&tr, name, &[])?;
-                out.push(Pred::Proj(proj, bound));
+            for a in &b.assocs {
+                let of = self.constrained(&tr, &a.name, a.span)?;
+                let proj = self.projection(&of, &a.name, &a.args)?;
+                match &a.kind {
+                    AssocConstraintKind::Is(te) => out.push(Pred::Proj(proj, self.ty(te)?)),
+                    AssocConstraintKind::Bounds(list) => self.bounds(proj, list, out)?,
+                }
             }
             out.push(Pred::Trait(tr));
         }
@@ -611,39 +618,6 @@ impl<'a> Lower<'a> {
             }
             .into_pred(),
         );
-        Ok(())
-    }
-
-    pub fn where_bounds(&mut self, w: &WhereBounds, out: &mut Vec<Pred>) -> Res<()> {
-        for (i, (lhs, path, args)) in w.traits.iter().enumerate() {
-            let ty = self.ty(lhs)?;
-            if let ([name], [GenericArg::Type(te)]) = (&path[..], &args[..])
-                && name == "$fn"
-                && let TypeExprKind::ImplFn(fb) = &te.kind
-            {
-                self.fn_bound(ty, fb, out)?;
-                continue;
-            }
-            let same = |(l, p, _, _): &&(TypeExpr, Vec<String>, String, TypeExpr)| {
-                p == path && l.span == lhs.span
-            };
-            let first = w.traits[..i]
-                .iter()
-                .all(|(l, p, _)| p != path || l.span != lhs.span);
-            let assocs: Vec<AssocArg> = w
-                .assocs
-                .iter()
-                .filter(same)
-                .filter(|_| first)
-                .map(|(_, p, n, t)| (p.clone(), n.clone(), t.clone()))
-                .collect();
-            let path = [path.clone()];
-            let args: &[PathArgs] = &match args.is_empty() {
-                true => Vec::new(),
-                false => alloc::vec![(path[0].clone(), args.clone())],
-            };
-            self.bounds(ty, None, &path, args, &assocs, out)?;
-        }
         Ok(())
     }
 }

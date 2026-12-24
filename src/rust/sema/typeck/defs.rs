@@ -75,12 +75,25 @@ impl Generics {
     }
 }
 
-/// The bounds that one declaration writes, and the module that they are in.
+/// The parameters and the bounds that one declaration writes, and the module that they are in.
 #[derive(Debug, Clone)]
 pub(crate) struct BoundDecls {
     pub mod_id: usize,
     pub generics: Vec<GenericParam>,
-    pub where_bounds: WhereBounds,
+    pub where_clause: Vec<WherePredicate>,
+}
+
+impl BoundDecls {
+    /// The bounds of the type that is only the name `name`, a parameter or `Self`.
+    pub fn bounds_of(&self, name: &str) -> impl Iterator<Item = &Bound> {
+        let params = self.generics.iter().filter_map(move |gp| match gp {
+            GenericParam::Type(p) if p.name == name => Some(&p.bounds),
+            _ => None,
+        });
+        let clause = self.where_clause.iter();
+        let clause = clause.filter(move |w| w.ty.as_ident() == Some(name));
+        params.chain(clause.map(|w| &w.bounds)).flatten()
+    }
 }
 
 /// What the names in a type refer to.
@@ -218,9 +231,10 @@ pub(crate) struct DefTable {
     infos: Queries<DefId, Rc<DefInfo>>,
     adts: Queries<AdtId, Rc<AdtInfo>>,
     adt_preds: HashMap<AdtId, Rc<[Pred]>>,
-    traits: HashMap<TraitId, Rc<TraitInfo>>,
-    trait_impls: HashMap<usize, Option<Rc<ImplInfo>>>,
-    inherent_impls: HashMap<usize, Option<Rc<ImplInfo>>>,
+    traits: Queries<TraitId, Rc<TraitInfo>>,
+    supers_with: Queries<(TraitId, Symbol), Rc<[TraitRef]>>,
+    trait_impls: Queries<usize, Rc<ImplInfo>>,
+    inherent_impls: Queries<usize, Rc<ImplInfo>>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
     assoc_bounds: HashMap<(TraitId, Symbol), Rc<[Pred]>>,
     /// The impls of a trait. The impls of other types, by the head of `Self`.
@@ -245,6 +259,16 @@ pub(crate) struct DefTable {
 }
 
 pub(crate) type Res<T> = Result<T, RustError>;
+
+/// The error of a definition whose kind has no signature or no fields.
+fn no_item() -> RustError {
+    RustError::new(Phase::Sema, Span::DUMMY, "the item has no such declaration")
+}
+
+fn impl_cycle(block: &ImplBlock) -> RustError {
+    let message = "cycle detected when computing the header of the impl";
+    RustError::new(Phase::Sema, block.span, message)
+}
 
 impl Sema {
     pub(crate) fn def_id(&mut self, def: Def) -> DefId {
@@ -463,7 +487,8 @@ impl Sema {
         for gp in &decls.generics {
             let (name, konst, is_sized) = match gp {
                 GenericParam::Type(p) => {
-                    let may_be_unsized = p.may_be_unsized(&decls.where_bounds.traits);
+                    let mut bounds = decls.bounds_of(&p.name);
+                    let may_be_unsized = bounds.any(|b| matches!(b, Bound::MaybeUnsized));
                     (&p.name, None, !may_be_unsized)
                 }
                 GenericParam::Const(p) => (&p.name, Some(&p.ty), true),
@@ -542,7 +567,7 @@ impl Sema {
             Def::Alias(gid) => {
                 let decl = Rc::clone(&self.generic_types[gid.0 as usize]);
                 let GenericTypeKind::Alias(ty) = &decl.kind else {
-                    return Err(self.bad_impl());
+                    return Err(no_item());
                 };
                 let scope = self.type_scope(gid)?;
                 self.alias_info(id, &scope, ty)
@@ -558,13 +583,13 @@ impl Sema {
                 self.decl_info(id, &tpl.decl, &Scope::default(), tpl.mod_id)
             }
             Def::Inherent(idx, item) => {
-                let imp = self.inherent_impl(idx).ok_or_else(|| self.bad_impl())?;
+                let imp = self.inherent_impl(idx)?;
                 let tpl = &self.generic_impls[idx];
                 let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
                 self.impl_item_info(id, &block.items[item as usize], &imp.scope, mod_id)
             }
             Def::ImplItem(idx, item) => {
-                let imp = self.trait_impl(idx).ok_or_else(|| self.bad_impl())?;
+                let imp = self.trait_impl(idx)?;
                 let tpl = &self.trait_impls[idx];
                 let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
                 self.impl_item_info(id, &block.items[item as usize], &imp.scope, mod_id)
@@ -576,14 +601,14 @@ impl Sema {
                 match &decl.items[item as usize] {
                     TraitItem::Fn(decl) => self.decl_info(id, decl, &tr.scope, mod_id),
                     TraitItem::Const { ty, .. } => self.value_info(&tr.scope, ty),
-                    TraitItem::Type { .. } => Err(self.bad_impl()),
+                    TraitItem::Type { .. } => Err(no_item()),
                 }
             }
             Def::Builtin(class, item) => {
                 let (decl, mod_id) = (self.builtin_decl(class), self.core_mod_id.unwrap_or(0));
                 let scope = self.trait_scope(&decl, mod_id, None)?;
                 let TraitItem::Fn(f) = &decl.items[item as usize] else {
-                    return Err(self.bad_impl());
+                    return Err(no_item());
                 };
                 self.decl_info(id, f, &scope, mod_id)
             }
@@ -622,17 +647,13 @@ impl Sema {
                 let bounds = BoundDecls {
                     mod_id,
                     generics: a.generics.clone(),
-                    where_bounds: WhereBounds::default(),
+                    where_clause: a.where_clause.clone(),
                 };
                 let scope = self.extend_scope(scope, bounds, true)?;
                 self.alias_info(id, &scope, &a.ty)
             }
-            _ => Err(self.bad_impl()),
+            _ => Err(no_item()),
         }
-    }
-
-    fn bad_impl(&self) -> RustError {
-        self.type_error("the item cannot be resolved", self.tys.error)
     }
 
     fn decl_info(
@@ -701,10 +722,7 @@ impl Sema {
         let bounds = BoundDecls {
             mod_id,
             generics: decl.generics.clone(),
-            where_bounds: WhereBounds {
-                assocs: decl.where_assoc_bounds.clone(),
-                traits: decl.where_trait_bounds.clone(),
-            },
+            where_clause: decl.where_clause.clone(),
         };
         self.extend_scope(outer, bounds, true)
     }
@@ -722,39 +740,96 @@ impl Sema {
             for gp in &decls.generics {
                 if let GenericParam::Type(p) = gp {
                     let ty = lower.param(&p.name, p.span)?;
-                    lower.param_bounds(ty, p, &mut out)?;
+                    lower.bounds(ty, &p.bounds, &mut out)?;
                 }
             }
-            lower.where_bounds(&decls.where_bounds, &mut out)?;
+            for w in &decls.where_clause {
+                let ty = lower.ty(&w.ty)?;
+                lower.bounds(ty, &w.bounds, &mut out)?;
+            }
         }
         Ok(out.into())
     }
 
     pub(crate) fn trait_info(&mut self, tid: TraitId) -> Res<Rc<TraitInfo>> {
-        if let Some(t) = self.defs.traits.get(&tid) {
-            return Ok(Rc::clone(t));
-        }
+        let cycle = |s: &Self| {
+            let decl = &s.traits[tid.0 as usize].decl;
+            let message = alloc::format!(
+                "cycle detected when computing the super clauses of `{}`",
+                decl.name
+            );
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        self.query(
+            |s| &mut s.defs.traits,
+            tid,
+            cycle,
+            |s| {
+                let tpl = &s.traits[tid.0 as usize];
+                let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));
+                let scope = s.trait_scope(&decl, mod_id, Some(tid))?;
+                let mut supers = Vec::new();
+                let mut lower = Lower::new(s, &scope);
+                let self_ty = lower.self_ty(decl.span)?;
+                lower.bounds(self_ty, decl.self_bounds(), &mut supers)?;
+                Ok(Rc::new(TraitInfo {
+                    generics: Rc::clone(&scope.generics),
+                    supers: supers.into(),
+                    scope,
+                }))
+            },
+        )
+    }
+
+    /// The supertraits of `tid`, of any depth, that declare the associated type `name`, in the
+    /// parameters of `tid`. Only the bounds that lead to one are lowered, as the arguments of a
+    /// supertrait can name the associated types of another.
+    pub(super) fn supers_with(&mut self, tid: TraitId, name: Symbol) -> Res<Rc<[TraitRef]>> {
+        let cycle = |s: &Self| {
+            let decl = &s.traits[tid.0 as usize].decl;
+            let message = alloc::format!(
+                "cycle detected when computing the super traits of `{}` with associated type name \
+                 `{}`",
+                decl.name,
+                s.tys.name(name)
+            );
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        self.query(
+            |s| &mut s.defs.supers_with,
+            (tid, name),
+            cycle,
+            |s| s.find_supers_with(tid, name),
+        )
+    }
+
+    fn find_supers_with(&mut self, tid: TraitId, name: Symbol) -> Res<Rc<[TraitRef]>> {
         let tpl = &self.traits[tid.0 as usize];
         let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));
-        let scope = self.trait_scope(&decl, mod_id, Some(tid))?;
-        let mut supers = Vec::new();
-        let mut lower = Lower::new(self, &scope);
-        let self_ty = lower.self_ty(decl.span)?;
-        lower.bounds(
-            self_ty,
-            decl.supertrait_fn_bound.as_ref(),
-            &decl.supertraits,
-            &decl.supertrait_bound_args,
-            &decl.supertrait_assocs,
-            &mut supers,
-        )?;
-        let info = Rc::new(TraitInfo {
-            generics: Rc::clone(&scope.generics),
-            supers: supers.into(),
-            scope,
-        });
-        self.defs.traits.insert(tid, Rc::clone(&info));
-        Ok(info)
+        let name = String::from(self.tys.name(name));
+        let mut found = Vec::new();
+        for bound in decl.self_bounds() {
+            let Bound::Trait(b) = bound else {
+                continue;
+            };
+            let Some(trait_id) = self.resolve_trait_path(&b.path, mod_id) else {
+                continue;
+            };
+            let mut supers = self.collect_supertraits(trait_id).into_iter();
+            if !supers.any(|t| self.declares_assoc_type(t, &name)) {
+                continue;
+            }
+            let scope = self.trait_scope(&decl, mod_id, Some(tid))?;
+            let mut lower = Lower::new(self, &scope);
+            let self_ty = lower.self_ty(decl.span)?;
+            let args = lower.trait_args(trait_id, self_ty, &b.args)?;
+            for tr in lower.declaring(&TraitRef { trait_id, args }, &name)? {
+                if !found.contains(&tr) {
+                    found.push(tr);
+                }
+            }
+        }
+        Ok(found.into())
     }
 
     fn trait_scope(
@@ -781,7 +856,7 @@ impl Sema {
         let bounds = BoundDecls {
             mod_id,
             generics: decl.generics.clone(),
-            where_bounds: decl.where_bounds.clone(),
+            where_clause: decl.where_clause.clone(),
         };
         let mut scope = Scope::clone(&*self.extend_scope(&outer, bounds, false)?);
         scope.self_trait = tid.map(|trait_id| TraitRef {
@@ -803,9 +878,8 @@ impl Sema {
             let TraitItem::Type {
                 name: n,
                 generics,
-                fn_bound,
-                trait_bound_args,
-                assoc_bounds,
+                bounds,
+                where_clause,
                 ..
             } = item
             else {
@@ -814,23 +888,15 @@ impl Sema {
             if n != self.tys.name(name) {
                 continue;
             }
-            let bounds = BoundDecls {
+            let decls = BoundDecls {
                 mod_id: info.scope.mod_id,
                 generics: generics.clone(),
-                where_bounds: WhereBounds::default(),
+                where_clause: where_clause.clone(),
             };
-            let scope = self.extend_scope(&info.scope, bounds, true)?;
+            let scope = self.extend_scope(&info.scope, decls, true)?;
             let args = scope.generics.identity(&mut self.tys);
             let ty = self.tys.mk(TyKind::Proj(tid, name, args.into()));
-            let mut lower = Lower::new(self, &scope);
-            lower.bounds(
-                ty,
-                fn_bound.as_deref(),
-                &[],
-                trait_bound_args,
-                assoc_bounds,
-                &mut out,
-            )?;
+            Lower::new(self, &scope).bounds(ty, bounds, &mut out)?;
         }
         let out: Rc<[Pred]> = out.into();
         self.defs.assoc_bounds.insert((tid, name), Rc::clone(&out));
@@ -842,14 +908,15 @@ impl Sema {
         mod_id: usize,
         block: &ImplBlock,
         tid: Option<TraitId>,
-    ) -> Res<ImplInfo> {
+    ) -> Res<Rc<ImplInfo>> {
+        if let (None, Some((path, _))) = (tid, &block.trait_path) {
+            let message = alloc::format!("cannot find trait `{}` in this scope", path.join("::"));
+            return Err(RustError::new(Phase::Sema, block.trait_span, message));
+        }
         let bounds = BoundDecls {
             mod_id,
             generics: block.generics.clone(),
-            where_bounds: WhereBounds {
-                assocs: block.where_assoc_bounds.clone(),
-                traits: block.where_trait_bounds.clone(),
-            },
+            where_clause: block.where_clause.clone(),
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
         let self_ty = Lower::new(self, &scope).ty(&block.target)?;
@@ -862,39 +929,37 @@ impl Sema {
         }
         let scope = Rc::new(scope);
         let preds = self.preds_of(&scope)?;
-        Ok(ImplInfo {
+        Ok(Rc::new(ImplInfo {
             generics: Rc::clone(&scope.generics),
             trait_ref: scope.self_trait.clone(),
             self_ty,
             preds,
             scope,
-        })
+        }))
     }
 
-    /// The header of the trait impl `idx`, unless it is invalid.
-    pub(crate) fn trait_impl(&mut self, idx: usize) -> Option<Rc<ImplInfo>> {
-        if let Some(i) = self.defs.trait_impls.get(&idx) {
-            return i.clone();
-        }
+    /// The header of the trait impl `idx`.
+    pub(crate) fn trait_impl(&mut self, idx: usize) -> Res<Rc<ImplInfo>> {
         let tpl = &self.trait_impls[idx];
         let (mod_id, tid, block) = (tpl.mod_id, tpl.trait_id, Rc::clone(&tpl.block));
-        // An impl can need itself only through a cycle that no type satisfies.
-        self.defs.trait_impls.insert(idx, None);
-        let info = tid.and_then(|t| self.impl_info(mod_id, &block, Some(t)).ok());
-        let info = info.map(Rc::new);
-        self.defs.trait_impls.insert(idx, info.clone());
-        info
+        self.query(
+            |s| &mut s.defs.trait_impls,
+            idx,
+            |_| impl_cycle(&block),
+            |s| s.impl_info(mod_id, &block, tid),
+        )
     }
 
-    pub(crate) fn inherent_impl(&mut self, idx: usize) -> Option<Rc<ImplInfo>> {
-        if let Some(i) = self.defs.inherent_impls.get(&idx) {
-            return i.clone();
-        }
+    /// The header of the inherent impl `idx`.
+    pub(crate) fn inherent_impl(&mut self, idx: usize) -> Res<Rc<ImplInfo>> {
         let tpl = &self.generic_impls[idx];
         let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
-        let info = self.impl_info(mod_id, &block, None).ok().map(Rc::new);
-        self.defs.inherent_impls.insert(idx, info.clone());
-        info
+        self.query(
+            |s| &mut s.defs.inherent_impls,
+            idx,
+            |_| impl_cycle(&block),
+            |s| s.impl_info(mod_id, &block, None),
+        )
     }
 
     /// The type that the trait impl `idx` gives `name`, in the parameters of the impl followed
@@ -909,9 +974,8 @@ impl Sema {
     }
 
     fn make_impl_assoc(&mut self, idx: usize, name: Symbol) -> Option<Ty> {
-        let info = self.trait_impl(idx)?;
-        let tpl = &self.trait_impls[idx];
-        let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
+        let info = self.trait_impl(idx).ok()?;
+        let block = Rc::clone(&self.trait_impls[idx].block);
         let is_it = |it: &Item| match &it.kind {
             ItemKind::TypeAlias(a) => a.name == self.tys.name(name),
             _ => false,
@@ -935,7 +999,7 @@ impl Sema {
         let bounds = BoundDecls {
             mod_id: tr.scope.mod_id,
             generics,
-            where_bounds: WhereBounds::default(),
+            where_clause: Vec::new(),
         };
         let scope = self.extend_scope(&tr.scope, bounds, true).ok()?;
         let ty = Lower::new(self, &scope).ty(default).ok()?;
@@ -992,7 +1056,9 @@ impl Sema {
         head: Option<Head>,
         is_literal: bool,
     ) -> Vec<usize> {
-        for idx in self.defs.by_trait_len..self.trait_impls.len() {
+        while self.defs.by_trait_len < self.trait_impls.len() {
+            let idx = self.defs.by_trait_len;
+            self.defs.by_trait_len += 1;
             let is_closure = |t: &TypeId| self.closures.contains_key(t);
             let tpl = &self.trait_impls[idx];
             let (Some(tid), false) = (
@@ -1001,7 +1067,7 @@ impl Sema {
             ) else {
                 continue;
             };
-            let Some(info) = self.trait_impl(idx) else {
+            let Ok(info) = self.trait_impl(idx) else {
                 continue;
             };
             // An impl for `F: FnPtr` is one for function pointers.
@@ -1020,7 +1086,6 @@ impl Sema {
                 None => entry.0.push(idx),
             }
         }
-        self.defs.by_trait_len = self.trait_impls.len();
         let Some((blanket, heads)) = self.defs.by_trait.get(&tid) else {
             return Vec::new();
         };
@@ -1070,11 +1135,11 @@ impl Sema {
         let bounds = BoundDecls {
             mod_id: decl.mod_id,
             generics: decl.generics.clone(),
-            where_bounds: match &decl.kind {
-                GenericTypeKind::Struct(d) => d.where_bounds.clone(),
-                GenericTypeKind::Enum(d) => d.where_bounds.clone(),
-                GenericTypeKind::Union(d) => d.where_bounds.clone(),
-                _ => WhereBounds::default(),
+            where_clause: match &decl.kind {
+                GenericTypeKind::Struct(d) => d.where_clause.clone(),
+                GenericTypeKind::Enum(d) => d.where_clause.clone(),
+                GenericTypeKind::Union(d) => d.where_clause.clone(),
+                _ => Vec::new(),
             },
         };
         let scope = self.extend_scope(&Scope::default(), bounds, false)?;
@@ -1120,7 +1185,7 @@ impl Sema {
             AdtId::Generic(gid) => Some(&self.generic_types[gid.0 as usize]),
             AdtId::Plain(tid) => self.plain_types.get(&tid),
         };
-        decl.cloned().ok_or_else(|| self.bad_impl())
+        decl.cloned().ok_or_else(no_item)
     }
 
     pub(crate) fn is_packed_adt(&self, id: AdtId) -> bool {
@@ -1133,7 +1198,7 @@ impl Sema {
             GenericTypeKind::Struct(_) => AdtKind::Struct,
             GenericTypeKind::Union(_) => AdtKind::Union,
             GenericTypeKind::Enum(_) => AdtKind::Enum,
-            _ => return Err(self.bad_impl()),
+            _ => return Err(no_item()),
         };
         let mut variants = Vec::new();
         for v in decl.variants() {

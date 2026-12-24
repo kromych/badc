@@ -25,6 +25,7 @@ enum Slot {
 enum Undo {
     Ty(u32, VarKind),
     Const(u32),
+    Projected(Ty),
 }
 
 /// The variables of one body and what they stand for.
@@ -33,6 +34,9 @@ pub(crate) struct Infer {
     vars: Vec<Slot>,
     consts: Vec<Option<Const>>,
     undo: Vec<Undo>,
+    /// The types of the projections that were normalized, each with its variables resolved as
+    /// they were. What they need is among the obligations since then.
+    projected: HashMap<Ty, Ty>,
 }
 
 #[derive(Clone, Copy)]
@@ -200,10 +204,21 @@ impl Infer {
             match u {
                 Undo::Ty(i, kind) => self.vars[i as usize] = Slot::Free(kind),
                 Undo::Const(i) => self.consts[i as usize] = None,
+                Undo::Projected(ty) => _ = self.projected.remove(&ty),
             }
         }
         self.vars.truncate(s.vars);
         self.consts.truncate(s.consts);
+    }
+
+    /// The type that [`Self::set_projected`] gave the projection `ty`.
+    pub fn projected(&self, ty: Ty) -> Option<Ty> {
+        self.projected.get(&ty).copied()
+    }
+
+    pub fn set_projected(&mut self, ty: Ty, to: Ty) {
+        self.projected.insert(ty, to);
+        self.undo.push(Undo::Projected(ty));
     }
 
     pub fn shallow(&self, tys: &TyTable, mut ty: Ty) -> Ty {
@@ -405,6 +420,7 @@ impl Infer {
     pub fn unify_const(&mut self, a: Const, b: Const) -> bool {
         match (self.shallow_const(a), self.shallow_const(b)) {
             (a, b) if a == b => true,
+            (Const::Error, _) | (_, Const::Error) => true,
             (Const::Var(i), c) | (c, Const::Var(i)) => {
                 self.undo.push(Undo::Const(i));
                 self.consts[i as usize] = Some(c);
@@ -435,33 +451,47 @@ impl Infer {
 
 /// Calls `f` for each type that `kind` contains directly.
 pub(crate) fn parts(kind: &TyKind, f: &mut dyn FnMut(Ty)) {
-    let args = |args: &[Arg], f: &mut dyn FnMut(Ty)| args.iter().filter_map(Arg::ty).for_each(f);
+    all_parts(kind, &mut |part| part.ty().into_iter().for_each(&mut *f));
+}
+
+/// Calls `f` for each type and each constant that `kind` contains directly.
+pub(crate) fn all_parts(kind: &TyKind, f: &mut dyn FnMut(Arg)) {
     match kind {
-        TyKind::Slice(t) | TyKind::Array(t, _) | TyKind::Ptr(_, t) | TyKind::Ref(_, t) => f(*t),
-        TyKind::Tuple(ts) => ts.iter().for_each(|t| f(*t)),
+        TyKind::Slice(t) | TyKind::Ptr(_, t) | TyKind::Ref(_, t) => f(Arg::Ty(*t)),
+        TyKind::Array(t, len) => {
+            f(Arg::Ty(*t));
+            f(Arg::Const(*len));
+        }
+        TyKind::Tuple(ts) => ts.iter().for_each(|t| f(Arg::Ty(*t))),
         TyKind::FnPtr(p) => {
-            p.params.iter().for_each(|t| f(*t));
-            f(p.ret);
+            p.params.iter().for_each(|t| f(Arg::Ty(*t)));
+            f(Arg::Ty(p.ret));
         }
         TyKind::Adt(_, a)
         | TyKind::Proj(_, _, a)
         | TyKind::FnDef(_, a)
         | TyKind::Closure(_, a)
         | TyKind::Coroutine(_, a)
-        | TyKind::Opaque(_, _, a) => {
-            args(a, f);
-        }
+        | TyKind::Opaque(_, _, a) => a.iter().for_each(|a| f(*a)),
         TyKind::Dyn(d) => {
             match &d.principal {
-                Principal::Trait(_, a) => args(a, f),
+                Principal::Trait(_, a) => a.iter().for_each(|a| f(*a)),
                 Principal::Fn(_, params, ret) => {
-                    params.iter().for_each(|t| f(*t));
-                    f(*ret);
+                    params.iter().for_each(|t| f(Arg::Ty(*t)));
+                    f(Arg::Ty(*ret));
                 }
                 Principal::None => {}
             }
-            d.assocs.iter().for_each(|(_, t)| f(*t));
+            d.assocs.iter().for_each(|(_, t)| f(Arg::Ty(*t)));
         }
-        _ => {}
+        TyKind::Never
+        | TyKind::Bool
+        | TyKind::Char
+        | TyKind::Int(_)
+        | TyKind::Float(_)
+        | TyKind::Str
+        | TyKind::Param(..)
+        | TyKind::Var(_)
+        | TyKind::Error => {}
     }
 }

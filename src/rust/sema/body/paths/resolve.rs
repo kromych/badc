@@ -503,6 +503,7 @@ impl<'a> BodyChecker<'a> {
                         decl: FnDecl {
                             name: wname,
                             generics: Vec::new(),
+                            where_clause: Vec::new(),
                             where_assoc_bounds: Vec::new(),
                             where_trait_bounds: Vec::new(),
                             is_unsafe: false,

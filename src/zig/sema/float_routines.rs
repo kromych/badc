@@ -1,4 +1,4 @@
-//! The routines of Zig's compiler-rt (`src/zig/compiler_rt.zig`) that float
+//! The routines of Zig's compiler-rt (`src/zig/compiler_rt/`) that float
 //! operations call: the transcendental builtins for every width, an `f16`
 //! through the `f32` routine as compiler-rt's does, and the `f80` and
 //! `f128` operations `crate::zig::rt_routines` names. An operand known at

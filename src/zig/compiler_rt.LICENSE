@@ -1,4 +1,4 @@
-compiler_rt.zig is derived from Zig 0.17.1: lib/compiler_rt/sin.zig,
+The files in compiler_rt/ are derived from Zig 0.17.1: lib/compiler_rt/sin.zig,
 cos.zig, tan.zig, trig.zig, rem_pio2l.zig, rem_pio2_large.zig, exp.zig,
 exp2.zig, exp_f128.zig, log.zig, log2.zig, log10.zig and log_f128.zig,
 and the helpers it uses from lib/std/math (float.zig, ldexp.zig and

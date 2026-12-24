@@ -59,7 +59,7 @@ It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
    its declaration's name, and a call's row at its `(`, as in Zig. Debug
    and ReleaseSafe make Zig's run-time safety checks, a bare union's tag
    and a slice's sentinel among them, and store `undefined` as 0xaa bytes.
-5. **Bundled modules (`stdlib.rs`)**: `builtin`, generated for the target,
+5. **Bundled modules (`stdlib.rs`, `std/`, `compiler_rt/`)**: `builtin`, generated for the target,
    the build mode and whether tests are built, and a `std` written in Zig:
    `builtin`, `lang`, `Target`, `c`, `debug`, `log`, `process`, `os`, `fs`,
    `mem`, `heap`, `array_list`, `ArrayList`, `ArrayListUnmanaged`,
@@ -149,7 +149,7 @@ for the linker options and runtime requirements.
   rounds once to the operation's type, `comptime_float` being binary128.
   `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10`
   run Zig 0.17.1 compiler-rt's routines of the operand's format, bundled
-  as `compiler_rt.zig`, at run time and at comptime.
+  as one `compiler_rt.zig` module from [`compiler_rt/`](./compiler_rt/), at run time and at comptime.
 - Of two equal floats, `@min`, `@max`, and `@reduce(.Min)` and `.Max`
   return the first, so of -0.0 and +0.0 the first one, at comptime and at
   run time. Zig leaves the choice unspecified.

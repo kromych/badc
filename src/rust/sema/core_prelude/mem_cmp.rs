@@ -619,6 +619,7 @@ pub mod mem {
             }
         }
     }
+    unsafe impl<T: ?Sized> crate::ops::DerefPure for ManuallyDrop<T> {}
     impl<T: ?Sized> crate::ops::Deref for ManuallyDrop<T> {
         type Target = T;
         #[inline(always)]
@@ -1447,6 +1448,7 @@ pub mod cell {
             )
         }
     }
+    unsafe impl<T: ?Sized> crate::ops::DerefPure for Ref<'_, T> {}
     impl<T: ?Sized> crate::ops::Deref for Ref<'_, T> {
         type Target = T;
         #[inline]
@@ -1500,6 +1502,7 @@ pub mod cell {
             )
         }
     }
+    unsafe impl<T: ?Sized> crate::ops::DerefPure for RefMut<'_, T> {}
     impl<T: ?Sized> crate::ops::Deref for RefMut<'_, T> {
         type Target = T;
         #[inline]
@@ -1992,6 +1995,7 @@ pub mod pin {
         }
     }
 
+    unsafe impl<Ptr: crate::ops::DerefPure> crate::ops::DerefPure for Pin<Ptr> {}
     impl<Ptr: Deref> Deref for Pin<Ptr> {
         type Target = Ptr::Target;
         #[inline]
@@ -2065,6 +2069,10 @@ pub mod hint {
 }
 
 pub mod intrinsics {
+    /// Whether the primary crate checks the overflow of integers.
+    #[cfg(badc_next)]
+    #[rustc_intrinsic]
+    pub const fn overflow_checks() -> bool;
     #[inline]
     pub const fn likely(b: bool) -> bool { b }
     #[inline]

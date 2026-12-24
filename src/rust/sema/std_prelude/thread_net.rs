@@ -905,7 +905,7 @@ pub mod panic {
     struct __CatchFrame {
         jmp: [u64; 64],
         prev: *mut __CatchFrame,
-        payload: crate::option::Option<crate::boxed::Box<dyn crate::any::Any>>,
+        payload: crate::option::Option<crate::boxed::Box<dyn crate::any::Any + Send + 'static>>,
     }
     #[cfg(any(unix, windows))]
     static __BADC_CATCH_CELL: crate::thread::__TlsCell = crate::thread::__TlsCell::new();
@@ -960,7 +960,7 @@ pub mod panic {
 
     #[cfg(any(unix, windows))]
     #[inline(never)]
-    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
+    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any + Send + 'static>> {
         let _keep: unsafe fn() = __badc_try_unwind;
         let _ = _keep;
         unsafe {
@@ -1002,10 +1002,10 @@ pub mod panic {
         }
     }
     #[cfg(not(any(unix, windows)))]
-    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any>> {
+    pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> crate::result::Result<R, crate::boxed::Box<dyn crate::any::Any + Send + 'static>> {
         crate::result::Result::Ok(f())
     }
-    pub fn resume_unwind(payload: crate::boxed::Box<dyn crate::any::Any>) -> ! {
+    pub fn resume_unwind(payload: crate::boxed::Box<dyn crate::any::Any + Send + 'static>) -> ! {
         #[cfg(any(unix, windows))]
         unsafe {
             let frame = __badc_catch_slot().get();
@@ -1025,7 +1025,7 @@ pub mod panic {
         unsafe {
             let frame = __badc_catch_slot().get();
             if !frame.is_null() {
-                let b: crate::boxed::Box<dyn crate::any::Any> = crate::boxed::Box::new(msg);
+                let b: crate::boxed::Box<dyn crate::any::Any + Send + 'static> = crate::boxed::Box::new(msg);
                 (*frame).payload = crate::option::Option::Some(b);
                 __badc_try_unwind();
             } else {

@@ -53,6 +53,7 @@ impl<'a> Parser<'a> {
                 }
                 ty = TypeExpr {
                     kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                        is_implied: false,
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
@@ -104,6 +105,7 @@ impl<'a> Parser<'a> {
             }
             let mut ty = TypeExpr {
                 kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                    is_implied: false,
                     self_ty: Box::new(self_ty),
                     trait_path,
                     trait_args,
@@ -125,6 +127,7 @@ impl<'a> Parser<'a> {
                 }
                 ty = TypeExpr {
                     kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                        is_implied: false,
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
@@ -559,6 +562,7 @@ impl<'a> Parser<'a> {
                 }
                 ty = TypeExpr {
                     kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                        is_implied: false,
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
@@ -830,6 +834,7 @@ impl<'a> Parser<'a> {
                     Some(assoc) if self.eat(&TokenKind::Colon) => {
                         let projection = TypeExpr {
                             kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                                is_implied: true,
                                 self_ty: Box::new(subject.clone()),
                                 trait_path: Some(path.to_vec()),
                                 trait_args: args.clone(),

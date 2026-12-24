@@ -392,6 +392,11 @@ pub enum HirPatKind {
     },
     Slice(Box<HirSlicePat>),
     Deref(Box<HirPat>),
+    /// Matches what `deref` returns for a reference to the place.
+    Overloaded {
+        deref: FnId,
+        pat: Box<HirPat>,
+    },
     Or(Vec<HirPat>),
 }
 
@@ -405,7 +410,7 @@ impl HirPat {
             | HirPatKind::Tuple { elems: ps }
             | HirPatKind::Array { elems: ps } => ps.iter().for_each(|(_, p)| f(p)),
             HirPatKind::Slice(s) => s.prefix.iter().chain(&s.suffix).for_each(f),
-            HirPatKind::Deref(p) => f(p),
+            HirPatKind::Deref(p) | HirPatKind::Overloaded { pat: p, .. } => f(p),
             HirPatKind::Or(ps) => ps.iter().for_each(f),
             HirPatKind::Wildcard
             | HirPatKind::IntLit(_)
@@ -426,7 +431,7 @@ impl HirPat {
             | HirPatKind::Tuple { elems: ps }
             | HirPatKind::Array { elems: ps } => ps.iter_mut().for_each(|(_, p)| f(p)),
             HirPatKind::Slice(s) => s.prefix.iter_mut().chain(&mut s.suffix).for_each(f),
-            HirPatKind::Deref(p) => f(p),
+            HirPatKind::Deref(p) | HirPatKind::Overloaded { pat: p, .. } => f(p),
             HirPatKind::Or(ps) => ps.iter_mut().for_each(f),
             HirPatKind::Wildcard
             | HirPatKind::IntLit(_)

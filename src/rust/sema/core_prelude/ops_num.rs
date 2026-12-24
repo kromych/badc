@@ -234,6 +234,15 @@ pub mod ops {
         fn deref_mut(&mut self) -> &mut Self::Target;
     }
 
+    /// Patterns look through pointers of these types.
+    ///
+    /// # Safety
+    /// `deref` and `deref_mut` have no effects, do not panic, and always return the same place.
+    pub unsafe trait DerefPure: crate::marker::PointeeSized {}
+
+    unsafe impl<T: ?Sized> DerefPure for &T {}
+    unsafe impl<T: ?Sized> DerefPure for &mut T {}
+
     pub trait Index<Idx: ?Sized> {
         type Output: ?Sized;
         fn index(&self, index: Idx) -> &Self::Output;
@@ -243,11 +252,19 @@ pub mod ops {
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output;
     }
 
+    #[cfg(badc_next)]
+    pub use crate::__range::{
+        Bound, IntoBounds, OneSidedRange, OneSidedRangeBound, Range, RangeBounds, RangeFrom, RangeFull,
+        RangeInclusive, RangeTo, RangeToInclusive,
+    };
+
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct Range<Idx> {
         pub start: Idx,
         pub end: Idx,
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::fmt::Debug> crate::fmt::Debug for Range<Idx> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(&self.start, f)?;
@@ -256,6 +273,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<Idx> Range<Idx> {
         #[inline]
         pub fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
@@ -270,6 +288,7 @@ pub mod ops {
             self.start <= *item && *item < self.end
         }
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::default::Default> crate::default::Default for Range<Idx> {
         fn default() -> Range<Idx> {
             Range {
@@ -279,10 +298,12 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeFrom<Idx> {
         pub start: Idx,
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeFrom<Idx> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(&self.start, f)?;
@@ -290,6 +311,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<Idx> RangeFrom<Idx> {
         pub fn contains<U>(&self, item: &U) -> bool
         where
@@ -300,10 +322,12 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeTo<Idx> {
         pub end: Idx,
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeTo<Idx> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             f.write_str("..")?;
@@ -311,6 +335,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<Idx> RangeTo<Idx> {
         pub fn contains<U>(&self, item: &U) -> bool
         where
@@ -321,20 +346,24 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeFull;
+    #[cfg(not(badc_next))]
     impl crate::fmt::Debug for RangeFull {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             f.write_str("..")
         }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeInclusive<Idx> {
         pub start: Idx,
         pub end: Idx,
         pub exhausted: bool,
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeInclusive<Idx> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Debug::fmt(&self.start, f)?;
@@ -343,6 +372,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<Idx> RangeInclusive<Idx> {
         pub const fn new(start: Idx, end: Idx) -> Self {
             RangeInclusive { start, end, exhausted: false }
@@ -368,10 +398,12 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq)]
     pub struct RangeToInclusive<Idx> {
         pub end: Idx,
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::fmt::Debug> crate::fmt::Debug for RangeToInclusive<Idx> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             f.write_str("..=")?;
@@ -379,25 +411,30 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<Idx: crate::hash::Hash> crate::hash::Hash for Range<Idx> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             crate::hash::Hash::hash(&self.start, state);
             crate::hash::Hash::hash(&self.end, state);
         }
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeFrom<Idx> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             crate::hash::Hash::hash(&self.start, state);
         }
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeTo<Idx> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             crate::hash::Hash::hash(&self.end, state);
         }
     }
+    #[cfg(not(badc_next))]
     impl crate::hash::Hash for RangeFull {
         fn hash<H: crate::hash::Hasher>(&self, _state: &mut H) {}
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeInclusive<Idx> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             crate::hash::Hash::hash(&self.start, state);
@@ -405,12 +442,14 @@ pub mod ops {
             crate::hash::Hash::hash(&self.exhausted, state);
         }
     }
+    #[cfg(not(badc_next))]
     impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeToInclusive<Idx> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             crate::hash::Hash::hash(&self.end, state);
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<Idx> RangeToInclusive<Idx> {
         pub fn contains<U>(&self, item: &U) -> bool
         where
@@ -600,6 +639,7 @@ pub mod ops {
         type TryType = ControlFlow<B, O>;
     }
 
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::Iterator for Range<A> {
         type Item = A;
         #[inline]
@@ -649,6 +689,7 @@ pub mod ops {
             self.next_back()
         }
     }
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for Range<A> {
         #[inline]
         fn next_back(&mut self) -> crate::option::Option<A> {
@@ -673,7 +714,9 @@ pub mod ops {
             crate::option::Option::None
         }
     }
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::FusedIterator for Range<A> {}
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::Iterator for RangeFrom<A> {
         type Item = A;
         #[inline]
@@ -692,7 +735,9 @@ pub mod ops {
             crate::option::Option::Some(v)
         }
     }
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::FusedIterator for RangeFrom<A> {}
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::Iterator for RangeInclusive<A> {
         type Item = A;
         #[inline]
@@ -755,6 +800,7 @@ pub mod ops {
             self.next_back()
         }
     }
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::DoubleEndedIterator for RangeInclusive<A> {
         #[inline]
         fn next_back(&mut self) -> crate::option::Option<A> {
@@ -792,14 +838,18 @@ pub mod ops {
             crate::option::Option::None
         }
     }
+    #[cfg(not(badc_next))]
     impl<A: crate::iter::Step> crate::iter::FusedIterator for RangeInclusive<A> {}
 
+    #[cfg(not(badc_next))]
     macro_rules! impl_exact_size_ranges {
         ($range:ident: $($t:ty)*) => {
             $(impl crate::iter::ExactSizeIterator for $range<$t> {})*
         };
     }
+    #[cfg(not(badc_next))]
     impl_exact_size_ranges!(Range: usize u8 u16 u32 isize i8 i16 i32);
+    #[cfg(not(badc_next))]
     impl_exact_size_ranges!(RangeInclusive: u8 u16 i8 i16);
 
     impl<T: ?Sized> Deref for &T {
@@ -817,6 +867,7 @@ pub mod ops {
         fn deref_mut(&mut self) -> &mut T { *self }
     }
 
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
     pub enum Bound<T> {
         Included(T),
@@ -824,6 +875,7 @@ pub mod ops {
         Unbounded,
     }
 
+    #[cfg(not(badc_next))]
     impl<T> Bound<T> {
         pub fn as_ref(&self) -> Bound<&T> {
             match self {
@@ -841,6 +893,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<T: crate::clone::Clone> Bound<&T> {
         pub fn cloned(self) -> Bound<T> {
             match self {
@@ -851,6 +904,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl<T: crate::marker::Copy> Bound<&T> {
         pub fn copied(self) -> Bound<T> {
             match self {
@@ -861,6 +915,7 @@ pub mod ops {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub trait RangeBounds<T: ?Sized> {
         fn start_bound(&self) -> Bound<&T>;
         fn end_bound(&self) -> Bound<&T>;
@@ -891,54 +946,67 @@ pub mod ops {
             }
         }
     }
+    #[cfg(not(badc_next))]
     impl<T> RangeBounds<T> for Range<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T> RangeBounds<T> for RangeFrom<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
+    #[cfg(not(badc_next))]
     impl<T> RangeBounds<T> for RangeTo<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T> RangeBounds<T> for RangeInclusive<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T> RangeBounds<T> for RangeToInclusive<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for RangeFull {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for (Bound<&T>, Bound<&T>) {
         fn start_bound(&self) -> Bound<&T> { self.0 }
         fn end_bound(&self) -> Bound<&T> { self.1 }
     }
+    #[cfg(not(badc_next))]
     impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
         fn start_bound(&self) -> Bound<&T> { self.0.as_ref() }
         fn end_bound(&self) -> Bound<&T> { self.1.as_ref() }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for Range<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for RangeFrom<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for RangeTo<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for RangeInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
     }
+    #[cfg(not(badc_next))]
     impl<T: ?Sized> RangeBounds<T> for RangeToInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
@@ -1251,9 +1319,17 @@ pub mod num {
     }
     impl crate::error::Error for ParseFloatError {}
 
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Hash)]
     #[repr(transparent)]
     pub struct Wrapping<T>(pub T);
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Hash)]
+    #[repr(transparent)]
+    pub struct Saturating<T>(pub T);
+
+    #[cfg(not(badc_next))]
+    mod __old_wrapping {
+    use super::Wrapping;
 
     macro_rules! __impl_wrapping_binop {
         ($t:ty, $tr:ident, $fn:ident, $op:ident) => {
@@ -1459,15 +1535,7 @@ pub mod num {
             crate::fmt::Display::fmt(&self.0, f)
         }
     }
-    impl<T: crate::default::Default> crate::default::Default for Wrapping<T> {
-        fn default() -> Wrapping<T> {
-            Wrapping(T::default())
-        }
     }
-
-    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-    #[repr(transparent)]
-    pub struct Saturating<T>(pub T);
 
     #[doc(hidden)]
     pub trait ZeroablePrimitive: crate::marker::Copy {

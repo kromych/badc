@@ -202,19 +202,31 @@ impl Lowerer<'_> {
 
     /// The patterns for the captured parts of `at` that `p` consists of, by its alternatives.
     fn rows(&mut self, p: &Pat, at: Outer, mode: Option<bool>, parts: &Parts) -> Res<Vec<Row>> {
+        self.rows_through(p, self.pointers(p), at, mode, parts)
+    }
+
+    fn rows_through(
+        &mut self,
+        p: &Pat,
+        n: usize,
+        at: Outer,
+        mode: Option<bool>,
+        parts: &Parts,
+    ) -> Res<Vec<Row>> {
         let empty: Row = parts.places.iter().map(|_| None).collect();
         if let Some(i) = parts.places.iter().position(|(s, _)| *s == at.steps) {
             let mut row = empty;
-            row[i] = Some(self.pat(p, at.ty, mode)?);
+            row[i] = Some(self.pat_through(p, n, at.ty, mode)?);
             return Ok(alloc::vec![row]);
         }
         let ty = at.ty;
-        if let TypeKind::Ref { mutable, .. } = self.kind(ty)
-            && self.looks_through(p, ty)?
-        {
+        if n > 0 {
+            let mode = match self.kind(ty) {
+                TypeKind::Ref { mutable, .. } => Some(mutable && mode.unwrap_or(true)),
+                _ => mode,
+            };
             let target = self.outer_step(at, Step::Deref)?;
-            let mode = Some(mutable && mode.unwrap_or(true));
-            return self.rows(p, target, mode, parts);
+            return self.rows_through(p, n - 1, target, mode, parts);
         }
         let types = Rc::clone(&self.types);
         let fields: Vec<(usize, &Pat)> = match &p.kind {
@@ -297,33 +309,70 @@ impl Lowerer<'_> {
         self.pat(p, ty, None)
     }
 
-    /// Whether `p`, for the reference type `ty`, matches what the reference points to.
-    fn looks_through(&mut self, p: &Pat, ty: TypeId) -> Res<bool> {
-        let key = pat_key(p);
-        Ok(match &p.kind {
-            PatKind::Wildcard | PatKind::Ref { .. } | PatKind::Or(_) => false,
-            PatKind::Lit(l) => !matches!(**l, LitPat::Str(_) | LitPat::ByteStr(_)),
-            _ if self.types.bindings.contains_key(&key) => {
-                matches!(p.kind, PatKind::Slice(_))
-            }
-            _ => match self.constant(key, p.span)? {
-                Some((_, own)) => own != ty,
-                None => true,
-            },
-        })
-    }
-
     /// The pattern `p` for a place of type `ty`. In a `mode`, names bind references.
     fn pat(&mut self, p: &Pat, ty: TypeId, mode: Option<bool>) -> Res<HirPat> {
-        let (span, key) = (p.span, pat_key(p));
-        let kind = self.kind(ty);
-        if let TypeKind::Ref { mutable, inner } = kind
-            && self.looks_through(p, ty)?
-        {
-            let mode = Some(mutable && mode.unwrap_or(true));
-            let inner = Box::new(self.pat(p, inner, mode)?);
-            return Ok(pat(HirPatKind::Deref(inner), ty, span));
+        self.pat_through(p, self.pointers(p), ty, mode)
+    }
+
+    /// The number of references and smart pointers that `p` looks through.
+    fn pointers(&self, p: &Pat) -> usize {
+        self.types
+            .pointers
+            .get(&pat_key(p))
+            .map_or(0, |ps| ps.len())
+    }
+
+    /// The pattern `p` for the place that `n` pointers from a place of type `ty` lead to.
+    fn pat_through(&mut self, p: &Pat, n: usize, ty: TypeId, mode: Option<bool>) -> Res<HirPat> {
+        if n == 0 {
+            return self.own_pat(p, ty, mode);
         }
+        let span = p.span;
+        if let TypeKind::Ref { mutable, inner } = self.kind(ty) {
+            let mode = Some(mutable && mode.unwrap_or(true));
+            let inner = self.pat_through(p, n - 1, inner, mode)?;
+            return Ok(pat(HirPatKind::Deref(Box::new(inner)), ty, span));
+        }
+        let boxed = self.sema.box_inner_ty(ty);
+        let (deref, pointer) = match boxed {
+            Some(_) => (None, self.field_tys(ty, 0)[0]),
+            None => {
+                let method = match binds_mut(p, mode == Some(true)) {
+                    true => ("ops", "DerefMut", "deref_mut"),
+                    false => ("ops", "Deref", "deref"),
+                };
+                let (deref, pointer) = self.trait_fn(method, ty)?;
+                (Some(deref), pointer)
+            }
+        };
+        let Some(target) = self.sema.types.deref_inner(pointer) else {
+            return self.err(span, "the value is not a pointer");
+        };
+        // A string literal is a pattern for the pointer to the string.
+        let inner = match &p.kind {
+            PatKind::Lit(l) if n == 1 && matches!(**l, LitPat::Str(_)) => {
+                pat(literal(l), pointer, span)
+            }
+            _ => {
+                let inner = Box::new(self.pat_through(p, n - 1, target, mode)?);
+                pat(HirPatKind::Deref(inner), pointer, span)
+            }
+        };
+        let kind = match deref {
+            None => HirPatKind::Struct {
+                fields: alloc::vec![(0, inner)],
+            },
+            Some(deref) => HirPatKind::Overloaded {
+                deref,
+                pat: Box::new(inner),
+            },
+        };
+        Ok(pat(kind, ty, span))
+    }
+
+    /// The pattern `p` for a place of the type that it matches itself.
+    fn own_pat(&mut self, p: &Pat, ty: TypeId, mode: Option<bool>) -> Res<HirPat> {
+        let (span, key) = (p.span, pat_key(p));
         let types = Rc::clone(&self.types);
         let kind = match &p.kind {
             PatKind::Wildcard => HirPatKind::Wildcard,

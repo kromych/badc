@@ -40,6 +40,7 @@ impl Lowerer<'_> {
         let kind = match name {
             "caller_location" => HirExprKind::CallerLocation,
             "panic_impl" => return self.panic_impl(values, span),
+            "overflow_checks" => HirExprKind::BoolLit(self.sema.config.overflow_checks),
             "size_of" => HirExprKind::SizeOf(ty),
             "align_of" => HirExprKind::AlignOf(ty),
             "needs_drop" => HirExprKind::BoolLit(self.sema.type_needs_drop(ty)),

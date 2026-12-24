@@ -77,14 +77,7 @@ mod __index {
         #[cold]
         #[track_caller]
         fn fail(&self, start: usize, end: usize) -> ! {
-            let len = self.len();
-            if start > len {
-                panic!("range start index {start} out of range for slice of length {len}");
-            }
-            if start > end && end <= len {
-                panic!("slice index starts at {start} but ends at {end}");
-            }
-            panic!("range end index {end} out of range for slice of length {len}");
+            no_part(start, end, self.len())
         }
     }
 
@@ -159,6 +152,40 @@ mod __index {
             Bound::Excluded(before) => Ok((before + 1, end)),
             Bound::Unbounded => Ok((0, end)),
         }
+    }
+
+    /// Panics with the reason why a slice of `len` elements has no part `start..end`.
+    #[cold]
+    #[track_caller]
+    fn no_part(start: usize, end: usize, len: usize) -> ! {
+        if start > len {
+            panic!("range start index {start} out of range for slice of length {len}");
+        }
+        if start > end && end <= len {
+            panic!("slice index starts at {start} but ends at {end}");
+        }
+        panic!("range end index {end} out of range for slice of length {len}");
+    }
+
+    fn select<R: ops::RangeBounds<usize>>(range: R, len: usize) -> Span {
+        bounds((range.start_bound().copied(), range.end_bound().copied()), len)
+    }
+
+    /// The part of a slice of `bounds.end` elements that `range` selects.
+    #[track_caller]
+    pub fn range<R: ops::RangeBounds<usize>>(range: R, bounds: ops::RangeTo<usize>) -> ops::Range<usize> {
+        match select(range, bounds.end) {
+            Ok((start, end)) => start..end,
+            Err((start, end)) => no_part(start, end, bounds.end),
+        }
+    }
+
+    pub fn try_range<R>(range: R, bounds: ops::RangeTo<usize>) -> Option<ops::Range<usize>>
+    where
+        R: ops::RangeBounds<usize>,
+    {
+        let (start, end) = select(range, bounds.end).ok()?;
+        Some(start..end)
     }
 
     #[inline]

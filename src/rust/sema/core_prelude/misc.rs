@@ -1398,6 +1398,7 @@ pub mod error {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod array {
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct TryFromSliceError;

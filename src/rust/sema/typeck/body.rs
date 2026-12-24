@@ -12,6 +12,7 @@ use super::super::const_eval::ConstVal;
 use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
+use super::infer::parts;
 use super::lower::Lower;
 use super::select::Cx;
 use super::ty::*;
@@ -90,7 +91,7 @@ pub(crate) struct Callee {
 }
 
 /// The variant that a struct literal or a struct pattern names.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Variant {
     pub adt: AdtId,
     pub index: u32,
@@ -121,6 +122,8 @@ pub(crate) struct BodyTypes {
     pub calls: HashMap<Key, (u32, FnKind)>,
     /// The type of the values that each outermost pattern takes apart.
     pub pats: HashMap<Key, Ty>,
+    /// The references and smart pointers that a pattern looks through, the outermost first.
+    pub pointers: HashMap<Key, Vec<Ty>>,
     pub variants: HashMap<Key, Variant>,
     /// The fields that field expressions name, after this many dereferences.
     pub fields: HashMap<Key, (u32, u32)>,
@@ -299,7 +302,22 @@ impl Checker<'_> {
     /// The type that `te` writes. `_` and omitted arguments are variables.
     pub(super) fn lower_ty(&mut self, te: &TypeExpr) -> Res<Ty> {
         let ty = self.lower_with(|l| l.ty(te))?;
+        self.well_formed(ty)?;
         Ok(self.normalize(ty))
+    }
+
+    /// Requires what the declarations of the types in `ty` demand of their arguments.
+    pub(super) fn well_formed(&mut self, ty: Ty) -> Res<()> {
+        let kind = self.kind(ty);
+        if let TyKind::Adt(id, args) = &kind
+            && !args.is_empty()
+        {
+            let preds = self.sema.adt_preds(*id)?;
+            self.require_all(&preds, args);
+        }
+        let mut inner = Vec::new();
+        parts(&kind, &mut |t| inner.push(t));
+        inner.into_iter().try_for_each(|t| self.well_formed(t))
     }
 
     pub(super) fn lower_with<R>(&mut self, f: impl FnOnce(&mut Lower<'_>) -> Res<R>) -> Res<R> {
@@ -385,6 +403,9 @@ impl Checker<'_> {
         }
         for (k, t) in &mut out.pats {
             resolve(t, *k);
+        }
+        for (k, ts) in &mut out.pointers {
+            ts.iter_mut().for_each(|t| resolve(t, *k));
         }
         for (k, t) in &mut out.offsets {
             resolve(t, *k);

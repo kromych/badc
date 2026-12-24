@@ -2210,7 +2210,8 @@ impl ReachState<'_> {
     fn visit_block(&mut self, blk: &crate::rust::hir::HirBlock) {
         for st in &blk.stmts {
             match st {
-                crate::rust::hir::HirStmt::Let { init, .. } => {
+                crate::rust::hir::HirStmt::Let { pat, init, .. } => {
+                    self.visit_pat(pat);
                     if let Some(e) = init {
                         self.visit_expr(e);
                     }
@@ -2222,6 +2223,14 @@ impl ReachState<'_> {
         if let Some(t) = &blk.tail {
             self.visit_expr(t);
         }
+    }
+
+    fn visit_pat(&mut self, pat: &HirPat) {
+        pat.walk(&mut |p| {
+            if let HirPatKind::Overloaded { deref, .. } = p.kind {
+                self.mark_fn(deref);
+            }
+        });
     }
 
     fn visit_expr(&mut self, e: &HirExpr) {
@@ -2257,6 +2266,7 @@ impl ReachState<'_> {
             HirExprKind::Match(m) => {
                 self.visit_expr(&m.scrutinee);
                 for a in &m.arms {
+                    self.visit_pat(&a.pat);
                     if let Some(g) = &a.guard {
                         self.visit_expr(g);
                     }

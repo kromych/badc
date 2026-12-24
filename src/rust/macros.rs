@@ -104,7 +104,8 @@ pub enum MetaVarExpr {
 #[derive(Debug, Clone)]
 pub enum TemplateItem {
     Token(Token),
-    Group(Delim, Span, Vec<TemplateItem>),
+    /// The flags are `Token::is_joint` of the two delimiters.
+    Group(Delim, (bool, bool), Vec<TemplateItem>),
     MetaVar(String, TokenKind, Span),
     MetaVarExpr {
         expr: MetaVarExpr,
@@ -553,12 +554,12 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             continue;
         }
         if let Some(delim) = tokens[i].kind.is_open_delim() {
-            let ospan = tokens[i].span;
             let (inner, next_i) = slice_balanced(tokens, i, delim)?;
-            let cspan = tokens[next_i - 1].span;
+            // rustc does not keep the spacing after a bracket.
+            let ends_joint = delim != Delim::Bracket && tokens[next_i - 1].is_joint;
             items.push(TemplateItem::Group(
                 delim,
-                ospan.merge(cspan),
+                (tokens[i].is_joint, ends_joint),
                 parse_template(inner)?,
             ));
             i = next_i;
@@ -2643,9 +2644,10 @@ fn transcribe_seq(
                 };
                 let mut out_tok = Token::new(kind, call_span);
                 out_tok.is_raw = tok.is_raw;
+                out_tok.spelling = tok.spelling.clone();
                 out.push(out_tok);
             }
-            TemplateItem::Group(delim, _span, sub) => {
+            TemplateItem::Group(delim, (is_joint, ends_joint), sub) => {
                 let is_fn_params = *delim == Delim::Paren && next_fn_param_idx == Some(ti);
                 let is_macro_rules_body = ti >= 3
                     && matches!(
@@ -2746,7 +2748,11 @@ fn transcribe_seq(
                         &template[ti - 1],
                         TemplateItem::Token(t) if t.kind == TokenKind::Bang
                     );
-                out.push(Token::new(open, call_span));
+                let delimiter = |kind, is_joint: &bool| Token {
+                    is_joint: *is_joint,
+                    ..Token::new(kind, call_span)
+                };
+                out.push(delimiter(open, is_joint));
                 transcribe_seq(
                     expanded_struct_pat_sub.as_deref().unwrap_or(sub),
                     bindings,
@@ -2765,7 +2771,7 @@ fn transcribe_seq(
                     },
                     out,
                 )?;
-                out.push(Token::new(close, call_span));
+                out.push(delimiter(close, ends_joint));
             }
             TemplateItem::MetaVar(name, raw_kind, mspan) => {
                 if name == "crate" {
@@ -2828,6 +2834,12 @@ fn transcribe_seq(
                     out.push(Token::new(TokenKind::FragClose(group), call_span));
                 } else {
                     out.extend(toks.iter().cloned());
+                    if frag != FragSpec::Tt
+                        && let Some(last) = out.last_mut()
+                        && !toks.is_empty()
+                    {
+                        last.is_joint = false;
+                    }
                 }
             }
             TemplateItem::MetaVarExpr { expr, raw, span } => {

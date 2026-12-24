@@ -427,6 +427,18 @@ impl Checker<'_> {
         given: &[GenericArg],
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
+        let (variant, args) = self.find_variant(segs, given, span)?;
+        let ty = self.sema.tys.adt(variant.adt, args.clone());
+        self.well_formed(ty)?;
+        Ok((variant, args))
+    }
+
+    fn find_variant(
+        &mut self,
+        segs: &[String],
+        given: &[GenericArg],
+        span: Span,
+    ) -> Res<(Variant, Vec<Arg>)> {
         let mod_id = self.mod_id();
         let (name, owner) = segs.split_last().unwrap_or((&segs[0], &[]));
         let is_type = self.names_type(&segs[0]);
@@ -445,10 +457,7 @@ impl Checker<'_> {
         }
         if owner.is_empty() || matches!(found, Some(Err(()))) {
             let ty = self.type_path(segs, given, span)?;
-            return match self.kind(ty) {
-                TyKind::Adt(adt, args) => Ok((Variant { adt, index: 0 }, args.to_vec())),
-                _ => self.err("expected a struct, a variant, or a union"),
-            };
+            return self.only_variant(ty);
         }
         // `Enum::Variant`, `Alias::Variant`, or `Self::Variant`; or the type `Self::Assoc`.
         if let Ok(ty) = self.type_path(owner, given, span)
@@ -457,9 +466,22 @@ impl Checker<'_> {
             return Ok((Variant { adt, index }, args));
         }
         let ty = self.type_path(segs, given, span)?;
-        match self.kind(ty) {
-            TyKind::Adt(adt, args) => Ok((Variant { adt, index: 0 }, args.to_vec())),
-            _ => self.err("expected a struct, a variant, or a union"),
-        }
+        self.only_variant(ty)
+    }
+
+    /// The struct or union `ty` as a variant.
+    fn only_variant(&mut self, ty: Ty) -> Res<(Variant, Vec<Arg>)> {
+        let found = match self.kind(ty) {
+            TyKind::Adt(adt, args) => match self.sema.adt_info(adt)?.kind {
+                AdtKind::Enum => "enum ",
+                _ => return Ok((Variant { adt, index: 0 }, args.to_vec())),
+            },
+            TyKind::Param(..) => "type parameter ",
+            _ => "",
+        };
+        let ty = self.show(ty);
+        self.err(alloc::format!(
+            "expected struct, variant or union type, found {found}`{ty}`"
+        ))
     }
 }

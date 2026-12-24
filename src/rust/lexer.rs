@@ -239,6 +239,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
     }
 
     let mut out = combine_punct(raw_tokens);
+    for i in 1..out.len() {
+        out[i - 1].is_joint = out[i - 1].span.end == out[i].span.start;
+    }
     let eof_pos = source.len();
     out.push(Token::new(TokenKind::Eof, Span::new(eof_pos, eof_pos)));
     Ok(out)

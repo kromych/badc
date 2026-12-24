@@ -1386,6 +1386,7 @@ impl Sema {
                     ty_args,
                     fields,
                     base,
+                    ..
                 } = __sl.as_ref();
                 // Prefer an enum variant struct literal when it matches `expected_ty` or is
                 // directly imported in `mod_id` (shadowing a parent-module struct of the same name).

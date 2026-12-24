@@ -639,6 +639,7 @@ impl<'a> BodyChecker<'a> {
                 ty_args,
                 fields,
                 base: sl_base,
+                ..
             } = __sl.as_ref()
         {
             self.check_struct_lit_with_field_hint(

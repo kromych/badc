@@ -528,6 +528,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                             ty_args: Vec::new(),
                             fields,
                             base: None,
+                            has_rest: false,
                         })),
                         span: D,
                     }
@@ -576,6 +577,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                                 ty_args: Vec::new(),
                                 fields,
                                 base: None,
+                                has_rest: false,
                             })),
                             span: D,
                         }
@@ -638,6 +640,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                             ty_args: Vec::new(),
                             fields,
                             base: None,
+                            has_rest: false,
                         })),
                         span: D,
                     }
@@ -679,6 +682,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                             ty_args: Vec::new(),
                             fields,
                             base: None,
+                            has_rest: false,
                         })),
                         span: D,
                     }

@@ -5,7 +5,6 @@
         use crate::result::Result;
         use crate::vec::Vec;
 
-        pub use super::hash_map::{IntoKeys, IntoValues};
         pub type IntoIter<K, V> = crate::vec::VecIntoIter<(K, V)>;
 
         const BTREE_B: usize = 16;
@@ -515,17 +514,22 @@
                     inner: self.iter_mut(),
                 }
             }
-            pub fn into_keys(self) -> super::hash_map::IntoKeys<K, V> {
-                super::hash_map::IntoKeys {
+            pub fn into_keys(self) -> IntoKeys<K, V> {
+                IntoKeys {
                     inner: self.into_sorted_vec().into_iter(),
                 }
             }
-            pub fn into_values(self) -> super::hash_map::IntoValues<K, V> {
-                super::hash_map::IntoValues {
+            pub fn into_values(self) -> IntoValues<K, V> {
+                IntoValues {
                     inner: self.into_sorted_vec().into_iter(),
                 }
             }
         }
+
+        owned_parts!(IntoKeys<K, V>, (K, V), (k, _) => k: K);
+        owned_parts_back!(IntoKeys<K, V>, (k, _) => k: K);
+        owned_parts!(IntoValues<K, V>, (K, V), (_, v) => v: V);
+        owned_parts_back!(IntoValues<K, V>, (_, v) => v: V);
 
         pub struct Iter<K, V> {
             root: *mut BTreeNode<K, V>,
@@ -1682,7 +1686,8 @@
         use crate::option::Option;
 
         pub type Iter<T> = super::btree_map::Keys<T, ()>;
-        pub type IntoIter<T> = super::hash_set::IntoIter<T>;
+        owned_parts!(IntoIter<T>, (T, ()), (k, _) => k: T);
+        owned_parts_back!(IntoIter<T>, (k, _) => k: T);
 
         pub struct BTreeSet<T> {
             map: super::btree_map::BTreeMap<T, ()>,
@@ -1947,9 +1952,9 @@
         }
         impl<T> crate::iter::IntoIterator for BTreeSet<T> {
             type Item = T;
-            type IntoIter = super::hash_set::IntoIter<T>;
-            fn into_iter(self) -> super::hash_set::IntoIter<T> {
-                super::hash_set::IntoIter { inner: self.map.into_iter() }
+            type IntoIter = IntoIter<T>;
+            fn into_iter(self) -> IntoIter<T> {
+                IntoIter { inner: self.map.into_iter() }
             }
         }
         impl<T> crate::iter::IntoIterator for &BTreeSet<T> {
@@ -2056,7 +2061,7 @@
         use crate::option::Option;
         use crate::ptr;
         use crate::result::Result;
-        use crate::slice::{SliceIter, SliceIterMut};
+        use crate::slice::{Iter as SliceIter, IterMut as SliceIterMut};
         use crate::vec::Vec;
 
         /// A ring buffer: element `i` is at position `head + i` modulo the capacity of `buf`,
@@ -2940,7 +2945,7 @@
             }
             pub fn peek(&self) -> Option<&T> { self.data.get(0) }
             pub fn into_vec(self) -> Vec<T> { self.data }
-            pub fn iter(&self) -> crate::slice::SliceIter<T> { self.data.iter() }
+            pub fn iter(&self) -> crate::slice::Iter<'_, T> { self.data.iter() }
         }
 
         impl<T: Ord> BinaryHeap<T> {

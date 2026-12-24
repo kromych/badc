@@ -2,6 +2,59 @@ pub mod collections {
     pub use crate::alloc::TryReserveError;
     pub use crate::ops::Bound;
 
+    /// The iterator `$name` over the part `$value` of each owned entry of a collection.
+    macro_rules! owned_parts {
+        ($name:ident<$($p:ident),*>, $entry:ty, $part:pat => $value:ident: $item:ty) => {
+            pub struct $name<$($p),*> {
+                inner: crate::vec::IntoIter<$entry>,
+            }
+            impl<$($p),*> crate::iter::Iterator for $name<$($p),*> {
+                type Item = $item;
+                fn next(&mut self) -> Option<$item> {
+                    match self.inner.next() {
+                        Option::Some($part) => Option::Some($value),
+                        Option::None => Option::None,
+                    }
+                }
+                fn size_hint(&self) -> (usize, Option<usize>) {
+                    self.inner.size_hint()
+                }
+            }
+            impl<$($p),*> crate::iter::ExactSizeIterator for $name<$($p),*> {}
+            impl<$($p),*> crate::iter::FusedIterator for $name<$($p),*> {}
+            impl<$($p),*> crate::default::Default for $name<$($p),*> {
+                fn default() -> Self {
+                    $name { inner: crate::default::Default::default() }
+                }
+            }
+        };
+    }
+
+    /// The other end of an iterator made by `owned_parts`.
+    macro_rules! owned_parts_back {
+        ($name:ident<$($p:ident),*>, $part:pat => $value:ident: $item:ty) => {
+            impl<$($p),*> crate::iter::DoubleEndedIterator for $name<$($p),*> {
+                fn next_back(&mut self) -> Option<$item> {
+                    match self.inner.next_back() {
+                        Option::Some($part) => Option::Some($value),
+                        Option::None => Option::None,
+                    }
+                }
+            }
+        };
+    }
+
+    #[cfg(badc_next)]
+    pub mod hash_map {
+        pub use crate::__hash_map::*;
+    }
+
+    #[cfg(badc_next)]
+    pub mod hash_set {
+        pub use crate::__hash_set::*;
+    }
+
+    #[cfg(not(badc_next))]
     pub mod hash_map {
         use crate::borrow::Borrow;
         use crate::cmp::{Eq, PartialEq};
@@ -843,57 +896,8 @@ pub mod collections {
             }
         }
 
-        pub struct IntoKeys<K, V> {
-            inner: crate::vec::VecIntoIter<(K, V)>,
-        }
-        impl<K, V> crate::iter::Iterator for IntoKeys<K, V> {
-            type Item = K;
-            fn next(&mut self) -> Option<K> {
-                match self.inner.next() {
-                    Option::Some((k, _)) => Option::Some(k),
-                    Option::None => Option::None,
-                }
-            }
-        }
-        impl<K, V> crate::iter::DoubleEndedIterator for IntoKeys<K, V> {
-            fn next_back(&mut self) -> Option<K> {
-                match self.inner.next_back() {
-                    Option::Some((k, _)) => Option::Some(k),
-                    Option::None => Option::None,
-                }
-            }
-        }
-        impl<K, V> crate::iter::ExactSizeIterator for IntoKeys<K, V> {
-            fn len(&self) -> usize {
-                self.inner.len()
-            }
-        }
-
-        pub struct IntoValues<K, V> {
-            inner: crate::vec::VecIntoIter<(K, V)>,
-        }
-        impl<K, V> crate::iter::Iterator for IntoValues<K, V> {
-            type Item = V;
-            fn next(&mut self) -> Option<V> {
-                match self.inner.next() {
-                    Option::Some((_, v)) => Option::Some(v),
-                    Option::None => Option::None,
-                }
-            }
-        }
-        impl<K, V> crate::iter::DoubleEndedIterator for IntoValues<K, V> {
-            fn next_back(&mut self) -> Option<V> {
-                match self.inner.next_back() {
-                    Option::Some((_, v)) => Option::Some(v),
-                    Option::None => Option::None,
-                }
-            }
-        }
-        impl<K, V> crate::iter::ExactSizeIterator for IntoValues<K, V> {
-            fn len(&self) -> usize {
-                self.inner.len()
-            }
-        }
+        owned_parts!(IntoKeys<K, V>, (K, V), (k, _) => k: K);
+        owned_parts!(IntoValues<K, V>, (K, V), (_, v) => v: V);
 
         pub type IntoIter<K, V> = crate::vec::VecIntoIter<(K, V)>;
 
@@ -1030,6 +1034,7 @@ pub mod collections {
         }
     }
 
+    #[cfg(not(badc_next))]
     pub mod hash_set {
         use crate::borrow::Borrow;
         use crate::cmp::{Eq, PartialEq};
@@ -1325,34 +1330,8 @@ pub mod collections {
             }
         }
 
-        pub struct IntoIter<T> {
-            inner: crate::vec::VecIntoIter<(T, ())>,
-        }
-        impl<T> crate::iter::Iterator for IntoIter<T> {
-            type Item = T;
-            fn next(&mut self) -> Option<T> {
-                match self.inner.next() {
-                    Option::Some((k, _)) => Option::Some(k),
-                    Option::None => Option::None,
-                }
-            }
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                self.inner.size_hint()
-            }
-        }
-        impl<T> crate::iter::DoubleEndedIterator for IntoIter<T> {
-            fn next_back(&mut self) -> Option<T> {
-                match self.inner.next_back() {
-                    Option::Some((k, _)) => Option::Some(k),
-                    Option::None => Option::None,
-                }
-            }
-        }
-        impl<T> crate::iter::ExactSizeIterator for IntoIter<T> {
-            fn len(&self) -> usize {
-                self.inner.len()
-            }
-        }
+        owned_parts!(IntoIter<T>, (T, ()), (k, _) => k: T);
+
         impl<T, S> crate::iter::IntoIterator for HashSet<T, S> {
             type Item = T;
             type IntoIter = IntoIter<T>;

@@ -1781,6 +1781,7 @@ impl<'a> BodyChecker<'a> {
                         };
                         let cl_e = Expr {
                             kind: ExprKind::Closure {
+                                attrs: ThinVec::default(),
                                 is_move: false,
                                 params: p_params.into(),
                                 ret: None,

@@ -2383,6 +2383,7 @@ pub mod os {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod range {
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
     pub struct Range<Idx> {

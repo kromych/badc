@@ -209,6 +209,22 @@ pub mod array {
         }
     }
 
+    impl<'a, T, const N: usize> IntoIterator for &'a [T; N] {
+        type Item = &'a T;
+        type IntoIter = crate::slice::Iter<'a, T>;
+        #[inline]
+        fn into_iter(self) -> crate::slice::Iter<'a, T> {
+            self.iter()
+        }
+    }
+    impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] {
+        type Item = &'a mut T;
+        type IntoIter = crate::slice::IterMut<'a, T>;
+        #[inline]
+        fn into_iter(self) -> crate::slice::IterMut<'a, T> {
+            self.iter_mut()
+        }
+    }
     impl<T, const N: usize> IntoIterator for [T; N] {
         type Item = T;
         type IntoIter = IntoIter<T, N>;

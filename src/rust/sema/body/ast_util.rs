@@ -2110,6 +2110,7 @@ pub(super) fn subst_param_assoc_in_type_expr(
         }
         TypeExprKind::Qualified(__qt) => {
             let QualifiedTypeExpr {
+                is_implied,
                 self_ty,
                 trait_path,
                 trait_args,
@@ -2129,6 +2130,7 @@ pub(super) fn subst_param_assoc_in_type_expr(
             }
             TypeExpr {
                 kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                    is_implied: *is_implied,
                     self_ty: Box::new(subst_param_assoc_in_type_expr(self_ty, pname, assoc_map)),
                     trait_path: trait_path.clone(),
                     trait_args: trait_args
@@ -2252,6 +2254,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
         }
         TypeExprKind::Qualified(__qt) => {
             let QualifiedTypeExpr {
+                is_implied,
                 self_ty,
                 trait_path,
                 trait_args,
@@ -2273,6 +2276,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                 })
                 .collect();
             TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                is_implied: *is_implied,
                 self_ty: Box::new(replace_self_type_expr(self_ty, self_te)),
                 trait_path: trait_path.clone(),
                 trait_args: new_targs,

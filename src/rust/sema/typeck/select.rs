@@ -30,6 +30,7 @@ pub(crate) struct Lang {
     pub clone: Option<TraitId>,
     pub future: Option<TraitId>,
     pub deref: Option<TraitId>,
+    pub deref_pure: Option<TraitId>,
     pub drop: Option<TraitId>,
     pub unsize: Option<TraitId>,
     pub coerce_unsized: Option<TraitId>,
@@ -125,6 +126,7 @@ impl Lang {
             clone: get("clone", "Clone"),
             future: get("future", "Future"),
             deref: get("ops", "Deref"),
+            deref_pure: get("ops", "DerefPure"),
             drop: get("ops", "Drop"),
             unsize: get("marker", "Unsize"),
             coerce_unsized: get("ops", "CoerceUnsized"),
@@ -243,7 +245,11 @@ impl<'a> Cx<'a> {
 
     pub fn show(&mut self, ty: Ty) -> String {
         let ty = self.resolve(ty);
-        self.sema.show_ty(ty)
+        let (sema, infer) = (&*self.sema, &self.infer);
+        sema.tys.show(ty, &|n| match n {
+            Name::Var(i) => String::from(infer.kind_name(i)),
+            n => sema.name_of(n),
+        })
     }
 
     pub fn show_pred(&mut self, p: &Pred) -> String {

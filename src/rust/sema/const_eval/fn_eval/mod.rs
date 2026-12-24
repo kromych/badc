@@ -1734,6 +1734,7 @@ impl Sema {
                     ty_args,
                     fields,
                     base,
+                    ..
                 } = __sl.as_ref();
                 for (fname, fexpr) in fields {
                     if let ExprKind::Path { segs, args: __pa } = &fexpr.kind

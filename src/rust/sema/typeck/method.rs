@@ -197,9 +197,9 @@ impl Checker<'_> {
                     (Mode::Path, Def::Builtin(..)) => args[0].ty()?,
                     _ => {
                         let first = self.sema.tys.subst(*info.sig.params.first()?, &args);
-                        match (mode, self.kind(first)) {
-                            (Mode::Path, TyKind::Ref(_, t)) => t,
-                            _ => first,
+                        match mode {
+                            Mode::Path => self.receiver_target(first),
+                            Mode::Method => first,
                         }
                     }
                 };
@@ -254,6 +254,22 @@ impl Checker<'_> {
                 self.trait_candidate(tr.trait_id, *item, Some(tr), ty, mode)
             }
             Candidate::Trait(tid, item) => self.trait_candidate(*tid, *item, None, ty, mode),
+        }
+    }
+
+    /// The type under the references and boxes of a receiver.
+    fn receiver_target(&self, mut ty: Ty) -> Ty {
+        loop {
+            ty = match self.kind(ty) {
+                TyKind::Ref(_, t) => t,
+                TyKind::Adt(AdtId::Generic(id), args) if Some(id) == self.lang.boxed => {
+                    match args.first() {
+                        Some(Arg::Ty(t)) => *t,
+                        _ => return ty,
+                    }
+                }
+                _ => return ty,
+            };
         }
     }
 

@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use super::body::*;
 use super::coerce::Join;
 use super::defs::*;
+use super::fields::Rest;
 use super::infer::VarKind;
 use super::method::AssocItem;
 use super::select::{Answer, Callable};
@@ -826,19 +827,18 @@ impl Checker<'_> {
         }
         let fields = self.variant_fields(&variant, &args)?;
         self.out.variants.insert(expr_key(e), variant);
-        for (name, value) in &s.fields {
-            let symbol = self.sema.tys.symbol(name);
-            let Some((_, t)) = fields.iter().find(|(n, _)| *n == symbol) else {
-                let ty = self.show(ty);
-                return self.err(alloc::format!("`{ty}` has no field named `{name}`"));
-            };
-            self.expr_to(value, *t)?;
+        let names: Vec<&str> = s.fields.iter().map(|(n, _)| n.as_str()).collect();
+        let rest = match &s.base {
+            Some(_) => Rest::Base,
+            None if s.has_rest => Rest::Defaults,
+            None => Rest::None,
+        };
+        let given = self.literal_fields(&variant, ty, &names, rest)?;
+        for ((_, value), i) in s.fields.iter().zip(given) {
+            self.expr_to(value, fields[i].1)?;
         }
         if let Some(b) = &s.base {
-            // `..` without a value takes the default values of the fields.
-            if !is_rest(b) {
-                self.expr_to(b, ty)?;
-            }
+            self.expr_to(b, ty)?;
         }
         Ok(ty)
     }
@@ -1131,14 +1131,17 @@ impl Checker<'_> {
                 let (variant, args) = self.variant_path(&s.path, &s.ty_args, lhs.span)?;
                 let own = self.sema.tys.adt(variant.adt, args.clone());
                 self.equate(ty, own)?;
+                if s.base.is_some() {
+                    return self.err(
+                        "functional record updates are not allowed in destructuring assignments",
+                    );
+                }
                 let fields = self.variant_fields(&variant, &args)?;
                 self.out.variants.insert(expr_key(lhs), variant);
-                for (name, e) in &s.fields {
-                    let symbol = self.sema.tys.symbol(name);
-                    match fields.iter().find(|(n, _)| *n == symbol) {
-                        Some((_, t)) => self.assign_to(e, *t)?,
-                        None => return self.err(alloc::format!("no field `{name}`")),
-                    }
+                let names: Vec<&str> = s.fields.iter().map(|(n, _)| n.as_str()).collect();
+                let given = self.pattern_fields(&variant, &names, s.has_rest)?;
+                for ((_, e), i) in s.fields.iter().zip(given) {
+                    self.assign_to(e, fields[i].1)?;
                 }
                 Ok(())
             }

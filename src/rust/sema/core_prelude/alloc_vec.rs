@@ -741,18 +741,18 @@ pub mod boxed {
         }
     }
 
-    impl<T> crate::iter::IntoIterator for &Box<[T]> {
-        type Item = &T;
-        type IntoIter = crate::slice::SliceIter<T>;
-        fn into_iter(self) -> crate::slice::SliceIter<T> {
+    impl<'a, T> crate::iter::IntoIterator for &'a Box<[T]> {
+        type Item = &'a T;
+        type IntoIter = crate::slice::Iter<'a, T>;
+        fn into_iter(self) -> crate::slice::Iter<'a, T> {
             crate::slice::iter(&**self)
         }
     }
 
-    impl<T> crate::iter::IntoIterator for &mut Box<[T]> {
-        type Item = &mut T;
-        type IntoIter = crate::slice::SliceIterMut<T>;
-        fn into_iter(self) -> crate::slice::SliceIterMut<T> {
+    impl<'a, T> crate::iter::IntoIterator for &'a mut Box<[T]> {
+        type Item = &'a mut T;
+        type IntoIter = crate::slice::IterMut<'a, T>;
+        fn into_iter(self) -> crate::slice::IterMut<'a, T> {
             crate::slice::iter_mut(&mut **self)
         }
     }
@@ -907,6 +907,7 @@ pub mod boxed {
         }
     }
 
+    unsafe impl<T: ?Sized> crate::ops::DerefPure for Box<T> {}
     impl<T: ?Sized> crate::ops::Deref for Box<T> {
         type Target = T;
         #[inline]
@@ -1885,6 +1886,7 @@ pub mod vec {
         }
     }
 
+    unsafe impl<T> crate::ops::DerefPure for Vec<T> {}
     impl<T> crate::ops::Deref for Vec<T> {
         type Target = [T];
         #[inline]
@@ -2071,20 +2073,20 @@ pub mod vec {
         }
     }
 
-    impl<T> crate::iter::IntoIterator for &Vec<T> {
-        type Item = &T;
-        type IntoIter = crate::slice::SliceIter<T>;
+    impl<'a, T> crate::iter::IntoIterator for &'a Vec<T> {
+        type Item = &'a T;
+        type IntoIter = crate::slice::Iter<'a, T>;
         #[inline]
-        fn into_iter(self) -> crate::slice::SliceIter<T> {
+        fn into_iter(self) -> crate::slice::Iter<'a, T> {
             crate::slice::iter(self.as_slice())
         }
     }
 
-    impl<T> crate::iter::IntoIterator for &mut Vec<T> {
-        type Item = &mut T;
-        type IntoIter = crate::slice::SliceIterMut<T>;
+    impl<'a, T> crate::iter::IntoIterator for &'a mut Vec<T> {
+        type Item = &'a mut T;
+        type IntoIter = crate::slice::IterMut<'a, T>;
         #[inline]
-        fn into_iter(self) -> crate::slice::SliceIterMut<T> {
+        fn into_iter(self) -> crate::slice::IterMut<'a, T> {
             crate::slice::iter_mut(self.as_mut_slice())
         }
     }

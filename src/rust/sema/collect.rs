@@ -15,9 +15,9 @@ use super::resolve::{
 };
 use super::typeck::ty::AdtId;
 use super::{
-    ExternFnSig, FieldList, FnSig, ModuleScope, PendingConst, PendingEnum, PendingExternFn,
-    PendingFn, PendingGlobalAsm, PendingImpl, PendingStatic, PendingStruct, PendingTypeAlias,
-    PendingUnion, PendingUse, Sema, VariantSpec,
+    ExternFnSig, FieldList, FnSig, ModuleScope, PendingConst, PendingExternFn, PendingFn,
+    PendingGlobalAsm, PendingImpl, PendingStatic, PendingType, PendingTypeAlias, PendingUse, Sema,
+    VariantSpec,
 };
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -89,16 +89,16 @@ impl Sema {
             match &item.kind {
                 ItemKind::Struct(s) => {
                     let repr = parse_repr_attrs(&item.attrs);
+                    let decl = alloc::rc::Rc::new(GenericTypeTemplate {
+                        mod_id,
+                        name: s.name.clone(),
+                        generics: s.generics.clone(),
+                        repr,
+                        kind: GenericTypeKind::Struct(s.as_ref().clone()),
+                    });
                     if !s.generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types
-                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
-                                mod_id,
-                                name: s.name.clone(),
-                                generics: s.generics.clone(),
-                                repr,
-                                kind: GenericTypeKind::Struct(s.as_ref().clone()),
-                            }));
+                        self.generic_types.push(decl);
                         self.modules[mod_id]
                             .generic_types
                             .insert(s.name.clone(), gid);
@@ -127,32 +127,27 @@ impl Sema {
                         if matches!(s.kind, StructKind::Unit) {
                             self.unit_struct_tys.insert(ty_id);
                         }
-                        let vis = match &s.kind {
-                            StructKind::Unit => Vec::new(),
-                            StructKind::Tuple(fs) => fs.iter().map(|f| f.vis).collect(),
-                            StructKind::Named(fs) => fs.iter().map(|f| f.vis).collect(),
-                        };
-                        self.field_vis.insert(ty_id, (mod_id, vis));
-                        self.pending_structs.push(PendingStruct {
+                        self.plain_types.insert(ty_id, alloc::rc::Rc::clone(&decl));
+                        self.pending_structs.push(PendingType {
                             mod_id,
                             ty_id,
-                            decl: s.as_ref().clone(),
+                            decl,
                             repr,
                         });
                     }
                 }
                 ItemKind::Union(u) => {
                     let repr = parse_repr_attrs(&item.attrs);
+                    let decl = alloc::rc::Rc::new(GenericTypeTemplate {
+                        mod_id,
+                        name: u.name.clone(),
+                        generics: u.generics.clone(),
+                        repr,
+                        kind: GenericTypeKind::Union(u.as_ref().clone()),
+                    });
                     if !u.generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types
-                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
-                                mod_id,
-                                name: u.name.clone(),
-                                generics: u.generics.clone(),
-                                repr,
-                                kind: GenericTypeKind::Union(u.as_ref().clone()),
-                            }));
+                        self.generic_types.push(decl);
                         self.modules[mod_id]
                             .generic_types
                             .insert(u.name.clone(), gid);
@@ -171,12 +166,11 @@ impl Sema {
                         } else {
                             self.modules[mod_id].private_types.remove(&u.name);
                         }
-                        let vis = u.fields.iter().map(|f| f.vis).collect();
-                        self.field_vis.insert(ty_id, (mod_id, vis));
-                        self.pending_unions.push(PendingUnion {
+                        self.plain_types.insert(ty_id, alloc::rc::Rc::clone(&decl));
+                        self.pending_unions.push(PendingType {
                             mod_id,
                             ty_id,
-                            decl: u.as_ref().clone(),
+                            decl,
                             repr,
                         });
                         self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
@@ -184,16 +178,16 @@ impl Sema {
                 }
                 ItemKind::Enum(e) => {
                     let repr = parse_repr_attrs(&item.attrs);
+                    let decl = alloc::rc::Rc::new(GenericTypeTemplate {
+                        mod_id,
+                        name: e.name.clone(),
+                        generics: e.generics.clone(),
+                        repr,
+                        kind: GenericTypeKind::Enum(e.as_ref().clone()),
+                    });
                     if !e.generics.is_empty() {
                         let gid = GenericTypeId(self.generic_types.len() as u32);
-                        self.generic_types
-                            .push(alloc::rc::Rc::new(GenericTypeTemplate {
-                                mod_id,
-                                name: e.name.clone(),
-                                generics: e.generics.clone(),
-                                repr,
-                                kind: GenericTypeKind::Enum(e.as_ref().clone()),
-                            }));
+                        self.generic_types.push(decl);
                         self.modules[mod_id]
                             .generic_types
                             .insert(e.name.clone(), gid);
@@ -222,11 +216,11 @@ impl Sema {
                             self.derived_partial_eq.insert(ty_id);
                         }
                         self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
-                        self.field_vis.insert(ty_id, (mod_id, Vec::new()));
-                        self.pending_enums.push(PendingEnum {
+                        self.plain_types.insert(ty_id, alloc::rc::Rc::clone(&decl));
+                        self.pending_enums.push(PendingType {
                             mod_id,
                             ty_id,
-                            decl: e.as_ref().clone(),
+                            decl,
                             repr,
                         });
                     }
@@ -1523,9 +1517,12 @@ impl Sema {
             let mut progress = false;
             let mut next_structs = Vec::new();
             for ps in rem_structs {
+                let GenericTypeKind::Struct(decl) = &ps.decl.kind else {
+                    continue;
+                };
                 let mut flist = Vec::new();
                 let mut ok = true;
-                match &ps.decl.kind {
+                match &decl.kind {
                     StructKind::Unit => {}
                     StructKind::Tuple(tfs) => {
                         for (i, tf) in tfs.iter().enumerate() {
@@ -1549,7 +1546,7 @@ impl Sema {
                     }
                 }
                 if ok {
-                    self.record_field_defaults(ps.ty_id, 0, &ps.decl.kind, ps.mod_id);
+                    self.record_field_defaults(ps.ty_id, 0, &decl.kind, ps.mod_id);
                     let (fields, size, align) = self.types.layout_fields(&flist, ps.repr);
                     if let TypeKind::Struct(st) = self.types.get_mut(ps.ty_id) {
                         let st = alloc::rc::Rc::make_mut(st);
@@ -1568,9 +1565,12 @@ impl Sema {
 
             let mut next_unions = Vec::new();
             for pu in rem_unions {
+                let GenericTypeKind::Union(decl) = &pu.decl.kind else {
+                    continue;
+                };
                 let mut flist = Vec::new();
                 let mut ok = true;
-                for nf in &pu.decl.fields {
+                for nf in &decl.fields {
                     if let Ok(ft) = self.resolve_type(&nf.ty, pu.mod_id, Some(pu.ty_id)) {
                         flist.push((nf.name.clone(), ft));
                     } else {
@@ -1596,6 +1596,9 @@ impl Sema {
 
             let mut next_enums = Vec::new();
             for pe in rem_enums {
+                let GenericTypeKind::Enum(decl) = &pe.decl.kind else {
+                    continue;
+                };
                 let mut vlist = Vec::new();
                 let mut next_disc: i128 = 0;
                 let disc_ty = pe
@@ -1609,7 +1612,7 @@ impl Sema {
                     et.tag_ty = disc_ty;
                     et.variants.clear();
                 }
-                for (i, v) in pe.decl.variants.iter().enumerate() {
+                for (i, v) in decl.variants.iter().enumerate() {
                     self.record_field_defaults(pe.ty_id, i, &v.kind, pe.mod_id);
                     let disc = if let Some(dexpr) = &v.discriminant {
                         if let Ok((cv, _)) =
@@ -1738,8 +1741,11 @@ impl Sema {
 
         // Emit diagnostics for any structs/unions/enums that still failed to resolve.
         for ps in &rem_structs {
+            let GenericTypeKind::Struct(decl) = &ps.decl.kind else {
+                continue;
+            };
             let mut flist = Vec::new();
-            match &ps.decl.kind {
+            match &decl.kind {
                 StructKind::Unit => {}
                 StructKind::Tuple(tfs) => {
                     for (i, tf) in tfs.iter().enumerate() {
@@ -1762,8 +1768,11 @@ impl Sema {
         }
 
         for pu in &rem_unions {
+            let GenericTypeKind::Union(decl) = &pu.decl.kind else {
+                continue;
+            };
             let mut flist = Vec::new();
-            for nf in &pu.decl.fields {
+            for nf in &decl.fields {
                 match self.resolve_type(&nf.ty, pu.mod_id, Some(pu.ty_id)) {
                     Ok(ft) => flist.push((nf.name.clone(), ft)),
                     Err(e) => self.errors.push(e),
@@ -1773,6 +1782,9 @@ impl Sema {
         }
 
         for pe in &rem_enums {
+            let GenericTypeKind::Enum(decl) = &pe.decl.kind else {
+                continue;
+            };
             let mut vlist = Vec::new();
             let mut next_disc: i128 = 0;
             let disc_ty = pe
@@ -1785,7 +1797,7 @@ impl Sema {
                 et.tag_ty = disc_ty;
                 et.variants.clear();
             }
-            for v in &pe.decl.variants {
+            for v in &decl.variants {
                 let disc = if let Some(dexpr) = &v.discriminant {
                     match self.eval_const_expr(dexpr, Some(disc_ty), pe.mod_id, Some(pe.ty_id)) {
                         Ok((cv, _)) => cv.as_i128().unwrap_or(next_disc),

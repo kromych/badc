@@ -1533,7 +1533,7 @@ impl Sema {
                 }
             }
         };
-        if method == "__is_zero" && args.is_empty() {
+        if method == "$is_zero" && args.is_empty() {
             return Ok((ConstVal::Bool(rv.as_i128() == Some(0)), TY_BOOL));
         }
         if matches!(rv, ConstVal::UntypedNone) {
@@ -2608,7 +2608,7 @@ impl Sema {
                                 )
                             } else if !sema.const_env.is_empty() {
                                 let top_idx = sema.const_env.len() - 1;
-                                let scratch = format!("__const_mut_recv_{top_idx}");
+                                let scratch = format!("$const_mut_recv_{top_idx}");
                                 let val = if matches!(sema.types.get(rty), TypeKind::Ref { .. }) {
                                     sema.deref_const_val(&rv, rty, expr.span)?
                                 } else {

@@ -1502,7 +1502,7 @@ impl<'a> BodyChecker<'a> {
                                 return (
                                     TypeExpr {
                                         kind: TypeExprKind::Path {
-                                            segs: vec![String::from("__pd_inner")],
+                                            segs: vec![String::from("$pd_inner")],
                                             args: ThinVec::new(),
                                         },
                                         span: sp,
@@ -1560,7 +1560,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let mut synth_gens = decl.generics.clone();
                 synth_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
-                    name: String::from("__pd_inner"),
+                    name: String::from("$pd_inner"),
                     fn_bound: None,
                     trait_bounds: Vec::new(),
                     trait_bound_args: Vec::new(),
@@ -1579,7 +1579,7 @@ impl<'a> BodyChecker<'a> {
                     tpl_mod,
                     self_ty,
                 );
-                let inner_ty = tmp_types.get("__pd_inner").copied()?;
+                let inner_ty = tmp_types.get("$pd_inner").copied()?;
                 self.sema
                     .instantiate_generic_type_mono(pgid, vec![MonoArg::Type(inner_ty)], a.span)
                     .ok()
@@ -1642,7 +1642,7 @@ impl<'a> BodyChecker<'a> {
                                 return (
                                     TypeExpr {
                                         kind: TypeExprKind::Path {
-                                            segs: vec![String::from("__assoc_ty")],
+                                            segs: vec![String::from("$assoc_ty")],
                                             args: ThinVec::new(),
                                         },
                                         span: sp,
@@ -1699,7 +1699,7 @@ impl<'a> BodyChecker<'a> {
                 let assoc_name = assoc_name.filter(|_| hit)?;
                 let mut synth_gens = decl.generics.clone();
                 synth_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
-                    name: String::from("__assoc_ty"),
+                    name: String::from("$assoc_ty"),
                     fn_bound: None,
                     trait_bounds: Vec::new(),
                     trait_bound_args: Vec::new(),
@@ -1718,7 +1718,7 @@ impl<'a> BodyChecker<'a> {
                     tpl_mod,
                     self_ty,
                 );
-                let assoc_ty = tmp_types.get("__assoc_ty").copied()?;
+                let assoc_ty = tmp_types.get("$assoc_ty").copied()?;
                 let param_tbounds: Vec<Vec<String>> = decl
                     .generics
                     .iter()

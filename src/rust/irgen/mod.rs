@@ -78,8 +78,10 @@ pub fn prune_unreachable_bodies(
         }
     }
     for g in &mut hir.globals {
-        if !g.is_extern && !reach.globals[g.id.0 as usize] {
-            g.init = HirGlobalInit::Zero;
+        if !reach.globals[g.id.0 as usize]
+            && let Some(init) = g.init_mut()
+        {
+            *init = HirGlobalInit::Missing;
         }
     }
     (kept, total)
@@ -99,6 +101,13 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
     ctx.finish()
 }
 
+fn set_head(ssa: &mut FunctionSsa, head: &FnHead) {
+    ssa.is_inline = matches!(head.inline, Inline::Hint | Inline::Always);
+    ssa.is_always_inline = head.inline == Inline::Always;
+    ssa.is_noinline = head.inline == Inline::Never;
+    ssa.is_internal = !head.link_name.is_exported();
+}
+
 type ConsumedFnBody = (HirBlock, Vec<HirLocal>, Option<HirAsyncMeta>);
 type SharedBytes = (Rc<Vec<u8>>, Rc<Vec<HirReloc>>);
 
@@ -109,8 +118,10 @@ pub fn lower_to_program_consuming(
 ) -> Program {
     let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
     for g in &mut hir.globals {
-        if !g.is_extern && !reach.globals[g.id.0 as usize] {
-            g.init = HirGlobalInit::Zero;
+        if !reach.globals[g.id.0 as usize]
+            && let Some(init) = g.init_mut()
+        {
+            *init = HirGlobalInit::Missing;
         }
     }
     let mut fn_bodies: Vec<Option<ConsumedFnBody>> = Vec::with_capacity(hir.fns.len());
@@ -537,11 +548,11 @@ impl<'a> ModuleIrGen<'a> {
                             target_sym: self.global_sym_indices[target.0 as usize],
                         });
                     } else if let Some(g) = self.hir.globals.get(target.0 as usize)
-                        && g.is_extern
+                        && g.is_extern()
                     {
                         self.extern_data_relocs.push(ExternDataReloc {
                             data_offset: slot_off as u64,
-                            symbol_name: g.link_name.clone(),
+                            symbol_name: g.symbol(),
                             addend: *addend,
                         });
                     }
@@ -693,21 +704,21 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn predeclare_fns(&mut self) {
-        let mut exported_fn_pcs: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut exported_fn_pcs: BTreeMap<String, usize> = BTreeMap::new();
         for f in &self.hir.fns {
             if !self.reachable_fns[f.id.0 as usize] {
                 continue;
             }
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
-            if f.name == "__badc_try_unwind" {
+            if self.hir.try_unwind == Some(f.id) {
                 self.try_unwind_ent_pc = Some(pc);
             }
             let param_tys: Vec<TypeId> = f.params.iter().map(|&(_, t)| t).collect();
             let abi = compute_abi_sig(&self.hir.types, self.target, &param_tys, f.ret);
             self.fn_abis.insert(f.id, abi);
 
-            let mut sym = make_symbol(f.link_name.clone(), Token::Id as i64);
+            let mut sym = make_symbol(f.symbol(), Token::Id as i64);
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
@@ -716,7 +727,7 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 0
             };
-            let export_fn = f.is_exported || self.asm_sym_fns.contains(&f.id);
+            let export_fn = f.head.link_name.is_exported() || self.asm_sym_fns.contains(&f.id);
             sym.linkage = if export_fn {
                 Linkage::External
             } else {
@@ -724,9 +735,9 @@ impl<'a> ModuleIrGen<'a> {
             };
             self.symbols.push(sym);
             if export_fn {
-                exported_fn_pcs.entry(f.link_name.as_str()).or_insert(pc);
+                exported_fn_pcs.entry(f.symbol()).or_insert(pc);
                 self.exports.push(ExportedFunction {
-                    name: f.link_name.clone(),
+                    name: f.symbol(),
                     ent_pc: pc,
                 });
             }
@@ -777,13 +788,12 @@ impl<'a> ModuleIrGen<'a> {
         let mut order: Vec<usize> = Vec::with_capacity(self.hir.globals.len());
         let mut by_section: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (idx, g) in self.hir.globals.iter().enumerate() {
-            if !g.is_extern
-                && !g.is_thread_local
-                && let Some(sec) = g.link_section.as_deref()
-            {
-                by_section.entry(sec).or_default().push(idx);
-            } else {
-                order.push(idx);
+            match &g.def {
+                HirGlobalDef::Here {
+                    link_section: Some(section),
+                    ..
+                } if !g.is_thread_local => by_section.entry(section).or_default().push(idx),
+                _ => order.push(idx),
             }
         }
         for indices in by_section.into_values() {
@@ -792,17 +802,18 @@ impl<'a> ModuleIrGen<'a> {
         for idx in order {
             let g = &self.hir.globals[idx];
             let i = g.id.0 as usize;
-            if !g.is_extern && !self.reachable_globals[i] {
-                continue;
-            }
             let raw_sz = self.hir.types.size_of(g.ty) as usize;
-            let is_zst_marker =
-                !g.is_extern && !g.is_thread_local && g.link_section.is_some() && raw_sz == 0;
             let sz = raw_sz.max(1);
             let al = self.hir.types.align_of(g.ty).max(1) as usize;
-            if g.is_extern {
+            let HirGlobalDef::Here {
+                link_name,
+                link_section,
+                init,
+                ..
+            } = &g.def
+            else {
                 let sym_idx = self.symbols.len() as u32;
-                let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);
+                let mut sym = make_symbol(g.symbol(), Token::Id as i64);
                 sym.class = Token::Glo as i64;
                 sym.data_byte_size = sz as i64;
                 sym.data_align = al as i64;
@@ -811,8 +822,14 @@ impl<'a> ModuleIrGen<'a> {
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
                 continue;
+            };
+            if !self.reachable_globals[i] {
+                continue;
             }
-            let (mut bytes, relocs) = match &g.init {
+            let link_section = link_section.as_deref();
+            let is_zst_marker = !g.is_thread_local && link_section.is_some() && raw_sz == 0;
+            let (mut bytes, relocs) = match init {
+                HirGlobalInit::Missing => panic!("the static `{}` has no value", g.name),
                 HirGlobalInit::Zero => (vec![0u8; sz], Vec::new()),
                 HirGlobalInit::Bytes { bytes, relocs } => {
                     let mut b = bytes.clone();
@@ -825,17 +842,13 @@ impl<'a> ModuleIrGen<'a> {
             if bytes.is_empty() {
                 bytes.push(0);
             }
-            let is_const = if let Some(sec) = g.link_section.as_deref() {
+            let is_const = if let Some(sec) = link_section {
                 sec.starts_with("__TEXT,") && !g.is_mut && relocs.is_empty()
             } else {
                 !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
             };
             let init_fini_kind = (!g.is_thread_local)
-                .then(|| {
-                    g.link_section
-                        .as_deref()
-                        .and_then(classify_init_fini_section)
-                })
+                .then(|| link_section.and_then(classify_init_fini_section))
                 .flatten();
             if let Some((is_destructor, priority)) = init_fini_kind {
                 let mut fn_relocs: Vec<(usize, FnId)> = relocs
@@ -851,7 +864,7 @@ impl<'a> ModuleIrGen<'a> {
                         && let Some(hf) = self.hir.fns.get(target_fid.0 as usize)
                     {
                         self.init_funcs.push(crate::c5::program::InitFunc {
-                            name: hf.link_name.clone(),
+                            name: hf.symbol(),
                             ent_pc: pc,
                             priority,
                             is_destructor,
@@ -879,7 +892,7 @@ impl<'a> ModuleIrGen<'a> {
             let off = self.global_offsets[i].unwrap_or(0);
             let sym_idx = self.symbols.len() as u32;
             let mut sym = make_symbol(g.name.clone(), Token::Id as i64);
-            sym.asm_name = Some(g.link_name.clone());
+            sym.asm_name = Some(g.symbol());
             if self.debug_info
                 && let Some((file, line)) = self.place(g.span)
             {
@@ -907,9 +920,9 @@ impl<'a> ModuleIrGen<'a> {
             sym.section_name = if init_fini_kind.is_some() {
                 None
             } else {
-                g.link_section.clone()
+                link_section.map(String::from)
             };
-            let export_glo = g.is_exported || self.asm_sym_globals.contains(&g.id);
+            let export_glo = link_name.is_exported() || self.asm_sym_globals.contains(&g.id);
             sym.linkage = if export_glo {
                 Linkage::External
             } else {
@@ -918,7 +931,7 @@ impl<'a> ModuleIrGen<'a> {
             self.symbols.push(sym);
             self.global_sym_indices[i] = Some(sym_idx);
             if export_glo {
-                self.exported_objects.push(g.link_name.clone());
+                self.exported_objects.push(g.symbol());
             }
         }
         for (off, relocs) in deferred_relocs {
@@ -931,7 +944,7 @@ impl<'a> ModuleIrGen<'a> {
             return pc;
         }
         let pc = self.alloc_ent_pc();
-        let name = format!("__rust_eq_ty_{}", ty.0);
+        let name = format!("eq.{}", ty.0);
         let mut sym = make_symbol(name, Token::Id as i64);
         sym.class = Token::Fun as i64;
         sym.val = pc as i64;
@@ -949,10 +962,7 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             let mut ssa = expr::lower_fn(self, f);
-            ssa.is_inline = f.is_inline;
-            ssa.is_always_inline = f.is_always_inline;
-            ssa.is_noinline = f.is_noinline;
-            ssa.is_internal = !f.is_exported;
+            set_head(&mut ssa, &f.head);
             self.ssa_funcs.push(ssa);
         }
         while let Some((ty, pc)) = self.pending_eq_helpers.pop() {
@@ -972,10 +982,7 @@ impl<'a> ModuleIrGen<'a> {
             tmp.locals = locals;
             tmp.async_meta = async_meta;
             let mut ssa = expr::lower_fn(self, &tmp);
-            ssa.is_inline = tmp.is_inline;
-            ssa.is_always_inline = tmp.is_always_inline;
-            ssa.is_noinline = tmp.is_noinline;
-            ssa.is_internal = !tmp.is_exported;
+            set_head(&mut ssa, &tmp.head);
             self.ssa_funcs.push(ssa);
         }
         while let Some((ty, pc)) = self.pending_eq_helpers.pop() {
@@ -998,7 +1005,7 @@ impl<'a> ModuleIrGen<'a> {
         let abi = self.fn_abis[&entry_fid].clone();
 
         // If user already exported `main` via `#[no_mangle]`, point directly at it.
-        if entry_f.link_name == "main" {
+        if entry_f.head.link_name == LinkName::Exported("main".into()) {
             self.entry_pc = target_pc;
             return;
         }
@@ -1036,15 +1043,10 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn emit_capture_argc_argv(&self, b: &mut SsaBuilder) {
-        let mut argc_off = None;
-        let mut argv_off = None;
-        for (i, g) in self.hir.globals.iter().enumerate() {
-            if g.link_name == "__badc_rs_argc" {
-                argc_off = self.global_offsets[i];
-            } else if g.link_name == "__badc_rs_argv" {
-                argv_off = self.global_offsets[i];
-            }
-        }
+        let Some(args) = self.hir.args else {
+            return;
+        };
+        let [argc_off, argv_off] = args.map(|g| self.global_offsets[g.0 as usize]);
         if let Some(off) = argc_off {
             let p0 = b.param_ref(0, LoadKind::I32);
             let addr = b.imm_data(off);
@@ -2517,7 +2519,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
     let is_lib =
         hir.entry_fn.is_none() && !test_mode && !freestanding && hir.panic_handler.is_none();
     for f in &hir.fns {
-        if f.is_exported || (is_lib && !is_builtin(f.span)) {
+        if f.head.link_name.is_exported() || (is_lib && !is_builtin(f.span)) {
             st.mark_fn(f.id);
         }
     }
@@ -2527,8 +2529,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
         }
     }
     for g in &hir.globals {
-        if g.is_exported || g.is_used || g.link_section.is_some() || (is_lib && !is_builtin(g.span))
-        {
+        if g.is_root() || (is_lib && !g.is_extern() && !is_builtin(g.span)) {
             st.mark_glo(g.id);
         }
     }
@@ -2549,7 +2550,7 @@ fn compute_reachability(hir: &HirProgram, test_mode: bool, freestanding: bool) -
             st.visit_block(&hfn.body);
         }
         while let Some(gid) = st.glo_queue.pop() {
-            if let HirGlobalInit::Bytes { relocs, .. } = &hir.globals[gid.0 as usize].init {
+            if let Some(HirGlobalInit::Bytes { relocs, .. }) = hir.globals[gid.0 as usize].init() {
                 st.visit_relocs(relocs);
             }
         }

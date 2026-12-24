@@ -7,7 +7,6 @@
 //! location unchanged and resolve `Location::caller()` from that slot.
 
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -16,7 +15,7 @@ use hashbrown::HashMap;
 use crate::rust::ast::UnaryOp;
 use crate::rust::hir::{
     FnId, GlobalId, HirAsmOperand, HirBlock, HirExpr, HirExprKind, HirFn, HirGlobal, HirGlobalInit,
-    HirLocal, HirPat, HirPatKind, HirStmt, LocalId,
+    HirLocal, HirPat, HirPatKind, HirStmt, LocalId, LocalName,
 };
 use crate::rust::sema::const_eval::ConstVal;
 use crate::rust::span::Span;
@@ -48,10 +47,10 @@ impl Sema {
         let Some(caller_fn) = self.get_inherent_method(loc_ty, "caller") else {
             return;
         };
-        let Some(&swap_fn) = self.modules[panic_mid].fns.get("__badc_caller_loc_swap") else {
+        let Some(&swap_fn) = self.modules[panic_mid].fns.get("$badc_caller_loc_swap") else {
             return;
         };
-        let Some(&get_fn) = self.modules[panic_mid].fns.get("__badc_caller_loc_get") else {
+        let Some(&get_fn) = self.modules[panic_mid].fns.get("$badc_caller_loc_get") else {
             return;
         };
 
@@ -118,21 +117,13 @@ impl Sema {
             );
         }
         let gid = GlobalId(self.globals.len() as u32);
-        let name = format!("__rs_caller_loc_{}", gid.0);
-        self.globals.push(HirGlobal {
-            id: gid,
-            name: name.clone(),
-            link_name: name,
-            ty: ctx.loc_ty,
-            is_mut: false,
-            is_extern: false,
-            is_exported: false,
-            is_thread_local: false,
-            is_used: false,
-            link_section: None,
-            init: HirGlobalInit::Bytes { bytes, relocs },
+        self.globals.push(HirGlobal::constant(
+            gid,
+            "caller_location",
+            ctx.loc_ty,
+            HirGlobalInit::Bytes { bytes, relocs },
             span,
-        });
+        ));
         ctx.loc_cache.insert(key, gid);
         gid
     }
@@ -379,13 +370,13 @@ impl Sema {
                     let ret_ty = expr.ty;
                     let mut stmts = Vec::with_capacity(orig_args.len() + 3);
                     let mut fwd_args = Vec::with_capacity(orig_args.len());
-                    for (i, a) in orig_args.into_iter().enumerate() {
+                    for a in orig_args {
                         let aty = a.ty;
                         let aspan = a.span;
                         let lid = LocalId(locals.len() as u32);
                         locals.push(HirLocal {
                             id: lid,
-                            name: format!("__tc_arg_{i}"),
+                            name: LocalName::temp("tc_arg"),
                             ty: aty,
                             is_mut: false,
                             is_param: false,
@@ -432,7 +423,7 @@ impl Sema {
                     let prev_lid = LocalId(locals.len() as u32);
                     locals.push(HirLocal {
                         id: prev_lid,
-                        name: String::from("__tc_prev_loc"),
+                        name: LocalName::temp("tc_prev_loc"),
                         ty: ctx.loc_ptr_ty,
                         is_mut: false,
                         is_param: false,
@@ -499,7 +490,7 @@ impl Sema {
                         let res_lid = LocalId(locals.len() as u32);
                         locals.push(HirLocal {
                             id: res_lid,
-                            name: String::from("__tc_res"),
+                            name: LocalName::temp("tc_res"),
                             ty: ret_ty,
                             is_mut: false,
                             is_param: false,

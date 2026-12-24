@@ -97,7 +97,7 @@ impl<'a> DropElaborator<'a> {
             let ei = self.elaborate_expr(inner, extend_scope)?;
             if self.hfn.async_meta.is_some() {
                 let bty = ei.ty;
-                let tmp = self.alloc_local(String::from("__arval"), bty, true, span);
+                let tmp = self.alloc_local(LocalName::temp("arval"), bty, true, span);
                 let stmts = vec![HirStmt::Let {
                     pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
@@ -263,7 +263,7 @@ impl<'a> DropElaborator<'a> {
             // Materialize non-drop rvalue borrows into a HirLocal in async fns so
             // `compute_async_state_locals` backs them in `State` rather than `poll`'s stack.
             let bty = ebase.ty;
-            let tmp = self.alloc_local(String::from("__arval"), bty, true, span);
+            let tmp = self.alloc_local(LocalName::temp("arval"), bty, true, span);
             stmts.push(HirStmt::Let {
                 pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {
@@ -399,7 +399,7 @@ impl<'a> DropElaborator<'a> {
         }
 
         // Evaluate RHS first into a temp (moving any source local before dropping LHS).
-        let rhs_tmp = self.alloc_local(String::from("__assign_rhs"), lty, false, span);
+        let rhs_tmp = self.alloc_local(LocalName::temp("assign_rhs"), lty, false, span);
         let mut stmts = vec![HirStmt::Let {
             pat: Box::new(HirPat {
                 kind: HirPatKind::Binding {
@@ -592,7 +592,7 @@ impl<'a> DropElaborator<'a> {
         if let Some(df) = self.sema.get_or_create_drop_glue(lty, span)? {
             let ref_ty = self.sema.types.intern_ref(true, lty);
             let ptr_ty = self.sema.types.intern_ptr(true, lty);
-            let plid = self.alloc_local(String::from("__assign_ptr"), ptr_ty, false, span);
+            let plid = self.alloc_local(LocalName::temp("assign_ptr"), ptr_ty, false, span);
             stmts.push(HirStmt::Let {
                 pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {

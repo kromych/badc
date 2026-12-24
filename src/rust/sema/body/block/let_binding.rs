@@ -356,17 +356,17 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
-        if name == "__vec_val"
+        if name == "$vec_val"
             && let Some(et) = expected
                 .filter(|_| {
                     block
                         .tail
                         .as_deref()
-                        .is_some_and(|t| is_var_path(t, "__vec_buf"))
+                        .is_some_and(|t| is_var_path(t, "$vec_buf"))
                 })
                 .and_then(|t| self.sema.vec_elem_ty(t))
                 .or_else(|| {
-                    self.lookup_local("__vec_buf")
+                    self.lookup_local("$vec_buf")
                         .and_then(|(_, vty)| self.sema.vec_elem_ty(vty))
                 })
         {
@@ -501,9 +501,9 @@ impl<'a> BodyChecker<'a> {
                 &ie.kind,
                 ExprKind::Block { block: vb, .. }
                     if vb.tail.as_deref().is_some_and(|vt| {
-                        is_var_path(vt, "__v")
-                            || is_var_path(vt, "__vec_lit")
-                            || is_var_path(vt, "__vec_buf")
+                        is_var_path(vt, "$v")
+                            || is_var_path(vt, "$vec_lit")
+                            || is_var_path(vt, "$vec_buf")
                     })
             ) && ast_util::expr_has_untyped_num_lit(ie))
             || matches!(
@@ -677,9 +677,9 @@ impl<'a> BodyChecker<'a> {
                         ExprKind::Block { block: vb, .. }
                             if vb.stmts.len() >= 2
                                 && vb.tail.as_deref().is_some_and(|vt| {
-                                    is_var_path(vt, "__v")
-                                        || is_var_path(vt, "__vec_lit")
-                                        || is_var_path(vt, "__vec_buf")
+                                    is_var_path(vt, "$v")
+                                        || is_var_path(vt, "$vec_lit")
+                                        || is_var_path(vt, "$vec_buf")
                                 })
                                 && vb.stmts[1..].iter().any(|st| {
                                     matches!(
@@ -768,9 +768,9 @@ impl<'a> BodyChecker<'a> {
                 ExprKind::Block { block: vb, .. }
                     if vb.stmts.len() >= 2
                         && vb.tail.as_deref().is_some_and(|vt| {
-                            is_var_path(vt, "__v")
-                                || is_var_path(vt, "__vec_lit")
-                                || is_var_path(vt, "__vec_buf")
+                            is_var_path(vt, "$v")
+                                || is_var_path(vt, "$vec_lit")
+                                || is_var_path(vt, "$vec_buf")
                         })
                         && vb.stmts[1..].iter().any(|st| {
                             matches!(

@@ -79,7 +79,7 @@ impl<'a> BodyChecker<'a> {
                 TypeKind::Struct(st)
                     if st.name.starts_with("Box<")
                         && st.fields.len() == 1
-                        && st.fields[0].name == "__ptr"
+                        && st.fields[0].name == "$ptr"
                         && !types.is_fat_ptr(st.fields[0].ty) =>
                 {
                     types
@@ -137,7 +137,7 @@ impl<'a> BodyChecker<'a> {
             && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
         {
             let buf_lid =
-                self.alloc_local(String::from("__print_fmt_buf"), str_ty, true, false, span);
+                self.alloc_local(LocalName::temp("print_fmt_buf"), str_ty, true, false, span);
             let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
             let fmt_call = self.check_format_write_hir(
                 HirExpr {
@@ -312,7 +312,7 @@ impl<'a> BodyChecker<'a> {
             && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
         {
             let buf_lid =
-                self.alloc_local(String::from("__panic_fmt_buf"), str_ty, true, false, span);
+                self.alloc_local(LocalName::temp("panic_fmt_buf"), str_ty, true, false, span);
             let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
             let fmt_call = self.check_format_write_hir(
                 HirExpr {
@@ -594,7 +594,7 @@ impl<'a> BodyChecker<'a> {
                 )?;
                 let io_res_ty = self.sema.fn_sigs[write_all_fid.0 as usize].ret;
                 let buf_lid =
-                    self.alloc_local(String::from("__io_fmt_buf"), str_ty, true, false, span);
+                    self.alloc_local(LocalName::temp("io_fmt_buf"), str_ty, true, false, span);
                 let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
                 let buf_ref_immut = self.sema.types.intern_ref(false, str_ty);
                 let u8_slice = self.sema.types.intern_slice(TY_U8);
@@ -696,7 +696,7 @@ impl<'a> BodyChecker<'a> {
                     .find(|(_, (st, mname, _))| *st == Some(write_tid) && mname == "write_str")
             {
                 let buf_lid =
-                    self.alloc_local(String::from("__dyn_fmt_buf"), str_ty, true, false, span);
+                    self.alloc_local(LocalName::temp("dyn_fmt_buf"), str_ty, true, false, span);
                 let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
                 let buf_ref_immut = self.sema.types.intern_ref(false, str_ty);
                 let str_ref_ty = self.sema.types.intern_ref(false, TY_STR);
@@ -819,7 +819,7 @@ impl<'a> BodyChecker<'a> {
                     .find(|(_, (st, mname, _))| *st == Some(io_write_tid) && mname == "write_all")
             {
                 let buf_lid =
-                    self.alloc_local(String::from("__dyn_io_buf"), str_ty, true, false, span);
+                    self.alloc_local(LocalName::temp("dyn_io_buf"), str_ty, true, false, span);
                 let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
                 let buf_ref_immut = self.sema.types.intern_ref(false, str_ty);
                 let u8_slice = self.sema.types.intern_slice(TY_U8);
@@ -955,10 +955,15 @@ impl<'a> BodyChecker<'a> {
                 && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
                 && let Some(from_str_fid) = self
                     .sema
-                    .get_inherent_method(wf_sig.params[1], "__from_string")
+                    .get_inherent_method(wf_sig.params[1], "$from_string")
             {
-                let buf_lid =
-                    self.alloc_local(String::from("__inherent_wf_buf"), str_ty, true, false, span);
+                let buf_lid = self.alloc_local(
+                    LocalName::temp("inherent_wf_buf"),
+                    str_ty,
+                    true,
+                    false,
+                    span,
+                );
                 let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
                 let fmt_call = self.check_format_write_hir(
                     HirExpr {
@@ -1060,10 +1065,10 @@ impl<'a> BodyChecker<'a> {
                     && let Some(str_ty) = self.sema.core_string_ty()
                     && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
                     && let Some(from_str_fid) =
-                        self.sema.get_inherent_method(arg_ty, "__from_string")
+                        self.sema.get_inherent_method(arg_ty, "$from_string")
                 {
                     let buf_lid =
-                        self.alloc_local(String::from("__dyn_wf_buf"), str_ty, true, false, span);
+                        self.alloc_local(LocalName::temp("dyn_wf_buf"), str_ty, true, false, span);
                     let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
                     let fmt_call = self.check_format_write_hir(
                         HirExpr {
@@ -1169,7 +1174,7 @@ impl<'a> BodyChecker<'a> {
         )?;
 
         let blk_lid = self.sema.fresh_label_id();
-        let w_lid = self.alloc_local(String::from("__fmt_w"), w_ref_ty, false, false, span);
+        let w_lid = self.alloc_local(LocalName::temp("fmt_w"), w_ref_ty, false, false, span);
         let mut stmts = vec![HirStmt::Let {
             pat: Box::new(HirPat {
                 kind: HirPatKind::Binding {
@@ -1193,7 +1198,7 @@ impl<'a> BodyChecker<'a> {
                 });
                 return;
             }
-            let err_lid = this.alloc_local(String::from("__fmt_e"), err_ty, false, false, span);
+            let err_lid = this.alloc_local(LocalName::temp("fmt_e"), err_ty, false, false, span);
             let mexpr = HirExpr {
                 kind: HirExprKind::Match(Box::new(HirMatch {
                     scrutinee: Box::new(call),
@@ -1463,7 +1468,7 @@ impl<'a> BodyChecker<'a> {
                                 } else {
                                     let mk = this.emit_core_fmt_generic_call(
                                         core_fmt_mod,
-                                        "__make_formatter_spec",
+                                        "$make_formatter_spec",
                                         w_ty,
                                         vec![
                                             HirExpr {
@@ -1501,7 +1506,7 @@ impl<'a> BodyChecker<'a> {
                                         span,
                                     )?;
                                     let f_lid = this.alloc_local(
-                                        String::from("__fmt_fmtr"),
+                                        LocalName::temp("fmt_fmtr"),
                                         formatter_ty,
                                         true,
                                         false,
@@ -1614,7 +1619,7 @@ impl<'a> BodyChecker<'a> {
                             } else {
                                 let mk = this.emit_core_fmt_generic_call(
                                     core_fmt_mod,
-                                    "__make_formatter_spec",
+                                    "$make_formatter_spec",
                                     w_ty,
                                     vec![
                                         HirExpr {
@@ -1652,7 +1657,7 @@ impl<'a> BodyChecker<'a> {
                                     span,
                                 )?;
                                 let f_lid = this.alloc_local(
-                                    String::from("__fmtr"),
+                                    LocalName::temp("fmtr"),
                                     formatter_ty,
                                     true,
                                     false,
@@ -1738,7 +1743,7 @@ impl<'a> BodyChecker<'a> {
                             self.sema.get_inherent_method(str_ty, "as_str")
                     {
                         let pad_buf_lid = self.alloc_local(
-                            String::from("__fmt_pad_buf"),
+                            LocalName::temp("fmt_pad_buf"),
                             str_ty,
                             true,
                             false,
@@ -1802,7 +1807,7 @@ impl<'a> BodyChecker<'a> {
                         } else if arg_ty == TY_CHAR {
                             self.emit_core_fmt_generic_call(
                                 core_fmt_mod,
-                                "__write_char",
+                                "$write_char",
                                 w_ty,
                                 vec![w_local, ha],
                                 span,
@@ -1810,7 +1815,7 @@ impl<'a> BodyChecker<'a> {
                         } else if arg_ty == TY_BOOL {
                             self.emit_core_fmt_generic_call(
                                 core_fmt_mod,
-                                "__write_bool",
+                                "$write_bool",
                                 w_ty,
                                 vec![w_local, ha],
                                 span,
@@ -1818,7 +1823,7 @@ impl<'a> BodyChecker<'a> {
                         } else if arg_ty == TY_F32 {
                             self.emit_core_fmt_generic_call(
                                 core_fmt_mod,
-                                "__write_f32",
+                                "$write_f32",
                                 w_ty,
                                 vec![
                                     w_local,
@@ -1843,7 +1848,7 @@ impl<'a> BodyChecker<'a> {
                             };
                             self.emit_core_fmt_generic_call(
                                 core_fmt_mod,
-                                "__write_f64",
+                                "$write_f64",
                                 w_ty,
                                 vec![
                                     w_local,
@@ -1868,7 +1873,7 @@ impl<'a> BodyChecker<'a> {
                             };
                             self.emit_core_fmt_generic_call(
                                 core_fmt_mod,
-                                "__write_i64_dec",
+                                "$write_i64_dec",
                                 w_ty,
                                 vec![
                                     w_local,
@@ -1898,7 +1903,7 @@ impl<'a> BodyChecker<'a> {
                             };
                             self.emit_core_fmt_generic_call(
                                 core_fmt_mod,
-                                "__write_u64_dec",
+                                "$write_u64_dec",
                                 w_ty,
                                 vec![
                                     w_local,
@@ -1938,7 +1943,7 @@ impl<'a> BodyChecker<'a> {
                         };
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_u128_hex",
+                            "$write_u128_hex",
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -1992,7 +1997,7 @@ impl<'a> BodyChecker<'a> {
                         };
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_u64_hex",
+                            "$write_u64_hex",
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -2029,9 +2034,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.octal {
-                                "__write_u128_oct"
+                                "$write_u128_oct"
                             } else {
-                                "__write_u128_bin"
+                                "$write_u128_bin"
                             },
                             prim_w_ty,
                             vec![
@@ -2082,9 +2087,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.octal {
-                                "__write_u64_oct"
+                                "$write_u64_oct"
                             } else {
-                                "__write_u64_bin"
+                                "$write_u64_bin"
                             },
                             prim_w_ty,
                             vec![
@@ -2117,9 +2122,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_f64_exp_sign"
+                                "$write_f64_exp_sign"
                             } else {
-                                "__write_f64_exp"
+                                "$write_f64_exp"
                             },
                             prim_w_ty,
                             vec![
@@ -2173,9 +2178,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_f32_sign"
+                                "$write_f32_sign"
                             } else {
-                                "__write_f32"
+                                "$write_f32"
                             },
                             prim_w_ty,
                             vec![
@@ -2202,9 +2207,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_f64_sign"
+                                "$write_f64_sign"
                             } else {
-                                "__write_f64"
+                                "$write_f64"
                             },
                             prim_w_ty,
                             vec![prim_w_local, f64_val, prec_hir.clone()],
@@ -2225,7 +2230,7 @@ impl<'a> BodyChecker<'a> {
                     } else if arg_ty == TY_CHAR {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_char",
+                            "$write_char",
                             prim_w_ty,
                             vec![prim_w_local, ha],
                             span,
@@ -2233,7 +2238,7 @@ impl<'a> BodyChecker<'a> {
                     } else if arg_ty == TY_BOOL {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_bool",
+                            "$write_bool",
                             prim_w_ty,
                             vec![prim_w_local, ha],
                             span,
@@ -2242,9 +2247,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_i128_dec_sign"
+                                "$write_i128_dec_sign"
                             } else {
-                                "__write_i128_dec"
+                                "$write_i128_dec"
                             },
                             prim_w_ty,
                             vec![
@@ -2263,9 +2268,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_u128_dec_sign"
+                                "$write_u128_dec_sign"
                             } else {
-                                "__write_u128_dec"
+                                "$write_u128_dec"
                             },
                             prim_w_ty,
                             vec![
@@ -2293,9 +2298,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_i64_dec_sign"
+                                "$write_i64_dec_sign"
                             } else {
-                                "__write_i64_dec"
+                                "$write_i64_dec"
                             },
                             prim_w_ty,
                             vec![
@@ -2323,9 +2328,9 @@ impl<'a> BodyChecker<'a> {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
                             if spec.sign_plus {
-                                "__write_u64_dec_sign"
+                                "$write_u64_dec_sign"
                             } else {
-                                "__write_u64_dec"
+                                "$write_u64_dec"
                             },
                             prim_w_ty,
                             vec![
@@ -2390,7 +2395,7 @@ impl<'a> BodyChecker<'a> {
                         };
                         let pad_call = self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_padded",
+                            "$write_padded",
                             w_ty,
                             vec![
                                 HirExpr {

@@ -583,7 +583,7 @@ impl Sema {
                             || slot_tid == self.core_trait_id("fmt", "Pointer"))
                         && let Some(cm) = self.core_mod_id
                         && let Some(&fmt_mod) = self.modules[cm].submodules.get("fmt")
-                        && let Some(&fid) = self.modules[fmt_mod].fns.get("__fn_ptr_debug_fmt")
+                        && let Some(&fid) = self.modules[fmt_mod].fns.get("$fn_ptr_debug_fmt")
                     {
                         methods.push(Some(fid));
                         continue;
@@ -701,26 +701,15 @@ impl Sema {
         sig_params.push(recv_ty);
         sig_params.extend_from_slice(&cinfo.params);
         let name = if is_fn_once {
-            format!("__dyn_fnonce_shim_{}", fid.0)
+            "dyn_fnonce_shim"
         } else {
-            format!("__dyn_closure_shim_{}", fid.0)
+            "dyn_closure_shim"
         };
-        self.fn_sigs.push(super::super::FnSig {
-            name: name.clone(),
-            link_name: name.clone(),
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            self_param: None,
-            params: sig_params.clone(),
-            ret: cinfo.ret,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        self.fn_sigs.push(super::super::FnSig::internal(
+            name,
+            sig_params.clone(),
+            cinfo.ret,
+        ));
         let mut locals = Vec::with_capacity(sig_params.len());
         let mut fn_params = Vec::with_capacity(sig_params.len());
         let mut call_args = Vec::with_capacity(1 + cinfo.params.len());
@@ -773,14 +762,14 @@ impl Sema {
             let lid = LocalId(i as u32);
             locals.push(HirLocal {
                 id: lid,
-                name: format!("__p{i}"),
+                name: LocalName::temp("p"),
                 ty: pty,
                 is_mut: false,
                 is_param: true,
                 is_super: false,
                 span,
             });
-            fn_params.push((lid, pty));
+            fn_params.push(lid);
             if i > 0 {
                 call_args.push(HirExpr {
                     kind: HirExprKind::Local(lid),
@@ -797,28 +786,18 @@ impl Sema {
             ty: cinfo.ret,
             span,
         };
-        self.completed_hir_fns.push(HirFn {
-            id: fid,
-            name: name.clone(),
-            link_name: name,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: fn_params,
-            ret: cinfo.ret,
+        self.add_body(
+            fid,
+            fn_params,
             locals,
-            body: HirBlock {
+            HirBlock {
                 stmts: Vec::new(),
                 tail: Some(Box::new(call)),
                 ty: cinfo.ret,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
         self.fn_ptr_vtable_shims
             .insert((cinfo.env_ty, is_fn_once), fid);
         fid
@@ -847,26 +826,15 @@ impl Sema {
         sig_params.push(recv_ty);
         sig_params.extend_from_slice(&fp.params);
         let name = if is_fn_once {
-            format!("__dyn_fnptr_once_shim_{}", fid.0)
+            "dyn_fnptr_once_shim"
         } else {
-            format!("__dyn_fnptr_shim_{}", fid.0)
+            "dyn_fnptr_shim"
         };
-        self.fn_sigs.push(super::super::FnSig {
-            name: name.clone(),
-            link_name: name.clone(),
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            self_param: None,
-            params: sig_params.clone(),
-            ret: fp.ret,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        self.fn_sigs.push(super::super::FnSig::internal(
+            name,
+            sig_params.clone(),
+            fp.ret,
+        ));
         let mut locals = Vec::with_capacity(sig_params.len());
         let mut fn_params = Vec::with_capacity(sig_params.len());
         let mut call_args = Vec::with_capacity(fp.params.len());
@@ -874,14 +842,14 @@ impl Sema {
             let lid = LocalId(i as u32);
             locals.push(HirLocal {
                 id: lid,
-                name: format!("__p{i}"),
+                name: LocalName::temp("p"),
                 ty: pty,
                 is_mut: false,
                 is_param: true,
                 is_super: false,
                 span,
             });
-            fn_params.push((lid, pty));
+            fn_params.push(lid);
             if i > 0 {
                 call_args.push(HirExpr {
                     kind: HirExprKind::Local(lid),
@@ -939,28 +907,18 @@ impl Sema {
             ty: fp.ret,
             span,
         };
-        self.completed_hir_fns.push(HirFn {
-            id: fid,
-            name: name.clone(),
-            link_name: name,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: fn_params,
-            ret: fp.ret,
+        self.add_body(
+            fid,
+            fn_params,
             locals,
-            body: HirBlock {
+            HirBlock {
                 stmts: Vec::new(),
                 tail: Some(Box::new(call)),
                 ty: fp.ret,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
         self.fn_ptr_vtable_shims.insert((fnptr_ty, is_fn_once), fid);
         fid
     }
@@ -995,26 +953,15 @@ impl Sema {
         sig_params.push(recv_ty);
         sig_params.extend_from_slice(fparams);
         let name = if outer_is_fn_once {
-            format!("__dyn_boxfn_once_shim_{}", fid.0)
+            "dyn_boxfn_once_shim"
         } else {
-            format!("__dyn_boxfn_shim_{}", fid.0)
+            "dyn_boxfn_shim"
         };
-        self.fn_sigs.push(super::super::FnSig {
-            name: name.clone(),
-            link_name: name.clone(),
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            self_param: None,
-            params: sig_params.clone(),
-            ret: fret,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        self.fn_sigs.push(super::super::FnSig::internal(
+            name,
+            sig_params.clone(),
+            fret,
+        ));
         let mut locals = Vec::with_capacity(sig_params.len());
         let mut fn_params = Vec::with_capacity(sig_params.len());
         let mut call_args = Vec::with_capacity(fparams.len());
@@ -1022,14 +969,14 @@ impl Sema {
             let lid = LocalId(i as u32);
             locals.push(HirLocal {
                 id: lid,
-                name: format!("__p{i}"),
+                name: LocalName::temp("p"),
                 ty: pty,
                 is_mut: false,
                 is_param: true,
                 is_super: false,
                 span,
             });
-            fn_params.push((lid, pty));
+            fn_params.push(lid);
             if i > 0 {
                 call_args.push(HirExpr {
                     kind: HirExprKind::Local(lid),
@@ -1102,28 +1049,18 @@ impl Sema {
             ty: fret,
             span,
         };
-        self.completed_hir_fns.push(HirFn {
-            id: fid,
-            name: name.clone(),
-            link_name: name,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: fn_params,
-            ret: fret,
+        self.add_body(
+            fid,
+            fn_params,
             locals,
-            body: HirBlock {
+            HirBlock {
                 stmts: Vec::new(),
                 tail: Some(Box::new(call)),
                 ty: fret,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
         self.fn_ptr_vtable_shims
             .insert((box_dyn_ty, outer_is_fn_once), fid);
         fid

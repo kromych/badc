@@ -22,7 +22,7 @@ pub(super) fn is_bare_none_path(e: &Expr) -> bool {
                 && segs.last().map(String::as_str) == Some("None")
                 && (segs.len() == 1
                     || segs[segs.len() - 2] == "Option"
-                    || segs[segs.len() - 2].starts_with("__")
+                    || segs[segs.len() - 2].starts_with('$')
                     || matches!(
                         segs[segs.len() - 2].as_str(),
                         "prelude" | "v1" | "rust_2018" | "rust_2021" | "rust_2024"
@@ -296,7 +296,7 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
             }
             // Expanded `vec![0, 0]` / `vec![0; n]` blocks.
             if block.tail.as_deref().is_some_and(|t| {
-                is_var_path(t, "__v") || is_var_path(t, "__vec_lit") || is_var_path(t, "__vec_buf")
+                is_var_path(t, "$v") || is_var_path(t, "$vec_lit") || is_var_path(t, "$vec_buf")
             }) {
                 return block.stmts.iter().any(|st| match &st.kind {
                     StmtKind::Let(__ls)
@@ -309,7 +309,7 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
                             init: Some(ie),
                             ..
                         } = __ls.as_ref()
-                            && name == "__vec_val" =>
+                            && name == "$vec_val" =>
                     {
                         expr_has_untyped_num_lit(ie)
                     }
@@ -327,7 +327,7 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
                                 pat: Pat { kind: PatKind::Ident { name, .. }, .. },
                                 init: Some(ie),
                                 ..
-                            } if name == "__vec_val" && expr_has_untyped_num_lit(ie)))
+                            } if name == "$vec_val" && expr_has_untyped_num_lit(ie)))
                     }),
                     StmtKind::Expr {
                         expr:
@@ -344,7 +344,7 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
                     } = __mc.as_ref()
                         && method == "push"
                         && args.len() == 1
-                        && (is_var_path(receiver, "__v") || is_var_path(receiver, "__vec_lit")) =>
+                        && (is_var_path(receiver, "$v") || is_var_path(receiver, "$vec_lit")) =>
                     {
                         expr_has_untyped_num_lit(&args[0])
                     }
@@ -946,9 +946,9 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 }
             }
             block.tail.as_deref().is_some_and(|t| {
-                is_var_path(t, "__v")
-                    || is_var_path(t, "__vec_lit")
-                    || is_var_path(t, "__vec_buf")
+                is_var_path(t, "$v")
+                    || is_var_path(t, "$vec_lit")
+                    || is_var_path(t, "$vec_buf")
                     || expr_needs_inference_hint(t)
                     || (if let ExprKind::Path { segs, args: __pa } = &t.kind
                         && segs.len() == 1

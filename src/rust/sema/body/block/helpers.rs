@@ -1406,9 +1406,9 @@ impl<'a> BodyChecker<'a> {
                             ..
                         } if self.is_core_vec_empty_init(inner)))
                     && block.tail.as_deref().is_some_and(|t| {
-                        is_var_path(t, "__v")
-                            || is_var_path(t, "__vec_lit")
-                            || is_var_path(t, "__vec_buf")
+                        is_var_path(t, "$v")
+                            || is_var_path(t, "$vec_lit")
+                            || is_var_path(t, "$vec_buf")
                     })
             }
             _ => false,

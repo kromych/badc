@@ -273,7 +273,9 @@ impl Sema {
                 let mut relocs = Vec::new();
                 cv.encode(&self.types, dc.ty, 0, &mut bytes, &mut relocs);
                 if let Some(g) = self.globals.get_mut(dc.gid.0 as usize) {
-                    g.init = HirGlobalInit::Bytes { bytes, relocs };
+                    if let Some(init) = g.init_mut() {
+                        *init = HirGlobalInit::Bytes { bytes, relocs };
+                    }
                 }
             }
             if pushed {
@@ -337,7 +339,7 @@ impl Sema {
             let mut dlocals = vec![
                 HirLocal {
                     id: self_lid,
-                    name: String::from("self"),
+                    name: LocalName::of("self"),
                     ty: self_ref_ty,
                     is_mut: false,
                     is_param: true,
@@ -346,7 +348,7 @@ impl Sema {
                 },
                 HirLocal {
                     id: st_lid,
-                    name: String::from("__st"),
+                    name: LocalName::temp("st"),
                     ty: TY_U32,
                     is_mut: false,
                     is_param: false,
@@ -355,7 +357,7 @@ impl Sema {
                 },
                 HirLocal {
                     id: base_lid,
-                    name: String::from("__base"),
+                    name: LocalName::temp("base"),
                     ty: u8_mut_ptr,
                     is_mut: false,
                     is_param: false,
@@ -935,7 +937,7 @@ impl<'a> BodyChecker<'a> {
             is_mut_binding: bool,
         }
 
-        let mut field_specs: Vec<(String, TypeId)> = vec![(String::from("__state"), TY_U32)];
+        let mut field_specs: Vec<(String, TypeId)> = vec![(String::from("$state"), TY_U32)];
         let mut caps: Vec<AsyncCap> = Vec::with_capacity(raw_captures.len());
         for (cname, cap_mode) in &raw_captures {
             let Some(inner_ty) = self.capturable_var_ty(cname) else {
@@ -999,7 +1001,7 @@ impl<'a> BodyChecker<'a> {
                             let rmut = fmode >= 1 && is_mut_binding;
                             (true, rmut, self.sema.types.intern_ref(rmut, fi_ty))
                         };
-                        field_specs.push((format!("__cap_{}", caps.len()), field_ty));
+                        field_specs.push((format!("$cap_{}", caps.len()), field_ty));
                         caps.push(AsyncCap {
                             name: cname.clone(),
                             src: super::closures::CapSource::VarField(fname, fi_idx, fi_off),
@@ -1032,7 +1034,7 @@ impl<'a> BodyChecker<'a> {
                 let rmut = *cap_mode >= 1;
                 (true, rmut, self.sema.types.intern_ref(rmut, inner_ty))
             };
-            field_specs.push((format!("__cap_{}", caps.len()), field_ty));
+            field_specs.push((format!("$cap_{}", caps.len()), field_ty));
             caps.push(AsyncCap {
                 name: cname.clone(),
                 src: super::closures::CapSource::WholeVar,
@@ -1074,7 +1076,7 @@ impl<'a> BodyChecker<'a> {
                     let rmut = fmode >= 1 && is_mut_binding;
                     (true, rmut, self.sema.types.intern_ref(rmut, fi_ty))
                 };
-                field_specs.push((format!("__cap_{}", caps.len()), field_ty));
+                field_specs.push((format!("$cap_{}", caps.len()), field_ty));
                 caps.push(AsyncCap {
                     name: vname.clone(),
                     src: super::closures::CapSource::OuterField(fname.clone()),
@@ -1173,7 +1175,7 @@ impl<'a> BodyChecker<'a> {
 
         // 2. Allocate concrete state-machine struct (Repr::C so fields 0..=M keep fixed offsets).
         let fut_num = self.sema.async_futures.len();
-        let state_name = format!("__async_fut_{fut_num}");
+        let state_name = format!("$async_fut_{fut_num}");
         let state_repr = Repr {
             is_c: true,
             ..Repr::default()
@@ -1224,7 +1226,7 @@ impl<'a> BodyChecker<'a> {
         // Pre-register `state_ty` + `poll`/`drop` signatures for recursive `async fn`
         // (e.g. `Box::pin(scan_bus(...)).await?`) when the enclosing `async fn` output
         // type is already known before checking the body.
-        let pre_registered: Option<(TypeId, u32, u32, FnId, String, FnId, String)> =
+        let pre_registered: Option<(TypeId, u32, u32, FnId, FnId)> =
             if let (Some(cur_fid), Some(out_ty)) = (self.current_fn_id, explicit_ret)
                 && self.is_inferring_ret
                 && capture_all_locals
@@ -1239,40 +1241,15 @@ impl<'a> BodyChecker<'a> {
                     self.sema.poll_enum_info(poll_enum_ty)
             {
                 let poll_fn_id = FnId(self.sema.fn_sigs.len() as u32);
-                let poll_link = format!("__rs_async_poll_{}", poll_fn_id.0);
-                self.sema.fn_sigs.push(FnSig {
-                    name: format!("{state_name}::poll"),
-                    link_name: poll_link.clone(),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: false,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    self_param: None,
-                    params: vec![pin_self_ty, cx_mut_ref],
-                    ret: poll_enum_ty,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
-                });
+                self.sema.fn_sigs.push(FnSig::internal(
+                    &format!("{state_name}::poll"),
+                    vec![pin_self_ty, cx_mut_ref],
+                    poll_enum_ty,
+                ));
                 let drop_fn_id = FnId(self.sema.fn_sigs.len() as u32);
-                let drop_link = format!("__rs_async_drop_{}", drop_fn_id.0);
                 self.sema.fn_sigs.push(FnSig {
-                    name: format!("{state_name}::drop"),
-                    link_name: drop_link.clone(),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: false,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
                     self_param: Some((true, true)),
-                    params: vec![state_mut_ref],
-                    ret: TY_UNIT,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
+                    ..FnSig::internal(&format!("{state_name}::drop"), vec![state_mut_ref], TY_UNIT)
                 });
                 self.sema.fn_sigs[cur_fid.0 as usize].ret = state_ty;
                 self.sema.async_futures.insert(
@@ -1307,9 +1284,7 @@ impl<'a> BodyChecker<'a> {
                     ready_variant_idx,
                     pending_variant_idx,
                     poll_fn_id,
-                    poll_link,
                     drop_fn_id,
-                    drop_link,
                 ))
             } else {
                 None
@@ -1320,7 +1295,7 @@ impl<'a> BodyChecker<'a> {
         let mut inner_locals = vec![
             HirLocal {
                 id: self_lid,
-                name: String::from("__self_pin"),
+                name: LocalName::temp("self_pin"),
                 ty: pin_self_ty,
                 is_mut: false,
                 is_param: true,
@@ -1329,7 +1304,7 @@ impl<'a> BodyChecker<'a> {
             },
             HirLocal {
                 id: cx_lid,
-                name: String::from("__cx"),
+                name: LocalName::temp("cx"),
                 ty: cx_mut_ref,
                 is_mut: false,
                 is_param: true,
@@ -1349,12 +1324,12 @@ impl<'a> BodyChecker<'a> {
                 super::closures::CapSource::WholeVar => cap.name.clone(),
                 super::closures::CapSource::VarField(fname, _, _)
                 | super::closures::CapSource::OuterField(fname) => {
-                    format!("__fcap_{}_{}", cap.name, fname)
+                    format!("$fcap_{}_{}", cap.name, fname)
                 }
             };
             inner_locals.push(HirLocal {
                 id: lid,
-                name: local_name,
+                name: LocalName::of(&local_name),
                 ty: cap.field_ty,
                 is_mut: cap.is_mut_binding,
                 is_param: false,
@@ -1627,77 +1602,43 @@ impl<'a> BodyChecker<'a> {
         let checked_locals = inner_bc.locals;
 
         // 4. Instantiate `core::task::Poll<out_ty>` and register `poll` + `drop` functions.
-        let (
-            poll_enum_ty,
-            ready_variant_idx,
-            pending_variant_idx,
-            poll_fn_id,
-            poll_link,
-            drop_fn_id,
-            drop_link,
-        ) = if let Some(pre) = pre_registered {
-            pre
-        } else {
-            let poll_gid = self.sema.core_poll_gid().ok_or_else(|| {
-                RustError::new(Phase::Sema, span, "missing `core::task::Poll` in prelude")
-            })?;
-            let poll_enum_ty = self.sema.instantiate_generic_type_mono(
-                poll_gid,
-                vec![MonoArg::Type(out_ty)],
-                span,
-            )?;
-            let (ready_variant_idx, pending_variant_idx, _) = self
-                .sema
-                .poll_enum_info(poll_enum_ty)
-                .ok_or_else(|| RustError::new(Phase::Sema, span, "malformed `core::task::Poll`"))?;
+        let (poll_enum_ty, ready_variant_idx, pending_variant_idx, poll_fn_id, drop_fn_id) =
+            if let Some(pre) = pre_registered {
+                pre
+            } else {
+                let poll_gid = self.sema.core_poll_gid().ok_or_else(|| {
+                    RustError::new(Phase::Sema, span, "missing `core::task::Poll` in prelude")
+                })?;
+                let poll_enum_ty = self.sema.instantiate_generic_type_mono(
+                    poll_gid,
+                    vec![MonoArg::Type(out_ty)],
+                    span,
+                )?;
+                let (ready_variant_idx, pending_variant_idx, _) =
+                    self.sema.poll_enum_info(poll_enum_ty).ok_or_else(|| {
+                        RustError::new(Phase::Sema, span, "malformed `core::task::Poll`")
+                    })?;
 
-            let poll_fn_id = FnId(self.sema.fn_sigs.len() as u32);
-            let poll_link = format!("__rs_async_poll_{}", poll_fn_id.0);
-            self.sema.fn_sigs.push(FnSig {
-                name: format!("{state_name}::poll"),
-                link_name: poll_link.clone(),
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: false,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                self_param: None,
-                params: vec![pin_self_ty, cx_mut_ref],
-                ret: poll_enum_ty,
-                rpit_sig: None,
-                is_rpit: false,
-                needs_rpit_body: false,
-            });
+                let poll_fn_id = FnId(self.sema.fn_sigs.len() as u32);
+                self.sema.fn_sigs.push(FnSig::internal(
+                    &format!("{state_name}::poll"),
+                    vec![pin_self_ty, cx_mut_ref],
+                    poll_enum_ty,
+                ));
 
-            let drop_fn_id = FnId(self.sema.fn_sigs.len() as u32);
-            let drop_link = format!("__rs_async_drop_{}", drop_fn_id.0);
-            self.sema.fn_sigs.push(FnSig {
-                name: format!("{state_name}::drop"),
-                link_name: drop_link.clone(),
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: false,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                self_param: Some((true, true)),
-                params: vec![state_mut_ref],
-                ret: TY_UNIT,
-                rpit_sig: None,
-                is_rpit: false,
-                needs_rpit_body: false,
-            });
-            (
-                poll_enum_ty,
-                ready_variant_idx,
-                pending_variant_idx,
-                poll_fn_id,
-                poll_link,
-                drop_fn_id,
-                drop_link,
-            )
-        };
+                let drop_fn_id = FnId(self.sema.fn_sigs.len() as u32);
+                self.sema.fn_sigs.push(FnSig {
+                    self_param: Some((true, true)),
+                    ..FnSig::internal(&format!("{state_name}::drop"), vec![state_mut_ref], TY_UNIT)
+                });
+                (
+                    poll_enum_ty,
+                    ready_variant_idx,
+                    pending_variant_idx,
+                    poll_fn_id,
+                    drop_fn_id,
+                )
+            };
 
         let meta = HirAsyncMeta {
             state_ty,
@@ -1716,54 +1657,38 @@ impl<'a> BodyChecker<'a> {
             body_drop_flags: Vec::new(),
         };
 
-        self.sema.completed_hir_fns.push(HirFn {
-            id: poll_fn_id,
-            name: format!("{state_name}::poll"),
-            link_name: poll_link,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: vec![(self_lid, pin_self_ty), (cx_lid, cx_mut_ref)],
-            ret: poll_enum_ty,
-            locals: checked_locals,
-            body: hir_block,
+        let poll = HirFn {
             async_meta: Some(meta),
-            span,
-        });
+            ..self.sema.hir_fn(
+                poll_fn_id,
+                vec![self_lid, cx_lid],
+                checked_locals,
+                hir_block,
+                span,
+            )
+        };
+        self.sema.completed_hir_fns.push(poll);
 
-        self.sema.completed_hir_fns.push(HirFn {
-            id: drop_fn_id,
-            name: format!("{state_name}::drop"),
-            link_name: drop_link,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: vec![(LocalId(0), state_mut_ref)],
-            ret: TY_UNIT,
-            locals: vec![HirLocal {
+        self.sema.add_body(
+            drop_fn_id,
+            vec![LocalId(0)],
+            vec![HirLocal {
                 id: LocalId(0),
-                name: String::from("self"),
+                name: LocalName::of("self"),
                 ty: state_mut_ref,
                 is_mut: false,
                 is_param: true,
                 is_super: false,
                 span,
             }],
-            body: HirBlock {
+            HirBlock {
                 stmts: Vec::new(),
                 tail: None,
                 ty: TY_UNIT,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
 
         // Register `Future` and `Drop` trait impls for `state_ty`.
         self.sema.async_futures.insert(

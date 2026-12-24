@@ -211,7 +211,7 @@ impl<'a> BodyChecker<'a> {
                 return None;
             };
             let is_vec_blk = block.tail.as_deref().is_some_and(|t| {
-                is_var_path(t, "__v") || is_var_path(t, "__vec_lit") || is_var_path(t, "__vec_buf")
+                is_var_path(t, "$v") || is_var_path(t, "$vec_lit") || is_var_path(t, "$vec_buf")
             });
             if !is_vec_blk {
                 return None;

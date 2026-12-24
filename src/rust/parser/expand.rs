@@ -9,6 +9,7 @@ use super::files::ModuleFile;
 use super::scan::scan;
 use super::{Expansion, Parser};
 use crate::rust::ast::{Attr, AttrArgs, AttrMeta, ExprKind, Item};
+use crate::rust::cursor::Mark;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::lexer;
 use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro};
@@ -212,16 +213,16 @@ impl<'a> Parser<'a> {
     pub(super) fn expand_attribute_macro(
         &mut self,
         attrs: &[Attr],
-        first: usize,
+        first: Mark,
     ) -> Result<Option<Parser<'a>>, RustError> {
         if !attrs.iter().any(|a| self.proc_attribute(a).is_some()) {
             return Ok(None);
         }
-        let start = self.pos;
+        let start = self.cursor.mark();
         let mut active = Vec::new();
-        self.active_attributes(&self.tokens[first..start], &mut active)?;
+        self.active_attributes(&self.cursor.since(first), &mut active)?;
         self.skip_item()?;
-        let body = &self.tokens[start..self.pos];
+        let body = &*self.cursor.since(start);
         let item = |attrs: &[(Attr, Vec<Token>)]| {
             let attrs = attrs.iter().flat_map(|(_, tokens)| tokens);
             attrs.chain(body).cloned().collect::<Vec<_>>()
@@ -258,7 +259,7 @@ impl<'a> Parser<'a> {
     pub(super) fn expand_derives(
         &mut self,
         item: &mut Item,
-        first: usize,
+        first: Mark,
     ) -> Result<Vec<Item>, RustError> {
         let (mut procs, mut derives) = (Vec::new(), 0);
         for attr in &mut item.attrs {
@@ -292,7 +293,7 @@ impl<'a> Parser<'a> {
         }
         let mut derived = Vec::new();
         for (mac, span, derives) in procs {
-            let input = self.derive_input(&self.tokens[first..self.pos], derives)?;
+            let input = self.derive_input(&self.cursor.since(first), derives)?;
             derived.append(&mut self.expand_proc_macro(&mac, &input, None, span)?);
         }
         let sub = self.scanned_items(derived);
@@ -303,7 +304,7 @@ impl<'a> Parser<'a> {
     pub(super) fn scanned_items(&self, tokens: Vec<Token>) -> Parser<'a> {
         let mut sub = self.expansion(tokens);
         sub.stream = self.env.new_stream();
-        scan(self.env, sub.stream, &sub.tokens, sub.place.clone());
+        scan(self.env, sub.stream, sub.cursor.all(), sub.place.clone());
         sub
     }
 
@@ -339,17 +340,17 @@ impl<'a> Parser<'a> {
         let mut sub = self.sub_parser_slice(item);
         let mut out = Vec::with_capacity(item.len());
         while !sub.at_eof() {
-            let start = sub.pos;
+            let start = sub.cursor.mark();
             if sub.skip_macro_args() {
-                out.extend_from_slice(&item[start..sub.pos]);
+                out.extend_from_slice(&sub.cursor.since(start));
                 continue;
             }
             let attrs = sub.parse_outer_attrs()?;
-            if sub.pos == start {
+            if sub.cursor.mark() == start {
                 out.push(sub.bump());
             } else if self.env.cfg.attrs_enabled(&attrs) {
                 let mut active = Vec::new();
-                self.active_attributes(&item[start..sub.pos], &mut active)?;
+                self.active_attributes(&sub.cursor.since(start), &mut active)?;
                 active.retain(|(attr, _)| {
                     let is_past = derives > 0 && self.is_derive(attr);
                     derives -= usize::from(is_past);
@@ -373,32 +374,31 @@ impl<'a> Parser<'a> {
         if self.peek(open).kind.is_open_delim().is_none() {
             return false;
         }
-        self.pos += open;
+        self.cursor.skip(open);
         self.skip_delimited_group();
         true
     }
 
     /// Skips a field, variant, or parameter and the comma after it.
     fn skip_list_element(&mut self) {
-        let mut angles = 0i32;
+        // The lists of generic arguments that are open.
+        let mut angles = 0usize;
         while !self.at_eof() {
-            match self.cur().kind {
-                TokenKind::Comma if angles <= 0 => {
-                    self.pos += 1;
-                    return;
-                }
-                TokenKind::Gt if angles <= 0 => return,
-                TokenKind::Lt => angles += 1,
-                TokenKind::Gt => angles -= 1,
-                TokenKind::Shr => angles -= 2,
-                ref kind if kind.is_close_delim().is_some() => return,
-                ref kind if kind.is_open_delim().is_some() => {
-                    self.skip_delimited_group();
-                    continue;
-                }
-                _ => {}
+            let is_close = self.cur().kind.is_close_delim().is_some();
+            if angles == 0
+                && (is_close || self.at_first(&TokenKind::Gt) || self.eat(&TokenKind::Comma))
+            {
+                return;
             }
-            self.pos += 1;
+            if self.cur().kind.is_open_delim().is_some() {
+                self.skip_delimited_group();
+            } else if self.eat_first(&TokenKind::Lt) {
+                angles += 1;
+            } else if self.eat_first(&TokenKind::Gt) {
+                angles -= 1;
+            } else {
+                self.cursor.skip(1);
+            }
         }
     }
 
@@ -410,9 +410,9 @@ impl<'a> Parser<'a> {
     ) -> Result<(), RustError> {
         let mut sub = self.sub_parser_slice(tokens);
         while !sub.at_eof() {
-            let start = sub.pos;
+            let start = sub.cursor.mark();
             let attr = sub.parse_attr(false)?;
-            let tokens = &tokens[start..sub.pos];
+            let tokens = &*sub.cursor.since(start);
             if attr.path != ["cfg_attr"] {
                 out.push((attr, tokens.to_vec()));
                 continue;

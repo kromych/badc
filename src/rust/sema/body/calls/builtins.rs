@@ -170,9 +170,8 @@ impl<'a> BodyChecker<'a> {
                         .sema
                         .resolve_fn_path(segs, self.mod_id, self.self_ty)
                         .is_some_and(|fid| {
-                            !self.sema.fn_sigs[fid.0 as usize]
-                                .link_name
-                                .starts_with("__rs_core__")
+                            let head = &self.sema.fn_sigs[fid.0 as usize].head;
+                            !matches!(&head.link_name, LinkName::Internal(p) if p.starts_with("core."))
                         }));
             let is_core_mem_or_ptr_path = (segs.len() == 1 && !is_user_from_raw_parts)
                 || segs
@@ -297,7 +296,7 @@ impl<'a> BodyChecker<'a> {
                     span,
                 }));
             }
-            if last.starts_with("__atomic_")
+            if last.starts_with("$atomic_")
                 && let Some((aop, aord)) = parse_atomic_intrinsic(last)
             {
                 match aop {
@@ -467,7 +466,7 @@ impl<'a> BodyChecker<'a> {
                     || last == "align_of"
                     || last == "needs_drop"
                     || last == "variant_count"
-                    || last == "__is_bitwise_clone")
+                    || last == "$is_bitwise_clone")
                 && ty_args.len() == 1
                 && args.is_empty()
             {
@@ -495,7 +494,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
-                if last == "__is_bitwise_clone" {
+                if last == "$is_bitwise_clone" {
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::BoolLit(self.sema.type_is_bitwise_clone(tid)),
                         ty: TY_BOOL,
@@ -612,9 +611,9 @@ impl<'a> BodyChecker<'a> {
                         return Ok(Some(load_vt_word(vt_ptr, field_off)));
                     }
                     let vt_lid =
-                        self.alloc_local(String::from("__dst_vt"), TY_USIZE, false, false, span);
+                        self.alloc_local(LocalName::temp("dst_vt"), TY_USIZE, false, false, span);
                     let va_lid =
-                        self.alloc_local(String::from("__dst_va"), TY_USIZE, false, false, span);
+                        self.alloc_local(LocalName::temp("dst_va"), TY_USIZE, false, false, span);
                     let mk_local = |lid| HirExpr {
                         kind: HirExprKind::Local(lid),
                         ty: TY_USIZE,
@@ -636,7 +635,7 @@ impl<'a> BodyChecker<'a> {
                     let raw_va_expr = load_vt_word(mk_local(vt_lid), 16);
                     let eff_va_init = if let Some(cap) = packed_cap {
                         let rva_lid = self.alloc_local(
-                            String::from("__dst_rva"),
+                            LocalName::temp("dst_rva"),
                             TY_USIZE,
                             false,
                             false,
@@ -723,14 +722,14 @@ impl<'a> BodyChecker<'a> {
                         dyn_align_expr
                     } else {
                         let da_lid = self.alloc_local(
-                            String::from("__dst_da"),
+                            LocalName::temp("dst_da"),
                             TY_USIZE,
                             false,
                             false,
                             span,
                         );
                         let vs_lid = self.alloc_local(
-                            String::from("__dst_vs"),
+                            LocalName::temp("dst_vs"),
                             TY_USIZE,
                             false,
                             false,
@@ -1191,10 +1190,10 @@ impl<'a> BodyChecker<'a> {
 }
 
 fn parse_atomic_intrinsic(name: &str) -> Option<(HirAtomicOp, HirMemOrder)> {
-    if name == "__atomic_compiler_fence" {
+    if name == "$atomic_compiler_fence" {
         return Some((HirAtomicOp::CompilerFence, HirMemOrder::SeqCst));
     }
-    let rest = name.strip_prefix("__atomic_")?;
+    let rest = name.strip_prefix("$atomic_")?;
     let (op_s, ord_s) = rest.rsplit_once('_')?;
     let ord = match ord_s {
         "relaxed" => HirMemOrder::Relaxed,

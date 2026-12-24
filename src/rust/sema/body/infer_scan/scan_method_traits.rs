@@ -1638,7 +1638,7 @@ impl<'a> BodyChecker<'a> {
                                             fdecl.where_trait_bounds.iter().find_map(
                                                 |(lhs, tp, ta)| {
                                                     if tp.len() == 1
-                                                        && tp[0] == "__fn_bound"
+                                                        && tp[0] == "$fn"
                                                         && matches!(
                                                             &lhs.kind,
                                                             TypeExprKind::Path {
@@ -1701,7 +1701,7 @@ impl<'a> BodyChecker<'a> {
                                                     fdecl.where_trait_bounds.iter().find_map(
                                                     |(lhs, tp, ta)| {
                                                         if tp.len() == 1
-                                                            && tp[0] == "__fn_bound"
+                                                            && tp[0] == "$fn"
                                                             && matches!(
                                                                 &lhs.kind,
                                                                 TypeExprKind::Path {

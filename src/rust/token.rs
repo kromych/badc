@@ -348,6 +348,24 @@ impl Token {
 }
 
 impl TokenKind {
+    /// The first character of an operator that is two tokens where the grammar expects that
+    /// character alone, and the rest.
+    pub fn split(&self) -> Option<(TokenKind, TokenKind)> {
+        Some(match self {
+            Self::Shr => (Self::Gt, Self::Gt),
+            Self::Ge => (Self::Gt, Self::Eq),
+            Self::ShrEq => (Self::Gt, Self::Ge),
+            Self::Shl => (Self::Lt, Self::Lt),
+            Self::Le => (Self::Lt, Self::Eq),
+            Self::ShlEq => (Self::Lt, Self::Le),
+            Self::AndAnd => (Self::And, Self::And),
+            Self::AndEq => (Self::And, Self::Eq),
+            Self::OrOr => (Self::Or, Self::Or),
+            Self::OrEq => (Self::Or, Self::Eq),
+            _ => return None,
+        })
+    }
+
     pub fn is_open_delim(&self) -> Option<Delim> {
         match self {
             TokenKind::LParen => Some(Delim::Paren),

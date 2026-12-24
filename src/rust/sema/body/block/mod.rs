@@ -1124,7 +1124,7 @@ impl<'a> BodyChecker<'a> {
                                 if let Some(ref hi) = hir_init
                                     && let HirExprKind::Local(src_lid) = hi.kind
                                 {
-                                    let src_name = self.locals[src_lid.0 as usize].name.clone();
+                                    let src_name = String::from(self.locals[src_lid.0 as usize].name.syntax());
                                     if src_name != *lhs_name {
                                         if self.type_param_vars.contains(&src_name) {
                                             self.type_param_vars.insert(lhs_name.clone());
@@ -1187,7 +1187,8 @@ impl<'a> BodyChecker<'a> {
                                                     if args.len() == 1
                                                         && matches!(
                                                             self.sema.fn_sigs[callee.0 as usize]
-                                                                .name
+                                                                .head
+.name
                                                                 .as_str(),
                                                             "deref" | "deref_mut"
                                                         ) =>

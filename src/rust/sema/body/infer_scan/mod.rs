@@ -1287,7 +1287,7 @@ impl<'a> BodyChecker<'a> {
                                     .iter()
                                     .map(|&(tid, _)| tid)
                                     .filter(|tid| {
-                                        self.sema.modules[mid].traits.values().any(|t| t == tid)
+                                        self.sema.modules[mid].trait_ids().any(|t| t == *tid)
                                     })
                                     .collect();
                                 if in_mod_tids.into_iter().any(|tid| {

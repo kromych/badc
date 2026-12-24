@@ -154,7 +154,7 @@ impl<'a> BodyChecker<'a> {
 
         let skip_inherent_for_type_param = {
             let vname_opt: Option<&str> = match &hrecv.kind {
-                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.as_str()),
+                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.syntax()),
                 HirExprKind::Field { field_idx, .. } => self.captured_env.as_ref().and_then(|ce| {
                     ce.vars
                         .iter()
@@ -218,7 +218,7 @@ impl<'a> BodyChecker<'a> {
                     let a0_is_tp = match &a0.kind {
                         HirExprKind::Local(lid) => self
                             .type_param_vars
-                            .contains(&self.locals[lid.0 as usize].name),
+                            .contains(self.locals[lid.0 as usize].name.syntax()),
                         HirExprKind::Field { field_idx, .. } => {
                             self.captured_env.as_ref().is_some_and(|ce| {
                                 ce.vars
@@ -442,7 +442,7 @@ impl<'a> BodyChecker<'a> {
         }
         let skip_slice_builtin_for_by_val_trait = {
             let recv_local_name: Option<&str> = match &hrecv.kind {
-                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.as_str()),
+                HirExprKind::Local(lid) => Some(self.locals[lid.0 as usize].name.syntax()),
                 HirExprKind::Field { field_idx, .. } => self.captured_env.as_ref().and_then(|ce| {
                     ce.vars
                         .iter()
@@ -517,7 +517,7 @@ impl<'a> BodyChecker<'a> {
                         })
                         || (matches!(
                             &hrecv.kind,
-                            HirExprKind::Local(lid) if self.locals[lid.0 as usize].name == "self"
+                            HirExprKind::Local(lid) if self.locals[lid.0 as usize].name.syntax() == "self"
                         ) && self
                             .param_trait_bound_hints
                             .get("self")
@@ -874,7 +874,7 @@ impl<'a> BodyChecker<'a> {
                         let recv_tp_var = match &hrecv.kind {
                             HirExprKind::Local(lid) => self
                                 .type_param_vars
-                                .contains(&self.locals[lid.0 as usize].name),
+                                .contains(self.locals[lid.0 as usize].name.syntax()),
                             _ => recv_cap_name.is_some_and(|n| self.type_param_vars.contains(n)),
                         };
                         let recv_is_concrete_non_tp_local =
@@ -1335,7 +1335,7 @@ impl<'a> BodyChecker<'a> {
                             let recv_tp_var = match &hrecv.kind {
                                 HirExprKind::Local(lid) => self
                                     .type_param_vars
-                                    .contains(&self.locals[lid.0 as usize].name),
+                                    .contains(self.locals[lid.0 as usize].name.syntax()),
                                 _ => {
                                     recv_cap_name.is_some_and(|n| self.type_param_vars.contains(n))
                                 }

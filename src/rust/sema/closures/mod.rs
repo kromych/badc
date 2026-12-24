@@ -594,7 +594,7 @@ impl<'a> BodyChecker<'a> {
 
         let closure_num = self.sema.next_closure_id;
         self.sema.next_closure_id += 1;
-        let env_name = format!("__closure_{closure_num}");
+        let env_name = format!("$closure_{closure_num}");
         let mut field_specs: Vec<(String, TypeId)> = Vec::with_capacity(raw_captures.len());
         let mut capture_entries: Vec<CapEntry> = Vec::with_capacity(raw_captures.len());
         let mut consumes_env = false;
@@ -622,7 +622,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 if all_ok {
                     for (fname, fi_idx, fi_off, fi_ty) in resolved_fields {
-                        let env_field = format!("__fcap_{}_{}", field_specs.len(), fname);
+                        let env_field = format!("$fcap_{}_{}", field_specs.len(), fname);
                         let fmode = field_modes
                             .get(&(cname.clone(), fname.clone()))
                             .copied()
@@ -724,7 +724,7 @@ impl<'a> BodyChecker<'a> {
                 else {
                     continue;
                 };
-                let env_field = format!("__fcap_{}_{}", field_specs.len(), fname);
+                let env_field = format!("$fcap_{}_{}", field_specs.len(), fname);
                 let fmode = field_modes
                     .get(&(cname.clone(), fname.clone()))
                     .copied()
@@ -1145,7 +1145,7 @@ impl<'a> BodyChecker<'a> {
             in_solved_tree: false,
         };
 
-        let mut fn_params: Vec<(LocalId, TypeId)> = Vec::new();
+        let mut fn_params: Vec<LocalId> = Vec::new();
         let call_env_param_ty = if consumes_env { env_ty } else { env_ptr_ty };
         // Pre-register a top-level RPIT closure's `env_ty`, `FnSig`, and `ClosureInfo`
         // before checking its body so mutually recursive RPIT combinators (e.g.
@@ -1166,48 +1166,21 @@ impl<'a> BodyChecker<'a> {
         {
             let pre_pfid = if is_non_capturing {
                 let pfid = FnId(inner_bc.sema.fn_sigs.len() as u32);
-                let plink = format!("__rs_closure_fn_{}", pfid.0);
-                inner_bc.sema.fn_sigs.push(FnSig {
-                    name: format!("{env_name}_fn"),
-                    link_name: plink,
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: true,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    self_param: None,
-                    params: param_tys.clone(),
-                    ret: known_ret,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
-                });
+                inner_bc.sema.fn_sigs.push(
+                    FnSig::internal(&format!("{env_name}_fn"), param_tys.clone(), known_ret)
+                        .inline(Inline::Hint),
+                );
                 Some(pfid)
             } else {
                 None
             };
             let pre_cfid = FnId(inner_bc.sema.fn_sigs.len() as u32);
-            let clink = format!("__rs_closure_call_{}", pre_cfid.0);
             let mut call_param_tys = Vec::with_capacity(param_tys.len() + 1);
             call_param_tys.push(call_env_param_ty);
             call_param_tys.extend_from_slice(&param_tys);
-            inner_bc.sema.fn_sigs.push(FnSig {
-                name: env_name.clone(),
-                link_name: clink,
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: true,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                self_param: None,
-                params: call_param_tys,
-                ret: known_ret,
-                rpit_sig: None,
-                is_rpit: false,
-                needs_rpit_body: false,
-            });
+            inner_bc.sema.fn_sigs.push(
+                FnSig::internal(env_name.as_str(), call_param_tys, known_ret).inline(Inline::Hint),
+            );
             inner_bc.sema.closures.insert(
                 env_ty,
                 ClosureInfo {
@@ -1227,13 +1200,13 @@ impl<'a> BodyChecker<'a> {
         };
         if !is_non_capturing {
             let env_lid = inner_bc.alloc_local(
-                String::from("__env"),
+                LocalName::temp("env"),
                 call_env_param_ty,
                 consumes_env,
                 true,
                 span,
             );
-            fn_params.push((env_lid, call_env_param_ty));
+            fn_params.push(env_lid);
             inner_bc.captured_env = Some(CapturedEnv {
                 env_local: env_lid,
                 env_ty,
@@ -1244,7 +1217,7 @@ impl<'a> BodyChecker<'a> {
         }
 
         let mut param_stmts = Vec::new();
-        for (i, (cp, &pty)) in params.iter().zip(param_tys.iter()).enumerate() {
+        for (cp, &pty) in params.iter().zip(param_tys.iter()) {
             match &cp.pat.kind {
                 PatKind::Ident {
                     is_mut,
@@ -1252,7 +1225,8 @@ impl<'a> BodyChecker<'a> {
                     name,
                     subpat: None,
                 } => {
-                    let lid = inner_bc.alloc_local(name.clone(), pty, *is_mut, true, cp.span);
+                    let lid =
+                        inner_bc.alloc_local(LocalName::of(name), pty, *is_mut, true, cp.span);
                     inner_bc.bind_local(name.clone(), lid);
                     {
                         let base_ty = inner_bc.sema.types.deref_inner(pty).unwrap_or(pty);
@@ -1270,15 +1244,17 @@ impl<'a> BodyChecker<'a> {
                             inner_bc.type_param_vars.insert(name.clone());
                         }
                     }
-                    fn_params.push((lid, pty));
+                    fn_params.push(lid);
                 }
                 PatKind::Wildcard => {
-                    let lid = inner_bc.alloc_local(format!("__arg{i}"), pty, false, true, cp.span);
-                    fn_params.push((lid, pty));
+                    let lid =
+                        inner_bc.alloc_local(LocalName::temp("arg"), pty, false, true, cp.span);
+                    fn_params.push(lid);
                 }
                 _ => {
-                    let lid = inner_bc.alloc_local(format!("__arg{i}"), pty, true, true, cp.span);
-                    fn_params.push((lid, pty));
+                    let lid =
+                        inner_bc.alloc_local(LocalName::temp("arg"), pty, true, true, cp.span);
+                    fn_params.push(lid);
                     let hpat = inner_bc.check_pat(&cp.pat, pty)?;
                     param_stmts.push(HirStmt::Let {
                         pat: Box::new(hpat),
@@ -2590,104 +2566,60 @@ impl<'a> BodyChecker<'a> {
         let (call_fn, plain_fn) = if is_non_capturing {
             // Body lives in `plain_fn(p0, ...)` (so coercing to `fn(...)` has zero overhead),
             // and `call_fn(__env, p0, ...)` forwards directly to `plain_fn(p0, ...)`.
-            let (pfid, plink) = if let Some((_, Some(pre_pfid))) = pre_rpit_closure {
-                let plink = self.sema.fn_sigs[pre_pfid.0 as usize].link_name.clone();
+            let pfid = if let Some((_, Some(pre_pfid))) = pre_rpit_closure {
                 self.sema.fn_sigs[pre_pfid.0 as usize].ret = ret_ty;
-                (pre_pfid, plink)
+                pre_pfid
             } else {
                 let pfid = FnId(self.sema.fn_sigs.len() as u32);
-                let plink = format!("__rs_closure_fn_{}", pfid.0);
-                self.sema.fn_sigs.push(FnSig {
-                    name: format!("{env_name}_fn"),
-                    link_name: plink.clone(),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: true,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    self_param: None,
-                    params: param_tys.clone(),
-                    ret: ret_ty,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
-                });
-                (pfid, plink)
+                self.sema.fn_sigs.push(
+                    FnSig::internal(&format!("{env_name}_fn"), param_tys.clone(), ret_ty)
+                        .inline(Inline::Hint),
+                );
+                pfid
             };
-            self.sema.completed_hir_fns.push(HirFn {
-                id: pfid,
-                name: format!("{env_name}_fn"),
-                link_name: plink,
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: true,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                params: fn_params,
-                ret: ret_ty,
-                locals: inner_locals,
-                body: hir_block,
-                async_meta: None,
-                span,
-            });
+            self.sema
+                .add_body(pfid, fn_params, inner_locals, hir_block, span);
 
             // Wrapper `call_fn(__env: &mut Env, p0, ...) -> ret` forwarding to `plain_fn`.
-            let (cfid, clink) = if let Some((pre_cfid, _)) = pre_rpit_closure {
-                let clink = self.sema.fn_sigs[pre_cfid.0 as usize].link_name.clone();
+            let cfid = if let Some((pre_cfid, _)) = pre_rpit_closure {
                 self.sema.fn_sigs[pre_cfid.0 as usize].ret = ret_ty;
-                (pre_cfid, clink)
+                pre_cfid
             } else {
                 let cfid = FnId(self.sema.fn_sigs.len() as u32);
-                let clink = format!("__rs_closure_call_{}", cfid.0);
                 let mut call_param_tys = Vec::with_capacity(param_tys.len() + 1);
                 call_param_tys.push(call_env_param_ty);
                 call_param_tys.extend_from_slice(&param_tys);
-                self.sema.fn_sigs.push(FnSig {
-                    name: env_name.clone(),
-                    link_name: clink.clone(),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: true,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    self_param: None,
-                    params: call_param_tys,
-                    ret: ret_ty,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
-                });
-                (cfid, clink)
+                self.sema.fn_sigs.push(
+                    FnSig::internal(env_name.as_str(), call_param_tys, ret_ty).inline(Inline::Hint),
+                );
+                cfid
             };
             let mut w_locals = Vec::with_capacity(param_tys.len() + 1);
             let mut w_params = Vec::with_capacity(param_tys.len() + 1);
             let env_lid = LocalId(0);
             w_locals.push(HirLocal {
                 id: env_lid,
-                name: String::from("__env"),
+                name: LocalName::temp("env"),
                 ty: env_ptr_ty,
                 is_mut: false,
                 is_param: true,
                 is_super: false,
                 span,
             });
-            w_params.push((env_lid, env_ptr_ty));
+            w_params.push(env_lid);
             let mut fwd_args = Vec::with_capacity(param_tys.len());
             for (i, &pty) in param_tys.iter().enumerate() {
                 let lid = LocalId((i + 1) as u32);
                 w_locals.push(HirLocal {
                     id: lid,
-                    name: format!("__p{i}"),
+                    name: LocalName::temp("p"),
                     ty: pty,
                     is_mut: false,
                     is_param: true,
                     is_super: false,
                     span,
                 });
-                w_params.push((lid, pty));
+                w_params.push(lid);
                 fwd_args.push(HirExpr {
                     kind: HirExprKind::Local(lid),
                     ty: pty,
@@ -2702,75 +2634,35 @@ impl<'a> BodyChecker<'a> {
                 ty: ret_ty,
                 span,
             };
-            self.sema.completed_hir_fns.push(HirFn {
-                id: cfid,
-                name: env_name,
-                link_name: clink,
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: true,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                params: w_params,
-                ret: ret_ty,
-                locals: w_locals,
-                body: HirBlock {
+            self.sema.add_body(
+                cfid,
+                w_params,
+                w_locals,
+                HirBlock {
                     stmts: Vec::new(),
                     tail: Some(Box::new(fwd_call)),
                     ty: ret_ty,
                     span,
                 },
-                async_meta: None,
                 span,
-            });
+            );
             (cfid, Some(pfid))
         } else {
-            let (cfid, clink) = if let Some((pre_cfid, _)) = pre_rpit_closure {
-                let clink = self.sema.fn_sigs[pre_cfid.0 as usize].link_name.clone();
+            let cfid = if let Some((pre_cfid, _)) = pre_rpit_closure {
                 self.sema.fn_sigs[pre_cfid.0 as usize].ret = ret_ty;
-                (pre_cfid, clink)
+                pre_cfid
             } else {
                 let cfid = FnId(self.sema.fn_sigs.len() as u32);
-                let clink = format!("__rs_closure_call_{}", cfid.0);
                 let mut call_param_tys = Vec::with_capacity(param_tys.len() + 1);
                 call_param_tys.push(call_env_param_ty);
                 call_param_tys.extend_from_slice(&param_tys);
-                self.sema.fn_sigs.push(FnSig {
-                    name: env_name.clone(),
-                    link_name: clink.clone(),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: true,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    self_param: None,
-                    params: call_param_tys,
-                    ret: ret_ty,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
-                });
-                (cfid, clink)
+                self.sema.fn_sigs.push(
+                    FnSig::internal(env_name.as_str(), call_param_tys, ret_ty).inline(Inline::Hint),
+                );
+                cfid
             };
-            self.sema.completed_hir_fns.push(HirFn {
-                id: cfid,
-                name: env_name,
-                link_name: clink,
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: true,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                params: fn_params,
-                ret: ret_ty,
-                locals: inner_locals,
-                body: hir_block,
-                async_meta: None,
-                span,
-            });
+            self.sema
+                .add_body(cfid, fn_params, inner_locals, hir_block, span);
             (cfid, None)
         };
 
@@ -3096,7 +2988,7 @@ impl<'a> BodyChecker<'a> {
         // Materialize an rvalue closure (e.g. `(|x| x + 1)(41)` or `make_adder(5)(37)`)
         // into a temporary local so we can pass `&mut __closure_tmp`.
         let tmp_lid = self.alloc_local(
-            String::from("__closure_tmp"),
+            LocalName::temp("closure_tmp"),
             cinfo.env_ty,
             true,
             false,

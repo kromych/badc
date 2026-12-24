@@ -494,7 +494,7 @@ impl Sema {
                         params: sig.params.iter().map(|&p| self.ty_of(p)).collect(),
                         ret: self.ty_of(sig.ret),
                         has_self: sig.self_param.is_some(),
-                        is_c_abi: sig.is_c_abi,
+                        is_c_abi: sig.head.is_c_abi,
                         is_variadic: false,
                     },
                     preds: Rc::new([]),

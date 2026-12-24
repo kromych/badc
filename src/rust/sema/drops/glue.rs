@@ -2,8 +2,6 @@
 //! arrays, `Box<T>`, slices, and `dyn Trait` objects.
 
 use alloc::boxed::Box;
-use alloc::format;
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -33,7 +31,7 @@ impl Sema {
         let idx_lid = LocalId(locals.len() as u32);
         locals.push(HirLocal {
             id: idx_lid,
-            name: String::from("__bs_i"),
+            name: LocalName::temp("bs_i"),
             ty: TY_USIZE,
             is_mut: true,
             is_param: false,
@@ -200,30 +198,15 @@ impl Sema {
 
         let fid = FnId(self.fn_sigs.len() as u32);
         let ptr_ty = self.types.intern_ptr(true, ty);
-        let name = format!("__drop_in_place_{}", fid.0);
-        self.fn_sigs.push(FnSig {
-            name: name.clone(),
-            link_name: name.clone(),
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            self_param: None,
-            params: vec![ptr_ty],
-            ret: TY_UNIT,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        self.fn_sigs
+            .push(FnSig::internal("drop_in_place", vec![ptr_ty], TY_UNIT));
         self.drop_glue_cache.insert(ty, fid);
         self.drop_glue_fn_ids.insert(fid);
 
         let ptr_lid = LocalId(0);
         let mut locals = vec![HirLocal {
             id: ptr_lid,
-            name: String::from("__ptr"),
+            name: LocalName::temp("ptr"),
             ty: ptr_ty,
             is_mut: false,
             is_param: true,
@@ -276,7 +259,7 @@ impl Sema {
                     let fat_lid = LocalId(locals.len() as u32);
                     locals.push(HirLocal {
                         id: fat_lid,
-                        name: String::from("__bs_fat"),
+                        name: LocalName::temp("bs_fat"),
                         ty: fat_ptr_ty,
                         is_mut: false,
                         is_param: false,
@@ -299,7 +282,7 @@ impl Sema {
                     let len_lid = LocalId(locals.len() as u32);
                     locals.push(HirLocal {
                         id: len_lid,
-                        name: String::from("__bs_len"),
+                        name: LocalName::temp("bs_len"),
                         ty: TY_USIZE,
                         is_mut: false,
                         is_param: false,
@@ -403,28 +386,18 @@ impl Sema {
                 }
                 _ => {}
             }
-            self.completed_hir_fns.push(HirFn {
-                id: fid,
-                name: name.clone(),
-                link_name: name,
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: false,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                params: vec![(ptr_lid, ptr_ty)],
-                ret: TY_UNIT,
+            self.add_body(
+                fid,
+                vec![ptr_lid],
                 locals,
-                body: HirBlock {
+                HirBlock {
                     stmts,
                     tail: None,
                     ty: TY_UNIT,
                     span,
                 },
-                async_meta: None,
                 span,
-            });
+            );
             return Ok(Some(fid));
         }
 
@@ -447,35 +420,25 @@ impl Sema {
                     },
                     span,
                 });
-                self.completed_hir_fns.push(HirFn {
-                    id: fid,
-                    name: name.clone(),
-                    link_name: name,
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: false,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    params: vec![(ptr_lid, ptr_ty)],
-                    ret: TY_UNIT,
+                self.add_body(
+                    fid,
+                    vec![ptr_lid],
                     locals,
-                    body: HirBlock {
+                    HirBlock {
                         stmts,
                         tail: None,
                         ty: TY_UNIT,
                         span,
                     },
-                    async_meta: None,
                     span,
-                });
+                );
                 return Ok(Some(fid));
             }
             TypeKind::Slice(elem) => {
                 let len_lid = LocalId(locals.len() as u32);
                 locals.push(HirLocal {
                     id: len_lid,
-                    name: String::from("__sl_len"),
+                    name: LocalName::temp("sl_len"),
                     ty: TY_USIZE,
                     is_mut: false,
                     is_param: false,
@@ -512,28 +475,18 @@ impl Sema {
                     elem,
                     span,
                 )?;
-                self.completed_hir_fns.push(HirFn {
-                    id: fid,
-                    name: name.clone(),
-                    link_name: name,
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: false,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    params: vec![(ptr_lid, ptr_ty)],
-                    ret: TY_UNIT,
+                self.add_body(
+                    fid,
+                    vec![ptr_lid],
                     locals,
-                    body: HirBlock {
+                    HirBlock {
                         stmts,
                         tail: None,
                         ty: TY_UNIT,
                         span,
                     },
-                    async_meta: None,
                     span,
-                });
+                );
                 return Ok(Some(fid));
             }
             _ => {}
@@ -604,7 +557,7 @@ impl Sema {
                                 let alid = LocalId(locals.len() as u32);
                                 locals.push(HirLocal {
                                     id: alid,
-                                    name: format!("__packed_f{idx}"),
+                                    name: LocalName::temp("packed_f"),
                                     ty: fi.ty,
                                     is_mut: true,
                                     is_param: false,
@@ -721,7 +674,7 @@ impl Sema {
                         let idx_lid = LocalId(locals.len() as u32);
                         locals.push(HirLocal {
                             id: idx_lid,
-                            name: String::from("__di"),
+                            name: LocalName::temp("di"),
                             ty: TY_USIZE,
                             is_mut: true,
                             is_param: false,
@@ -921,7 +874,7 @@ impl Sema {
                                 let rlid = LocalId(locals.len() as u32);
                                 locals.push(HirLocal {
                                     id: rlid,
-                                    name: format!("__ev_{v_idx}_{fidx}"),
+                                    name: LocalName::temp("ev"),
                                     ty: ref_ty,
                                     is_mut: false,
                                     is_param: false,
@@ -1025,28 +978,18 @@ impl Sema {
             }
         }
 
-        self.completed_hir_fns.push(HirFn {
-            id: fid,
-            name: name.clone(),
-            link_name: name,
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
-            params: vec![(ptr_lid, ptr_ty)],
-            ret: TY_UNIT,
+        self.add_body(
+            fid,
+            vec![ptr_lid],
             locals,
-            body: HirBlock {
+            HirBlock {
                 stmts,
                 tail: None,
                 ty: TY_UNIT,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
         Ok(Some(fid))
     }
 }

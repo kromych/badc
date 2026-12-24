@@ -93,7 +93,7 @@ impl<'a> BodyChecker<'a> {
                 let mut scope_tids: Vec<TraitId> = Vec::new();
                 let mut cm = Some(this.mod_id);
                 while let Some(mid) = cm {
-                    for &tid in this.sema.modules[mid].traits.values() {
+                    for tid in this.sema.modules[mid].trait_ids() {
                         if !scope_tids.contains(&tid) {
                             scope_tids.push(tid);
                         }
@@ -377,7 +377,7 @@ impl<'a> BodyChecker<'a> {
                     let fp_ty = this.sema.types.intern_fn_ptr(FnPtrType {
                         params: f.params.clone(),
                         ret: f.ret,
-                        is_c_abi: f.is_c_abi,
+                        is_c_abi: f.head.is_c_abi,
                         is_variadic: false,
                     });
                     return Ok(Some(HirExpr {
@@ -442,27 +442,15 @@ impl<'a> BodyChecker<'a> {
             };
             if let Some((ps, ret_ty)) = builtin_sig {
                 let fid = FnId(self.sema.fn_sigs.len() as u32);
-                let wname = format!("__prim_fn_{}_{mname}_{}", concrete.0, fid.0);
-                self.sema.fn_sigs.push(crate::rust::sema::FnSig {
-                    name: wname.clone(),
-                    link_name: format!("__rs_{wname}"),
-                    is_exported: false,
-                    is_c_abi: false,
-                    is_inline: true,
-                    is_always_inline: false,
-                    is_noinline: false,
-                    is_cold: false,
-                    self_param: None,
-                    params: ps.clone(),
-                    ret: ret_ty,
-                    rpit_sig: None,
-                    is_rpit: false,
-                    needs_rpit_body: false,
-                });
+                let wname = format!("$prim_fn_{}_{mname}_{}", concrete.0, fid.0);
+                self.sema.fn_sigs.push(
+                    crate::rust::sema::FnSig::internal(wname.as_str(), ps.clone(), ret_ty)
+                        .inline(Inline::Hint),
+                );
                 let mut fn_params = Vec::with_capacity(ps.len());
                 let mut call_args = Vec::new();
                 for idx in 0..ps.len() {
-                    let pn = format!("__a{idx}");
+                    let pn = format!("$a{idx}");
                     fn_params.push(FnParam::Typed {
                         pat: Pat {
                             kind: PatKind::Ident {
@@ -493,7 +481,7 @@ impl<'a> BodyChecker<'a> {
                     kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                         receiver: Box::new(Expr {
                             kind: ExprKind::Path {
-                                segs: vec![String::from("__a0")],
+                                segs: vec![String::from("$a0")],
                                 args: PathArgs::EMPTY,
                             },
                             span,
@@ -571,7 +559,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(Some(HirExpr {
@@ -920,7 +908,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(Some(HirExpr {
@@ -1151,60 +1139,37 @@ impl crate::rust::sema::Sema {
             cached
         } else {
             let fid = FnId(self.fn_sigs.len() as u32);
-            let link_name = format!("__rs_ctor_fn_{}", fid.0);
             let mut locals = Vec::with_capacity(param_tys.len());
             let mut params = Vec::with_capacity(param_tys.len());
             for (i, &pt) in param_tys.iter().enumerate() {
                 let lid = LocalId(i as u32);
                 locals.push(HirLocal {
                     id: lid,
-                    name: format!("__{i}"),
+                    name: LocalName::temp("p"),
                     ty: pt,
                     is_mut: false,
                     is_param: true,
                     is_super: false,
                     span,
                 });
-                params.push((lid, pt));
+                params.push(lid);
             }
-            self.fn_sigs.push(crate::rust::sema::FnSig {
-                name: ctor_name.clone(),
-                link_name: link_name.clone(),
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: true,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
-                self_param: None,
-                params: param_tys.clone(),
-                ret: ty,
-                rpit_sig: None,
-                is_rpit: false,
-                needs_rpit_body: false,
-            });
-            self.completed_hir_fns.push(HirFn {
-                id: fid,
-                name: ctor_name,
-                link_name,
-                is_exported: false,
-                is_c_abi: false,
-                is_inline: true,
-                is_always_inline: false,
-                is_noinline: false,
-                is_cold: false,
+            self.fn_sigs.push(
+                crate::rust::sema::FnSig::internal(ctor_name.as_str(), param_tys.clone(), ty)
+                    .inline(Inline::Hint),
+            );
+            self.add_body(
+                fid,
                 params,
-                ret: ty,
                 locals,
-                body: HirBlock {
+                HirBlock {
                     stmts: Vec::new(),
                     tail: Some(Box::new(body_expr)),
                     ty,
                     span,
                 },
-                async_meta: None,
                 span,
-            });
+            );
             self.ctor_fn_cache.insert((ty, variant_idx), fid);
             fid
         };
@@ -1312,7 +1277,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(HirExpr {
@@ -1411,7 +1376,7 @@ impl<'a> BodyChecker<'a> {
             let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                 params: f.params.clone(),
                 ret: f.ret,
-                is_c_abi: f.is_c_abi,
+                is_c_abi: f.head.is_c_abi,
                 is_variadic: false,
             });
             return Ok(HirExpr {
@@ -1443,7 +1408,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(HirExpr {
@@ -1496,7 +1461,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(HirExpr {
@@ -1597,7 +1562,7 @@ impl<'a> BodyChecker<'a> {
                 let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                     params: f.params.clone(),
                     ret: f.ret,
-                    is_c_abi: f.is_c_abi,
+                    is_c_abi: f.head.is_c_abi,
                     is_variadic: false,
                 });
                 return Ok(HirExpr {
@@ -1701,7 +1666,7 @@ impl<'a> BodyChecker<'a> {
                     let fp_ty = self.sema.types.intern_fn_ptr(FnPtrType {
                         params: f.params.clone(),
                         ret: f.ret,
-                        is_c_abi: f.is_c_abi,
+                        is_c_abi: f.head.is_c_abi,
                         is_variadic: false,
                     });
                     return Ok(HirExpr {
@@ -1724,7 +1689,7 @@ impl<'a> BodyChecker<'a> {
             let p_param = ClosureParam {
                 pat: Pat {
                     kind: PatKind::Ident {
-                        name: String::from("__sl_p0"),
+                        name: String::from("$sl_p0"),
                         is_mut: false,
                         by_ref: false,
                         subpat: None,
@@ -1738,7 +1703,7 @@ impl<'a> BodyChecker<'a> {
                 kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                     receiver: Box::new(Expr {
                         kind: ExprKind::Path {
-                            segs: vec![String::from("__sl_p0")],
+                            segs: vec![String::from("$sl_p0")],
                             args: PathArgs::EMPTY,
                         },
                         span,

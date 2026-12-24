@@ -20,6 +20,7 @@ use crate::rust::types::*;
 use super::super::body::BodyChecker;
 use super::super::generics::{GenericTypeId, GenericTypeKind, MonoArg};
 use super::super::{FnId, FnSig};
+use super::callee::SolvedCallee;
 use super::queries::expr_mentions_env;
 use super::solve_body::{FnScope, Stalled};
 use super::traits::{Obligation, TraitPredicate};
@@ -50,6 +51,8 @@ pub(crate) struct SolvedExprHint {
     /// The arguments of the called function's own parameters, by position: a trait and its
     /// impl can name them differently.
     pub fn_args: Vec<Option<MonoArg>>,
+    /// The function that a path or a call names.
+    pub callee: Option<SolvedCallee>,
 }
 
 pub(crate) type SolvedCallMap = BTreeMap<ExprKey, SolvedExprHint>;
@@ -798,9 +801,11 @@ pub(super) struct LocalConstraintSolver<'a, 'b> {
     expr_tys: Vec<(ExprKey, Span, InferTyId)>,
     call_substs: Vec<(ExprKey, Span, InferSubst)>,
     call_args: Vec<(ExprKey, Span, Vec<Option<InferArg>>)>,
+    /// The functions that paths and method calls name, recorded for a whole body.
+    pub(super) callees: BTreeMap<ExprKey, SolvedCallee>,
     pub(super) budget: usize,
     /// Set when a whole body is solved; the fields below are used only then.
-    whole_body: bool,
+    pub(super) whole_body: bool,
     pub(super) depth: u32,
     pub(super) fn_scope: FnScope,
     pub(super) stalled: Vec<Stalled<'a>>,
@@ -825,6 +830,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             expr_tys: Vec::new(),
             call_substs: Vec::new(),
             call_args: Vec::new(),
+            callees: BTreeMap::new(),
             budget: 4096,
             whole_body: false,
             depth: 0,
@@ -1040,6 +1046,9 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             let entry = out.entry(ekey).or_default();
             entry.span = sp;
             entry.fn_args = fn_args;
+        }
+        for (ekey, callee) in core::mem::take(&mut self.callees) {
+            out.entry(ekey).or_default().callee = Some(callee);
         }
         let recorded_substs = core::mem::take(&mut self.call_substs);
         for (ekey, sp, subst) in recorded_substs {

@@ -117,7 +117,7 @@ fn status() -> i32 {
     let w2 = Wrap::<i64>(8);
     let tg: Tagged<i32> = Tagged { val: 9, tag: 11 };
 
-    let n3 = Node { val: 3, next: null::<Node<i32>>() };
+    let n3 = Node { val: 3, next: std::ptr::null::<Node<i32>>() };
     let n2 = Node { val: 2, next: &n3 as *const Node<i32> };
     let n1 = Node { val: 1, next: &n2 as *const Node<i32> };
     let list_sum = sum_list(&n1 as *const Node<i32>);
@@ -247,7 +247,7 @@ struct FixedVec<T, const N: usize> {
     len: usize,
 }
 
-impl<T, const N: usize> FixedVec<T, N> {
+impl<T: Copy, const N: usize> FixedVec<T, N> {
     const CAP: usize = N;
 
     fn new(fill: T) -> Self {
@@ -427,7 +427,7 @@ fn apply_impl(x: i32, f: impl Fn(i32) -> i32) -> i32 {
     f(x)
 }
 
-fn slice_fold<T, A, F: FnMut(A, T) -> A>(xs: &[T], mut acc: A, mut f: F) -> A {
+fn slice_fold<T: Copy, A, F: FnMut(A, T) -> A>(xs: &[T], mut acc: A, mut f: F) -> A {
     let mut i: usize = 0;
     while i < xs.len() {
         acc = f(acc, xs[i]);
@@ -436,7 +436,7 @@ fn slice_fold<T, A, F: FnMut(A, T) -> A>(xs: &[T], mut acc: A, mut f: F) -> A {
     acc
 }
 
-fn for_each<T>(xs: &[T], mut f: impl FnMut(T)) {
+fn for_each<T: Copy>(xs: &[T], mut f: impl FnMut(T)) {
     let mut i: usize = 0;
     while i < xs.len() {
         f(xs[i]);
@@ -649,7 +649,7 @@ fn make_large(a: i64, b: i64, c: i64) -> impl Fn(i64) -> i64 {
     move |x| x + a + b + c
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn compute(n: i32) -> i32 {
     let f = make_large(1, 2, 3);
     let bias = f(n as i64) as i32;

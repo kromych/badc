@@ -1,6 +1,7 @@
 //! Hindley-Milner type inference context with transactional union-find,
 //! occurs check, generic type-alias expansion, and trait obligation solving.
 
+pub(crate) mod callee;
 #[cfg(test)]
 mod coherence;
 mod lower;

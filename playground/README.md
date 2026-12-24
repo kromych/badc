@@ -222,12 +222,13 @@ clipboard need.
   graphics of `<playground.h>` (`gfx.rs`) and their calls from such a run
   (`program.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
+  `app_elements.js`, `project_context.js`, `source_view.js`, `debug_session.js`,
   `debugger_ui.js`, `example_picker.js`, `theme_menu.js`), the module worker that hosts the
   module (`worker.js`), the requests it sends the module (`protocol.js`), the
   host of a WebAssembly run (`program.js`) and its faults (`traps.js`), the
   highlighter, the project store, share links, import and export, the
   starter programs, the Mach-O and PE signers, and the assistant
-  (`ai_client.js`, `ai_ui.js`, `ai_bench.js`, and `text_edit.js`, which the
+  (`app_assistant.js`, `ai_client.js`, `ai_ui.js`, `ai_bench.js`, and `text_edit.js`, which the
   MCP server shares).
 * `mcp_server.mjs`, `mcp_core.mjs`, `mcp_wasm_worker.mjs` -- the MCP server,
   its tools, and the worker thread that runs the module; `cli_flags.mjs`

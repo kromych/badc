@@ -1,6 +1,6 @@
 // Exact search-and-replace edits of a project's files, the lookup of a
 // definition's line, and the debugger's breakpoint conditions, shared by the
-// page's assistant (app.js) and the MCP server (mcp_core.mjs).
+// page's assistant (app_assistant.js) and the MCP server (mcp_core.mjs).
 
 function parseEditsArg(raw) {
   if (Array.isArray(raw)) return raw;

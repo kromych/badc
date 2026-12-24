@@ -1361,41 +1361,38 @@ macro_rules! __raw_pointer {
     )* };
 }
 __raw_pointer!(*const T *mut T);
-#[doc(hidden)]
-pub struct __FnPtrImpl<F>(crate::marker::PhantomData<F>);
-impl<__F> crate::cmp::PartialEq for __FnPtrImpl<__F> {
+impl<F: crate::ops::FnPtr> crate::cmp::PartialEq for F {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        (*self as usize) == (*other as usize)
+        self.addr() == other.addr()
     }
 }
-impl<__F> crate::cmp::Eq for __FnPtrImpl<__F> {}
-impl<__F> crate::cmp::PartialOrd for __FnPtrImpl<__F> {
+impl<F: crate::ops::FnPtr> crate::cmp::Eq for F {}
+impl<F: crate::ops::FnPtr> crate::cmp::PartialOrd for F {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> crate::option::Option<crate::cmp::Ordering> {
-        crate::option::Option::Some(crate::cmp::Ord::cmp(self, other))
+        crate::cmp::PartialOrd::partial_cmp(&self.addr(), &other.addr())
     }
 }
-impl<__F> crate::cmp::Ord for __FnPtrImpl<__F> {
+impl<F: crate::ops::FnPtr> crate::cmp::Ord for F {
+    #[inline]
     fn cmp(&self, other: &Self) -> crate::cmp::Ordering {
-        let a = *self as usize;
-        let b = *other as usize;
-        if a < b { crate::cmp::Ordering::Less }
-        else if a > b { crate::cmp::Ordering::Greater }
-        else { crate::cmp::Ordering::Equal }
+        crate::cmp::Ord::cmp(&self.addr(), &other.addr())
     }
 }
-impl<__F> crate::hash::Hash for __FnPtrImpl<__F> {
+impl<F: crate::ops::FnPtr> crate::hash::Hash for F {
     fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-        state.write_usize(*self as usize);
+        state.write_usize(self.addr());
     }
 }
-impl<__F> crate::fmt::Debug for __FnPtrImpl<__F> {
+impl<F: crate::ops::FnPtr> crate::fmt::Debug for F {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::__write_u64_hex(f, (*self as usize) as u64, true, false, 0, false)
+        crate::fmt::__write_u64_hex(f, self.addr() as u64, true, false, 0, false)
     }
 }
-impl<__F> crate::fmt::Pointer for __FnPtrImpl<__F> {
+impl<F: crate::ops::FnPtr> crate::fmt::Pointer for F {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::__write_u64_hex(f, (*self as usize) as u64, true, false, 0, false)
+        crate::fmt::__write_u64_hex(f, self.addr() as u64, true, false, 0, false)
     }
 }
 macro_rules! __impl_tuple_debug {

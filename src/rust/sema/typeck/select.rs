@@ -9,7 +9,7 @@ use hashbrown::HashMap;
 use super::super::generics::GenericTypeId;
 use super::super::{Sema, TraitId};
 use super::defs::*;
-use super::infer::{Infer, VarKind, parts};
+use super::infer::{Infer, VarKind, is_instance, parts};
 use super::ty::*;
 use crate::rust::ast::FnKind;
 use crate::rust::diag::{Phase, RustError};
@@ -30,9 +30,13 @@ pub(crate) struct Lang {
     pub clone: Option<TraitId>,
     pub future: Option<TraitId>,
     pub into_future: Option<TraitId>,
+    pub deref: Option<TraitId>,
     pub drop: Option<TraitId>,
+    pub unsize: Option<TraitId>,
+    pub coerce_unsized: Option<TraitId>,
+    fn_ptr: Option<TraitId>,
     auto: Vec<TraitId>,
-    boxed: Option<GenericTypeId>,
+    pub boxed: Option<GenericTypeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,13 +93,14 @@ pub(crate) struct Cx<'a> {
     pub env: Rc<[Pred]>,
     pub pending: Vec<Obligation>,
     pub lang: Lang,
-    /// The signatures of the closures and the outputs of the coroutines, by their ids.
+    /// The signatures of the closures and coroutines of the body, by their ids.
     pub closures: HashMap<u32, Callable>,
-    pub coroutines: HashMap<u32, Ty>,
     pub span: Span,
-    open: Vec<Pred>,
-    hit_cycle: bool,
-    holds_cache: HashMap<Pred, Holds>,
+    /// The canonical trait goals whose evaluation has started, outermost first.
+    open: Vec<TraitRef>,
+    /// The outermost of them that an answer so far depends on.
+    reached: usize,
+    holds_cache: HashMap<TraitRef, Holds>,
     bounds_cache: HashMap<Ty, Rc<[Pred]>>,
 }
 
@@ -117,7 +122,11 @@ impl Lang {
             clone: get("clone", "Clone"),
             future: get("future", "Future"),
             into_future: get("future", "IntoFuture"),
+            deref: get("ops", "Deref"),
             drop: get("ops", "Drop"),
+            unsize: get("marker", "Unsize"),
+            coerce_unsized: get("ops", "CoerceUnsized"),
+            fn_ptr: get("ops", "FnPtr"),
             auto: auto.iter().filter_map(|(m, n)| get(m, n)).collect(),
             boxed: sema.core_box_gid(),
         }
@@ -134,10 +143,9 @@ impl<'a> Cx<'a> {
             pending: Vec::new(),
             lang,
             closures: HashMap::new(),
-            coroutines: HashMap::new(),
             span: Span::DUMMY,
             open: Vec::new(),
-            hit_cycle: false,
+            reached: usize::MAX,
             holds_cache: HashMap::new(),
             bounds_cache: HashMap::new(),
         };
@@ -171,7 +179,7 @@ impl<'a> Cx<'a> {
     }
 
     /// Adds the bounds that the supertraits of `preds` imply.
-    fn elaborate(&mut self, preds: &mut Vec<Pred>) {
+    pub(super) fn elaborate(&mut self, preds: &mut Vec<Pred>) {
         let mut seen = 0;
         while seen < preds.len() && preds.len() < 1024 {
             let p = preds[seen].clone();
@@ -325,7 +333,7 @@ impl<'a> Cx<'a> {
         out
     }
 
-    fn object_bounds(&mut self, ty: Ty, d: &DynTy) -> Vec<Pred> {
+    pub(super) fn object_bounds(&mut self, ty: Ty, d: &DynTy) -> Vec<Pred> {
         let mut out = Vec::new();
         match &d.principal {
             Principal::Trait(trait_id, args) => {
@@ -366,7 +374,7 @@ impl<'a> Cx<'a> {
     }
 
     /// The bounds in scope and those of `ty` itself.
-    fn bounds_for(&mut self, ty: Ty) -> Vec<Pred> {
+    pub(super) fn bounds_for(&mut self, ty: Ty) -> Vec<Pred> {
         let own = self.bounds_of(ty);
         let ty = self.shallow(ty);
         let env = Rc::clone(&self.env);
@@ -395,7 +403,7 @@ impl<'a> Cx<'a> {
             if let Pred::Trait(b) = p
                 && b.trait_id == tr.trait_id
                 && !found.contains(&b)
-                && self.probe(|s| s.unify_trait(&b, tr))
+                && self.probe(|s| s.bound_matches(&b, tr))
             {
                 found.push(b);
             }
@@ -453,6 +461,13 @@ impl<'a> Cx<'a> {
         self.sema.tys.args_have(&args, HAS_VAR)
     }
 
+    /// Whether the bound `b`, whose arguments can be projections, can be `tr`.
+    fn bound_matches(&mut self, b: &TraitRef, tr: &TraitRef) -> bool {
+        let mut args = alloc::vec![b.args[0]];
+        args.extend(self.normalize_args(&b.args[1..]));
+        self.infer.unify_args(&mut self.sema.tys, &args, &tr.args)
+    }
+
     fn unify_trait(&mut self, a: &TraitRef, b: &TraitRef) -> bool {
         a.trait_id == b.trait_id && self.infer.unify_args(&mut self.sema.tys, &a.args, &b.args)
     }
@@ -464,9 +479,15 @@ impl<'a> Cx<'a> {
         let header = info.trait_ref.as_ref()?;
         let header = self.sema.tys.subst_args(&header.args, &args);
         let header = self.normalize_args(&header);
-        self.infer
-            .unify_args(&mut self.sema.tys, &header, &tr.args)
-            .then_some(args)
+        let fits = self.infer.unify_args(&mut self.sema.tys, &header, &tr.args);
+        (fits && self.sized_args(&info.generics, &args)).then_some(args)
+    }
+
+    /// Whether no parameter that must be `Sized` stands for an unsized type.
+    pub fn sized_args(&mut self, generics: &Generics, args: &[Arg]) -> bool {
+        let params = generics.params.iter().zip(args);
+        let mut sized = params.filter(|(p, _)| p.is_sized);
+        sized.all(|(_, a)| a.ty().is_none_or(|t| !self.is_unsized(t)))
     }
 
     /// The bounds of the impl for `args`.
@@ -477,6 +498,25 @@ impl<'a> Cx<'a> {
         let preds = info.preds.iter();
         let preds: Vec<Pred> = preds.map(|p| p.subst(&mut self.sema.tys, args)).collect();
         preds.iter().map(|p| self.normalize_goal(p)).collect()
+    }
+
+    pub(super) fn fresh_trait_ref(&mut self, trait_id: TraitId) -> TraitRef {
+        let info = self.sema.trait_info(trait_id);
+        let args = info.map(|i| self.fresh_args(&i.generics));
+        TraitRef {
+            trait_id,
+            args: args.unwrap_or_default().into(),
+        }
+    }
+
+    /// Whether the bounds of all `impls`, each with its arguments, can hold together.
+    pub(super) fn impls_hold(&mut self, impls: &[(usize, Vec<Arg>)]) -> Holds {
+        let mut goals = Vec::new();
+        for (idx, args) in impls {
+            goals.extend(self.impl_bounds(*idx, args));
+        }
+        goals.extend(self.pending.drain(..).map(|o| o.pred));
+        self.all_hold(goals, 0)
     }
 
     fn impl_holds(&mut self, idx: usize, tr: &TraitRef, depth: u32) -> Holds {
@@ -490,19 +530,31 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// Decides the goals together: what one of them infers can decide another.
+    /// Decides the goals together. The types of projections bind variables, which can decide
+    /// other goals.
     fn all_hold(&mut self, goals: Vec<Pred>, depth: u32) -> Holds {
         let mut open = goals;
         loop {
-            let before = open.len();
+            let mut progress = false;
             let mut rest = Vec::new();
             for g in open {
-                match self.step(&g, depth) {
-                    Answer::Yes(nested) => match self.all_hold(nested, depth + 1) {
+                if let Pred::Trait(tr) = &g {
+                    match self.trait_holds(tr, depth) {
                         Holds::No => return Holds::No,
                         Holds::Maybe => rest.push(g),
                         Holds::Yes => {}
-                    },
+                    }
+                    continue;
+                }
+                match self.advance_all(&g, depth) {
+                    Answer::Yes(nested) => {
+                        progress = true;
+                        match self.all_hold(nested, depth + 1) {
+                            Holds::No => return Holds::No,
+                            Holds::Maybe => rest.push(g),
+                            Holds::Yes => {}
+                        }
+                    }
                     Answer::Maybe => rest.push(g),
                     Answer::No => return Holds::No,
                 }
@@ -510,7 +562,7 @@ impl<'a> Cx<'a> {
             if rest.is_empty() {
                 return Holds::Yes;
             }
-            if rest.len() == before {
+            if !progress || depth > MAX_DEPTH {
                 return Holds::Maybe;
             }
             open = rest;
@@ -519,54 +571,64 @@ impl<'a> Cx<'a> {
 
     /// Whether `p` can hold. Binds nothing.
     pub fn holds(&mut self, p: &Pred, depth: u32) -> Holds {
-        let p = self.infer.resolve_pred(&mut self.sema.tys, p);
-        self.probe(|s| s.all_hold(alloc::vec![p], depth))
+        match p {
+            Pred::Trait(tr) => self.trait_holds(tr, depth),
+            _ => self.probe(|s| s.all_hold(alloc::vec![p.clone()], depth)),
+        }
     }
 
-    /// One step of the proof of `goal` with its nested goals; binds what follows from it.
-    fn step(&mut self, goal: &Pred, depth: u32) -> Answer<Vec<Pred>> {
-        if depth > MAX_DEPTH {
-            return Answer::Maybe;
-        }
-        let goal = self.infer.resolve_pred(&mut self.sema.tys, goal);
-        let closed = match &goal {
-            Pred::Trait(t) => !self.sema.tys.args_have(&t.args, HAS_VAR),
-            _ => false,
+    /// Whether `tr` can hold. A goal that needs itself does not hold; one that needs a goal of
+    /// its own form for other variables is undecided.
+    fn trait_holds(&mut self, tr: &TraitRef, depth: u32) -> Holds {
+        let goal = TraitRef {
+            trait_id: tr.trait_id,
+            args: self.infer.canonical(&mut self.sema.tys, &tr.args).into(),
         };
-        if closed {
-            match self.holds_cache.get(&goal) {
-                Some(Holds::Yes) => return Answer::Yes(Vec::new()),
-                Some(Holds::No) => return Answer::No,
-                _ => {}
-            }
-            if self.open.contains(&goal) {
-                self.hit_cycle = true;
-                return Answer::No;
-            }
-            // The answer for a closed goal does not depend on where it is asked.
-            let outer = core::mem::replace(&mut self.hit_cycle, false);
-            self.open.push(goal.clone());
-            let holds = self.probe(|s| match s.advance(&goal, depth) {
-                Answer::Yes(mut nested) => {
-                    nested.extend(s.pending.drain(..).map(|o| o.pred));
-                    s.all_hold(nested, depth + 1)
-                }
-                Answer::Maybe => Holds::Maybe,
-                Answer::No => Holds::No,
-            });
-            self.open.pop();
-            if holds == Holds::Yes || (holds == Holds::No && !self.hit_cycle) {
-                self.holds_cache.insert(goal, holds);
-            }
-            self.hit_cycle |= outer;
-            return match holds {
-                Holds::Yes => Answer::Yes(Vec::new()),
-                Holds::Maybe => Answer::Maybe,
-                Holds::No => Answer::No,
+        if let Some(h) = self.holds_cache.get(&goal) {
+            return *h;
+        }
+        let tys = &self.sema.tys;
+        let is_open = tys.args_have(&goal.args, HAS_VAR);
+        let same = |prev: &TraitRef| match is_open {
+            true => prev.trait_id == goal.trait_id && is_instance(tys, &goal.args, &prev.args),
+            false => *prev == goal,
+        };
+        if let Some(at) = self.open.iter().rposition(same) {
+            self.reached = self.reached.min(at);
+            return match is_open {
+                true => Holds::Maybe,
+                false => Holds::No,
             };
         }
+        let at = self.open.len();
+        if at as u32 > MAX_DEPTH || depth > MAX_DEPTH {
+            self.reached = 0;
+            return Holds::Maybe;
+        }
+        let outer = core::mem::replace(&mut self.reached, usize::MAX);
+        let can_change = tys.args_have(&goal.args, HAS_LOCAL) && !self.closures.is_empty();
+        self.open.push(goal.clone());
+        let holds = self.probe(|s| match s.advance_all(&Pred::Trait(tr.clone()), depth) {
+            Answer::Yes(nested) => s.all_hold(nested, depth + 1),
+            Answer::Maybe => Holds::Maybe,
+            Answer::No => Holds::No,
+        });
+        self.open.pop();
+        if self.reached >= at {
+            // Nothing outside this goal took part in the answer.
+            self.reached = usize::MAX;
+            if !can_change {
+                self.holds_cache.insert(goal, holds);
+            }
+        }
+        self.reached = self.reached.min(outer);
+        holds
+    }
+
+    /// [`Self::advance`] with the obligations that it adds among the nested goals.
+    fn advance_all(&mut self, goal: &Pred, depth: u32) -> Answer<Vec<Pred>> {
         let before = self.pending.len();
-        let mut answer = self.advance(&goal, depth);
+        let mut answer = self.advance(goal, depth);
         let added = self.pending.split_off(before);
         if let Answer::Yes(nested) = &mut answer {
             nested.extend(added.into_iter().map(|o| o.pred));
@@ -574,9 +636,33 @@ impl<'a> Cx<'a> {
         answer
     }
 
+    /// Whether `tr` is `Unsize`, or `CoerceUnsized` for a reference or a raw pointer.
+    fn is_unsizing(&self, tr: &TraitRef) -> bool {
+        let id = Some(tr.trait_id);
+        id == self.lang.unsize
+            || id == self.lang.coerce_unsized
+                && matches!(self.kind(tr.self_ty()), TyKind::Ref(..) | TyKind::Ptr(..))
+    }
+
     /// Selects for `goal` and binds its variables.
-    fn advance(&mut self, goal: &Pred, depth: u32) -> Answer<Vec<Pred>> {
+    pub(super) fn advance(&mut self, goal: &Pred, depth: u32) -> Answer<Vec<Pred>> {
         match goal {
+            Pred::Trait(tr) if self.is_unsizing(tr) => {
+                let (Some(from), Some(to)) = (tr.args[0].ty(), tr.args[1].ty()) else {
+                    return Answer::No;
+                };
+                if self.is_var(from) || self.is_var(to) {
+                    return Answer::Maybe;
+                }
+                let holds = match Some(tr.trait_id) == self.lang.unsize {
+                    true => self.unsize(from, to),
+                    false => self.coerce_unsized(from, to),
+                };
+                match holds {
+                    true => Answer::Yes(Vec::new()),
+                    false => Answer::No,
+                }
+            }
             Pred::Trait(tr) => match self.select(tr, depth) {
                 Answer::Yes(Selection::Bound(b)) => {
                     let b = Pred::Trait(b);
@@ -634,8 +720,8 @@ impl<'a> Cx<'a> {
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Var(_) => Answer::Maybe,
-            TyKind::Closure(id) => match self.closures.get(&id) {
-                Some(c) => Answer::Yes(c.clone()),
+            TyKind::Closure(id, args) => match self.closure_sig(id, &args) {
+                Some(c) => Answer::Yes(c),
                 None => Answer::Maybe,
             },
             TyKind::FnDef(def, args) => {
@@ -693,6 +779,31 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// The signature of a closure of this body, or of one that is checked already.
+    pub fn closure_sig(&mut self, id: u32, args: &[Arg]) -> Option<Callable> {
+        if let Some(c) = self.closures.get(&id) {
+            return Some(c.clone());
+        }
+        let c = Rc::clone(self.sema.defs.closures.get(&id)?);
+        let tys = &mut self.sema.tys;
+        Some(Callable {
+            kind: c.kind,
+            params: c.params.iter().map(|&p| tys.subst(p, args)).collect(),
+            ret: tys.subst(c.ret, args),
+        })
+    }
+
+    /// The types that a checked closure captures.
+    fn captured(&mut self, id: u32, args: &[Arg]) -> Vec<Ty> {
+        let Some(c) = self.sema.defs.closures.get(&id).cloned() else {
+            return Vec::new();
+        };
+        let types = c.captures.iter().map(|c| c.field_ty(&mut self.sema.tys));
+        let types: Vec<Ty> = types.collect();
+        let types = types.into_iter();
+        types.map(|t| self.sema.tys.subst(t, args)).collect()
+    }
+
     pub fn instantiate_sig(&mut self, sig: &Sig, args: &[Arg]) -> (Vec<Ty>, Ty) {
         let list: Vec<Ty> = sig
             .params
@@ -709,11 +820,13 @@ impl<'a> Cx<'a> {
     fn builtin_impl(&mut self, tr: &TraitRef, ty: Ty) -> Option<Option<Vec<Pred>>> {
         let id = Some(tr.trait_id);
         if id == self.lang.sized {
-            let unsized_ty = matches!(
-                self.kind(ty),
-                TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_)
-            );
-            return Some((!unsized_ty).then(Vec::new));
+            return Some((!self.is_unsized(ty)).then(Vec::new));
+        }
+        if id == self.lang.fn_ptr {
+            return match self.kind(ty) {
+                TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => None,
+                kind => Some(matches!(kind, TyKind::FnPtr(_)).then(Vec::new)),
+            };
         }
         let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
         if decl.is_auto {
@@ -730,8 +843,12 @@ impl<'a> Cx<'a> {
             return match self.kind(ty) {
                 TyKind::Adt(..) | TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => None,
                 TyKind::Ref(mutable, _) => holds(!mutable),
-                TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Coroutine(_) => {
+                TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Coroutine(..) => {
                     holds(false)
+                }
+                TyKind::Closure(id, args) => {
+                    let captured = self.captured(id, &args);
+                    Some(Some(self.each(tr.trait_id, &captured)))
                 }
                 TyKind::Array(t, _) => Some(Some(self.each(tr.trait_id, &[t]))),
                 TyKind::Tuple(ts) => Some(Some(self.each(tr.trait_id, &ts))),
@@ -755,13 +872,15 @@ impl<'a> Cx<'a> {
     fn structural_impl(&mut self, tr: &TraitRef, ty: Ty) -> Option<Vec<Pred>> {
         let id = Some(tr.trait_id);
         match self.kind(ty) {
-            TyKind::Closure(_) | TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Never
-                if id == self.lang.clone =>
-            {
+            TyKind::Closure(i, args) if id == self.lang.clone => {
+                let captured = self.captured(i, &args);
+                Some(self.each(tr.trait_id, &captured))
+            }
+            TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Never if id == self.lang.clone => {
                 Some(Vec::new())
             }
             TyKind::Tuple(ts) if id == self.lang.clone => Some(self.each(tr.trait_id, &ts)),
-            TyKind::Coroutine(_) if id == self.lang.future => Some(Vec::new()),
+            TyKind::Coroutine(..) if id == self.lang.future => Some(Vec::new()),
             // A function item has the impls of its pointer type.
             TyKind::FnDef(..) => {
                 let ptr = self.fn_ptr_of(ty)?;
@@ -794,7 +913,7 @@ impl<'a> Cx<'a> {
     /// Whether the type table knows of an impl for concrete types.
     fn known_impl(&mut self, tr: &TraitRef) -> bool {
         let args = self.infer.resolve_args(&mut self.sema.tys, &tr.args);
-        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL | HAS_ERROR;
+        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL | HAS_OPAQUE | HAS_ERROR;
         if self.sema.tys.args_have(&args, open) {
             return false;
         }
@@ -874,9 +993,9 @@ impl<'a> Cx<'a> {
                 Projected::Ty(self.normalize_at(ty, depth + 1))
             }
             Answer::Yes(Selection::Builtin(_)) => match self.kind(self_ty) {
-                TyKind::Coroutine(id) if Some(trait_id) == self.lang.future => {
-                    match self.coroutines.get(&id) {
-                        Some(&t) => Projected::Ty(t),
+                TyKind::Coroutine(id, args) if Some(trait_id) == self.lang.future => {
+                    match self.closure_sig(id, &args) {
+                        Some(c) => Projected::Ty(c.ret),
                         None => Projected::Maybe,
                     }
                 }
@@ -889,7 +1008,7 @@ impl<'a> Cx<'a> {
 
     fn known_projection(&mut self, args: &[Arg], trait_id: TraitId, name: Symbol) -> Projected {
         let args = self.infer.resolve_args(&mut self.sema.tys, args);
-        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL;
+        let open = HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL | HAS_OPAQUE;
         if self.sema.tys.args_have(&args, open) {
             return Projected::No;
         }
@@ -1059,7 +1178,7 @@ impl Folder for Replace {
 }
 
 impl Sema {
-    fn show_trait(&self, t: &TraitRef) -> String {
+    pub(super) fn show_trait(&self, t: &TraitRef) -> String {
         let name = &self.traits[t.trait_id.0 as usize].decl.name;
         let args: Vec<String> = t.args[1..]
             .iter()

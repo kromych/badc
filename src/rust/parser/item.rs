@@ -1041,13 +1041,14 @@ impl<'a> Parser<'a> {
         let start = self.expect_kw(Kw::Struct)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
+        let where_bounds;
         let (kind, end) = if self.at(&TokenKind::LParen) {
             let (fields, _) = self.parse_tuple_fields()?;
-            self.parse_where_clause(&mut generics)?;
+            where_bounds = self.parse_where_clause(&mut generics)?;
             let end = self.expect(&TokenKind::Semi)?;
             (StructKind::Tuple(fields), end)
         } else {
-            self.parse_where_clause(&mut generics)?;
+            where_bounds = self.parse_where_clause(&mut generics)?;
             if self.at(&TokenKind::LBrace) {
                 let (fields, end) = self.parse_named_fields()?;
                 (StructKind::Named(fields), end)
@@ -1059,6 +1060,7 @@ impl<'a> Parser<'a> {
         Ok(StructDecl {
             name,
             generics,
+            where_bounds,
             kind,
             span: start.merge(end),
         })
@@ -1129,7 +1131,7 @@ impl<'a> Parser<'a> {
         let start = self.expect_kw(Kw::Enum)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
-        self.parse_where_clause(&mut generics)?;
+        let where_bounds = self.parse_where_clause(&mut generics)?;
         self.expect(&TokenKind::LBrace)?;
         let mut variants = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -1175,6 +1177,7 @@ impl<'a> Parser<'a> {
         Ok(EnumDecl {
             name,
             generics,
+            where_bounds,
             variants,
             span: start.merge(end),
         })
@@ -1184,11 +1187,12 @@ impl<'a> Parser<'a> {
         let start = self.bump().span; // contextual keyword `union`
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
-        self.parse_where_clause(&mut generics)?;
+        let where_bounds = self.parse_where_clause(&mut generics)?;
         let (fields, end) = self.parse_named_fields()?;
         Ok(UnionDecl {
             name,
             generics,
+            where_bounds,
             fields,
             span: start.merge(end),
         })
@@ -1363,6 +1367,7 @@ impl<'a> Parser<'a> {
                         kind: ItemKind::Struct(Box::new(StructDecl {
                             name,
                             generics: Vec::new(),
+                            where_bounds: WhereBounds::default(),
                             kind: StructKind::Unit,
                             span: istart.merge(end),
                         })),

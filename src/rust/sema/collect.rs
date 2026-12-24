@@ -7,7 +7,6 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::derive::{DeriveDecl, PendingDerive};
 use super::generics::*;
 use super::resolve::{
     attr_str, compute_link_name, extract_link_attrs, extract_link_lib_and_kind, has_attr,
@@ -90,15 +89,7 @@ impl Sema {
                         self.modules[mod_id]
                             .generic_types
                             .insert(s.name.clone(), gid);
-                        if !item.attrs.is_empty() {
-                            self.pending_derives.push(PendingDerive {
-                                mod_id,
-                                file,
-                                attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Struct(s.as_ref().clone()),
-                                resolved_target: None,
-                            });
-                        }
+                        self.queue_derives(mod_id, file, item, None);
                     } else {
                         let ty_id =
                             self.types
@@ -119,15 +110,7 @@ impl Sema {
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
                         }
-                        if !item.attrs.is_empty() {
-                            self.pending_derives.push(PendingDerive {
-                                mod_id,
-                                file,
-                                attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Struct(s.as_ref().clone()),
-                                resolved_target: Some(ty_id),
-                            });
-                        }
+                        self.queue_derives(mod_id, file, item, Some(ty_id));
                         if matches!(s.kind, StructKind::Unit) {
                             self.unit_struct_tys.insert(ty_id);
                         }
@@ -160,15 +143,7 @@ impl Sema {
                         self.modules[mod_id]
                             .generic_types
                             .insert(u.name.clone(), gid);
-                        if has_derive(&item.attrs, "Clone") {
-                            self.pending_derives.push(PendingDerive {
-                                mod_id,
-                                file,
-                                attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Union(u.as_ref().clone()),
-                                resolved_target: None,
-                            });
-                        }
+                        self.queue_derives(mod_id, file, item, None);
                     } else {
                         let ty_id = self.types.push(TypeKind::Union(UnionType {
                             name: u.name.clone(),
@@ -191,15 +166,7 @@ impl Sema {
                             decl: u.as_ref().clone(),
                             repr,
                         });
-                        if has_derive(&item.attrs, "Clone") {
-                            self.pending_derives.push(PendingDerive {
-                                mod_id,
-                                file,
-                                attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Union(u.as_ref().clone()),
-                                resolved_target: Some(ty_id),
-                            });
-                        }
+                        self.queue_derives(mod_id, file, item, Some(ty_id));
                     }
                 }
                 ItemKind::Enum(e) => {
@@ -217,15 +184,7 @@ impl Sema {
                         self.modules[mod_id]
                             .generic_types
                             .insert(e.name.clone(), gid);
-                        if !item.attrs.is_empty() {
-                            self.pending_derives.push(PendingDerive {
-                                mod_id,
-                                file,
-                                attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Enum(e.as_ref().clone()),
-                                resolved_target: None,
-                            });
-                        }
+                        self.queue_derives(mod_id, file, item, None);
                     } else {
                         let ty_id = self.types.push(TypeKind::Enum(alloc::rc::Rc::new(EnumType {
                             name: e.name.clone(),
@@ -249,15 +208,7 @@ impl Sema {
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
                         }
-                        if !item.attrs.is_empty() {
-                            self.pending_derives.push(PendingDerive {
-                                mod_id,
-                                file,
-                                attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Enum(e.as_ref().clone()),
-                                resolved_target: Some(ty_id),
-                            });
-                        }
+                        self.queue_derives(mod_id, file, item, Some(ty_id));
                         self.pending_enums.push(PendingEnum {
                             mod_id,
                             ty_id,
@@ -884,10 +835,11 @@ impl Sema {
                 if let Some(ty) = self.resolve_type_path(prefix, mod_id, None)
                     && let TypeKind::Enum(e) = self.types.get(ty).clone()
                 {
-                    let evs = &mut self.modules[mod_id].enum_variants;
+                    let dst = &mut self.modules[mod_id];
                     for (vi, v) in e.variants.iter().enumerate() {
-                        if !evs.contains_key(&v.name) {
-                            evs.insert(v.name.clone(), (ty, vi));
+                        if !dst.enum_variants.contains_key(&v.name) {
+                            dst.enum_variants.insert(v.name.clone(), (ty, vi));
+                            dst.glob_variants.insert(v.name.clone());
                             *changed = true;
                         }
                     }
@@ -897,10 +849,11 @@ impl Sema {
                     && let GenericTypeKind::Enum(ed) =
                         self.generic_types[gid.0 as usize].kind.clone()
                 {
-                    let gevs = &mut self.modules[mod_id].generic_enum_variants;
+                    let dst = &mut self.modules[mod_id];
                     for (vi, v) in ed.variants.iter().enumerate() {
-                        if !gevs.contains_key(&v.name) {
-                            gevs.insert(v.name.clone(), (gid, vi));
+                        if !dst.generic_enum_variants.contains_key(&v.name) {
+                            dst.generic_enum_variants.insert(v.name.clone(), (gid, vi));
+                            dst.glob_variants.insert(v.name.clone());
                             *changed = true;
                         }
                     }
@@ -934,6 +887,7 @@ impl Sema {
                         }
                         if !dst.types.contains_key(k) && !dst.explicit_generic_types.contains(k) {
                             dst.types.insert(k.clone(), v);
+                            dst.glob_types.insert(k.clone());
                             if !is_pub {
                                 dst.private_types.insert(k.clone());
                             }
@@ -970,6 +924,7 @@ impl Sema {
                     for (k, &v) in &src.enum_variants {
                         if !dst.enum_variants.contains_key(k) {
                             dst.enum_variants.insert(k.clone(), v);
+                            dst.glob_variants.insert(k.clone());
                             *changed = true;
                         }
                     }
@@ -979,6 +934,7 @@ impl Sema {
                         }
                         if !dst.generic_types.contains_key(k) && !dst.explicit_types.contains(k) {
                             dst.generic_types.insert(k.clone(), v);
+                            dst.glob_types.insert(k.clone());
                             if !is_pub {
                                 dst.private_generic_types.insert(k.clone());
                             }
@@ -994,6 +950,7 @@ impl Sema {
                     for (k, &v) in &src.generic_enum_variants {
                         if !dst.generic_enum_variants.contains_key(k) {
                             dst.generic_enum_variants.insert(k.clone(), v);
+                            dst.glob_variants.insert(k.clone());
                             *changed = true;
                         }
                     }
@@ -1107,6 +1064,12 @@ impl Sema {
                                 None
                             };
                         let dst = &mut self.modules[mod_id];
+                        if ty.is_some() || gid.is_some() {
+                            dst.glob_types.remove(bind_name);
+                        }
+                        if ev.is_some() || gev.is_some() {
+                            dst.glob_variants.remove(bind_name);
+                        }
                         if let Some(v) = ty {
                             if gid.is_none() {
                                 dst.explicit_types.insert(String::from(bind_name));
@@ -1223,9 +1186,9 @@ impl Sema {
                                 && self.modules[mod_id].enum_variants.get(bind_name)
                                     != Some(&(ty, idx))
                             {
-                                self.modules[mod_id]
-                                    .enum_variants
-                                    .insert(String::from(bind_name), (ty, idx));
+                                let dst = &mut self.modules[mod_id];
+                                dst.enum_variants.insert(String::from(bind_name), (ty, idx));
+                                dst.glob_variants.remove(bind_name);
                                 *changed = true;
                             }
                             if let Some(fid) = self.get_inherent_method(ty, last)
@@ -1255,9 +1218,10 @@ impl Sema {
                             && self.modules[mod_id].generic_enum_variants.get(bind_name)
                                 != Some(&(gid, idx))
                         {
-                            self.modules[mod_id]
-                                .generic_enum_variants
+                            let dst = &mut self.modules[mod_id];
+                            dst.generic_enum_variants
                                 .insert(String::from(bind_name), (gid, idx));
+                            dst.glob_variants.remove(bind_name);
                             *changed = true;
                         }
                         if full_len == 2

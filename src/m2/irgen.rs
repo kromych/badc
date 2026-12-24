@@ -12,7 +12,7 @@ use crate::c5::ir::{
     ValueId,
 };
 use crate::c5::op::Intrinsic;
-use crate::c5::program::{Binding, DylibSpec};
+use crate::c5::program::{Binding, DylibSpec, SymVisibility};
 use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::target::{CallConv, StdStream, Target};
@@ -547,7 +547,10 @@ impl<'a> ModuleIrGen<'a> {
     /// Private members have module-qualified names too, so a procedure and
     /// the state it uses can come from different copies.
     fn link_once(sym: &mut Symbol, section: &str) {
+        // The static link picks a shared copy. Its code addresses its state
+        // directly, so another image must not preempt either one.
         sym.linkage = Linkage::External;
+        sym.visibility = Some(SymVisibility::Hidden);
         sym.link_once = true;
         sym.discardable = true;
         sym.section_name = Some(alloc::format!(".{section}.{}", sym.link_name()));

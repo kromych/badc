@@ -96,7 +96,7 @@ impl<'a> BodyChecker<'a> {
                                 .get_inherent_method(out_err, m)
                                 .is_some_and(|fid| self.sema.fn_sigs[fid.0 as usize].ret == out_err)
                                 || self.sema.find_generic_impl_method(out_err, m).is_some_and(
-                                    |(_, _, fdecl, _, fn_mod, _)| {
+                                    |(_, _, fdecl, _, fn_mod)| {
                                         fdecl.ret.as_ref().is_some_and(|rt| {
                                             matches!(&rt.kind, TypeExprKind::Path { segs, .. } if segs.as_slice() == ["Self"])
                                                 || self

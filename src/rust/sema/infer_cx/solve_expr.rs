@@ -1711,7 +1711,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             {
                 for ti_idx in ti_idxs {
                     let ti = &self.bc.sema.trait_impls[ti_idx];
-                    let Some((fd, _, fmod, _)) =
+                    let Some((fd, _, fmod)) =
                         self.bc.sema.lookup_trait_impl_or_default_method(ti, method)
                     else {
                         continue;

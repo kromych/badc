@@ -8,7 +8,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
-use super::builtin_macros::strip_hygiene_suffix;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
@@ -386,19 +385,20 @@ impl<'a> Parser<'a> {
     /// The expansion of `format_args!(tokens)`, with a line feed at the end of the text for
     /// `format_args_nl!`.
     pub(super) fn format_args(
-        &mut self,
+        &self,
         tokens: Vec<Token>,
         span: Span,
         newline: bool,
     ) -> Result<Expr, RustError> {
         let err = |span: Span, msg: String| Err(RustError::new(Phase::Macro, span, msg));
-        let mut first = tokens.iter().map(|t| &t.kind);
-        let first = first.find(|k| !matches!(k, TokenKind::FragOpen(_)));
-        let is_literal = matches!(first, Some(TokenKind::StrLit(_) | TokenKind::RawStrLit(..)));
-        if first.is_none() {
+        let mut first = tokens.iter();
+        let Some(first) = first.find(|t| !matches!(t.kind, TokenKind::FragOpen(_))) else {
             return err(span, "requires at least a format string argument".into());
-        }
-        let mut sub = self.sub_parser(tokens, self.macro_depth + 1);
+        };
+        let is_literal = matches!(first.kind, TokenKind::StrLit(_) | TokenKind::RawStrLit(..));
+        // The variables in the string are those of the place of the string.
+        let context = first.context;
+        let mut sub = self.sub_parser(tokens);
         let format = sub.parse_expr()?;
         let at = format.span;
         let ExprKind::StrLit(mut source) = format.kind else {
@@ -408,7 +408,6 @@ impl<'a> Parser<'a> {
             source.push('\n');
         }
         let mut args = sub.format_arguments()?;
-        self.merge_sub_macros(sub);
         let explicit = args.len();
 
         let (pieces, unnamed) = match FormatString::pieces(&source) {
@@ -448,7 +447,7 @@ impl<'a> Parser<'a> {
                 if known.is_none() {
                     args.push(Arg {
                         name: Some(name.into()),
-                        value: path(&[name], at),
+                        value: path(&[&self.variable(name, context)], at),
                         is_used: true,
                     });
                 }
@@ -504,7 +503,7 @@ impl<'a> Parser<'a> {
             let start = self.cur().span;
             let name = match &self.cur().kind {
                 _ if self.peek(1).kind != TokenKind::Eq => None,
-                TokenKind::Ident(n) => Some(String::from(strip_hygiene_suffix(n))),
+                TokenKind::Ident(n) => Some(n.clone()),
                 TokenKind::Kw(k) => Some(String::from(k.as_str())),
                 _ => None,
             };

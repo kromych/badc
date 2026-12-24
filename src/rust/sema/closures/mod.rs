@@ -768,7 +768,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
 
-        let recheck_key = (self.file, span, param_tys.clone(), field_specs.clone());
+        let recheck_key = (span, param_tys.clone(), field_specs.clone());
         if self.rechecking_deferred_block
             && let Some(&existing_env_ty) = self.deferred_recheck_closures.get(&recheck_key)
         {
@@ -1043,7 +1043,6 @@ impl<'a> BodyChecker<'a> {
         let mut inner_bc = BodyChecker {
             sema: self.sema,
             mod_id: self.mod_id,
-            file: self.file,
             current_fn_id: None,
             self_ty: self.self_ty,
             impl_trait_id: self.impl_trait_id,
@@ -2631,7 +2630,6 @@ impl<'a> BodyChecker<'a> {
                 locals: inner_locals,
                 body: hir_block,
                 async_meta: None,
-                file: self.file,
                 span,
             });
 
@@ -2724,7 +2722,6 @@ impl<'a> BodyChecker<'a> {
                     span,
                 },
                 async_meta: None,
-                file: self.file,
                 span,
             });
             (cfid, Some(pfid))
@@ -2772,7 +2769,6 @@ impl<'a> BodyChecker<'a> {
                 locals: inner_locals,
                 body: hir_block,
                 async_meta: None,
-                file: self.file,
                 span,
             });
             (cfid, None)
@@ -2891,7 +2887,6 @@ impl<'a> BodyChecker<'a> {
                 .trait_impls
                 .push(super::generics::TraitImplTemplate {
                     mod_id: core_mod,
-                    file: self.file,
                     trait_id: Some(clone_tid),
                     resolved_target: Some(env_ty),
                     is_derived: false,

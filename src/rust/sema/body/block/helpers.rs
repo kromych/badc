@@ -422,8 +422,7 @@ impl<'a> BodyChecker<'a> {
         }
         let rty_raw = self.quick_infer_expr_ty(call_recv)?;
         let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-        let (_, imp_subst, fdecl, _, fn_mod, _) =
-            self.sema.find_generic_impl_method(rty, call_m)?;
+        let (_, imp_subst, fdecl, _, fn_mod) = self.sema.find_generic_impl_method(rty, call_m)?;
         if fdecl.generics.is_empty() {
             return None;
         }
@@ -672,7 +671,7 @@ impl<'a> BodyChecker<'a> {
     ) -> Option<TypeId> {
         let rty = self.quick_infer_expr_ty(recv)?;
         let (gid, _) = self.sema.mono_type_origin.get(&rty).cloned()?;
-        let (cur_impl_idx, mut cur_subst, cur_fdecl, _, cur_mod, _) =
+        let (cur_impl_idx, mut cur_subst, cur_fdecl, _, cur_mod) =
             self.sema.find_generic_impl_method(rty, method)?;
         let ret_te = cur_fdecl.ret.as_ref()?;
         let TypeExprKind::Path {

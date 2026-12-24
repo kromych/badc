@@ -447,7 +447,7 @@ impl<'a> BodyChecker<'a> {
                 .sema
                 .find_generic_impl_method(rty, method)
                 .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
-                .and_then(|(_, _, fdecl, _, fn_mod, _)| {
+                .and_then(|(_, _, fdecl, _, fn_mod)| {
                     if fdecl.generics.is_empty() {
                         return None;
                     }

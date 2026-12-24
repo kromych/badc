@@ -302,7 +302,7 @@ impl<'a> BodyChecker<'a> {
                                                                         .get(&(gid, fn_name.clone()))?;
                                                                     if cands.len() == 1 {
                                                                         let imp = &self.sema.trait_impls[cands[0]];
-                                                                        let (fdecl, _, fn_mod, _) = self
+                                                                        let (fdecl, _, fn_mod) = self
                                                                             .sema
                                                                             .lookup_trait_impl_or_default_method(
                                                                                 imp, fn_name,
@@ -661,7 +661,7 @@ impl<'a> BodyChecker<'a> {
                                                                 }
                                                             }
                                                         }
-                                                        if let Some((_, _, fdecl, _, imp_mod, _)) = found_gim
+                                                        if let Some((_, _, fdecl, _, imp_mod)) = found_gim
                                                             && let Some(ret_te) = fdecl.ret.as_ref()
                                                             && let TypeExprKind::Path { segs, .. } = &ret_te.kind
                                                         {

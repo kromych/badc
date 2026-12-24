@@ -23,18 +23,8 @@ use crate::rust::hir::*;
 use crate::rust::types::*;
 
 impl Sema {
-    pub(super) fn collect_module_items(&mut self, mod_id: usize, file: FileId, items: &[Item]) {
-        self.collect_module_items_with_prefix(mod_id, file, items, &[]);
-    }
-
     /// Collects the items of `blocks`, each into a scope of its own inside `mod_id`.
-    fn collect_blocks(
-        &mut self,
-        mod_id: usize,
-        file: FileId,
-        blocks: &[BlockItems],
-        inline_prefix: &[String],
-    ) {
+    fn collect_blocks(&mut self, mod_id: usize, blocks: &[BlockItems]) {
         for block in blocks {
             let scope = self.modules.len();
             let outer = &self.modules[mod_id];
@@ -50,8 +40,8 @@ impl Sema {
                 ..Default::default()
             });
             self.block_mods.insert((mod_id, block.id), scope);
-            self.collect_module_items_with_prefix(scope, file, &block.items, inline_prefix);
-            self.collect_blocks(scope, file, &block.blocks, inline_prefix);
+            self.collect_module_items(scope, &block.items);
+            self.collect_blocks(scope, &block.blocks);
         }
     }
 
@@ -63,18 +53,12 @@ impl Sema {
         }
     }
 
-    fn collect_module_items_with_prefix(
-        &mut self,
-        mod_id: usize,
-        file: FileId,
-        items: &[Item],
-        inline_prefix: &[String],
-    ) {
+    pub(super) fn collect_module_items(&mut self, mod_id: usize, items: &[Item]) {
         for item in items {
-            self.collect_blocks(mod_id, file, &item.blocks, inline_prefix);
+            self.collect_blocks(mod_id, &item.blocks);
             match &item.kind {
                 ItemKind::Struct(_) | ItemKind::Union(_) | ItemKind::Enum(_) => {
-                    self.declare_adt(mod_id, file, item);
+                    self.declare_adt(mod_id, item);
                 }
                 ItemKind::TypeAlias(__ta) => {
                     let TypeAliasDecl { name, generics, ty } = __ta.as_ref();
@@ -197,7 +181,6 @@ impl Sema {
                         self.generic_types
                             .push(alloc::rc::Rc::new(GenericTypeTemplate {
                                 mod_id,
-                                file,
                                 span: item.span,
                                 name: name.clone(),
                                 generics: generics.clone(),
@@ -225,7 +208,6 @@ impl Sema {
                     }
                     self.pending_consts.push(PendingConst {
                         mod_id,
-                        file,
                         self_ty: None,
                         decl: c.as_ref().clone(),
                     });
@@ -255,7 +237,6 @@ impl Sema {
                         is_used,
                         link_section,
                         init: HirGlobalInit::Zero,
-                        file,
                         span: s.span,
                     });
                     self.modules[mod_id]
@@ -276,14 +257,13 @@ impl Sema {
                         let gid = GenericFnId(self.generic_fns.len() as u32);
                         self.generic_fns.push(GenericFnTemplate {
                             mod_id,
-                            file,
                             name: f.name.clone(),
                             decl: f.as_ref().clone(),
                             attrs: item.attrs.clone(),
                         });
                         self.modules[mod_id].generic_fns.insert(f.name.clone(), gid);
                     } else {
-                        let fid = self.reserve_fn(mod_id, file, None, f, &item.attrs);
+                        let fid = self.reserve_fn(mod_id, None, f, &item.attrs);
                         self.modules[mod_id].fns.insert(f.name.clone(), fid);
                         if has_attr(&item.attrs, "panic_handler") {
                             self.panic_handler = Some(fid);
@@ -365,7 +345,6 @@ impl Sema {
                                     is_used: false,
                                     link_section: None,
                                     init: HirGlobalInit::Zero,
-                                    file,
                                     span: es.span,
                                 });
                                 self.modules[mod_id]
@@ -396,7 +375,6 @@ impl Sema {
                     let tid = TraitId(self.traits.len() as u32);
                     self.traits.push(TraitTemplate {
                         mod_id,
-                        file,
                         decl: alloc::rc::Rc::new(tr.as_ref().clone()),
                     });
                     let scope = &mut self.modules[mod_id];
@@ -438,11 +416,10 @@ impl Sema {
                 }
                 ItemKind::Impl(imp) => {
                     for member in &imp.items {
-                        self.collect_blocks(mod_id, file, &member.blocks, inline_prefix);
+                        self.collect_blocks(mod_id, &member.blocks);
                     }
                     self.pending_impls.push(PendingImpl {
                         mod_id,
-                        file,
                         block: imp.as_ref().clone(),
                     });
                 }
@@ -452,72 +429,6 @@ impl Sema {
                         name.clone()
                     } else {
                         format!("{}::{name}", self.modules[mod_id].path_prefix)
-                    };
-                    let (child_file, child_items, next_prefix) = match sub {
-                        Some(list) => {
-                            let path_attr = item.attrs.iter().find_map(|a| {
-                                if a.path.len() == 1
-                                    && a.path[0] == "path"
-                                    && let AttrArgs::EqStr(s) = &a.args
-                                {
-                                    Some(s.clone())
-                                } else {
-                                    None
-                                }
-                            });
-                            let mut np = inline_prefix.to_vec();
-                            np.push(path_attr.unwrap_or_else(|| name.clone()));
-                            (file, list.clone(), np)
-                        }
-                        None => {
-                            let path_attr = item.attrs.iter().find_map(|a| {
-                                if a.path.len() == 1
-                                    && a.path[0] == "path"
-                                    && let AttrArgs::EqStr(s) = &a.args
-                                {
-                                    Some(s.clone())
-                                } else {
-                                    None
-                                }
-                            });
-                            let key = if inline_prefix.is_empty() {
-                                name.clone()
-                            } else {
-                                format!("{}::{name}", inline_prefix.join("::"))
-                            };
-                            let found_cfid = path_attr
-                                .as_deref()
-                                .and_then(|ep| {
-                                    self.config
-                                        .child_files
-                                        .get(&(file, format!("{key}#path={ep}")))
-                                        .or_else(|| {
-                                            self.config
-                                                .child_files
-                                                .get(&(file, format!("{name}#path={ep}")))
-                                        })
-                                })
-                                .or_else(|| self.config.child_files.get(&(file, key)))
-                                .or_else(|| self.config.child_files.get(&(file, name.clone())))
-                                .copied();
-                            if let Some(cfid) = found_cfid {
-                                let idx = cfid.0 as usize;
-                                let items =
-                                    if self.child_fid_uses.get(idx).copied().unwrap_or(2) <= 1 {
-                                        core::mem::take(&mut self.files[idx].ast.items)
-                                    } else {
-                                        self.files[idx].ast.items.clone()
-                                    };
-                                (cfid, items, Vec::new())
-                            } else {
-                                self.errors.push(RustError::new(
-                                    Phase::Sema,
-                                    item.span,
-                                    format!("external module `{name}` not found"),
-                                ));
-                                continue;
-                            }
-                        }
                     };
                     let sub_id = self.modules.len();
                     let crate_root = self.modules[mod_id].crate_root;
@@ -531,12 +442,7 @@ impl Sema {
                         self.modules[mod_id].private_submodules.insert(name.clone());
                     }
                     self.modules[mod_id].submodules.insert(name.clone(), sub_id);
-                    self.collect_module_items_with_prefix(
-                        sub_id,
-                        child_file,
-                        &child_items,
-                        &next_prefix,
-                    );
+                    self.collect_module_items(sub_id, sub);
                 }
                 ItemKind::Use(tree) => {
                     self.pending_uses.push(PendingUse {
@@ -545,11 +451,9 @@ impl Sema {
                         is_pub: !matches!(item.vis, Vis::Private),
                     });
                 }
-                ItemKind::MacroDef(_) => {}
                 ItemKind::GlobalAsm(asm) => {
                     self.pending_global_asms.push(PendingGlobalAsm {
                         mod_id,
-                        file,
                         asm: asm.as_ref().clone(),
                         span: item.span,
                     });
@@ -561,7 +465,6 @@ impl Sema {
     pub(super) fn reserve_fn(
         &mut self,
         mod_id: usize,
-        file: FileId,
         self_ty: Option<TypeId>,
         f: &FnDecl,
         attrs: &[Attr],
@@ -613,12 +516,10 @@ impl Sema {
         }
         if f.ret.as_ref().is_some_and(type_expr_has_impl_trait) {
             self.rpit_decls
-                .insert(fid, (mod_id, file, self_ty, alloc::rc::Rc::new(f.clone())));
+                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
         }
         self.pending_fns.push(PendingFn {
             mod_id,
-            file,
-            origin_file: super::extract_origin_file_attr(attrs),
             self_ty,
             impl_trait_id: None,
             fn_id: fid,
@@ -1356,7 +1257,6 @@ impl Sema {
                 let trait_id = self.resolve_trait_path(tpath, imp.mod_id);
                 self.trait_impls.push(TraitImplTemplate {
                     mod_id: imp.mod_id,
-                    file: imp.file,
                     trait_id,
                     resolved_target: None,
                     block: alloc::rc::Rc::new(imp.block),
@@ -1368,7 +1268,6 @@ impl Sema {
                 // are available during Pass 2 (`resolve_type_aliases`).
                 self.generic_impls.push(GenericImplTemplate {
                     mod_id: imp.mod_id,
-                    file: imp.file,
                     block: alloc::rc::Rc::new(imp.block),
                 });
             } else {
@@ -1402,15 +1301,13 @@ impl Sema {
                         generic_items.push(item.clone());
                     }
                     ItemKind::Fn(f) => {
-                        let fid =
-                            self.reserve_fn(imp.mod_id, imp.file, Some(target_ty), f, &item.attrs);
+                        let fid = self.reserve_fn(imp.mod_id, Some(target_ty), f, &item.attrs);
                         self.inherent_method_vis.insert(fid, (item.vis, imp.mod_id));
                         self.insert_inherent_method(target_ty, f.name.clone(), fid);
                     }
                     ItemKind::Const(c) => {
                         self.pending_consts.push(PendingConst {
                             mod_id: imp.mod_id,
-                            file: imp.file,
                             self_ty: Some(target_ty),
                             decl: c.as_ref().clone(),
                         });
@@ -1421,7 +1318,6 @@ impl Sema {
             if !generic_items.is_empty() {
                 self.generic_impls.push(GenericImplTemplate {
                     mod_id: imp.mod_id,
-                    file: imp.file,
                     block: alloc::rc::Rc::new(ImplBlock {
                         is_negative: false,
                         is_default: false,
@@ -1713,16 +1609,15 @@ impl Sema {
             self.resolve_uses();
         }
         for pc in remaining {
-            let fpath = self.files[pc.file.0 as usize].path.clone();
             match self.resolve_type(&pc.decl.ty, pc.mod_id, pc.self_ty) {
                 Ok(ty) => {
                     if let Err(e) =
                         self.eval_const_expr(&pc.decl.init, Some(ty), pc.mod_id, pc.self_ty)
                     {
-                        self.errors.push(e.with_file(fpath));
+                        self.errors.push(e);
                     }
                 }
-                Err(e) => self.errors.push(e.with_file(fpath)),
+                Err(e) => self.errors.push(e),
             }
         }
     }

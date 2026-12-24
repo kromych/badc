@@ -5,7 +5,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use super::macros::MacroDef;
 use super::span::Span;
 use super::token::{FloatSuffix, IntSuffix};
 
@@ -375,7 +374,7 @@ pub struct ExternCrateDecl {
 #[derive(Debug, Clone)]
 pub struct ModDecl {
     pub name: String,
-    pub items: Option<Vec<Item>>,
+    pub items: Vec<Item>,
 }
 
 #[derive(Debug, Clone)]
@@ -393,7 +392,6 @@ pub enum ItemKind {
     Impl(Box<ImplBlock>),
     Mod(Box<ModDecl>),
     Use(Box<UseTree>),
-    MacroDef(Box<MacroDef>),
     GlobalAsm(Box<NakedAsmExpr>),
 }
 
@@ -1310,13 +1308,12 @@ pub struct NakedAsmExpr {
     pub options: AsmOptions,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct InlineAsmExpr {
     pub templates: Vec<String>,
     pub operands: Vec<AsmOperandSpec>,
     pub clobber_abis: Vec<String>,
     pub options: AsmOptions,
-    pub brace_delim: bool,
 }
 
 impl Block {

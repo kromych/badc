@@ -274,7 +274,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             {
                 return Some(Item::Fn(fid));
             }
-            if let Some((imp, env, decl, _, mod_id, _)) =
+            if let Some((imp, env, decl, _, mod_id)) =
                 self.bc.sema.find_generic_impl_method(ct, name)
             {
                 let self_ty = self.cx.concrete(ct);

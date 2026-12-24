@@ -3,15 +3,18 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
+use super::expand::Invoked;
 use super::path::PathStyle;
+use super::scan::scan_items;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::macros;
+use crate::rust::macro_names::Local;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
@@ -35,19 +38,13 @@ impl BlockBody {
         self.items.extend(items);
     }
 
-    /// Appends the expansion of a macro invocation, which a `;` follows if `has_semi`.
-    fn splice(&mut self, mut part: BlockBody, has_semi: bool) {
-        if let Some(value) = part.take_value() {
-            let span = value.span;
-            let expr = *value;
-            part.push(StmtKind::Expr { expr, has_semi }, span);
-        }
-        self.items.append(&mut part.items);
-        if part.stmts.is_empty() {
-            self.ends_with_item |= part.ends_with_item;
-        } else {
-            self.stmts.append(&mut part.stmts);
-            self.ends_with_item = part.ends_with_item;
+    /// Puts a `;` after the last of the statements from `first` on.
+    fn end_with_semi(&mut self, first: usize) {
+        if !self.ends_with_item
+            && let Some(last) = self.stmts[first..].last_mut()
+            && let StmtKind::Expr { has_semi, .. } = &mut last.kind
+        {
+            *has_semi = true;
         }
     }
 
@@ -71,9 +68,10 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_block(&mut self) -> Result<Block, RustError> {
         let start = self.expect(&TokenKind::LBrace)?;
         self.enter_nesting(start)?;
-        self.push_macro_scope();
+        let outer = self.place.clone();
+        self.enter_block();
         let res = self.parse_block_body(start);
-        self.pop_macro_scope();
+        self.place = outer;
         self.leave_nesting();
         res
     }
@@ -81,7 +79,8 @@ impl<'a> Parser<'a> {
     fn parse_block_body(&mut self, start: Span) -> Result<Block, RustError> {
         let _ = self.parse_inner_attrs()?;
         let outer = self.blocks.borrow().len();
-        let mut body = self.parse_block_stmts_until(true)?;
+        let mut body = BlockBody::default();
+        self.parse_stmts(&mut body)?;
         let end = self.expect(&TokenKind::RBrace)?;
         let tail = body.take_value();
         // The items of a disabled block do not exist.
@@ -103,239 +102,159 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_block_stmts_until(&mut self, stop_at_rbrace: bool) -> Result<BlockBody, RustError> {
-        let mut body = BlockBody::default();
+    /// Declares the macros, imports, and modules of the block or expansion that starts here: all
+    /// of its statements see them.
+    fn enter_block(&mut self) {
+        if self.skip_macros {
+            return;
+        }
+        let start = self.pos;
+        let (mut items, mut attrs) = (Vec::new(), None);
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let at = self.pos;
+            if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
+                attrs.get_or_insert(at);
+                self.pos += 1;
+                self.skip_delimited_group();
+                continue;
+            }
+            let next = &self.peek(1).kind;
+            let is_item = match self.cur().kind {
+                // `use<'a>` is a part of a type.
+                TokenKind::Kw(Kw::Use) => *next != TokenKind::Lt,
+                TokenKind::Kw(Kw::Mod) => matches!(next, TokenKind::Ident(_)),
+                TokenKind::Kw(Kw::Extern) => *next == TokenKind::Kw(Kw::Crate),
+                _ => self.at_decl_macro(),
+            };
+            if is_item {
+                items.push(attrs.unwrap_or(at));
+            }
+            if !self.at_kw(Kw::Pub) {
+                attrs = None;
+            }
+            match self.cur().kind.is_open_delim() {
+                Some(_) => self.skip_delimited_group(),
+                None => self.pos += 1,
+            }
+        }
+        self.pos = start;
+        if !items.is_empty() {
+            self.place.module = self.env.names.borrow_mut().block(self.place.module);
+            self.place.dirs = Rc::new(self.place.dirs.body());
+            scan_items(self, &items);
+        }
+    }
 
-        while (!stop_at_rbrace || !self.at(&TokenKind::RBrace)) && !self.at_eof() {
+    /// Parses statements up to the end of the block or of an expansion.
+    fn parse_stmts(&mut self, body: &mut BlockBody) -> Result<(), RustError> {
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             if self.eat(&TokenKind::Semi) {
                 continue;
             }
-            // Local `macro_rules!`.
-            if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
-                && self.peek(1).kind == TokenKind::Bang
-            {
-                let mstart = self.bump().span;
-                self.bump(); // `!`
-                let (name, _) = self.expect_ident()?;
-                let (delim, body_toks, body_span) = self.parse_delim_group()?;
-                if delim != Delim::Brace {
-                    self.expect(&TokenKind::Semi)?;
-                }
-                let mut def =
-                    macros::parse_macro_rules_body(name, &body_toks, mstart.merge(body_span))?;
-                def.origin_crate = self.crate_name.map(String::from);
-                self.define_macro(def);
+            let first = self.pos;
+            let attrs = self.parse_outer_attrs()?;
+            if self.at_macro_rules() || self.is_stmt_item_start() {
+                let items = self.parse_items_with_attrs(attrs, first)?;
+                body.push_items(items);
                 continue;
             }
-
-            // Parse optional outer attributes (`#[cfg(...)]`, `#[allow(...)]`, `#[bitfield(...)]`)
-            // before any statement (`let`, local item, or expression).
-            let stmt_attrs = self.parse_outer_attrs()?;
-            let stmt_enabled = !self.skip_macros && self.cfg.attrs_enabled(&stmt_attrs);
-            let prev_skip = self.skip_macros;
-            if !stmt_enabled {
-                self.skip_macros = true;
-            }
-
-            // Local `#[macro_export] macro_rules!` or `#[allow(...)] macro_rules!`.
-            if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
-                && self.peek(1).kind == TokenKind::Bang
-            {
-                self.skip_macros = prev_skip;
-                let mstart = self.bump().span;
-                self.bump(); // `!`
-                let (name, _) = self.expect_ident()?;
-                let (delim, body_toks, body_span) = self.parse_delim_group()?;
-                if delim != Delim::Brace {
-                    self.expect(&TokenKind::Semi)?;
-                }
-                if stmt_enabled {
-                    let mut def =
-                        macros::parse_macro_rules_body(name, &body_toks, mstart.merge(body_span))?;
-                    def.origin_crate = self.crate_name.map(String::from);
-                    let is_exported = stmt_attrs
-                        .iter()
-                        .any(|a| a.path.last().map(String::as_str) == Some("macro_export"));
-                    self.define_macro(def.clone());
-                    if is_exported {
-                        alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                            .insert(def.name.clone(), def);
-                    }
-                }
-                continue;
-            }
-
-            // `let` binding statement (with optional `else { ... }`).
-            if self.at_kw(Kw::Let) || self.at_super_let() {
-                let st = self.parse_let_stmt(true);
-                self.skip_macros = prev_skip;
-                let st = st?;
-                if stmt_enabled {
-                    body.push(st.kind, st.span);
-                }
-                continue;
-            }
-
-            // Local item declaration (`fn`, `struct`, `enum`, `union`, `type`, `const`, `static`, `trait`, `impl`, `mod`, `use`, `extern`).
-            if self.is_stmt_item_start() {
-                let items = self.parse_items_with_attrs(stmt_attrs);
-                self.skip_macros = prev_skip;
-                let items = items?;
-                if stmt_enabled {
-                    body.push_items(items);
-                }
-                continue;
-            }
-
-            // User-defined (simple or path-qualified) macro invocation at statement position
-            // that may expand to multiple statements, items, or `let` bindings.
-            if self.is_path_start() {
-                let save = self.pos;
-                if let Ok((segs, mspan)) = self.parse_simple_path()
-                    && self.at(&TokenKind::Bang)
-                {
-                    if !stmt_enabled {
-                        self.bump(); // `!`
-                        if let Ok((delim, _, _)) = self.parse_delim_group() {
-                            let continues_expr = if delim == Delim::Brace {
-                                self.is_block_stmt_continuation()
-                            } else {
-                                self.is_expr_continuation()
-                            };
-                            if !continues_expr {
-                                let _ = self.eat(&TokenKind::Semi);
-                                self.skip_macros = prev_skip;
-                                continue;
-                            }
-                        }
-                    } else if Self::is_builtin_macro_path(&segs)
-                        && segs.last().map(String::as_str) == Some("cfg_select")
-                    {
-                        self.bump(); // `!`
-                        if let Ok((_delim, arg_toks, grp_span)) = self.parse_delim_group() {
-                            let has_semi = self.eat(&TokenKind::Semi);
-                            let full_span = mspan.merge(grp_span);
-                            self.skip_macros = prev_skip;
-                            let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
-                            if !selected.is_empty() {
-                                let mut sub = self.sub_parser(selected, self.macro_depth + 1);
-                                let part = sub.parse_block_stmts_until(false)?;
-                                body.splice(part, has_semi);
-                            }
-                            continue;
-                        }
-                    } else if segs.last().map(String::as_str) == Some("thread_local")
-                        && (Self::is_builtin_macro_path(&segs)
-                            || self.lookup_macro_path(&segs).is_none())
-                    {
-                        self.bump(); // `!`
-                        if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
-                            if delim != Delim::Brace {
-                                let _ = self.eat(&TokenKind::Semi);
-                            }
-                            let full_span = mspan.merge(grp_span);
-                            self.skip_macros = prev_skip;
-                            let items = self.expand_thread_local_macro(arg_toks, full_span)?;
-                            body.push_items(items);
-                            continue;
-                        }
-                    } else if let Some(def) = self.lookup_macro_path(&segs) {
-                        self.bump(); // `!`
-                        if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
-                            let continues_expr = if delim == Delim::Brace {
-                                self.is_block_stmt_continuation()
-                            } else {
-                                self.is_expr_continuation()
-                            };
-                            if !continues_expr {
-                                let has_semi = self.eat(&TokenKind::Semi);
-                                let full_span = mspan.merge(grp_span);
-                                self.skip_macros = prev_skip;
-                                let expanded =
-                                    self.expand_user_macro(&def, &arg_toks, full_span)?;
-                                if expanded.is_empty() {
-                                    continue;
-                                }
-                                let mut sub = self.sub_parser_for_macro(expanded, &def);
-                                let part = sub.parse_block_stmts_until(false)?;
-                                self.merge_sub_macros(sub);
-                                body.splice(part, has_semi);
-                                continue;
-                            }
-                        }
-                    } else if self.proc_macro_expander.is_some()
-                        && !Self::is_builtin_macro_path(&segs)
-                    {
-                        self.bump(); // `!`
-                        if let Ok((delim, arg_toks, grp_span)) = self.parse_delim_group() {
-                            let continues_expr = if delim == Delim::Brace {
-                                self.is_block_stmt_continuation()
-                            } else {
-                                self.is_expr_continuation()
-                            };
-                            if !continues_expr {
-                                let has_semi = self.eat(&TokenKind::Semi);
-                                let full_span = mspan.merge(grp_span);
-                                if let Some(expanded) =
-                                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
-                                {
-                                    self.skip_macros = prev_skip;
-                                    if expanded.is_empty() {
-                                        continue;
-                                    }
-                                    let mut sub = self.sub_parser_for_proc_macro(expanded);
-                                    let part = sub.parse_block_stmts_until(false)?;
-                                    self.merge_sub_macros(sub);
-                                    body.splice(part, has_semi);
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-                self.pos = save;
-            }
-
-            // Expression statement or tail expression.
-            let expr = self.parse_expr_in_block();
-            self.skip_macros = prev_skip;
-            let expr = expr?;
-            let block_like = is_block_like_expr(&expr);
-            let at_end = if stop_at_rbrace {
-                self.at(&TokenKind::RBrace)
-            } else {
-                self.at_eof()
-            };
-            let has_semi = self.eat(&TokenKind::Semi);
-            if has_semi || at_end || block_like {
-                if stmt_enabled {
-                    let span = expr.span;
-                    body.push(StmtKind::Expr { expr, has_semi }, span);
-                }
-            } else {
-                return Err(RustError::new(
-                    Phase::Parse,
-                    self.cur().span,
-                    format!(
-                        "expected `;` or `}}` after expression, found `{}`",
-                        self.cur().kind.to_source_string()
-                    ),
-                ));
+            let is_enabled = !self.skip_macros && self.env.cfg.attrs_enabled(&attrs);
+            let before = (body.stmts.len(), body.ends_with_item);
+            let outer = core::mem::replace(&mut self.skip_macros, !is_enabled);
+            let parsed = self.parse_stmt(body);
+            self.skip_macros = outer;
+            parsed?;
+            if !is_enabled {
+                body.stmts.truncate(before.0);
+                body.ends_with_item = before.1;
             }
         }
+        Ok(())
+    }
 
-        Ok(body)
+    fn parse_stmt(&mut self, body: &mut BlockBody) -> Result<(), RustError> {
+        if self.at_kw(Kw::Let) || self.at_super_let() {
+            let stmt = self.parse_let_stmt(true)?;
+            body.push(stmt.kind, stmt.span);
+            return Ok(());
+        }
+        if self.at_macro_call() && self.parse_macro_stmt(body)? {
+            return Ok(());
+        }
+        let expr = self.parse_expr_in_block()?;
+        let has_semi = self.eat(&TokenKind::Semi);
+        let is_last = self.at(&TokenKind::RBrace) || self.at_eof();
+        if !has_semi && !is_last && !is_block_like_expr(&expr) {
+            return Err(RustError::new(
+                Phase::Parse,
+                self.cur().span,
+                format!(
+                    "expected `;` or `}}` after expression, found `{}`",
+                    self.cur().kind.to_source_string()
+                ),
+            ));
+        }
+        let span = expr.span;
+        body.push(StmtKind::Expr { expr, has_semi }, span);
+        Ok(())
+    }
+
+    /// Parses a macro invocation that is a statement. Returns false, at its start, if it is
+    /// only the first operand of an expression.
+    fn parse_macro_stmt(&mut self, body: &mut BlockBody) -> Result<bool, RustError> {
+        let save = self.pos;
+        let (segs, start) = self.parse_simple_path()?;
+        self.expect(&TokenKind::Bang)?;
+        let (delim, args, end) = self.parse_delim_group()?;
+        let has_braces = delim == Delim::Brace;
+        let is_last = self.at(&TokenKind::RBrace);
+        let is_stmt = match self.cur().kind {
+            TokenKind::Dot | TokenKind::Question => false,
+            TokenKind::Semi | TokenKind::Eof => true,
+            _ => has_braces || is_last,
+        };
+        if !is_stmt {
+            self.pos = save;
+            return Ok(false);
+        }
+        if self.skip_macros {
+            return Ok(true);
+        }
+        let span = start.merge(end);
+        let first = body.stmts.len();
+        let value = match self.invoke_macro(&segs, args, span)? {
+            Invoked::Std(name, args) => Some(self.eval_std_macro(name, args, span)?),
+            // Without braces, the last one is an expression.
+            Invoked::Expansion(sub) if is_last && !has_braces => {
+                sub.parse_optional_expansion(&segs)?
+            }
+            Invoked::Expansion(mut sub) => {
+                sub.enter_block();
+                sub.parse_stmts(body)?;
+                (self.place.text, self.place.module) = (sub.place.text, sub.place.module);
+                None
+            }
+        };
+        if let Some(expr) = value {
+            let (span, has_semi) = (expr.span, false);
+            body.push(StmtKind::Expr { expr, has_semi }, span);
+        }
+        if self.eat(&TokenKind::Semi) {
+            body.end_with_semi(first);
+        }
+        Ok(true)
     }
 
     /// Parse a single statement fragment for `macro_rules!` `$s:stmt` probing
     /// (does not consume a trailing `;`).
     pub(crate) fn parse_stmt_fragment(&mut self) -> Result<(), RustError> {
-        if self.at_kw(Kw::Let) {
+        self.parse_outer_attrs()?;
+        if self.at_kw(Kw::Let) || self.at_super_let() {
             self.parse_let_stmt(false)?;
         } else if self.is_stmt_item_start() {
-            self.parse_item()?;
+            self.skip_item()?;
         } else {
-            self.parse_expr()?;
+            self.parse_expr_in_block()?;
         }
         Ok(())
     }
@@ -347,7 +266,7 @@ impl<'a> Parser<'a> {
     fn parse_let_stmt(&mut self, require_semi: bool) -> Result<Stmt, RustError> {
         let is_super = self.eat_kw(Kw::Super);
         let start = self.expect_kw(Kw::Let)?;
-        let pat = self.parse_pat()?;
+        let (pat, bound) = self.parse_binding_pat()?;
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type()?)
         } else {
@@ -364,6 +283,7 @@ impl<'a> Parser<'a> {
         } else {
             (None, None)
         };
+        self.declare(bound);
         let end = if require_semi {
             self.expect(&TokenKind::Semi)?
         } else {
@@ -427,48 +347,6 @@ impl<'a> Parser<'a> {
                     | Kw::Use
                     | Kw::Extern
             )
-        )
-    }
-
-    fn is_expr_continuation(&self) -> bool {
-        matches!(
-            self.cur().kind,
-            TokenKind::Dot
-                | TokenKind::Question
-                | TokenKind::LParen
-                | TokenKind::LBracket
-                | TokenKind::Kw(Kw::As)
-                | TokenKind::Plus
-                | TokenKind::Minus
-                | TokenKind::Star
-                | TokenKind::Slash
-                | TokenKind::Percent
-                | TokenKind::And
-                | TokenKind::Or
-                | TokenKind::Caret
-                | TokenKind::Shl
-                | TokenKind::Shr
-                | TokenKind::EqEq
-                | TokenKind::Ne
-                | TokenKind::Lt
-                | TokenKind::Le
-                | TokenKind::Gt
-                | TokenKind::Ge
-                | TokenKind::AndAnd
-                | TokenKind::OrOr
-                | TokenKind::Eq
-                | TokenKind::PlusEq
-                | TokenKind::MinusEq
-                | TokenKind::StarEq
-                | TokenKind::SlashEq
-                | TokenKind::PercentEq
-                | TokenKind::AndEq
-                | TokenKind::OrEq
-                | TokenKind::CaretEq
-                | TokenKind::ShlEq
-                | TokenKind::ShrEq
-                | TokenKind::DotDot
-                | TokenKind::DotDotEq
         )
     }
 
@@ -567,9 +445,11 @@ impl<'a> Parser<'a> {
         // `let <pat> = <expr>` expression (valid in `if`/`while` let-chains and match guards).
         if self.at_kw(Kw::Let) {
             let start = self.bump().span;
-            let pat = self.parse_pat()?;
+            let (pat, bound) = self.parse_binding_pat()?;
             self.expect(&TokenKind::Eq)?;
             let scrutinee = self.parse_pratt(5, allow_struct)?;
+            // The variables are in scope up to the end of the `if`, `while`, or match arm.
+            self.declare(bound);
             let span = start.merge(scrutinee.span);
             let lhs = Expr {
                 kind: ExprKind::Let {
@@ -936,7 +816,7 @@ impl<'a> Parser<'a> {
     fn parse_expr_list(&mut self, close: &TokenKind) -> Result<(Vec<Expr>, Span), RustError> {
         let mut list = Vec::new();
         while !self.at(close) && !self.at_eof() {
-            list.extend(self.parse_cfg_elem_expr()?);
+            list.extend(self.parse_elem_expr()?);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -944,96 +824,61 @@ impl<'a> Parser<'a> {
         Ok((list, self.expect(close)?))
     }
 
-    /// Parse an expression element in a comma-delimited list (such as `[...]`),
-    /// returning `Ok(None)` when a direct or macro-expanded outer `#[cfg(...)]`
-    /// attribute evaluates to false.
-    pub(super) fn parse_cfg_elem_expr(&mut self) -> Result<Option<Expr>, RustError> {
-        let mut frag_look = 0usize;
-        while self.peek(frag_look).kind == TokenKind::FragOpen(FragGroup::Expr) {
-            frag_look += 1;
+    /// Parses an element of a list of expressions: `None` if `#[cfg]` disables it.
+    pub(super) fn parse_elem_expr(&mut self) -> Result<Option<Expr>, RustError> {
+        // The attributes of a substituted `$e:expr` apply to the element.
+        let mut depth = 0;
+        while self.peek(depth).kind == TokenKind::FragOpen(FragGroup::Expr) {
+            depth += 1;
         }
-        if frag_look > 0
-            && self.peek(frag_look).kind == TokenKind::Pound
-            && self.eat(&TokenKind::FragOpen(FragGroup::Expr))
-        {
-            let eattrs = self.parse_outer_attrs()?;
-            if !self.cfg.attrs_enabled(&eattrs) {
-                let mut depth = 1usize;
-                while depth > 0 && !self.at_eof() {
-                    if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
-                        depth += 1;
-                    } else if self.eat(&TokenKind::FragClose(FragGroup::Expr)) {
-                        depth -= 1;
-                    } else {
-                        self.pos += 1;
-                    }
-                }
-                return Ok(None);
-            }
-            let e = self.parse_cfg_elem_expr()?;
+        if depth > 0 && self.peek(depth).kind == TokenKind::Pound {
+            self.bump();
+            let elem = self.parse_elem_expr()?;
             self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
-            return Ok(e.map(|e| e.with_attrs(eattrs)));
+            return Ok(elem);
         }
-        let eattrs = self.parse_outer_attrs()?;
-        if !self.cfg.attrs_enabled(&eattrs) {
-            let prev = self.skip_macros;
-            self.skip_macros = true;
-            let res = self.parse_expr();
-            self.skip_macros = prev;
-            let _ = res?;
-            return Ok(None);
+        let attrs = self.parse_outer_attrs()?;
+        if !self.env.cfg.attrs_enabled(&attrs) {
+            let outer = core::mem::replace(&mut self.skip_macros, true);
+            let skipped = self.parse_expr();
+            self.skip_macros = outer;
+            return skipped.map(|_| None);
         }
-        // If this element is a standalone macro invocation `path!(...)`, expand it
-        // first so macro-emitted outer `#[cfg(...)]` attributes (e.g. `bitflags!`)
-        // are properly evaluated and can omit the element.
-        if !self.skip_macros && self.is_path_start() {
+        if !self.skip_macros && self.at_macro_call() {
             let save = self.pos;
-            if let Ok((segs, pspan)) = self.parse_simple_path()
-                && self.eat(&TokenKind::Bang)
-                && let Ok((_delim, arg_toks, grp_span)) = self.parse_delim_group()
-                && matches!(
-                    self.cur().kind,
-                    TokenKind::Comma | TokenKind::RBracket | TokenKind::RParen | TokenKind::Eof
-                )
-            {
-                let full_span = pspan.merge(grp_span);
-                let trimmed_len = if segs.first().is_some_and(String::is_empty) {
-                    segs.len().saturating_sub(1)
-                } else {
-                    segs.len()
+            let (segs, start) = self.parse_simple_path()?;
+            self.expect(&TokenKind::Bang)?;
+            let (_, args, end) = self.parse_delim_group()?;
+            let is_whole = matches!(
+                self.cur().kind,
+                TokenKind::Comma
+                    | TokenKind::Semi
+                    | TokenKind::RParen
+                    | TokenKind::RBracket
+                    | TokenKind::Eof
+                    | TokenKind::FragClose(FragGroup::Expr)
+            );
+            if is_whole {
+                let span = start.merge(end);
+                let elem = match self.invoke_macro(&segs, args, span)? {
+                    Invoked::Std(name, args) => Some(self.eval_std_macro(name, args, span)?),
+                    Invoked::Expansion(sub) => sub.parse_optional_expansion(&segs)?,
                 };
-                if trimmed_len >= 3
-                    && !Self::is_builtin_macro_path(&segs)
-                    && let Some(expanded) =
-                        self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
-                {
-                    if expanded.is_empty() {
-                        return Ok(None);
-                    }
-                    let mut sub = self.sub_parser_for_proc_macro(expanded);
-                    return sub.parse_cfg_elem_expr();
-                }
-                if let Some(def) = self.lookup_macro_path(&segs) {
-                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                    if expanded.is_empty() {
-                        return Ok(None);
-                    }
-                    let mut sub = self.sub_parser_for_macro(expanded, &def);
-                    return sub.parse_cfg_elem_expr();
-                }
-                if let Some(expanded) =
-                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
-                {
-                    if expanded.is_empty() {
-                        return Ok(None);
-                    }
-                    let mut sub = self.sub_parser_for_proc_macro(expanded);
-                    return sub.parse_cfg_elem_expr();
-                }
+                return Ok(elem.map(|e| e.with_attrs(attrs)));
             }
             self.pos = save;
         }
-        Ok(Some(self.parse_expr()?.with_attrs(eattrs)))
+        Ok(Some(self.parse_expr()?.with_attrs(attrs)))
+    }
+
+    /// Parses an expansion in the place of an expression that `#[cfg]` can disable.
+    fn parse_optional_expansion(self, segs: &[String]) -> Result<Option<Expr>, RustError> {
+        self.parse_expansion(segs, Self::parse_elem_expr)
+    }
+
+    /// Skips an expression in the place of a statement. Returns whether it needs no `;`.
+    pub(super) fn skip_stmt_expr(&mut self) -> Result<bool, RustError> {
+        Ok(is_block_like_expr(&self.parse_expr_in_block()?))
     }
 
     fn parse_primary_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
@@ -1286,12 +1131,10 @@ impl<'a> Parser<'a> {
         }
 
         // Labeled block / loop / while / for: `'label: loop { ... }`.
-        if let TokenKind::Lifetime(lbl) = self.cur().kind.clone()
+        if matches!(self.cur().kind, TokenKind::Lifetime(_))
             && self.peek(1).kind == TokenKind::Colon
         {
-            self.bump();
-            self.bump();
-            return self.parse_labeled_expr(lbl, start);
+            return self.parse_labeled_expr(start);
         }
 
         match self.cur().kind.clone() {
@@ -1378,7 +1221,7 @@ impl<'a> Parser<'a> {
                         span: start.merge(end),
                     });
                 }
-                let first = self.parse_cfg_elem_expr()?;
+                let first = self.parse_elem_expr()?;
                 if self.eat(&TokenKind::Comma) {
                     let (rest, end) = self.parse_expr_list(&TokenKind::RParen)?;
                     return Ok(Expr {
@@ -1403,7 +1246,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let mut elems = Vec::new();
                 if !self.at(&TokenKind::RBracket) {
-                    let first = self.parse_cfg_elem_expr()?;
+                    let first = self.parse_elem_expr()?;
                     if self.eat(&TokenKind::Semi) {
                         let count = self.parse_expr()?;
                         let end = self.expect(&TokenKind::RBracket)?;
@@ -1484,12 +1327,7 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::For) => self.parse_for_expr(None, start),
             TokenKind::Kw(Kw::Break) => {
                 self.bump();
-                let label = if let TokenKind::Lifetime(lbl) = self.cur().kind.clone() {
-                    self.bump();
-                    Some(lbl)
-                } else {
-                    None
-                };
+                let label = self.eat_label();
                 let (value, end) =
                     if self.can_start_expr() && (allow_struct || !self.at(&TokenKind::LBrace)) {
                         let e = self.parse_expr_with(allow_struct)?;
@@ -1505,15 +1343,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Kw(Kw::Continue) => {
                 self.bump();
-                let (label, end) = if let TokenKind::Lifetime(lbl) = self.cur().kind.clone() {
-                    let sp = self.bump().span;
-                    (Some(lbl), sp)
-                } else {
-                    (None, start)
-                };
+                let label = self.eat_label();
                 Ok(Expr {
                     kind: ExprKind::Continue { label },
-                    span: start.merge(end),
+                    span: start.merge(self.prev_span()),
                 })
             }
             TokenKind::Kw(Kw::Return) => {
@@ -1549,223 +1382,136 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_labeled_expr(&mut self, label: String, start: Span) -> Result<Expr, RustError> {
-        if self.at_kw(Kw::Loop) {
-            self.bump();
-            let body = self.parse_block()?;
-            let sp = start.merge(body.span);
-            Ok(Expr {
-                kind: ExprKind::Loop {
-                    label: Some(label),
-                    body: Box::new(body),
-                },
-                span: sp,
-            })
-        } else if self.at_kw(Kw::While) {
-            self.parse_while_expr(Some(label), start)
-        } else if self.at_kw(Kw::For) {
-            self.parse_for_expr(Some(label), start)
-        } else if self.at(&TokenKind::LBrace) {
-            let block = self.parse_block()?;
-            let sp = start.merge(block.span);
-            Ok(Expr {
-                kind: ExprKind::Block {
-                    label: Some(label),
-                    is_unsafe: false,
-                    block: Box::new(block),
-                },
-                span: sp,
-            })
-        } else {
-            Err(RustError::new(
-                Phase::Parse,
-                self.cur().span,
-                "expected `loop`, `while`, `for`, or block after label",
-            ))
-        }
+    /// The label after `break` or `continue`.
+    fn eat_label(&mut self) -> Option<String> {
+        let TokenKind::Lifetime(name) = &self.cur().kind else {
+            return None;
+        };
+        let label = self.label(name, self.cur().context);
+        self.pos += 1;
+        Some(label)
+    }
+
+    /// `'label: loop { ... }` and the like.
+    fn parse_labeled_expr(&mut self, start: Span) -> Result<Expr, RustError> {
+        let outer = self.place.text.clone();
+        let label = self.bump();
+        let TokenKind::Lifetime(name) = &label.kind else {
+            return self.parse_expr();
+        };
+        let label = self.declare_label(name, label.context);
+        self.expect(&TokenKind::Colon)?;
+        let kind = match self.cur().kind {
+            TokenKind::Kw(Kw::Loop) => {
+                self.bump();
+                let body = Box::new(self.parse_block()?);
+                let label = Some(label);
+                ExprKind::Loop { label, body }
+            }
+            TokenKind::Kw(Kw::While) => self.parse_while_expr(Some(label), start)?.kind,
+            TokenKind::Kw(Kw::For) => self.parse_for_expr(Some(label), start)?.kind,
+            TokenKind::LBrace => ExprKind::Block {
+                label: Some(label),
+                is_unsafe: false,
+                block: Box::new(self.parse_block()?),
+            },
+            _ => {
+                let message = "expected `loop`, `while`, `for`, or block after label";
+                return Err(RustError::new(Phase::Parse, self.cur().span, message));
+            }
+        };
+        self.place.text = outer;
+        let span = start.merge(self.prev_span());
+        Ok(Expr { kind, span })
+    }
+
+    /// A pattern and the variables that it binds, which are not in scope yet.
+    fn parse_binding_pat(&mut self) -> Result<(Pat, Vec<Local>), RustError> {
+        let outer = core::mem::take(&mut self.bound);
+        let pat = self.parse_pat();
+        let bound = core::mem::replace(&mut self.bound, outer);
+        Ok((pat?, bound))
     }
 
     fn parse_if_expr(&mut self) -> Result<Expr, RustError> {
         let start = self.expect_kw(Kw::If)?;
-        if self.eat_kw(Kw::Let) {
-            let pat = self.parse_pat()?;
-            self.expect(&TokenKind::Eq)?;
-            let scrutinee = self.parse_pratt(5, false)?;
-            if self.at(&TokenKind::AndAnd) {
-                let let_span = start.merge(scrutinee.span);
-                let let_expr = Expr {
-                    kind: ExprKind::Let {
-                        pat: Box::new(pat),
-                        scrutinee: Box::new(scrutinee),
-                    },
-                    span: let_span,
-                };
-                let cond = self.parse_pratt_rhs(let_expr, 1, false)?;
-                let then_blk = self.parse_block()?;
-                let mut end = then_blk.span;
-                let else_expr = if self.eat_kw(Kw::Else) {
-                    let e = if self.at_kw(Kw::If) {
-                        self.parse_if_expr()?
-                    } else {
-                        let b = self.parse_block()?;
-                        let sp = b.span;
-                        Expr {
-                            kind: ExprKind::Block {
-                                label: None,
-                                is_unsafe: false,
-                                block: Box::new(b),
-                            },
-                            span: sp,
-                        }
-                    };
-                    end = e.span;
-                    Some(Box::new(e))
-                } else {
-                    None
-                };
-                return Ok(Expr {
-                    kind: ExprKind::If {
-                        cond: Box::new(cond),
-                        then_blk: Box::new(then_blk),
-                        else_expr,
-                    },
-                    span: start.merge(end),
-                });
-            }
-            let then_blk = self.parse_block()?;
-            let mut end = then_blk.span;
-            let else_expr = if self.eat_kw(Kw::Else) {
-                let e = if self.at_kw(Kw::If) {
-                    self.parse_if_expr()?
-                } else {
-                    let b = self.parse_block()?;
-                    let sp = b.span;
-                    Expr {
-                        kind: ExprKind::Block {
-                            label: None,
-                            is_unsafe: false,
-                            block: Box::new(b),
-                        },
-                        span: sp,
-                    }
-                };
-                end = e.span;
-                Some(Box::new(e))
-            } else {
-                None
-            };
-            return Ok(Expr {
-                kind: ExprKind::IfLet(Box::new(IfLetExpr {
-                    pat,
-                    scrutinee: Box::new(scrutinee),
-                    then_blk,
-                    else_expr,
-                })),
-                span: start.merge(end),
-            });
-        }
-
+        let outer = self.place.text.clone();
         let cond = self.parse_expr_no_struct()?;
         let then_blk = self.parse_block()?;
-        let mut end = then_blk.span;
-        let else_expr = if self.eat_kw(Kw::Else) {
-            let e = if self.at_kw(Kw::If) {
-                self.parse_if_expr()?
-            } else {
-                let b = self.parse_block()?;
-                let sp = b.span;
-                Expr {
-                    kind: ExprKind::Block {
-                        label: None,
-                        is_unsafe: false,
-                        block: Box::new(b),
-                    },
-                    span: sp,
-                }
-            };
-            end = e.span;
-            Some(Box::new(e))
-        } else {
-            None
+        self.place.text = outer;
+        let else_expr = match self.eat_kw(Kw::Else) {
+            true if self.at_kw(Kw::If) => Some(self.parse_if_expr()?),
+            true => {
+                let block = Box::new(self.parse_block()?);
+                let span = block.span;
+                let (label, is_unsafe) = (None, false);
+                let kind = ExprKind::Block {
+                    label,
+                    is_unsafe,
+                    block,
+                };
+                Some(Expr { kind, span })
+            }
+            false => None,
         };
-        Ok(Expr {
-            kind: ExprKind::If {
+        let else_expr = else_expr.map(Box::new);
+        let kind = match cond.kind {
+            ExprKind::Let { pat, scrutinee } => ExprKind::IfLet(Box::new(IfLetExpr {
+                pat: *pat,
+                scrutinee,
+                then_blk,
+                else_expr,
+            })),
+            _ => ExprKind::If {
                 cond: Box::new(cond),
                 then_blk: Box::new(then_blk),
                 else_expr,
             },
-            span: start.merge(end),
-        })
+        };
+        let span = start.merge(self.prev_span());
+        Ok(Expr { kind, span })
     }
 
     fn parse_while_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, RustError> {
         self.expect_kw(Kw::While)?;
-        if self.eat_kw(Kw::Let) {
-            let pat = self.parse_pat()?;
-            self.expect(&TokenKind::Eq)?;
-            let scrutinee = self.parse_pratt(5, false)?;
-            if self.at(&TokenKind::AndAnd) {
-                let let_span = start.merge(scrutinee.span);
-                let let_expr = Expr {
-                    kind: ExprKind::Let {
-                        pat: Box::new(pat),
-                        scrutinee: Box::new(scrutinee),
-                    },
-                    span: let_span,
-                };
-                let cond = self.parse_pratt_rhs(let_expr, 1, false)?;
-                let body = self.parse_block()?;
-                let sp = start.merge(body.span);
-                return Ok(Expr {
-                    kind: ExprKind::While(Box::new(WhileExpr {
-                        label,
-                        cond: Box::new(cond),
-                        body,
-                    })),
-                    span: sp,
-                });
-            }
-            let body = self.parse_block()?;
-            let sp = start.merge(body.span);
-            return Ok(Expr {
-                kind: ExprKind::WhileLet(Box::new(WhileLetExpr {
-                    label,
-                    pat,
-                    scrutinee: Box::new(scrutinee),
-                    body,
-                })),
-                span: sp,
-            });
-        }
+        let outer = self.place.text.clone();
         let cond = self.parse_expr_no_struct()?;
         let body = self.parse_block()?;
-        let sp = start.merge(body.span);
-        Ok(Expr {
-            kind: ExprKind::While(Box::new(WhileExpr {
+        self.place.text = outer;
+        let kind = match cond.kind {
+            ExprKind::Let { pat, scrutinee } => ExprKind::WhileLet(Box::new(WhileLetExpr {
+                label,
+                pat: *pat,
+                scrutinee,
+                body,
+            })),
+            _ => ExprKind::While(Box::new(WhileExpr {
                 label,
                 cond: Box::new(cond),
                 body,
             })),
-            span: sp,
-        })
+        };
+        let span = start.merge(self.prev_span());
+        Ok(Expr { kind, span })
     }
 
     fn parse_for_expr(&mut self, label: Option<String>, start: Span) -> Result<Expr, RustError> {
         self.expect_kw(Kw::For)?;
-        let pat = self.parse_pat()?;
+        let (pat, bound) = self.parse_binding_pat()?;
         self.expect_kw(Kw::In)?;
-        let iter = self.parse_expr_no_struct()?;
+        let iter = Box::new(self.parse_expr_no_struct()?);
+        let outer = self.place.text.clone();
+        self.declare(bound);
         let body = self.parse_block()?;
-        let sp = start.merge(body.span);
-        Ok(Expr {
-            kind: ExprKind::For(Box::new(ForExpr {
-                label,
-                pat,
-                iter: Box::new(iter),
-                body,
-            })),
-            span: sp,
-        })
+        self.place.text = outer;
+        let kind = ExprKind::For(Box::new(ForExpr {
+            label,
+            pat,
+            iter,
+            body,
+        }));
+        let span = start.merge(self.prev_span());
+        Ok(Expr { kind, span })
     }
 
     fn parse_match_expr(&mut self) -> Result<Expr, RustError> {
@@ -1776,14 +1522,16 @@ impl<'a> Parser<'a> {
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let arm_attrs = self.parse_outer_attrs()?;
-            let arm_enabled = !self.skip_macros && self.cfg.attrs_enabled(&arm_attrs);
+            let arm_enabled = !self.skip_macros && self.env.cfg.attrs_enabled(&arm_attrs);
             let prev_skip = self.skip_macros;
             if !arm_enabled {
                 self.skip_macros = true;
             }
             let astart = self.cur().span;
+            let outer = self.place.text.clone();
             let arm_res = (|| -> Result<(Pat, Option<Expr>, Expr), RustError> {
-                let pat = self.parse_pat()?;
+                let (pat, bound) = self.parse_binding_pat()?;
+                self.declare(bound);
                 let guard = if self.eat_kw(Kw::If) {
                     Some(self.parse_expr()?)
                 } else {
@@ -1793,6 +1541,7 @@ impl<'a> Parser<'a> {
                 let body = self.parse_expr_in_match_arm()?;
                 Ok((pat, guard, body))
             })();
+            self.place.text = outer;
             self.skip_macros = prev_skip;
             let (pat, guard, body) = arm_res?;
             let block_like = is_block_like_expr(&body);
@@ -1825,6 +1574,7 @@ impl<'a> Parser<'a> {
 
     fn parse_closure_expr(&mut self, is_move: bool, allow_struct: bool) -> Result<Expr, RustError> {
         let start = self.cur().span;
+        let outer = (self.place.text.clone(), core::mem::take(&mut self.bound));
         let mut params = Vec::new();
         if self.eat(&TokenKind::OrOr) {
             // Zero-parameter closure `|| ...`.
@@ -1852,6 +1602,7 @@ impl<'a> Parser<'a> {
             }
             self.expect(&TokenKind::Or)?;
         }
+        self.declare_bound();
         let (ret, body) = if self.eat(&TokenKind::Arrow) {
             let rty = self.parse_type()?;
             let blk = self.parse_block()?;
@@ -1870,6 +1621,7 @@ impl<'a> Parser<'a> {
         } else {
             (None, self.parse_expr_with(allow_struct)?)
         };
+        (self.place.text, self.bound) = outer;
         let end = body.span;
         Ok(Expr {
             kind: ExprKind::Closure {
@@ -1884,77 +1636,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_path_or_struct_or_macro(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
+        let context = self.cur().context;
         let (mut segs, mut pspan) = self.parse_simple_path()?;
 
-        // Macro call `ident!(...)` or path-qualified `a::b::mac!(...)`.
-        if self.at(&TokenKind::Bang) {
+        if self.at(&TokenKind::Bang) && self.peek(1).kind.is_open_delim().is_some() {
             self.bump();
-            let (delim, arg_toks, grp_span) = self.parse_delim_group()?;
-            let full_span = pspan.merge(grp_span);
+            let (_, args, end) = self.parse_delim_group()?;
+            let span = pspan.merge(end);
             if self.skip_macros {
-                return Ok(Expr {
-                    kind: ExprKind::Tuple(Vec::new()),
-                    span: full_span,
-                });
+                let kind = ExprKind::Tuple(Vec::new());
+                return Ok(Expr { kind, span });
             }
-            let trimmed_len = if segs.first().is_some_and(String::is_empty) {
-                segs.len().saturating_sub(1)
-            } else {
-                segs.len()
+            return match self.invoke_macro(&segs, args, span)? {
+                Invoked::Std(name, args) => self.eval_std_macro(name, args, span),
+                Invoked::Expansion(sub) => sub.parse_expansion(&segs, Self::parse_expr),
             };
-            if trimmed_len >= 3
-                && !Self::is_builtin_macro_path(&segs)
-                && let Some(expanded) =
-                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
-            {
-                if expanded.is_empty() {
-                    return Ok(Expr {
-                        kind: ExprKind::Tuple(Vec::new()),
-                        span: full_span,
-                    });
-                }
-                let mut sub = self.sub_parser_for_proc_macro(expanded);
-                return sub.parse_expr();
-            }
-            let def = match self.lookup_macro_path(&segs) {
-                None => self.std_macro(&segs)?,
-                def => def,
-            };
-            if let Some(def) = def {
-                let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                if expanded.is_empty() {
-                    return Ok(Expr {
-                        kind: ExprKind::Tuple(Vec::new()),
-                        span: full_span,
-                    });
-                }
-                let mut sub = self.sub_parser_for_macro(expanded, &def);
-                return sub.parse_expr();
-            }
-            let mname = segs.last().map(String::as_str).unwrap_or("");
-            if let Some(mut builtin) =
-                self.eval_builtin_macro_expr(mname, arg_toks.clone(), full_span)?
-            {
-                if let ExprKind::InlineAsm(ia) = &mut builtin.kind {
-                    ia.brace_delim = delim == Delim::Brace;
-                }
-                return Ok(builtin);
-            }
-            if let Some(expanded) = self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)? {
-                if expanded.is_empty() {
-                    return Ok(Expr {
-                        kind: ExprKind::Tuple(Vec::new()),
-                        span: full_span,
-                    });
-                }
-                let mut sub = self.sub_parser_for_proc_macro(expanded);
-                return sub.parse_expr();
-            }
-            return Err(RustError::new(
-                Phase::Macro,
-                full_span,
-                format!("unknown macro `{}!`", segs.join("::")),
-            ));
         }
 
         let args = self.parse_path_args(&mut segs)?;
@@ -1965,6 +1661,9 @@ impl<'a> Parser<'a> {
             return self.parse_struct_lit_after_path(segs, args, pspan);
         }
 
+        if let [name] = &mut segs[..] {
+            *name = self.variable(name, context);
+        }
         Ok(Expr {
             kind: ExprKind::Path { segs, args },
             span: pspan,
@@ -1994,6 +1693,7 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
+            let context = self.cur().context;
             let (fname, fspan) = if let TokenKind::IntLit {
                 value,
                 suffix: None,
@@ -2011,13 +1711,13 @@ impl<'a> Parser<'a> {
             } else {
                 Expr {
                     kind: ExprKind::Path {
-                        segs: vec![fname.clone()],
+                        segs: vec![self.variable(&fname, context)],
                         args: PathArgs::EMPTY,
                     },
                     span: fspan,
                 }
             };
-            if self.cfg.attrs_enabled(&fattrs) {
+            if self.env.cfg.attrs_enabled(&fattrs) {
                 fields.push((fname, val));
             }
             if !self.eat(&TokenKind::Comma) {
@@ -2213,7 +1913,6 @@ fn is_block_like_expr(e: &Expr) -> bool {
         | ExprKind::While(_)
         | ExprKind::WhileLet(_)
         | ExprKind::For(_) => true,
-        ExprKind::InlineAsm(ia) => ia.brace_delim,
         _ => false,
     }
 }

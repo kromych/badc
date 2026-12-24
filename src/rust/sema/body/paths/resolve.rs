@@ -172,7 +172,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         continue;
                     }
-                    let Some((fdecl, fattrs, fn_mod, fn_file)) = this
+                    let Some((fdecl, fattrs, fn_mod)) = this
                         .sema
                         .lookup_trait_impl_or_default_method(&this.sema.trait_impls[idx], mname)
                     else {
@@ -211,7 +211,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     this.sema.subst_stack = saved_s;
                     if sig_ok {
-                        found = Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
+                        found = Some((idx, subst, fdecl, fattrs, fn_mod));
                         break;
                     }
                 }
@@ -308,7 +308,7 @@ impl<'a> BodyChecker<'a> {
                     this.sema.find_trait_impl_method(concrete, mname, None)
                 };
             }
-            if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found {
+            if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod)) = found {
                 let mut ready = fdecl.generics.is_empty();
                 if !ready {
                     let mut inf_t: BTreeMap<String, TypeId> = BTreeMap::new();
@@ -370,8 +370,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 if ready {
                     let fid = this.instantiate_trait_method_direct(
-                        impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, concrete, mname,
-                        span,
+                        impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, concrete, mname, span,
                     )?;
                     this.sema.ensure_rpit_fn_checked(fid)?;
                     let f = &this.sema.fn_sigs[fid.0 as usize];
@@ -510,8 +509,6 @@ impl<'a> BodyChecker<'a> {
                     .mono_worklist
                     .push_back(crate::rust::sema::PendingFn {
                         mod_id: self.mod_id,
-                        file: self.file,
-                        origin_file: None,
                         self_ty: None,
                         impl_trait_id: self.impl_trait_id,
                         fn_id: fid,
@@ -584,7 +581,7 @@ impl<'a> BodyChecker<'a> {
                 }));
             }
         }
-        if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+        if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
             self.sema.find_generic_impl_method(concrete, mname)
         {
             let impl_generics = self.sema.generic_impls[impl_idx].block.generics.clone();
@@ -912,7 +909,6 @@ impl<'a> BodyChecker<'a> {
                     },
                     mono_args,
                     imp_mod,
-                    imp_file,
                     Some(concrete),
                     &fdecl,
                     &fattrs,
@@ -1071,9 +1067,9 @@ impl<'a> BodyChecker<'a> {
         variant_idx: Option<usize>,
         span: Span,
     ) -> Option<HirExpr> {
-        let (fid, fp_ty) =
-            self.sema
-                .synthesize_tuple_ctor_fn_id(ty, variant_idx, self.file, span)?;
+        let (fid, fp_ty) = self
+            .sema
+            .synthesize_tuple_ctor_fn_id(ty, variant_idx, span)?;
         Some(HirExpr {
             kind: HirExprKind::FnRef(fid),
             ty: fp_ty,
@@ -1087,7 +1083,6 @@ impl crate::rust::sema::Sema {
         &mut self,
         ty: TypeId,
         variant_idx: Option<usize>,
-        file: FileId,
         span: Span,
     ) -> Option<(FnId, TypeId)> {
         let (ctor_name, param_tys, body_expr) = match (variant_idx, self.types.get(ty).clone()) {
@@ -1208,7 +1203,6 @@ impl crate::rust::sema::Sema {
                     span,
                 },
                 async_meta: None,
-                file,
                 span,
             });
             self.ctor_fn_cache.insert((ty, variant_idx), fid);
@@ -1308,7 +1302,6 @@ impl<'a> BodyChecker<'a> {
                     MonoFnKey::Free(gfid),
                     vec![MonoArg::Type(elem)],
                     tpl.mod_id,
-                    tpl.file,
                     None,
                     &tpl.decl,
                     &tpl.attrs,
@@ -1382,7 +1375,7 @@ impl<'a> BodyChecker<'a> {
                         .find_map(|tid| {
                             self.sema
                                 .find_trait_impl_method(concrete, item, Some(tid))
-                                .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+                                .filter(|(_, _, fdecl, _, _)| fdecl.generics.is_empty())
                         })
                         .or_else(|| {
                             let same_crate: Vec<TraitId> = (0..self.sema.traits.len())
@@ -1398,7 +1391,7 @@ impl<'a> BodyChecker<'a> {
                             same_crate.into_iter().find_map(|tid| {
                                 self.sema
                                     .find_trait_impl_method(concrete, item, Some(tid))
-                                    .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+                                    .filter(|(_, _, fdecl, _, _)| fdecl.generics.is_empty())
                             })
                         })
                         .or_else(|| self.sema.find_trait_impl_method(concrete, item, None))
@@ -1407,11 +1400,11 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
-        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = trait_method_match
+        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = trait_method_match
             && fdecl.generics.is_empty()
         {
             let fid = self.instantiate_trait_method_direct(
-                impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, concrete, item, span,
+                impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, concrete, item, span,
             )?;
             self.sema.ensure_rpit_fn_checked(fid)?;
             let f = &self.sema.fn_sigs[fid.0 as usize];
@@ -1461,7 +1454,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if req_trait.is_none()
-            && let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) =
+            && let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod)) =
                 self.sema.find_generic_impl_method(concrete, item)
             && fdecl.generics.is_empty()
         {
@@ -1491,7 +1484,6 @@ impl<'a> BodyChecker<'a> {
                     },
                     mono_args,
                     fn_mod,
-                    fn_file,
                     Some(concrete),
                     &fdecl,
                     &fattrs,
@@ -1514,7 +1506,7 @@ impl<'a> BodyChecker<'a> {
                 });
             }
         }
-        if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+        if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod)) = self
             .ty_trait_bound_hints
             .get(&concrete)
             .cloned()
@@ -1598,7 +1590,7 @@ impl<'a> BodyChecker<'a> {
             }
             if fdecl.generics.is_empty() {
                 let fid = self.instantiate_trait_method_direct(
-                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, concrete, item, span,
+                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, concrete, item, span,
                 )?;
                 self.sema.ensure_rpit_fn_checked(fid)?;
                 let f = &self.sema.fn_sigs[fid.0 as usize];
@@ -1697,7 +1689,6 @@ impl<'a> BodyChecker<'a> {
                         },
                         mono_args,
                         fn_mod,
-                        fn_file,
                         Some(concrete),
                         &fdecl,
                         &fattrs,

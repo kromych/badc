@@ -590,7 +590,7 @@ fn status() -> i32 {
     with_large_stack(move || {
         let opts = CompileOptions::default().with_cfg_flag("my_flag");
         let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-            panic!("{}", format_errors(src, &e));
+            panic!("{e}");
         });
         assert_eq!(Vm::new(prog).run().unwrap(), 42);
 
@@ -598,7 +598,7 @@ fn status() -> i32 {
             .with_cfg_flag("my_flag")
             .with_test_mode(true);
         let test_prog = compile_source_with_options(src, &test_opts).unwrap_or_else(|e| {
-            panic!("{}", format_errors(src, &e));
+            panic!("{e}");
         });
         assert_eq!(Vm::new(test_prog).run().unwrap(), 0);
     });

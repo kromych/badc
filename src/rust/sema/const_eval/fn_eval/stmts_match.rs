@@ -12,6 +12,7 @@ use super::super::{
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::HirReloc;
+use crate::rust::names;
 use crate::rust::sema::Sema;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -1321,13 +1322,14 @@ impl Sema {
                 subpat,
             } => {
                 if !is_mut && !by_ref && subpat.is_none() {
+                    let item = String::from(names::written(name));
                     if let Some((cv, _)) =
-                        self.resolve_const_path(core::slice::from_ref(name), mod_id, self_ty)
+                        self.resolve_const_path(core::slice::from_ref(&item), mod_id, self_ty)
                     {
                         return Ok(const_vals_equal(&self.types, val, &cv, ty));
                     }
                     if let TypeKind::Enum(e) = self.types.get(ty).clone()
-                        && let Some(v) = e.variants.iter().find(|v| v.name == *name)
+                        && let Some(v) = e.variants.iter().find(|v| v.name == item)
                     {
                         let disc = read_const_enum_disc(&self.types, val, ty);
                         return Ok(disc == Some(v.discriminant));

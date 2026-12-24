@@ -1528,10 +1528,7 @@ fn main() {
         for target in [Target::WindowsX64, Target::WindowsAarch64] {
             let opts = CompileOptions::default().with_target(target);
             let prog = compile_source_with_options(win_src, &opts).unwrap_or_else(|e| {
-                panic!(
-                    "compile failed for {target:?}:\n{}",
-                    format_errors(win_src, &e)
-                );
+                panic!("compile failed for {target:?}:\n{e}");
             });
             for dylib in &prog.dylibs {
                 for b in &dylib.bindings {

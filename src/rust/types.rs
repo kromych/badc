@@ -12,9 +12,6 @@ mod layout;
 use layout::Layout;
 pub use layout::{Frame, Niche, Parts, field, tag_type};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FileId(pub u32);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TypeId(pub u32);
 

@@ -480,7 +480,7 @@ impl<'a> BodyChecker<'a> {
                         let mut found_sub_exp = None;
                         for _ in 0..5 {
                             let base = self.sema.types.deref_inner(cur).unwrap_or(cur);
-                            if let Some((_, _, fdecl, _, _, _)) = self
+                            if let Some((_, _, fdecl, _, _)) = self
                                 .sema
                                 .find_generic_impl_method(base, mm)
                                 .or_else(|| self.sema.find_trait_impl_method(base, mm, None))
@@ -903,20 +903,19 @@ impl<'a> BodyChecker<'a> {
                     };
                 }
                 // Rvalue static promotion for immutable borrows of pure constant rvalues.
-                let raw = if !mutable
-                    && let Some(promoted) = self.sema.promote_ref(&hi, ref_ty, self.file, span)
-                {
-                    promoted
-                } else {
-                    HirExpr {
-                        kind: HirExprKind::Unary {
-                            op,
-                            expr: Box::new(hi),
-                        },
-                        ty: ref_ty,
-                        span,
-                    }
-                };
+                let raw =
+                    if !mutable && let Some(promoted) = self.sema.promote_ref(&hi, ref_ty, span) {
+                        promoted
+                    } else {
+                        HirExpr {
+                            kind: HirExprKind::Unary {
+                                op,
+                                expr: Box::new(hi),
+                            },
+                            ty: ref_ty,
+                            span,
+                        }
+                    };
                 if let Some(exp) = expected {
                     self.coerce_expr(raw, exp)
                 } else {
@@ -1067,218 +1066,217 @@ impl<'a> BodyChecker<'a> {
                 ..
             }
         );
-        let r_exp =
-            if matches!(op, BinOpKind::Shl | BinOpKind::Shr) && self.sema.types.is_numeric(hl.ty) {
-                None
-            } else if !self.sema.types.is_numeric(hl.ty) && hl.ty != TY_BOOL {
-                let same_generic_ctor =
-                    self.sema
-                        .mono_type_origin
-                        .get(&hl.ty)
-                        .is_some_and(|&(lgid, _)| {
-                            let rhs_segs: Option<&[String]> = match &rhs.kind {
-                                ExprKind::Call { callee, .. } => match &callee.kind {
-                                    ExprKind::Path { segs, args: __pa }
-                                        if __pa.parent_ty_args().is_empty()
-                                            && __pa.ty_args().is_empty() =>
-                                    {
-                                        Some(segs.as_slice())
-                                    }
-                                    _ => None,
-                                },
-                                ExprKind::StructLit(__sl)
-                                    if let StructLitExpr { path, ty_args, .. } = __sl.as_ref()
-                                        && ty_args.is_empty() =>
+        let r_exp = if matches!(op, BinOpKind::Shl | BinOpKind::Shr)
+            && self.sema.types.is_numeric(hl.ty)
+        {
+            None
+        } else if !self.sema.types.is_numeric(hl.ty) && hl.ty != TY_BOOL {
+            let same_generic_ctor =
+                self.sema
+                    .mono_type_origin
+                    .get(&hl.ty)
+                    .is_some_and(|&(lgid, _)| {
+                        let rhs_segs: Option<&[String]> = match &rhs.kind {
+                            ExprKind::Call { callee, .. } => match &callee.kind {
+                                ExprKind::Path { segs, args: __pa }
+                                    if __pa.parent_ty_args().is_empty()
+                                        && __pa.ty_args().is_empty() =>
                                 {
-                                    Some(path.as_slice())
+                                    Some(segs.as_slice())
                                 }
                                 _ => None,
-                            };
-                            rhs_segs.is_some_and(|s| {
-                                self.sema.resolve_generic_type_path(s, self.mod_id) == Some(lgid)
-                            })
-                        });
-                if same_generic_ctor {
-                    Some(hl.ty)
-                } else if is_untyped_int_expr(rhs) || is_untyped_float_expr(rhs) {
-                    let trait_hint = match op {
-                        BinOpKind::Add => Some(("AddAssign", "add_assign")),
-                        BinOpKind::Sub => Some(("SubAssign", "sub_assign")),
-                        BinOpKind::Mul => Some(("MulAssign", "mul_assign")),
-                        BinOpKind::Div => Some(("DivAssign", "div_assign")),
-                        BinOpKind::Rem => Some(("RemAssign", "rem_assign")),
-                        BinOpKind::BitAnd => Some(("BitAndAssign", "bitand_assign")),
-                        BinOpKind::BitOr => Some(("BitOrAssign", "bitor_assign")),
-                        BinOpKind::BitXor => Some(("BitXorAssign", "bitxor_assign")),
-                        BinOpKind::Shl => Some(("ShlAssign", "shl_assign")),
-                        BinOpKind::Shr => Some(("ShrAssign", "shr_assign")),
-                        _ => None,
-                    };
-                    let want_int = is_untyped_int_expr(rhs);
-                    trait_hint.and_then(|(tn, mn)| {
-                        let req_t = self.resolve_core_ops_trait(tn);
-                        let resolve_p1 =
-                            |this: &mut Self, imp_sub: &SubstEnv, fdecl: &FnDecl, fn_mod: usize| {
-                                let FnParam::Typed { ty: p1_te, .. } = fdecl.params.get(1)? else {
-                                    return None;
-                                };
-                                this.try_resolve_under(
-                                    p1_te,
-                                    fn_mod,
-                                    Some(hl.ty),
-                                    Some(imp_sub),
-                                    &BTreeMap::new(),
-                                    &BTreeMap::new(),
-                                )
-                            };
-                        let first_ty = self.sema.find_trait_impl_method(hl.ty, mn, req_t).and_then(
-                            |(_, imp_sub, fdecl, _, fn_mod, _)| {
-                                resolve_p1(self, &imp_sub, &fdecl, fn_mod)
                             },
-                        );
-                        let matches_kind = |types: &TypeTable, t: TypeId| {
-                            if want_int {
-                                types.is_int(t)
-                            } else {
-                                types.is_float(t)
+                            ExprKind::StructLit(__sl)
+                                if let StructLitExpr { path, ty_args, .. } = __sl.as_ref()
+                                    && ty_args.is_empty() =>
+                            {
+                                Some(path.as_slice())
                             }
+                            _ => None,
                         };
-                        if let Some(ft) = first_ty
-                            && matches_kind(&self.sema.types, ft)
-                        {
-                            return Some(ft);
-                        }
-                        if let Some(rtid) = req_t {
-                            let alt_bin_t = match op {
-                                BinOpKind::Add => {
-                                    self.sema.core_trait_id("ops", "Add").map(|t| (t, "add"))
-                                }
-                                BinOpKind::Sub => {
-                                    self.sema.core_trait_id("ops", "Sub").map(|t| (t, "sub"))
-                                }
-                                BinOpKind::Mul => {
-                                    self.sema.core_trait_id("ops", "Mul").map(|t| (t, "mul"))
-                                }
-                                BinOpKind::Div => {
-                                    self.sema.core_trait_id("ops", "Div").map(|t| (t, "div"))
-                                }
-                                BinOpKind::Rem => {
-                                    self.sema.core_trait_id("ops", "Rem").map(|t| (t, "rem"))
-                                }
-                                _ => None,
+                        rhs_segs.is_some_and(|s| {
+                            self.sema.resolve_generic_type_path(s, self.mod_id) == Some(lgid)
+                        })
+                    });
+            if same_generic_ctor {
+                Some(hl.ty)
+            } else if is_untyped_int_expr(rhs) || is_untyped_float_expr(rhs) {
+                let trait_hint = match op {
+                    BinOpKind::Add => Some(("AddAssign", "add_assign")),
+                    BinOpKind::Sub => Some(("SubAssign", "sub_assign")),
+                    BinOpKind::Mul => Some(("MulAssign", "mul_assign")),
+                    BinOpKind::Div => Some(("DivAssign", "div_assign")),
+                    BinOpKind::Rem => Some(("RemAssign", "rem_assign")),
+                    BinOpKind::BitAnd => Some(("BitAndAssign", "bitand_assign")),
+                    BinOpKind::BitOr => Some(("BitOrAssign", "bitor_assign")),
+                    BinOpKind::BitXor => Some(("BitXorAssign", "bitxor_assign")),
+                    BinOpKind::Shl => Some(("ShlAssign", "shl_assign")),
+                    BinOpKind::Shr => Some(("ShrAssign", "shr_assign")),
+                    _ => None,
+                };
+                let want_int = is_untyped_int_expr(rhs);
+                trait_hint.and_then(|(tn, mn)| {
+                    let req_t = self.resolve_core_ops_trait(tn);
+                    let resolve_p1 =
+                        |this: &mut Self, imp_sub: &SubstEnv, fdecl: &FnDecl, fn_mod: usize| {
+                            let FnParam::Typed { ty: p1_te, .. } = fdecl.params.get(1)? else {
+                                return None;
                             };
-                            let mut search_traits = vec![(rtid, mn)];
-                            if let Some(at) = alt_bin_t {
-                                search_traits.push(at);
+                            this.try_resolve_under(
+                                p1_te,
+                                fn_mod,
+                                Some(hl.ty),
+                                Some(imp_sub),
+                                &BTreeMap::new(),
+                                &BTreeMap::new(),
+                            )
+                        };
+                    let first_ty = self.sema.find_trait_impl_method(hl.ty, mn, req_t).and_then(
+                        |(_, imp_sub, fdecl, _, fn_mod)| resolve_p1(self, &imp_sub, &fdecl, fn_mod),
+                    );
+                    let matches_kind = |types: &TypeTable, t: TypeId| {
+                        if want_int {
+                            types.is_int(t)
+                        } else {
+                            types.is_float(t)
+                        }
+                    };
+                    if let Some(ft) = first_ty
+                        && matches_kind(&self.sema.types, ft)
+                    {
+                        return Some(ft);
+                    }
+                    if let Some(rtid) = req_t {
+                        let alt_bin_t = match op {
+                            BinOpKind::Add => {
+                                self.sema.core_trait_id("ops", "Add").map(|t| (t, "add"))
                             }
-                            self.sema.sync_trait_impl_index();
-                            for (stid, smn) in search_traits {
-                                let idxs = self
-                                    .sema
-                                    .trait_impls_by_trait
-                                    .get(&stid)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                for idx in idxs {
-                                    let imp_target = self.sema.trait_impls[idx].resolved_target;
-                                    if imp_target.is_some() && imp_target != Some(hl.ty) {
-                                        continue;
-                                    }
-                                    let (imp_mod, target_te, generics) = {
-                                        let imp = &self.sema.trait_impls[idx];
-                                        (
-                                            imp.mod_id,
-                                            imp.block.target.clone(),
-                                            imp.block.generics.clone(),
-                                        )
-                                    };
-                                    let mut inf_t = BTreeMap::new();
-                                    let mut inf_c = BTreeMap::new();
-                                    if imp_target.is_none() {
-                                        self.sema.unify_type_expr(
-                                            &target_te, hl.ty, &generics, &mut inf_t, &mut inf_c,
-                                            imp_mod, None,
-                                        );
-                                        let chk_sub = SubstEnv {
-                                            types: inf_t.clone(),
-                                            consts: inf_c.clone(),
-                                            ..SubstEnv::default()
-                                        };
-                                        let matched = self.try_resolve_under(
-                                            &target_te,
-                                            imp_mod,
-                                            None,
-                                            Some(&chk_sub),
-                                            &BTreeMap::new(),
-                                            &BTreeMap::new(),
-                                        ) == Some(hl.ty);
-                                        if !matched {
-                                            continue;
-                                        }
-                                    }
-                                    let Some((fdecl, _, fn_mod, _)) =
-                                        self.sema.lookup_trait_impl_or_default_method(
-                                            &self.sema.trait_impls[idx],
-                                            smn,
-                                        )
-                                    else {
-                                        continue;
-                                    };
-                                    let imp_sub = SubstEnv {
-                                        types: inf_t,
-                                        consts: inf_c,
+                            BinOpKind::Sub => {
+                                self.sema.core_trait_id("ops", "Sub").map(|t| (t, "sub"))
+                            }
+                            BinOpKind::Mul => {
+                                self.sema.core_trait_id("ops", "Mul").map(|t| (t, "mul"))
+                            }
+                            BinOpKind::Div => {
+                                self.sema.core_trait_id("ops", "Div").map(|t| (t, "div"))
+                            }
+                            BinOpKind::Rem => {
+                                self.sema.core_trait_id("ops", "Rem").map(|t| (t, "rem"))
+                            }
+                            _ => None,
+                        };
+                        let mut search_traits = vec![(rtid, mn)];
+                        if let Some(at) = alt_bin_t {
+                            search_traits.push(at);
+                        }
+                        self.sema.sync_trait_impl_index();
+                        for (stid, smn) in search_traits {
+                            let idxs = self
+                                .sema
+                                .trait_impls_by_trait
+                                .get(&stid)
+                                .cloned()
+                                .unwrap_or_default();
+                            for idx in idxs {
+                                let imp_target = self.sema.trait_impls[idx].resolved_target;
+                                if imp_target.is_some() && imp_target != Some(hl.ty) {
+                                    continue;
+                                }
+                                let (imp_mod, target_te, generics) = {
+                                    let imp = &self.sema.trait_impls[idx];
+                                    (
+                                        imp.mod_id,
+                                        imp.block.target.clone(),
+                                        imp.block.generics.clone(),
+                                    )
+                                };
+                                let mut inf_t = BTreeMap::new();
+                                let mut inf_c = BTreeMap::new();
+                                if imp_target.is_none() {
+                                    self.sema.unify_type_expr(
+                                        &target_te, hl.ty, &generics, &mut inf_t, &mut inf_c,
+                                        imp_mod, None,
+                                    );
+                                    let chk_sub = SubstEnv {
+                                        types: inf_t.clone(),
+                                        consts: inf_c.clone(),
                                         ..SubstEnv::default()
                                     };
-                                    if let Some(pt) = resolve_p1(self, &imp_sub, &fdecl, fn_mod)
-                                        && matches_kind(&self.sema.types, pt)
-                                    {
-                                        return Some(pt);
+                                    let matched = self.try_resolve_under(
+                                        &target_te,
+                                        imp_mod,
+                                        None,
+                                        Some(&chk_sub),
+                                        &BTreeMap::new(),
+                                        &BTreeMap::new(),
+                                    ) == Some(hl.ty);
+                                    if !matched {
+                                        continue;
                                     }
+                                }
+                                let Some((fdecl, _, fn_mod)) =
+                                    self.sema.lookup_trait_impl_or_default_method(
+                                        &self.sema.trait_impls[idx],
+                                        smn,
+                                    )
+                                else {
+                                    continue;
+                                };
+                                let imp_sub = SubstEnv {
+                                    types: inf_t,
+                                    consts: inf_c,
+                                    ..SubstEnv::default()
+                                };
+                                if let Some(pt) = resolve_p1(self, &imp_sub, &fdecl, fn_mod)
+                                    && matches_kind(&self.sema.types, pt)
+                                {
+                                    return Some(pt);
                                 }
                             }
                         }
-                        first_ty
-                    })
-                } else if expr_needs_inference_hint(rhs) || self.expr_has_unbound_generic_ret(rhs) {
-                    let trait_hint = match op {
-                        BinOpKind::Add => Some(("AddAssign", "add_assign")),
-                        BinOpKind::Sub => Some(("SubAssign", "sub_assign")),
-                        BinOpKind::Mul => Some(("MulAssign", "mul_assign")),
-                        BinOpKind::Div => Some(("DivAssign", "div_assign")),
-                        BinOpKind::Rem => Some(("RemAssign", "rem_assign")),
-                        BinOpKind::BitAnd => Some(("BitAndAssign", "bitand_assign")),
-                        BinOpKind::BitOr => Some(("BitOrAssign", "bitor_assign")),
-                        BinOpKind::BitXor => Some(("BitXorAssign", "bitxor_assign")),
-                        BinOpKind::Shl => Some(("ShlAssign", "shl_assign")),
-                        BinOpKind::Shr => Some(("ShrAssign", "shr_assign")),
-                        _ => None,
-                    };
-                    trait_hint.and_then(|(tn, mn)| {
-                        let req_t = self.resolve_core_ops_trait(tn);
-                        self.sema.find_trait_impl_method(hl.ty, mn, req_t).and_then(
-                            |(_, imp_sub, fdecl, _, fn_mod, _)| {
-                                let FnParam::Typed { ty: p1_te, .. } = fdecl.params.get(1)? else {
-                                    return None;
-                                };
-                                self.try_resolve_under(
-                                    p1_te,
-                                    fn_mod,
-                                    Some(hl.ty),
-                                    Some(&imp_sub),
-                                    &BTreeMap::new(),
-                                    &BTreeMap::new(),
-                                )
-                            },
-                        )
-                    })
-                } else {
-                    None
-                }
-            } else if rhs_is_ref && self.sema.types.is_numeric(hl.ty) {
-                Some(self.sema.types.intern_ref(false, hl.ty))
+                    }
+                    first_ty
+                })
+            } else if expr_needs_inference_hint(rhs) || self.expr_has_unbound_generic_ret(rhs) {
+                let trait_hint = match op {
+                    BinOpKind::Add => Some(("AddAssign", "add_assign")),
+                    BinOpKind::Sub => Some(("SubAssign", "sub_assign")),
+                    BinOpKind::Mul => Some(("MulAssign", "mul_assign")),
+                    BinOpKind::Div => Some(("DivAssign", "div_assign")),
+                    BinOpKind::Rem => Some(("RemAssign", "rem_assign")),
+                    BinOpKind::BitAnd => Some(("BitAndAssign", "bitand_assign")),
+                    BinOpKind::BitOr => Some(("BitOrAssign", "bitor_assign")),
+                    BinOpKind::BitXor => Some(("BitXorAssign", "bitxor_assign")),
+                    BinOpKind::Shl => Some(("ShlAssign", "shl_assign")),
+                    BinOpKind::Shr => Some(("ShrAssign", "shr_assign")),
+                    _ => None,
+                };
+                trait_hint.and_then(|(tn, mn)| {
+                    let req_t = self.resolve_core_ops_trait(tn);
+                    self.sema.find_trait_impl_method(hl.ty, mn, req_t).and_then(
+                        |(_, imp_sub, fdecl, _, fn_mod)| {
+                            let FnParam::Typed { ty: p1_te, .. } = fdecl.params.get(1)? else {
+                                return None;
+                            };
+                            self.try_resolve_under(
+                                p1_te,
+                                fn_mod,
+                                Some(hl.ty),
+                                Some(&imp_sub),
+                                &BTreeMap::new(),
+                                &BTreeMap::new(),
+                            )
+                        },
+                    )
+                })
             } else {
-                Some(hl.ty)
-            };
+                None
+            }
+        } else if rhs_is_ref && self.sema.types.is_numeric(hl.ty) {
+            Some(self.sema.types.intern_ref(false, hl.ty))
+        } else {
+            Some(hl.ty)
+        };
         let mut hr = self.check_expr(rhs, r_exp)?;
         if !self.sema.types.is_numeric(hl.ty)
             && hl.ty != TY_BOOL

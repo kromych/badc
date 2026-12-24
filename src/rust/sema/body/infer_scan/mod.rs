@@ -840,7 +840,7 @@ impl<'a> BodyChecker<'a> {
                                                 self.sema
                                                     .find_generic_impl_method(ct, segs.last().unwrap())
                                             })
-                                            .is_some_and(|(_, _, fd, _, _, _)| !fd.generics.is_empty())))
+                                            .is_some_and(|(_, _, fd, _, _)| !fd.generics.is_empty())))
                     )
                 }) {
                     return true;
@@ -1110,7 +1110,7 @@ impl<'a> BodyChecker<'a> {
                         && let Some(r2_ty_raw) = self.quick_infer_expr_ty(r2)
                     {
                         let r2_ty = self.sema.types.deref_inner(r2_ty_raw).unwrap_or(r2_ty_raw);
-                        if let Some((_, _, f2decl, _, f2mod, _)) = self
+                        if let Some((_, _, f2decl, _, f2mod)) = self
                             .sema
                             .find_generic_impl_method(r2_ty, m2)
                             .or_else(|| self.sema.find_trait_impl_method(r2_ty, m2, None))

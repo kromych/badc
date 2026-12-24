@@ -3,7 +3,6 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::builtin_macros::strip_hygiene_suffix;
 use crate::rust::token::{Kw, Token, TokenKind};
 
 /// The reserved words that the lexer reads as identifiers.
@@ -47,7 +46,7 @@ pub(super) fn stringify(tokens: &[Token]) -> String {
         last = next;
         match &t.kind {
             TokenKind::FragOpen(_) | TokenKind::FragClose(_) => {}
-            TokenKind::Ident(name) if !t.is_raw => out.push_str(strip_hygiene_suffix(name)),
+            TokenKind::Ident(name) if !t.is_raw => out.push_str(name),
             _ => out.push_str(&t.to_source_string()),
         }
         if t.kind == TokenKind::LBrace {

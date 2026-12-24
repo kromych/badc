@@ -65,7 +65,7 @@ impl<'a> BodyChecker<'a> {
                     None
                 });
                 if let Some(target_ty) = exp_target_ty
-                    && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                    && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod)) =
                         self.sema.find_trait_impl_method(target_ty, fn_name, None)
                 {
                     let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
@@ -76,7 +76,6 @@ impl<'a> BodyChecker<'a> {
                                 method_name: fn_name.clone(),
                             },
                             imp_mod,
-                            imp_file,
                             Some(target_ty),
                             &impl_generics,
                             Some(&imp_subst),
@@ -164,7 +163,7 @@ impl<'a> BodyChecker<'a> {
                         self.self_ty,
                         callee_span,
                     )
-                    && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                    && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod)) =
                         self.sema.find_trait_impl_method(target_ty, fn_name, None)
                 {
                     let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
@@ -175,7 +174,6 @@ impl<'a> BodyChecker<'a> {
                                 method_name: fn_name.clone(),
                             },
                             imp_mod,
-                            imp_file,
                             Some(target_ty),
                             &impl_generics,
                             Some(&imp_subst),
@@ -202,7 +200,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     return self.call_concrete_fn(fid, args, span).map(Some);
                 }
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
                     self.sema.find_generic_impl_method(target_ty, fn_name)
                 {
                     let impl_generics = self.sema.generic_impls[impl_idx].block.generics.clone();
@@ -213,7 +211,6 @@ impl<'a> BodyChecker<'a> {
                                 method_name: fn_name.clone(),
                             },
                             imp_mod,
-                            imp_file,
                             Some(target_ty),
                             &impl_generics,
                             Some(&impl_subst),
@@ -268,9 +265,7 @@ impl<'a> BodyChecker<'a> {
                 if found_turbo_trait.is_none() {
                     found_turbo_trait = self.sema.find_trait_impl_method(target_ty, fn_name, None);
                 }
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
-                    found_turbo_trait
-                {
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = found_turbo_trait {
                     let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
                     return self
                         .call_generic_fn_or_method(
@@ -279,7 +274,6 @@ impl<'a> BodyChecker<'a> {
                                 method_name: fn_name.clone(),
                             },
                             fn_mod,
-                            fn_file,
                             Some(target_ty),
                             &impl_generics,
                             Some(&impl_subst),
@@ -377,7 +371,6 @@ impl<'a> BodyChecker<'a> {
                     .call_generic_fn_or_method(
                         MonoFnKey::Free(gfid),
                         tpl.mod_id,
-                        tpl.file,
                         None,
                         &[],
                         None,
@@ -410,7 +403,6 @@ impl<'a> BodyChecker<'a> {
             let res = self.call_generic_fn_or_method(
                 MonoFnKey::Free(gfid),
                 tpl.mod_id,
-                tpl.file,
                 None,
                 &[],
                 None,
@@ -441,7 +433,6 @@ impl<'a> BodyChecker<'a> {
                 let retry = self.call_generic_fn_or_method(
                     MonoFnKey::Free(gfid),
                     tpl.mod_id,
-                    tpl.file,
                     None,
                     &[],
                     None,
@@ -556,7 +547,7 @@ impl<'a> BodyChecker<'a> {
                 && self
                     .sema
                     .find_trait_impl_method(parent_ty, fn_name, None)
-                    .is_some_and(|(_, _, fdecl, _, _, _)| {
+                    .is_some_and(|(_, _, fdecl, _, _)| {
                         !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
                     });
             if !is_type_param
@@ -642,7 +633,7 @@ impl<'a> BodyChecker<'a> {
                 return self.call_concrete_fn(fid, args, span).map(Some);
             }
             if !is_type_param
-                && let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                && let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
                     self.sema.find_generic_impl_method(parent_ty, fn_name)
                 && (fdecl.params.len() == args.len()
                     || self
@@ -658,7 +649,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: fn_name.clone(),
                         },
                         imp_mod,
-                        imp_file,
                         Some(parent_ty),
                         &impl_generics,
                         Some(&impl_subst),
@@ -1267,7 +1257,7 @@ impl<'a> BodyChecker<'a> {
             if found_trait_m.is_none() {
                 found_trait_m = self.sema.find_trait_impl_method(parent_ty, fn_name, None);
             }
-            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found_trait_m {
+            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = found_trait_m {
                 let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
                 return self
                     .call_generic_fn_or_method(
@@ -1276,7 +1266,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: fn_name.clone(),
                         },
                         fn_mod,
-                        fn_file,
                         Some(parent_ty),
                         &impl_generics,
                         Some(&impl_subst),

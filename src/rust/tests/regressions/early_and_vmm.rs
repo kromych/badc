@@ -2455,8 +2455,7 @@ fn status() -> i32 {
     let bad_ty = "fn main() {\n    println!(\"a\");\n    let mut a = 2;\n    a = \"abc\";\n}\n";
     expect_compile_err(bad_ty, "");
     let errs = compile_source(bad_ty).expect_err("type mismatch must fail");
-    let map = LineMap::new(bad_ty);
-    let rendered = errs[0].render_rich("<test>", bad_ty, &map);
+    let rendered = errs.list[0].render(&errs.sources);
     let pipe_cols: Vec<usize> = rendered
         .lines()
         .skip(1)

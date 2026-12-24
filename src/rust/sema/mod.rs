@@ -29,6 +29,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use hashbrown::{HashMap, HashSet};
 
 use crate::c5::codegen::Target;
@@ -36,8 +37,9 @@ use crate::c5::codegen::Target;
 use super::ast::*;
 use super::diag::{Phase, RustError};
 use super::hir::*;
-use super::span::{LineMap, Span};
+use super::span::{Origin, SourceMap, Span};
 use super::types::*;
+use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 
 use const_eval::ConstVal;
 use derive::PendingDerive;
@@ -48,24 +50,12 @@ pub(crate) use resolve::{
 };
 
 #[derive(Debug, Clone)]
-pub struct SourceFile {
-    pub name: String,
-    pub path: String,
-    pub ast: Crate,
-    pub line_map: LineMap,
-}
-
-#[derive(Debug, Clone)]
 pub struct SemaConfig {
     pub target: Target,
     pub test_mode: bool,
     pub freestanding: bool,
     /// Integer arithmetic panics on overflow.
     pub overflow_checks: bool,
-    pub library: super::LibrarySources,
-    pub child_files: BTreeMap<(FileId, String), FileId>,
-    pub extern_crates: BTreeMap<String, FileId>,
-    pub extern_crate_deps: BTreeMap<(Option<String>, String), String>,
 }
 
 impl Default for SemaConfig {
@@ -75,10 +65,6 @@ impl Default for SemaConfig {
             test_mode: false,
             freestanding: false,
             overflow_checks: true,
-            library: super::LibrarySources::default(),
-            child_files: BTreeMap::new(),
-            extern_crates: BTreeMap::new(),
-            extern_crate_deps: BTreeMap::new(),
         }
     }
 }
@@ -170,7 +156,6 @@ pub(super) struct PendingTypeAlias {
 #[derive(Debug, Clone)]
 pub(super) struct PendingConst {
     mod_id: usize,
-    file: FileId,
     self_ty: Option<TypeId>,
     decl: ConstDecl,
 }
@@ -186,8 +171,6 @@ pub(super) struct PendingStatic {
 #[derive(Debug, Clone)]
 pub(crate) struct PendingFn {
     pub(super) mod_id: usize,
-    pub(super) file: FileId,
-    pub(super) origin_file: Option<String>,
     pub(super) self_ty: Option<TypeId>,
     pub(super) impl_trait_id: Option<TraitId>,
     pub(super) fn_id: FnId,
@@ -196,19 +179,6 @@ pub(crate) struct PendingFn {
     pub(super) enclosing_generics: Vec<GenericParam>,
     /// The item and the concrete arguments that the function is an instance of.
     pub(super) instance: Option<(typeck::defs::DefId, typeck::ty::Args)>,
-}
-
-pub(crate) fn extract_origin_file_attr(attrs: &[Attr]) -> Option<String> {
-    attrs.iter().find_map(|a| {
-        if a.path.len() == 1
-            && a.path[0] == "__badc_origin_file"
-            && let AttrArgs::EqStr(s) = &a.args
-        {
-            Some(s.clone())
-        } else {
-            None
-        }
-    })
 }
 
 #[derive(Debug, Clone)]
@@ -223,7 +193,6 @@ pub(super) struct PendingExternFn {
 #[derive(Debug, Clone)]
 pub(super) struct PendingGlobalAsm {
     pub(super) mod_id: usize,
-    pub(super) file: FileId,
     pub(super) asm: NakedAsmExpr,
     pub(super) span: Span,
 }
@@ -231,7 +200,6 @@ pub(super) struct PendingGlobalAsm {
 #[derive(Debug, Clone)]
 pub(super) struct PendingImpl {
     mod_id: usize,
-    file: FileId,
     block: ImplBlock,
 }
 
@@ -405,8 +373,7 @@ pub(crate) struct CoreIds {
 }
 
 pub(crate) struct Sema {
-    pub(crate) files: Vec<SourceFile>,
-    pub(crate) child_fid_uses: Vec<u32>,
+    pub(crate) sources: Rc<SourceMap>,
     pub(crate) config: SemaConfig,
     pub(crate) types: TypeTable,
     pub(crate) modules: Vec<ModuleScope>,
@@ -520,7 +487,7 @@ pub(crate) struct Sema {
     /// The types with the attribute `non_exhaustive`.
     pub(crate) non_exhaustive: HashSet<typeck::ty::AdtId>,
     /// The heads of the functions without generics whose return type has an `impl Trait`.
-    pub(crate) rpit_decls: HashMap<FnId, (usize, FileId, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
+    pub(crate) rpit_decls: HashMap<FnId, (usize, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
     pub(crate) next_closure_id: usize,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
     pub(crate) async_cancel_drops:
@@ -578,20 +545,20 @@ struct SemaReachResult {
     rpits: Vec<FnId>,
 }
 
-pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
-    let mut sema = Sema::new(files, config);
-    sema.run().map_err(|mut errors| {
+/// Checks the crates of `graph` and lowers the functions that the first one needs.
+pub fn analyze(graph: CrateGraph, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
+    let mut sema = Sema::new(Rc::clone(&graph.sources), config);
+    sema.run(graph).map_err(|mut errors| {
         let mut seen = HashSet::new();
-        errors.retain(|e| seen.insert((e.file.clone(), e.span, e.message.clone())));
+        errors.retain(|e| seen.insert(e.clone()));
         errors
     })
 }
 
 impl Sema {
-    fn new(files: Vec<SourceFile>, config: SemaConfig) -> Self {
+    fn new(sources: Rc<SourceMap>, config: SemaConfig) -> Self {
         Self {
-            files,
-            child_fid_uses: Vec::new(),
+            sources,
             config,
             types: TypeTable::new(),
             modules: Vec::new(),
@@ -1051,8 +1018,8 @@ impl Sema {
     #[cfg(not(feature = "std"))]
     fn log_phase(&self, _name: &str) {}
 
-    fn run(&mut self) -> Result<HirProgram, Vec<RustError>> {
-        self.declare_items()?;
+    fn run(&mut self, graph: CrateGraph) -> Result<HirProgram, Vec<RustError>> {
+        self.declare_items(graph)?;
         if std::env::var_os("BADC_RUST_TYPECK").is_some_and(|v| v == "all") {
             self.check_all_bodies();
         }
@@ -1105,11 +1072,7 @@ impl Sema {
             return Err(core::mem::take(&mut self.errors));
         }
 
-        // Release raw parsed AST items and heavy lookup caches before drop elaboration and async finalization.
-        for sf in &mut self.files {
-            sf.ast.items = Vec::new();
-            sf.ast.attrs = Vec::new();
-        }
+        // Release heavy lookup caches before drop elaboration and async finalization.
         self.clear_lookup_caches();
         maybe_trim_heap();
         self.log_phase("post_mono_trim");
@@ -1182,7 +1145,7 @@ impl Sema {
             }
             for (idx, &has) in present.iter().enumerate() {
                 if !has {
-                    self.push_discarded_hir_fn(FnId(idx as u32), FileId(0), Span::DUMMY);
+                    self.push_discarded_hir_fn(FnId(idx as u32), Span::DUMMY);
                 }
             }
             hir_fns.extend(core::mem::take(&mut self.completed_hir_fns));
@@ -1222,20 +1185,12 @@ impl Sema {
         let overflow_checked = hir_fns
             .iter()
             .filter(|f| {
-                let in_library = matches!(
-                    self.files[f.file.0 as usize].path.as_str(),
-                    "<core>" | "<std>"
-                );
+                let in_library = || self.sources.origin(f.span) == Origin::Library;
                 self.config.overflow_checks
-                    && (!in_library || self.inherit_overflow_fns.contains(&f.id))
+                    && (self.inherit_overflow_fns.contains(&f.id) || !in_library())
             })
             .map(|f| f.id)
             .collect();
-        let debug_sources: Vec<(String, LineMap)> = core::mem::take(&mut self.files)
-            .into_iter()
-            .map(|f| (f.path, f.line_map))
-            .collect();
-
         self.release_sema_tables();
         maybe_trim_heap();
         self.log_phase("done");
@@ -1256,7 +1211,7 @@ impl Sema {
             global_allocator: self.global_allocator,
             file_asm: core::mem::take(&mut self.file_asm),
             tests: core::mem::take(&mut self.tests),
-            debug_sources,
+            sources: Rc::clone(&self.sources),
             overflow_checked,
             checks: core::mem::take(&mut self.checks),
             location_ty,
@@ -1278,46 +1233,20 @@ impl Sema {
     }
 
     /// Collects the items of every crate and resolves everything except function bodies.
-    fn declare_items(&mut self) -> Result<(), Vec<RustError>> {
-        if self.files.is_empty() {
-            return Err(vec![RustError::new(
-                Phase::Sema,
-                Span::DUMMY,
-                "no source files to analyze",
-            )]);
-        }
-
-        // Count references to each parsed FileId so single-use child files can
-        // move their AST items out during `collect` instead of cloning and
-        // retaining full raw ASTs through monomorphization.
-        self.child_fid_uses = vec![0; self.files.len()];
-        if !self.child_fid_uses.is_empty() {
-            self.child_fid_uses[0] = 1;
-        }
-        for &fid in self.config.extern_crates.values() {
-            if let Some(slot) = self.child_fid_uses.get_mut(fid.0 as usize) {
-                *slot = slot.saturating_add(1);
-            }
-        }
-        for &fid in self.config.child_files.values() {
-            if let Some(slot) = self.child_fid_uses.get_mut(fid.0 as usize) {
-                *slot = slot.saturating_add(1);
-            }
-        }
-
-        // Drop doc comments, lints, and other non-semantic attributes once so
-        // sema never clones or drops them during monomorphization and trait resolution.
-        for sf in &mut self.files {
-            sf.ast.attrs = Vec::new();
-            strip_informational_attrs(&mut sf.ast.items);
-        }
+    fn declare_items(&mut self, graph: CrateGraph) -> Result<(), Vec<RustError>> {
+        let CrateGraph {
+            crates,
+            extern_crates,
+            extern_crate_deps,
+            ..
+        } = graph;
         let mut errors = Vec::new();
-        for sf in &self.files {
-            let first = errors.len();
-            duplicates::check(&sf.ast.items, &mut errors);
-            for e in &mut errors[first..] {
-                e.file = Some(sf.path.clone());
-            }
+        let mut crates: Vec<Vec<Item>> = crates.into_iter().map(|c| c.items).collect();
+        for items in &mut crates {
+            // Drop doc comments, lints, and other non-semantic attributes once so
+            // sema never clones or drops them during monomorphization and trait resolution.
+            strip_informational_attrs(items);
+            duplicates::check(items, &mut errors);
         }
         if !errors.is_empty() {
             return Err(errors);
@@ -1333,52 +1262,36 @@ impl Sema {
 
         // Inject built-in `core` library crate and prelude.
         self.load_builtin_core();
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
+        }
 
-        // Collect any `--extern name=path` dependency crates as top-level crate roots.
-        // Multiple `--extern` names pointing to the same `FileId` (e.g. Cargo dep renames)
-        // share a single module root so their types and traits unify.
-        let ext_list: Vec<(String, FileId)> = self
-            .config
-            .extern_crates
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect();
-        let mut ext_fid_to_mod: BTreeMap<FileId, usize> = BTreeMap::new();
-        let mut ext_roots_to_collect: Vec<(usize, FileId)> = Vec::new();
-        for (cname, fid) in ext_list {
-            if fid == FileId(0) {
-                self.extern_crates.entry(cname).or_insert(0);
-                continue;
-            }
-            if cname == "std" {
-                self.has_extern_std = true;
-            } else if cname == "alloc" {
-                self.has_extern_alloc = true;
-            }
-            if let Some(&existing_mod_id) = ext_fid_to_mod.get(&fid) {
-                self.extern_crates.insert(cname, existing_mod_id);
-                continue;
-            }
-            let ext_mod_id = self.modules.len();
-            self.modules.push(ModuleScope {
-                path_prefix: cname.clone(),
-                crate_root: ext_mod_id,
-                parent: None,
-                ..Default::default()
+        // Two names of one crate, such as a renamed dependency has, share its root module.
+        let mut roots: Vec<Option<usize>> = vec![None; crates.len()];
+        roots[0] = Some(0);
+        for (name, index) in extern_crates {
+            self.has_extern_std |= name == "std";
+            self.has_extern_alloc |= name == "alloc";
+            let root = roots[index].unwrap_or_else(|| {
+                let root = self.modules.len();
+                self.modules.push(ModuleScope {
+                    path_prefix: name.clone(),
+                    crate_root: root,
+                    parent: None,
+                    ..Default::default()
+                });
+                root
             });
-            ext_fid_to_mod.insert(fid, ext_mod_id);
-            self.extern_crates.insert(cname, ext_mod_id);
-            ext_roots_to_collect.push((ext_mod_id, fid));
+            roots[index] = Some(root);
+            if root == 0 {
+                self.extern_crates.entry(name).or_insert(0);
+            } else {
+                self.extern_crates.insert(name, root);
+            }
         }
 
         // Populate per-crate-root extern dependency overrides before collecting any items.
-        let dep_edges: Vec<(Option<String>, String, String)> = self
-            .config
-            .extern_crate_deps
-            .iter()
-            .map(|((owner, alias), target)| (owner.clone(), alias.clone(), target.clone()))
-            .collect();
-        for (owner, alias, target) in dep_edges {
+        for ((owner, alias), target) in extern_crate_deps {
             if alias == "std" {
                 self.has_extern_std = true;
             } else if alias == "alloc" {
@@ -1398,13 +1311,16 @@ impl Sema {
             }
         }
 
-        for (ext_mod_id, fid) in ext_roots_to_collect {
-            let ext_items = core::mem::take(&mut self.files[fid.0 as usize].ast.items);
-            self.collect_module_items(ext_mod_id, fid, &ext_items);
+        // The primary crate comes last.
+        let mut crates: Vec<(usize, Vec<Item>)> = roots
+            .into_iter()
+            .zip(crates)
+            .filter_map(|(root, items)| Some((root?, items)))
+            .collect();
+        crates.rotate_left(1);
+        for (root, items) in crates {
+            self.collect_module_items(root, &items);
         }
-
-        let root_items = core::mem::take(&mut self.files[0].ast.items);
-        self.collect_module_items(0, FileId(0), &root_items);
         self.log_phase("collect");
 
         // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
@@ -1566,7 +1482,6 @@ impl Sema {
             is_used: false,
             link_section: None,
             init: HirGlobalInit::Bytes { bytes, relocs },
-            file: FileId(0),
             span,
         });
         if let Some(key) = cache_key {
@@ -1583,7 +1498,7 @@ impl Sema {
         gid
     }
 
-    pub(crate) fn push_discarded_hir_fn(&mut self, fid: FnId, file: FileId, span: Span) {
+    pub(crate) fn push_discarded_hir_fn(&mut self, fid: FnId, span: Span) {
         let sig = &self.fn_sigs[fid.0 as usize];
         let mut params = Vec::with_capacity(sig.params.len());
         let mut locals = Vec::with_capacity(sig.params.len());
@@ -1630,7 +1545,6 @@ impl Sema {
                 span,
             },
             async_meta: None,
-            file,
             span,
         });
     }
@@ -1674,7 +1588,7 @@ impl Sema {
     pub(crate) fn flush_discarded_pending_fns(&mut self) {
         let remaining = core::mem::take(&mut self.discarded_pending_fns);
         for (_, pf) in remaining {
-            self.push_discarded_hir_fn(pf.fn_id, pf.file, pf.decl.span);
+            self.push_discarded_hir_fn(pf.fn_id, pf.decl.span);
         }
     }
 
@@ -2256,19 +2170,7 @@ impl Sema {
         }
 
         {
-            let mut primary_files: BTreeSet<FileId> = BTreeSet::new();
-            if block.is_none() && include_all_completed {
-                let mut fstack = vec![FileId(0)];
-                while let Some(fid) = fstack.pop() {
-                    if primary_files.insert(fid) {
-                        for (&(parent, _), &child) in &self.config.child_files {
-                            if parent == fid && !primary_files.contains(&child) {
-                                fstack.push(child);
-                            }
-                        }
-                    }
-                }
-            }
+            let in_primary = |span: Span| self.sources.origin(span) == Origin::Own;
             let mut r = Resurrector {
                 sema: self,
                 future_tid,
@@ -2298,11 +2200,8 @@ impl Sema {
                     }
                 } else {
                     for hf in &self.completed_hir_fns {
-                        let is_builtin = self
-                            .files
-                            .get(hf.file.0 as usize)
-                            .is_some_and(|f| f.path == "<core>" || f.path == "<std>");
-                        if hf.is_exported || is_builtin {
+                        let is_builtin = || self.sources.origin(hf.span) == Origin::Library;
+                        if hf.is_exported || is_builtin() {
                             r.enqueue_fn(hf.id);
                         }
                     }
@@ -2338,7 +2237,7 @@ impl Sema {
                     if g.is_exported
                         || g.is_used
                         || g.link_section.is_some()
-                        || (include_all_completed && primary_files.contains(&g.file))
+                        || (include_all_completed && in_primary(g.span))
                     {
                         r.visit_global(GlobalId(gid as u32));
                     }
@@ -2394,9 +2293,9 @@ impl Sema {
         }
     }
 
-    /// Checks the body of `pf` under its substitution. An error names the file and the instance.
+    /// Checks the body of `pf` under its substitution. An error names the instance.
     pub(crate) fn check_fn_instance(&mut self, pf: PendingFn) -> Result<HirFn, RustError> {
-        let (origin, file) = (pf.origin_file.clone(), pf.file);
+        let span = pf.decl.span;
         let instance = pf.subst.clone().map(|s| (pf.decl.name.clone(), s));
         let checked = if crate::rust::next() {
             self.lower_fn(pf)
@@ -2410,10 +2309,8 @@ impl Sema {
             }
             checked
         };
-        checked.map_err(|mut e| {
-            e.file.get_or_insert_with(|| {
-                origin.unwrap_or_else(|| self.files[file.0 as usize].path.clone())
-            });
+        checked.map_err(|e| {
+            let mut e = e.or_at(span);
             if let Some((name, s)) = &instance {
                 self.attach_mono_err_ctx(&mut e, name, s);
             }
@@ -2430,9 +2327,8 @@ impl Sema {
         });
         let ctx = match closure {
             Some(hf) => {
-                let sf = &self.files[hf.file.0 as usize];
-                let line = sf.line_map.line_col(hf.span.start).line;
-                format!(" (in `{fn_name}` via {}:{line})", sf.path)
+                let place = self.sources.place(hf.span).unwrap_or_default();
+                format!(" (in `{fn_name}` via {place})")
             }
             None if subst.types.is_empty() => return,
             None => {
@@ -2445,7 +2341,6 @@ impl Sema {
     }
 
     fn load_builtin_core(&mut self) {
-        let library = self.config.library.clone();
         let core_mod = self.modules.len();
         self.modules.push(ModuleScope {
             path_prefix: String::from("core"),
@@ -2454,28 +2349,14 @@ impl Sema {
             ..Default::default()
         });
         self.core_mod_id = Some(core_mod);
-        let mut cfg = crate::rust::parser::CfgContext::for_target(self.config.target);
-        cfg.macros = Rc::clone(&library.macros);
-        for (name, src) in [("core", &*library.core), ("std", &*library.std)] {
-            let path = alloc::format!("<{name}>");
-            let mut ast = match crate::rust::parser::parse_with_cfg(src, &path, &cfg) {
-                Ok(ast) => ast,
-                Err(e) => {
-                    self.errors.extend(e);
-                    return;
+        match parse_library(&self.sources, self.config.target) {
+            Ok(texts) => {
+                for mut text in texts {
+                    strip_informational_attrs(&mut text.items);
+                    self.collect_module_items(core_mod, &text.items);
                 }
-            };
-            let mut items = core::mem::take(&mut ast.items);
-            ast.attrs = Vec::new();
-            strip_informational_attrs(&mut items);
-            let file = FileId(self.files.len() as u32);
-            self.files.push(SourceFile {
-                name: String::from(name),
-                path,
-                ast,
-                line_map: LineMap::new(src),
-            });
-            self.collect_module_items(core_mod, file, &items);
+            }
+            Err(errors) => self.errors.extend(errors),
         }
         self.prelude_mod_id = self.modules[core_mod].submodules.get("prelude").copied();
         if !self.extern_crates.contains_key("proc_macro")
@@ -2599,8 +2480,6 @@ impl Sema {
         self.bitwise_clone_cache = HashMap::new();
         self.drop_glue_cache = HashMap::new();
         self.drop_glue_fn_ids = HashSet::new();
-        self.child_fid_uses = Vec::new();
-        self.config.child_files = BTreeMap::new();
         self.extern_crates = HashMap::new();
         self.crate_root_deps = HashMap::new();
         self.glob_sync_lens = HashMap::new();
@@ -2753,6 +2632,23 @@ fn strip_struct_kind_attrs(kind: &mut StructKind) {
     }
 }
 
+/// Parses the texts of the bundled library, which are the parts of one crate.
+fn parse_library(sources: &SourceMap, target: Target) -> Result<Vec<Crate>, Vec<RustError>> {
+    let names = RefCell::new(MacroNames::new(sources)?);
+    let cfg = CfgContext::for_target(target);
+    let mut texts = Vec::new();
+    for name in [SourceMap::CORE, SourceMap::STD] {
+        let Some(source) = sources.named(name) else {
+            continue;
+        };
+        let mut env = ParseEnv::new(sources, &names, &cfg);
+        env.origin = Origin::Library;
+        names.borrow_mut().set_std(env.root);
+        texts.push(env.parse(&source)?);
+    }
+    Ok(texts)
+}
+
 fn strip_informational_attrs(items: &mut [Item]) {
     for item in items {
         BlockItems::visit_mut(&mut item.blocks, &mut strip_informational_attrs);
@@ -2763,11 +2659,7 @@ fn strip_informational_attrs(items: &mut [Item]) {
             }
         }
         match &mut item.kind {
-            ItemKind::Mod(md) => {
-                if let Some(sub) = &mut md.items {
-                    strip_informational_attrs(sub);
-                }
-            }
+            ItemKind::Mod(md) => strip_informational_attrs(&mut md.items),
             ItemKind::Impl(imp) => strip_informational_attrs(&mut imp.items),
             ItemKind::ExternBlock(eb) => strip_informational_attrs(&mut eb.items),
             ItemKind::Struct(s) => strip_struct_kind_attrs(&mut s.kind),

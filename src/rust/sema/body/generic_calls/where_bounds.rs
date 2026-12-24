@@ -1762,7 +1762,7 @@ impl<'a> BodyChecker<'a> {
             {
                 let raw_rty = self.quick_infer_expr_ty(receiver)?;
                 let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
-                let (_, imp_subst, fdecl, _, fn_mod, _) = self
+                let (_, imp_subst, fdecl, _, fn_mod) = self
                     .sema
                     .find_generic_impl_method(rty, method)
                     .or_else(|| self.sema.find_trait_impl_method(rty, method, None))?;

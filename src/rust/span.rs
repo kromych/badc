@@ -1,6 +1,15 @@
-//! Source byte spans and line/column lookup tables for the Rust frontend.
+//! Source positions.
+//!
+//! All texts of a compilation share one position space: each text starts behind the end of the
+//! one before it, so a position alone tells its text. No text contains position 0.
 
+use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use super::LibrarySources;
+use super::diag::{Phase, RustError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub struct Span {
@@ -30,57 +39,253 @@ impl Span {
             end: self.end.max(other.end),
         }
     }
+
+    /// The span of an offset pair in a text that starts at `base`.
+    pub(super) fn shifted(self, base: u32) -> Span {
+        Span {
+            start: self.start + base,
+            end: self.end + base,
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A place in a text, counted from 1; the column counts characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LineCol {
     pub line: u32,
     pub col: u32,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct LineMap {
-    starts: Vec<u32>,
+/// The part of a compilation that a text belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The bundled library.
+    Library,
+    /// A crate that the compiled one uses.
+    Extern,
+    /// The compiled crate.
+    Own,
 }
 
-impl LineMap {
-    pub fn new(source: &str) -> Self {
-        let mut starts = Vec::new();
-        starts.push(0);
-        for (i, b) in source.bytes().enumerate() {
-            if b == b'\n' {
-                starts.push((i + 1) as u32);
-            }
-        }
-        Self { starts }
+/// A text and its place in the position space.
+#[derive(Debug)]
+pub struct Source {
+    pub name: String,
+    pub text: Rc<str>,
+    pub origin: Origin,
+    /// The position of the first byte.
+    pub start: u32,
+    /// The offsets at which lines start.
+    lines: Vec<u32>,
+}
+
+impl Source {
+    fn end(&self) -> u32 {
+        self.start + self.text.len() as u32
     }
 
-    pub fn line_col(&self, offset: u32) -> LineCol {
-        if self.starts.is_empty() {
-            return LineCol { line: 1, col: 1 };
-        }
-        let idx = match self.starts.binary_search(&offset) {
-            Ok(i) => i,
-            Err(i) => i.saturating_sub(1),
-        };
+    /// The number of the line that contains `pos`.
+    pub fn line_of(&self, pos: u32) -> u32 {
+        let offset = pos.saturating_sub(self.start);
+        self.lines.partition_point(|&start| start <= offset) as u32
+    }
+
+    /// The text between the start of the line and `pos`.
+    fn before(&self, pos: u32) -> &str {
+        let start = self.lines[self.line_of(pos) as usize - 1];
+        &self.text[start as usize..pos.saturating_sub(self.start) as usize]
+    }
+
+    pub fn line_col(&self, pos: u32) -> LineCol {
         LineCol {
-            line: (idx + 1) as u32,
-            col: offset.saturating_sub(self.starts[idx]) + 1,
+            line: self.line_of(pos),
+            col: self.before(pos).chars().count() as u32 + 1,
         }
     }
 
-    pub fn line_slice<'a>(&self, source: &'a str, line_1based: u32) -> &'a str {
-        let idx = line_1based.saturating_sub(1) as usize;
-        if idx >= self.starts.len() {
-            return "";
+    /// The column of `pos` on a terminal, which `core::panic::Location` reports.
+    pub fn display_col(&self, pos: u32) -> u32 {
+        self.before(pos).chars().map(char_width).sum::<u32>() + 1
+    }
+
+    /// The text of a line, counted from 1, without its end.
+    pub fn line(&self, line: u32) -> &str {
+        let line = line as usize;
+        let start = self.lines[line - 1] as usize;
+        let end = self
+            .lines
+            .get(line)
+            .map_or(self.text.len(), |&n| n as usize);
+        self.text[start..end].trim_end_matches(['\n', '\r'])
+    }
+}
+
+/// The number of columns that a character takes; a tab counts as four.
+fn char_width(c: char) -> u32 {
+    match c {
+        '\t' => 4,
+        ' '..='\u{2ff}' => 1,
+        // Combining marks, joiners, and variation selectors.
+        '\u{300}'..='\u{36f}'
+        | '\u{483}'..='\u{489}'
+        | '\u{591}'..='\u{5bd}'
+        | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}'
+        | '\u{1ab0}'..='\u{1aff}'
+        | '\u{1dc0}'..='\u{1dff}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{20d0}'..='\u{20f0}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{fe20}'..='\u{fe2f}'
+        | '\u{feff}'
+        | '\u{e0100}'..='\u{e01ef}' => 0,
+        // East Asian wide characters and pictographs.
+        '\u{1100}'..='\u{115f}'
+        | '\u{231a}'..='\u{231b}'
+        | '\u{23e9}'..='\u{23ec}'
+        | '\u{2e80}'..='\u{303e}'
+        | '\u{3041}'..='\u{a4cf}'
+        | '\u{a960}'..='\u{a97f}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}'
+        | '\u{ff01}'..='\u{ff60}'
+        | '\u{ffe0}'..='\u{ffe6}'
+        | '\u{17000}'..='\u{18cff}'
+        | '\u{1b000}'..='\u{1b2ff}'
+        | '\u{1f300}'..='\u{1f64f}'
+        | '\u{1f680}'..='\u{1f6ff}'
+        | '\u{1f900}'..='\u{1f9ff}'
+        | '\u{1fa70}'..='\u{1faff}'
+        | '\u{20000}'..='\u{3fffd}' => 2,
+        _ => 1,
+    }
+}
+
+/// The texts of a compilation, in the order of their positions.
+#[derive(Debug, Default)]
+pub struct SourceMap {
+    sources: RefCell<Vec<Rc<Source>>>,
+}
+
+impl SourceMap {
+    /// The names of the texts of the bundled library.
+    pub const MACROS: &'static str = "<macros>";
+    pub const CORE: &'static str = "<core>";
+    pub const STD: &'static str = "<std>";
+
+    pub fn add_library(&self, library: &LibrarySources) -> Result<(), RustError> {
+        let texts = [
+            (Self::MACROS, &library.macros),
+            (Self::CORE, &library.core),
+            (Self::STD, &library.std),
+        ];
+        for (name, text) in texts {
+            self.add(name, Rc::clone(text), Origin::Library)?;
         }
-        let start = self.starts[idx] as usize;
-        let end = if idx + 1 < self.starts.len() {
-            (self.starts[idx + 1] as usize).saturating_sub(1)
-        } else {
-            source.len()
-        };
-        let s = source.get(start..end.min(source.len())).unwrap_or("");
-        s.strip_suffix('\r').unwrap_or(s)
+        Ok(())
+    }
+
+    pub fn add(
+        &self,
+        name: impl Into<String>,
+        text: impl Into<Rc<str>>,
+        origin: Origin,
+    ) -> Result<Rc<Source>, RustError> {
+        let (name, text) = (name.into(), text.into());
+        let mut sources = self.sources.borrow_mut();
+        let start = sources.last().map_or(1, |s| s.end() as usize + 1);
+        if u32::try_from(start + text.len() + 1).is_err() {
+            let message = alloc::format!("the sources up to `{name}` have more than 4 GiB");
+            return Err(RustError::new(Phase::Lex, Span::DUMMY, message));
+        }
+        let ends = text.bytes().enumerate().filter(|(_, b)| *b == b'\n');
+        let source = Rc::new(Source {
+            lines: core::iter::once(0)
+                .chain(ends.map(|(i, _)| i as u32 + 1))
+                .collect(),
+            name,
+            text,
+            origin,
+            start: start as u32,
+        });
+        sources.push(Rc::clone(&source));
+        Ok(source)
+    }
+
+    /// The text at a position and its number.
+    pub fn find(&self, pos: u32) -> Option<(usize, Rc<Source>)> {
+        let sources = self.sources.borrow();
+        let index = sources.partition_point(|s| s.start <= pos).checked_sub(1)?;
+        Some((index, Rc::clone(&sources[index])))
+    }
+
+    /// The text with a name of its own, such as that of a library text.
+    pub fn named(&self, name: &str) -> Option<Rc<Source>> {
+        self.sources
+            .borrow()
+            .iter()
+            .find(|s| s.name == name)
+            .cloned()
+    }
+
+    pub fn all(&self) -> Vec<Rc<Source>> {
+        self.sources.borrow().clone()
+    }
+
+    /// The part of the compilation that has `span`; what the compiler makes counts as the
+    /// compiled crate.
+    pub fn origin(&self, span: Span) -> Origin {
+        self.find(span.start).map_or(Origin::Own, |(_, s)| s.origin)
+    }
+
+    /// The text of `span`, and the line and column that `core::panic::Location` reports.
+    pub fn location(&self, span: Span) -> Option<(Rc<Source>, u32, u32)> {
+        let (_, source) = self.find(span.start)?;
+        let (line, column) = (source.line_of(span.start), source.display_col(span.start));
+        Some((source, line, column))
+    }
+
+    /// `name:line:column` of the start of `span`.
+    pub fn place(&self, span: Span) -> Option<String> {
+        let (_, source) = self.find(span.start)?;
+        let at = source.line_col(span.start);
+        Some(alloc::format!("{}:{}:{}", source.name, at.line, at.col))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LineCol, Origin, SourceMap, Span};
+
+    #[test]
+    fn a_position_tells_its_text_and_line() {
+        let map = SourceMap::default();
+        let a = map.add("a", "x\n\r\nlast", Origin::Extern).unwrap();
+        let empty = map.add("empty", "", Origin::Extern).unwrap();
+        let b = map.add("b", "one\r\ntwo\n", Origin::Own).unwrap();
+        assert_eq!((a.start, empty.start, b.start), (1, 10, 11));
+        let name = |pos| map.find(pos).map(|(_, s)| s.name.clone());
+        assert_eq!(name(0), None);
+        assert_eq!(name(9).as_deref(), Some("a"));
+        assert_eq!(name(10).as_deref(), Some("empty"));
+        assert_eq!(name(11).as_deref(), Some("b"));
+        assert_eq!(a.line_col(5), LineCol { line: 3, col: 1 });
+        assert_eq!((a.line(1), a.line(2), a.line(3)), ("x", "", "last"));
+        assert_eq!((b.line(1), b.line(2), b.line(3)), ("one", "two", ""));
+        assert_eq!(empty.line_col(10), LineCol { line: 1, col: 1 });
+        let wide = map
+            .add("wide", "\t\u{e9}\u{65e5}\u{200b}x", Origin::Own)
+            .unwrap();
+        let x = wide.start + 9;
+        assert_eq!((wide.line_col(x).col, wide.display_col(x)), (5, 8));
+        assert_eq!(map.place(Span::new(16, 17)).as_deref(), Some("b:2:1"));
+        assert_eq!(map.origin(Span::DUMMY), Origin::Own);
+        assert_eq!(map.origin(a_span(a.start)), Origin::Extern);
+    }
+
+    fn a_span(start: u32) -> Span {
+        Span { start, end: start }
     }
 }

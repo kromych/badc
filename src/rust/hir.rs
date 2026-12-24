@@ -9,8 +9,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::ast::{BinOpKind, UnaryOp};
-use super::span::{LineMap, Span};
-use super::types::{FileId, TypeId, TypeKind, TypeTable};
+use super::span::{SourceMap, Span};
+use super::types::{TypeId, TypeKind, TypeTable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FnId(pub u32);
@@ -56,7 +56,7 @@ pub struct HirProgram {
     pub global_allocator: Option<HirGlobalAllocator>,
     pub file_asm: Vec<HirNakedAsm>,
     pub tests: Vec<HirTest>,
-    pub debug_sources: Vec<(String, LineMap)>,
+    pub sources: Rc<SourceMap>,
     /// Functions whose integer arithmetic panics on overflow.
     pub overflow_checked: BTreeSet<FnId>,
     /// The functions that report the failures that the program tests for.
@@ -227,7 +227,6 @@ pub struct HirFn {
     pub locals: Vec<HirLocal>,
     pub body: HirBlock,
     pub async_meta: Option<HirAsyncMeta>,
-    pub file: FileId,
     pub span: Span,
 }
 
@@ -294,7 +293,6 @@ pub struct HirGlobal {
     pub is_used: bool,
     pub link_section: Option<String>,
     pub init: HirGlobalInit,
-    pub file: FileId,
     pub span: Span,
 }
 

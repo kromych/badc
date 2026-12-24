@@ -1,11 +1,11 @@
 //! The functions of an instance, and the functions that the compiler makes itself.
 
+use super::super::FnSig;
 use super::super::generics::{GenericTypeId, MonoArg, MonoFnKey, SubstEnv};
 use super::super::resolve::{compute_link_name, has_attr, parse_inline_attrs};
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::Resolved;
 use super::super::typeck::ty::*;
-use super::super::{FnSig, extract_origin_file_attr};
 use super::*;
 
 /// The length to which the names of types are cut in the names of symbols.
@@ -135,7 +135,6 @@ impl Sema {
         }
         pf.fn_id = id;
         pf.self_ty = self_ty;
-        pf.origin_file = extract_origin_file_attr(&attrs);
         pf.subst = Some(env);
         pf.instance = Some(key);
         self.mono_worklist.push_back(pf);
@@ -243,7 +242,7 @@ impl Sema {
     /// To a function with `#[track_caller]` it seems to be called from its own definition.
     pub(crate) fn fn_value(&mut self, def: DefId, args: &Args) -> Res<FnId> {
         let (params, ret) = self.fn_types(def, args)?;
-        let mut place = (FileId(0), Span::DUMMY);
+        let mut span = Span::DUMMY;
         match self.resolve_def(def, args)? {
             Resolved::Def(d, a) => {
                 let is_ctor = matches!(self.def(d), Def::Ctor(..));
@@ -254,7 +253,7 @@ impl Sema {
                     }
                     let declared = self.def(d);
                     if let Some(pf) = self.pending_of(declared) {
-                        place = (pf.file, pf.decl.span);
+                        span = pf.decl.span;
                     }
                 }
             }
@@ -265,8 +264,8 @@ impl Sema {
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
         }
-        let id = self.shim_at(place, "call_item", params, ret, |l, values| {
-            l.call_fn(def, args, values, place.1)
+        let id = self.shim_at(span, "call_item", params, ret, |l, values| {
+            l.call_fn(def, args, values, span)
         })?;
         self.defs.instances.fns.insert(key, id);
         Ok(id)
@@ -280,12 +279,12 @@ impl Sema {
         ret: TypeId,
         make: impl FnOnce(&mut Lowerer<'_>, Vec<HirExpr>) -> Res<HirExpr>,
     ) -> Res<FnId> {
-        self.shim_at((FileId(0), Span::DUMMY), name, params, ret, make)
+        self.shim_at(Span::DUMMY, name, params, ret, make)
     }
 
     fn shim_at(
         &mut self,
-        (file, span): (FileId, Span),
+        span: Span,
         name: &str,
         params: Vec<TypeId>,
         ret: TypeId,
@@ -296,7 +295,7 @@ impl Sema {
         (sig.params, sig.ret) = (params.clone(), ret);
         sig.is_inline = true;
         self.fn_sigs.push(sig);
-        let mut l = Lowerer::new(self, (file, 0), ret);
+        let mut l = Lowerer::new(self, 0, ret);
         let mut ids = Vec::with_capacity(params.len());
         let mut values = Vec::with_capacity(params.len());
         for (i, ty) in params.into_iter().enumerate() {
@@ -314,7 +313,7 @@ impl Sema {
             tail: Some(Box::new(tail)),
             span,
         };
-        let f = self.hir_fn(id, ids, locals, body, (file, span));
+        let f = self.hir_fn(id, ids, locals, body, span);
         self.completed_hir_fns.push(f);
         Ok(id)
     }

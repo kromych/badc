@@ -111,7 +111,7 @@ impl<'a> BodyChecker<'a> {
             } else {
                 self.sema.find_trait_impl_method(self_ty, item, req_tid)
             };
-            if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = found {
+            if let Some((_, imp_subst, fdecl, _, fn_mod)) = found {
                 for (a, fp) in args.iter().zip(fdecl.params.iter()) {
                     let pt_opt = match fp {
                         FnParam::SelfParam { is_ref, is_mut, .. } => Some(if *is_ref {
@@ -167,7 +167,7 @@ impl<'a> BodyChecker<'a> {
                                 return Some(t);
                             }
                         }
-                    } else if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                    } else if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                         self.sema.find_generic_impl_method(owner_ty, mname)
                     {
                         let non_self_params: Vec<&TypeExpr> = fdecl
@@ -225,16 +225,16 @@ impl<'a> BodyChecker<'a> {
                             return Some(t);
                         }
                     }
-                } else if let Some((imp_idx, mut imp_subst, fdecl, _fattrs, fn_mod, _fn_file)) =
-                    self.sema
-                        .find_generic_impl_method(owner_ty, mname)
-                        .map(|(i, s, f, a, m, fi)| (Some(i), s, f, a, m, fi, false))
-                        .or_else(|| {
-                            self.sema
-                                .find_trait_impl_method(owner_ty, mname, None)
-                                .map(|(i, s, f, a, m, fi)| (Some(i), s, f, a, m, fi, true))
-                        })
-                        .map(|(i, s, f, a, m, fi, is_tr)| ((i, is_tr), s, f, a, m, fi))
+                } else if let Some((imp_idx, mut imp_subst, fdecl, _fattrs, fn_mod)) = self
+                    .sema
+                    .find_generic_impl_method(owner_ty, mname)
+                    .map(|(i, s, f, a, m)| (Some(i), s, f, a, m, false))
+                    .or_else(|| {
+                        self.sema
+                            .find_trait_impl_method(owner_ty, mname, None)
+                            .map(|(i, s, f, a, m)| (Some(i), s, f, a, m, true))
+                    })
+                    .map(|(i, s, f, a, m, is_tr)| ((i, is_tr), s, f, a, m))
                 {
                     // Propagate `where` trait bounds from the matched trait impl (e.g.
                     // `impl<T, U, E, F, R> FieldDecode<(T, U), R> for PairEncoder<E, F> where E: FieldDecode<T, R>, F: FieldDecode<U, R>`)
@@ -1126,7 +1126,7 @@ impl<'a> BodyChecker<'a> {
                     self.mod_id,
                     self.self_ty,
                 )
-                && let Some((_imp_idx, imp_subst, fdecl, _fattrs, fn_mod, _fn_file)) = self
+                && let Some((_imp_idx, imp_subst, fdecl, _fattrs, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(owner_ty, segs.last().unwrap())
                     .or_else(|| {
@@ -1600,7 +1600,7 @@ impl<'a> BodyChecker<'a> {
                         self_cands.push(inner);
                     }
                     for self_cand in self_cands {
-                        if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                        if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                             .sema
                             .find_trait_impl_method(self_cand, mname, Some(tid))
                         {
@@ -1944,7 +1944,7 @@ impl<'a> BodyChecker<'a> {
                         self.self_ty,
                     )
                 }
-                && let Some((_imp_idx, imp_subst, fdecl, _fattrs, fn_mod, _fn_file)) = {
+                && let Some((_imp_idx, imp_subst, fdecl, _fattrs, fn_mod)) = {
                     let mname = segs.last().unwrap();
                     let mut m_found = None;
                     if segs.len() == 2

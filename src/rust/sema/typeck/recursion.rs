@@ -59,9 +59,9 @@ impl Sema {
         decl.is_ok_and(|d| is_own(d.mod_id) && !is_alias(&d.kind))
     }
 
-    fn position_of(&self, id: AdtId) -> (u32, u32) {
+    fn position_of(&self, id: AdtId) -> u32 {
         let decl = self.adt_decl(id);
-        decl.map_or((0, 0), |d| (d.file.0, d.span.start))
+        decl.map_or(0, |d| d.span.start)
     }
 }
 
@@ -164,8 +164,7 @@ impl Visit<'_> {
             1 => format!("recursive type {names} has infinite size"),
             _ => format!("recursive types {names} have infinite size"),
         };
-        let path = self.sema.files[decl.file.0 as usize].path.clone();
-        let error = RustError::new(Phase::Sema, decl.span, msg).with_file(path);
+        let error = RustError::new(Phase::Sema, decl.span, msg);
         self.errors.push(error);
     }
 }

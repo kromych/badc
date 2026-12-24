@@ -66,7 +66,7 @@ impl Sema {
                 }
                 return self.eval_const_fn_call(fid, None, args, mod_id, self_ty, expr.span);
             }
-            if let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+            if let Some((impl_idx, imp_subst, fdecl, _, imp_mod)) =
                 self.find_generic_impl_method(qt, item)
                 && fdecl.is_const
             {
@@ -1110,7 +1110,7 @@ impl Sema {
                 && let Some(parent_ty) =
                     self.resolve_type_path(&segs[..segs.len() - 1], mod_id, self_ty)
             {
-                if let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+                if let Some((impl_idx, imp_subst, fdecl, _, imp_mod)) =
                     self.find_generic_impl_method(parent_ty, segs.last().unwrap())
                     && fdecl.is_const
                 {
@@ -1129,7 +1129,7 @@ impl Sema {
                         expr.span,
                     );
                 }
-                if let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+                if let Some((impl_idx, imp_subst, fdecl, _, imp_mod)) =
                     self.find_trait_impl_method(parent_ty, segs.last().unwrap(), None)
                     && fdecl.is_const
                 {
@@ -1213,7 +1213,7 @@ impl Sema {
                 && let Some(gid) = self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id)
                 && let Ok(parent_ty) =
                     self.instantiate_generic_type(gid, parent_ty_args, mod_id, self_ty, expr.span)
-                && let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+                && let Some((impl_idx, imp_subst, fdecl, _, imp_mod)) =
                     self.find_generic_impl_method(parent_ty, segs.last().unwrap())
                 && fdecl.is_const
             {
@@ -1275,7 +1275,7 @@ impl Sema {
                     return self.eval_const_fn_call(fid, None, args, mod_id, self_ty, expr.span);
                 }
                 if let Some(parent_ty) = default_parent
-                    && let Some((impl_idx, imp_subst, fdecl, _, imp_mod, _)) =
+                    && let Some((impl_idx, imp_subst, fdecl, _, imp_mod)) =
                         self.find_generic_impl_method(parent_ty, last)
                     && fdecl.is_const
                 {
@@ -2672,7 +2672,7 @@ impl Sema {
                 self.eval_const_fn_call(fid, Some((pr, prty)), args, mod_id, self_ty, expr.span);
             return finish_recv(self, wb, res);
         }
-        if let Some((_, mut subst, fdecl, _, imp_mod, _)) =
+        if let Some((_, mut subst, fdecl, _, imp_mod)) =
             self.find_generic_impl_method(base_ty, method)
             && fdecl.is_const
         {

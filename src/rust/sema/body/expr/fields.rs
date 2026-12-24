@@ -270,7 +270,7 @@ impl<'a> BodyChecker<'a> {
                     self.sema
                         .find_generic_impl_method(rty, m_name)
                         .or_else(|| self.sema.find_trait_impl_method(rty, m_name, None))
-                        .and_then(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                        .and_then(|(_, imp_subst, fdecl, _, fn_mod)| {
                             let ret_te = fdecl.ret.as_ref()?;
                             let (umod, exp_ret) =
                                 self.expand_type_alias_for_unify(fn_mod, ret_te.clone());
@@ -827,7 +827,6 @@ impl<'a> BodyChecker<'a> {
                 self.call_generic_fn_or_method(
                     MonoFnKey::Free(gfid),
                     tpl.mod_id,
-                    tpl.file,
                     None,
                     &[],
                     None,
@@ -906,7 +905,6 @@ impl<'a> BodyChecker<'a> {
                         MonoFnKey::Free(gfid),
                         vec![MonoArg::Type(fut_ty)],
                         tpl.mod_id,
-                        tpl.file,
                         None,
                         &tpl.decl,
                         &tpl.attrs,

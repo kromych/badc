@@ -167,12 +167,11 @@ impl Sema {
             ty: TY_UNIT,
             span: Span::DUMMY,
         };
-        let at = (FileId(0), Span::DUMMY);
-        let dropped = self.hir_fn(drop_fn, alloc::vec![p], locals, body, at);
+        let dropped = self.hir_fn(drop_fn, alloc::vec![p], locals, body, Span::DUMMY);
         self.completed_hir_fns.push(dropped);
         let info = AsyncFutureInfo {
             output_ty: output,
-            origin: at,
+            origin: Span::DUMMY,
         };
         self.async_futures.insert(state, info);
         for (t, name, f) in [
@@ -279,7 +278,7 @@ impl Lowerer<'_> {
         };
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let ids = core::iter::once(env).chain(own).collect();
-        let hf = self.sema.hir_fn(f, ids, locals, body, (self.file, span));
+        let hf = self.sema.hir_fn(f, ids, locals, body, span);
         self.sema.completed_hir_fns.push(hf);
 
         let fields = captures.into_iter().enumerate().collect();
@@ -317,7 +316,7 @@ impl Lowerer<'_> {
         body.ty = output;
         let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
         let ids = alloc::vec![this, cx];
-        let mut hf = self.sema.hir_fn(f, ids, locals, body, (self.file, span));
+        let mut hf = self.sema.hir_fn(f, ids, locals, body, span);
         hf.async_meta = Some(HirAsyncMeta {
             state_ty: state,
             self_local: this,

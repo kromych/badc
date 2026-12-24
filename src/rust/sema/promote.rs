@@ -181,7 +181,6 @@ impl Sema {
         &mut self,
         hi: &HirExpr,
         ref_ty: TypeId,
-        file: FileId,
         span: Span,
     ) -> Option<HirExpr> {
         // Preserve higher base alignment on `&CONST.field` (e.g. `AlignedTags { _align: [u64; 0], tags: [u8; 8] }`).
@@ -192,7 +191,7 @@ impl Sema {
             is_packed,
         } = &hi.kind
             && self.types.align_of(base.ty) > self.types.align_of(hi.ty)
-            && let Some(gid) = self.promote_const_hir_global(base, file, span)
+            && let Some(gid) = self.promote_const_hir_global(base, span)
         {
             return Some(HirExpr {
                 kind: HirExprKind::Unary {
@@ -216,7 +215,7 @@ impl Sema {
                 span,
             });
         }
-        if let Some(gid) = self.promote_const_hir_global(hi, file, span) {
+        if let Some(gid) = self.promote_const_hir_global(hi, span) {
             return Some(HirExpr {
                 kind: HirExprKind::Unary {
                     op: UnaryOp::AddrOf,
@@ -232,7 +231,7 @@ impl Sema {
         }
         // Promote constant base of `&CONST_ARR[i]` so dynamic indexing returns `'static` refs.
         if let HirExprKind::Index { base, index } = &hi.kind
-            && let Some(gid) = self.promote_const_hir_global(base, file, span)
+            && let Some(gid) = self.promote_const_hir_global(base, span)
         {
             return Some(HirExpr {
                 kind: HirExprKind::Unary {
@@ -287,12 +286,7 @@ impl Sema {
         }
     }
 
-    fn promote_const_hir_global(
-        &mut self,
-        expr: &HirExpr,
-        file: FileId,
-        span: Span,
-    ) -> Option<GlobalId> {
+    fn promote_const_hir_global(&mut self, expr: &HirExpr, span: Span) -> Option<GlobalId> {
         if self.types.is_unsized(expr.ty)
             || self.types.size_of(expr.ty) > (1 << 20)
             || self.hir_expr_value_needs_drop(expr)
@@ -320,7 +314,6 @@ impl Sema {
             is_used: false,
             link_section: None,
             init: HirGlobalInit::Bytes { bytes, relocs },
-            file,
             span,
         });
         Some(gid)

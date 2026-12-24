@@ -127,7 +127,6 @@ impl HintEnv {
 pub(super) struct BodyChecker<'a> {
     pub(super) sema: &'a mut Sema,
     pub(super) mod_id: usize,
-    pub(super) file: FileId,
     pub(super) current_fn_id: Option<FnId>,
     pub(super) self_ty: Option<TypeId>,
     pub(super) impl_trait_id: Option<TraitId>,
@@ -206,7 +205,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) in_solved_tree: bool,
 }
 
-pub(super) type DeferredClosureKey = (FileId, Span, Vec<TypeId>, Vec<(String, TypeId)>);
+pub(super) type DeferredClosureKey = (Span, Vec<TypeId>, Vec<(String, TypeId)>);
 
 pub(super) struct DeferredEmptyVec {
     pub(super) container_gid: GenericTypeId,
@@ -244,11 +243,10 @@ impl Sema {
             };
             let guessed_ok = if solve_first { second.is_ok() } else { false };
             if let Some(e) = solved {
-                let path = &self.files[pf.file.0 as usize].path;
+                let place = self.sources.place(e.span).unwrap_or_default();
                 std::eprintln!(
-                    "infer-debug: guessed_ok={guessed_ok} `{}` {path}:{:?}: {}",
+                    "infer-debug: guessed_ok={guessed_ok} `{}` {place}: {}",
                     pf.decl.name,
-                    e.span,
                     e.message
                 );
             }
@@ -1861,7 +1859,6 @@ impl Sema {
         let mut bc = BodyChecker {
             sema: self,
             mod_id: pf.mod_id,
-            file: pf.file,
             current_fn_id: Some(pf.fn_id),
             self_ty: pf.self_ty,
             impl_trait_id: pf.impl_trait_id,
@@ -2109,18 +2106,16 @@ impl Sema {
             locals,
             body,
             async_meta: None,
-            file: pf.file,
             span: pf.decl.span,
         })
     }
 }
 
 impl<'a> BodyChecker<'a> {
-    pub(super) fn new_minimal(sema: &'a mut Sema, mod_id: usize, file: FileId) -> Self {
+    pub(super) fn new_minimal(sema: &'a mut Sema, mod_id: usize) -> Self {
         Self {
             sema,
             mod_id,
-            file,
             current_fn_id: None,
             self_ty: None,
             impl_trait_id: None,

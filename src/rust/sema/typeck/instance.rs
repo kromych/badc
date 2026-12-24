@@ -11,7 +11,6 @@ use super::super::lower::ObjectLayout;
 use super::super::{FnId, PendingFn, Sema, TraitId};
 use super::body::RevealOpaque;
 use super::defs::*;
-use super::infer::parts;
 use super::select::*;
 use super::ty::*;
 use crate::rust::ast::*;
@@ -95,7 +94,7 @@ impl Sema {
         args.iter()
             .map(|a| match a {
                 Arg::Ty(t) => Ok(Arg::Ty(self.concrete(*t)?)),
-                Arg::Const(_) => Ok(*a),
+                Arg::Const(c) => Ok(Arg::Const(self.evaluated(*c)?)),
             })
             .collect()
     }
@@ -122,14 +121,14 @@ impl Sema {
 
     fn make_concrete(&mut self, ty: Ty) -> Res<Ty> {
         let kind = self.tys.kind(ty).clone();
-        let mut map = HashMap::new();
-        parts(&kind, &mut |t| {
-            map.entry(t).or_insert(t);
-        });
-        for (from, to) in &mut map {
+        let mut replace = Replace::parts_of(&kind);
+        for (from, to) in &mut replace.types {
             *to = self.concrete(*from)?;
         }
-        let ty = self.tys.fold_parts(ty, &mut Replace(map));
+        for (from, to) in &mut replace.consts {
+            *to = self.evaluated(*from)?;
+        }
+        let ty = self.tys.fold_parts(ty, &mut replace);
         let t = match self.tys.kind(ty).clone() {
             TyKind::Proj(..) => self.in_instance(|cx| {
                 let Projected::Ty(t) = cx.project(ty, 0) else {

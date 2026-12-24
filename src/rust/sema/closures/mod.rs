@@ -2754,6 +2754,7 @@ impl<'a> BodyChecker<'a> {
             let clone_fn = FnDecl {
                 name: String::from("clone"),
                 generics: Vec::new(),
+                where_clause: Vec::new(),
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
@@ -2786,6 +2787,7 @@ impl<'a> BodyChecker<'a> {
                         is_negative: false,
                         is_default: false,
                         generics: Vec::new(),
+                        where_clause: Vec::new(),
                         where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),
                         trait_path: Some((
@@ -2797,6 +2799,7 @@ impl<'a> BodyChecker<'a> {
                             ],
                             Vec::new(),
                         )),
+                        trait_span: Span::DUMMY,
                         target: TypeExpr {
                             kind: TypeExprKind::Path {
                                 segs: vec![String::from("Self")],

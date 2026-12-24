@@ -1561,6 +1561,7 @@ impl<'a> BodyChecker<'a> {
                 let mut synth_gens = decl.generics.clone();
                 synth_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("$pd_inner"),
+                    bounds: Vec::new(),
                     fn_bound: None,
                     trait_bounds: Vec::new(),
                     trait_bound_args: Vec::new(),
@@ -1700,6 +1701,7 @@ impl<'a> BodyChecker<'a> {
                 let mut synth_gens = decl.generics.clone();
                 synth_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("$assoc_ty"),
+                    bounds: Vec::new(),
                     fn_bound: None,
                     trait_bounds: Vec::new(),
                     trait_bound_args: Vec::new(),

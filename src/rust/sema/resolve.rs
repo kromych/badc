@@ -45,11 +45,13 @@ impl Sema {
         }
         match &ty.kind {
             TypeExprKind::Never => Ok(TY_NEVER),
-            TypeExprKind::Infer => Err(RustError::new(
-                Phase::Sema,
-                ty.span,
-                "inferred type `_` is not allowed in this position",
-            )),
+            TypeExprKind::Impl(_) | TypeExprKind::Dyn(_) | TypeExprKind::Infer => {
+                Err(RustError::new(
+                    Phase::Sema,
+                    ty.span,
+                    "inferred type `_` is not allowed in this position",
+                ))
+            }
             TypeExprKind::Tuple(elems) => {
                 if elems.is_empty() {
                     return Ok(TY_UNIT);
@@ -1695,27 +1697,7 @@ pub(super) fn normalize_extern_link_name(raw: String) -> String {
 }
 
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
-    match &te.kind {
-        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => true,
-        TypeExprKind::Ref { inner, .. }
-        | TypeExprKind::Ptr { inner, .. }
-        | TypeExprKind::Slice(inner)
-        | TypeExprKind::Array(inner, _) => type_expr_has_impl_trait(inner),
-        TypeExprKind::Tuple(es) => es.iter().any(type_expr_has_impl_trait),
-        TypeExprKind::Path { args, .. } => args
-            .iter()
-            .any(|a| matches!(a, GenericArg::Type(t) if type_expr_has_impl_trait(t))),
-        TypeExprKind::FnPtr(__fp) => {
-            let FnPtrTypeExpr { params, ret, .. } = __fp.as_ref();
-            params.iter().any(type_expr_has_impl_trait)
-                || ret.as_deref().is_some_and(type_expr_has_impl_trait)
-        }
-        TypeExprKind::Qualified(__qt) => {
-            let QualifiedTypeExpr { self_ty, .. } = __qt.as_ref();
-            type_expr_has_impl_trait(self_ty)
-        }
-        _ => false,
-    }
+    te.any(&mut |part| matches!(part, TypePart::Type(t) if t.is_impl_trait()))
 }
 
 pub(crate) fn strip_impl_trait_to_infer(te: &TypeExpr) -> TypeExpr {

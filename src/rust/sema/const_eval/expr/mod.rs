@@ -25,7 +25,9 @@ mod paths;
 impl Sema {
     pub(in crate::rust::sema) fn unknown_size(&self, ty: TypeId, span: Span) -> RustError {
         let name = self.types.type_name(ty);
-        let msg = format!("the size of `{name}` depends on this expression");
+        let msg = format!(
+            "cycle detected when evaluating type-level constant: the size of `{name}` depends on it"
+        );
         RustError::new(Phase::Sema, span, msg)
     }
 
@@ -2010,6 +2012,7 @@ impl Sema {
                     let decl = FnDecl {
                         name,
                         generics: Vec::new(),
+                        where_clause: Vec::new(),
                         where_assoc_bounds: Vec::new(),
                         where_trait_bounds: Vec::new(),
                         is_unsafe: false,

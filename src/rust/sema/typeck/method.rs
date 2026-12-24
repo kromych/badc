@@ -98,7 +98,7 @@ impl Checker<'_> {
         let use_mod = self.mod_id();
         for (idx, item) in self.sema.inherent_items(name) {
             let imp = self.sema.inherent_impl(idx);
-            let fits = imp.is_some_and(|i| self.sema.head_of(i.self_ty) == Some(head));
+            let fits = imp.is_ok_and(|i| self.sema.head_of(i.self_ty) == Some(head));
             let tpl = &self.sema.generic_impls[idx];
             let vis = tpl.block.items[item as usize].vis;
             if fits && self.sema.is_vis_accessible(&vis, tpl.mod_id, use_mod) {
@@ -173,7 +173,7 @@ impl Checker<'_> {
                 Some(Assoc { def, args })
             }
             Candidate::Impl(idx, item) => {
-                let imp = self.sema.inherent_impl(*idx)?;
+                let imp = self.sema.inherent_impl(*idx).ok()?;
                 let def = self.sema.def_id(Def::Inherent(*idx, *item));
                 let info = self.sema.def_info(def).ok()?;
                 let of = match mode {
@@ -306,9 +306,7 @@ impl Checker<'_> {
                 }
                 _ => {
                     let ty = self.show(ty);
-                    self.err(alloc::format!(
-                        "multiple applicable items in scope for `{ty}`"
-                    ))
+                    self.err(alloc::format!("multiple applicable items in scope: `{ty}`"))
                 }
             },
         }
@@ -381,24 +379,10 @@ impl Checker<'_> {
     }
 
     /// The item `name` of the trait of `tr`.
-    pub(super) fn trait_assoc(&mut self, tr: &TraitRef, name: &str) -> Res<Option<Assoc>> {
-        let supers = self.sema.collect_supertraits(tr.trait_id);
-        if self.sema.trait_item(tr.trait_id, name).is_none() {
-            // The path can name an item of a supertrait.
-            let mut found = supers.into_iter();
-            let Some(tid) = found.find(|&t| self.sema.trait_item(t, name).is_some()) else {
-                return Ok(None);
-            };
-            let info = self.sema.trait_info(tid)?;
-            let mut args = self.fresh_args(&info.generics);
-            args[0] = tr.args[0];
-            let trait_id = tid;
-            let args = args.into();
-            return self.trait_assoc(&TraitRef { trait_id, args }, name);
-        }
+    pub(super) fn trait_assoc(&mut self, tr: &TraitRef, name: &str) -> Option<Assoc> {
         let ty = tr.self_ty();
         let item = self.sema.trait_item(tr.trait_id, name);
-        Ok(item.and_then(|i| self.trait_candidate(tr.trait_id, i, Some(tr), ty, Mode::Path)))
+        item.and_then(|i| self.trait_candidate(tr.trait_id, i, Some(tr), ty, Mode::Path))
     }
 
     /// Completes the arguments of the function `def`: `args` for what encloses it, `given`

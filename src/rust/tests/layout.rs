@@ -60,7 +60,7 @@ fn types_that_contain_themselves_through_a_projection_or_a_constant() {
     );
     expect_compile_err(
         "struct S { x: [u8; size_of::<S>()] } fn main() {}",
-        "the size of `S` depends on this expression",
+        "the size of `S` depends on it",
     );
 }
 

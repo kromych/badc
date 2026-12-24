@@ -2110,7 +2110,6 @@ pub(super) fn subst_param_assoc_in_type_expr(
         }
         TypeExprKind::Qualified(__qt) => {
             let QualifiedTypeExpr {
-                is_implied,
                 self_ty,
                 trait_path,
                 trait_args,
@@ -2130,7 +2129,6 @@ pub(super) fn subst_param_assoc_in_type_expr(
             }
             TypeExpr {
                 kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                    is_implied: *is_implied,
                     self_ty: Box::new(subst_param_assoc_in_type_expr(self_ty, pname, assoc_map)),
                     trait_path: trait_path.clone(),
                     trait_args: trait_args
@@ -2254,7 +2252,6 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
         }
         TypeExprKind::Qualified(__qt) => {
             let QualifiedTypeExpr {
-                is_implied,
                 self_ty,
                 trait_path,
                 trait_args,
@@ -2276,7 +2273,6 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                 })
                 .collect();
             TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                is_implied: *is_implied,
                 self_ty: Box::new(replace_self_type_expr(self_ty, self_te)),
                 trait_path: trait_path.clone(),
                 trait_args: new_targs,
@@ -2324,6 +2320,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
             }))
         }
         TypeExprKind::ImplFn(fb) => TypeExprKind::ImplFn(Box::new(FnBound {
+            span: fb.span,
             kind: fb.kind,
             params: fb
                 .params
@@ -2389,6 +2386,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                     .map(|(n, t)| (n.clone(), replace_self_type_expr(t, self_te)))
                     .collect(),
                 fn_bound: fn_bound.as_ref().map(|fb| FnBound {
+                    span: fb.span,
                     kind: fb.kind,
                     params: fb
                         .params
@@ -2404,7 +2402,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
             }))
         }
         TypeExprKind::Never => TypeExprKind::Never,
-        TypeExprKind::Infer => TypeExprKind::Infer,
+        TypeExprKind::Impl(_) | TypeExprKind::Dyn(_) | TypeExprKind::Infer => te.kind.clone(),
     };
     TypeExpr {
         kind,

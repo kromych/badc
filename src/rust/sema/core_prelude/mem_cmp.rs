@@ -8,9 +8,9 @@ pub mod marker {
     /// The compiler decides it.
     pub trait Unsize<T: ?Sized> {}
     pub trait Copy: crate::clone::Clone {}
-    pub trait Send {}
-    pub trait Sync {}
-    pub trait Unpin {}
+    pub unsafe auto trait Send {}
+    pub unsafe auto trait Sync {}
+    pub auto trait Unpin {}
     pub struct PhantomData<T: ?Sized>;
     impl<T: ?Sized> crate::marker::Copy for PhantomData<T> {}
     impl<T: ?Sized> crate::clone::Clone for PhantomData<T> {

@@ -1,0 +1,46 @@
+== an impl of a trait that does not exist
+struct S;
+impl Missing for S {}
+fn main() {}
+-- error
+2:6 cannot find trait `Missing` in this scope
+== an impl for a type that does not exist
+trait T {}
+impl T for Missing {}
+fn main() {}
+-- error
+2:12 cannot find type `Missing` in this scope
+== an inherent impl with an unknown bound
+struct S<X>(X);
+impl<X: Missing> S<X> { fn f(&self) {} }
+fn main() {}
+-- error
+2:9 cannot find trait `Missing` in this scope
+== an unused generic type with an unknown field type
+struct S<X> { a: X, b: Missing }
+fn main() {}
+-- error
+1:24 cannot find type `Missing` in this scope
+== a trait whose method names an unknown type
+trait T { fn f(&self, x: Missing); }
+fn main() {}
+-- error
+1:26 cannot find type `Missing` in this scope
+== an alias of an unknown type
+type A<X> = (X, Missing);
+fn main() {}
+-- error
+1:17 cannot find type `Missing` in this scope
+== an unknown trait in a trait object
+fn f(x: &dyn Missing) {}
+fn main() {}
+-- error
+1:14 cannot find trait `Missing` in this scope
+== derives for an enum without variants
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] enum Void {}
+#[derive(Debug, Clone, PartialEq, Hash, PartialOrd)] enum Never2 {}
+#[derive(Debug, Clone, PartialEq)] enum Or<T> { Value(T), Never(Never2) }
+fn is<T: std::fmt::Debug + Clone + PartialEq + PartialOrd + std::hash::Hash>(x: Option<T>) -> bool { x.clone() == x }
+fn main() { println!("{} {} {:?}", is::<Void>(None), is::<Never2>(None), Or::Value(3).clone()); }
+-- prints
+true true Value(3)

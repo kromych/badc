@@ -2348,6 +2348,7 @@ impl<'a> BodyChecker<'a> {
                         super::super::ast_util::replace_self_type_expr(ret_te, &self_param_te);
                     let mut all_gens = vec![GenericParam::Type(Box::new(TypeGenericParam {
                         name: String::from("$RevSelf"),
+                        bounds: Vec::new(),
                         trait_bounds: Vec::new(),
                         trait_bound_args: Vec::new(),
                         assoc_bounds: Vec::new(),

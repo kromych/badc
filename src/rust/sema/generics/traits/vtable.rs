@@ -3,32 +3,29 @@
 use super::*;
 
 impl Sema {
+    /// The supertraits of `tid`, each after its own, and `tid` at the end.
     pub(crate) fn collect_supertraits(&self, tid: TraitId) -> Vec<TraitId> {
         let mut out = Vec::new();
-        self.collect_supertraits_rec(tid, &mut out, 0);
+        self.add_supertraits(tid, &mut Vec::new(), &mut out);
         out
     }
 
-    pub(super) fn collect_supertraits_rec(
-        &self,
-        tid: TraitId,
-        out: &mut Vec<TraitId>,
-        depth: usize,
-    ) {
-        if depth > 16 || out.contains(&tid) || (tid.0 as usize) >= self.traits.len() {
+    fn add_supertraits(&self, tid: TraitId, seen: &mut Vec<TraitId>, out: &mut Vec<TraitId>) {
+        if seen.contains(&tid) {
             return;
         }
-        let tr = &self.traits[tid.0 as usize];
-        let mod_id = tr.mod_id;
-        let supers = tr.decl.supertraits.clone();
-        for sp in &supers {
-            if let Some(stid) = self.resolve_trait_path(sp, mod_id) {
-                self.collect_supertraits_rec(stid, out, depth + 1);
+        seen.push(tid);
+        let Some(tr) = self.traits.get(tid.0 as usize) else {
+            return;
+        };
+        for bound in tr.decl.self_bounds() {
+            if let Bound::Trait(b) = bound
+                && let Some(id) = self.resolve_trait_path(&b.path, tr.mod_id)
+            {
+                self.add_supertraits(id, seen, out);
             }
         }
-        if !out.contains(&tid) {
-            out.push(tid);
-        }
+        out.push(tid);
     }
 
     /// Whether `tid` is an auto trait or one of the `marker` module, which the compiler

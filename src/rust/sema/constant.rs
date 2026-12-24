@@ -8,7 +8,7 @@ use super::const_eval::ConstVal;
 use super::typeck::body::{Body, BodyDecl};
 use super::typeck::defs::{Def, DefId, Res, Scope, Sig};
 use super::typeck::instance::Resolved;
-use super::typeck::ty::{Args, Pred, TraitRef, Ty, TyKind};
+use super::typeck::ty::{Args, Const, Pred, TraitRef, Ty, TyKind};
 use super::*;
 use crate::rust::hir::HirFn;
 
@@ -31,6 +31,16 @@ pub(crate) enum Query<T> {
 
 pub(crate) type Queries<K, T> = HashMap<K, Query<T>>;
 
+/// An expression in a type, such as the length of an array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ExprId(u32);
+
+struct TypeExprConst {
+    value: Rc<Expr>,
+    ty: TypeId,
+    scope: Rc<Scope>,
+}
+
 /// A declaration, and the module that it is in.
 type Declared<D> = (usize, Rc<D>);
 
@@ -39,6 +49,8 @@ pub(crate) struct Constants {
     items: Vec<Declared<ConstDecl>>,
     statics: HashMap<GlobalId, Declared<StaticDecl>>,
     values: Queries<(DefId, Args), Constant>,
+    exprs: Vec<Rc<TypeExprConst>>,
+    expr_values: Queries<ExprId, Const>,
     /// The statics that are a part of the program, and those of them that need their value.
     used: HashSet<GlobalId>,
     waiting: Vec<GlobalId>,
@@ -49,6 +61,12 @@ pub(crate) struct Constants {
     late: Vec<(GlobalId, (DefId, Args))>,
     /// The number of constants that are being evaluated.
     depth: usize,
+}
+
+/// A value as an argument or a length in a type.
+fn in_type(value: &ConstVal, span: Span) -> Res<Const> {
+    let not_int = || RustError::new(Phase::Sema, span, "the constant is not an integer");
+    value.as_i128().map(Const::Value).ok_or_else(not_int)
 }
 
 impl Constants {
@@ -195,6 +213,55 @@ impl Sema {
         let (preds, ty) = (Rc::default(), self.ty_of(ty));
         let of = (scope, preds, Args::default());
         self.value_in(e, ty, of).map(|(value, _)| value)
+    }
+
+    /// The constant that the expression `e` is in a type.
+    pub(crate) fn type_const(&mut self, e: &Expr, ty: TypeId, scope: &Rc<Scope>) -> Res<Const> {
+        if let Some(v) = self.literal(e, ty) {
+            return in_type(&v, e.span);
+        }
+        let exprs = &mut self.constants.exprs;
+        exprs.push(Rc::new(TypeExprConst {
+            value: Rc::new(e.clone()),
+            ty,
+            scope: Rc::clone(scope),
+        }));
+        Ok(Const::Expr(ExprId(exprs.len() as u32 - 1)))
+    }
+
+    /// `c`, or its value if it is an expression.
+    pub(crate) fn evaluated(&mut self, c: Const) -> Res<Const> {
+        let Const::Expr(id) = c else {
+            return Ok(c);
+        };
+        let expr = Rc::clone(&self.constants.exprs[id.0 as usize]);
+        let span = expr.value.span;
+        let message = "cycle detected when evaluating type-level constant";
+        let cycle = |_: &Self| RustError::new(Phase::Sema, span, message);
+        self.query(
+            |s| &mut s.constants.expr_values,
+            id,
+            cycle,
+            |s| {
+                let value = s.expr_value(&expr.value, expr.ty, Rc::clone(&expr.scope))?;
+                in_type(&value, span)
+            },
+        )
+    }
+
+    /// The errors of the constants in types that were needed or belong to this crate.
+    pub(super) fn check_type_constants(&mut self) -> Vec<RustError> {
+        let mut errors = Vec::new();
+        let mut next = 0;
+        while let Some(expr) = self.constants.exprs.get(next as usize) {
+            let id = ExprId(next);
+            let is_own = self.modules[expr.scope.mod_id].crate_root == 0;
+            if is_own || self.constants.expr_values.contains_key(&id) {
+                errors.extend(self.evaluated(Const::Expr(id)).err());
+            }
+            next += 1;
+        }
+        errors
     }
 
     /// The value that the declaration of the type `id` gives the field `field` of a variant.
@@ -355,8 +422,8 @@ impl Sema {
         let decl = self.fn_decl(declared).filter(|f| !f.is_const)?;
         let name = decl.name.clone();
         let of_impl = match declared {
-            Def::Inherent(i, _) => self.inherent_impl(i),
-            Def::ImplItem(i, _) => self.trait_impl(i),
+            Def::Inherent(i, _) => self.inherent_impl(i).ok(),
+            Def::ImplItem(i, _) => self.trait_impl(i).ok(),
             _ => None,
         };
         let Some(info) = of_impl else {

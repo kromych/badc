@@ -1505,3 +1505,30 @@ mod tests {
         assert_eq!(cx.materialize(&mut sema, v, Span::DUMMY), Some(TY_BOOL));
     }
 }
+
+impl TypeGenericParam {
+    /// The trait bounds in the declaration and its where clause, with their arguments.
+    pub(crate) fn declared_bounds(&self) -> impl Iterator<Item = (&Vec<String>, &[GenericArg])> {
+        let with_args = &self.trait_bound_args;
+        let plain = self
+            .trait_bounds
+            .iter()
+            .filter(|p| with_args.iter().all(|(q, _)| q != *p));
+        with_args
+            .iter()
+            .map(|(p, a)| (p, &a[..]))
+            .chain(plain.map(|p| (p, &[][..])))
+    }
+
+    /// Whether `?Sized` lifts the implicit `Sized` bound, here or in a where clause.
+    pub(crate) fn may_be_unsized(
+        &self,
+        where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+    ) -> bool {
+        let lifts = |path: &[String]| path.last().is_some_and(|s| s == "?Sized");
+        self.trait_bounds.iter().any(|p| lifts(p))
+            || where_bounds
+                .iter()
+                .any(|(lhs, path, _)| lifts(path) && lhs.as_ident() == Some(&self.name))
+    }
+}

@@ -363,6 +363,7 @@ impl BlockItems {
 pub struct TypeAliasDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub ty: TypeExpr,
 }
 
@@ -439,6 +440,7 @@ pub struct FnBound {
     pub params: Vec<TypeExpr>,
     pub ret: Option<Box<TypeExpr>>,
     pub is_async: bool,
+    pub span: Span,
 }
 
 impl FnBound {
@@ -448,42 +450,96 @@ impl FnBound {
     }
 }
 
+/// One of the bounds in `A<X> + Fn(Y) -> Z + ?Sized`. Lifetimes are not kept.
+#[derive(Debug, Clone)]
+pub enum Bound {
+    Trait(TraitBound),
+    Fn(Box<FnBound>),
+    /// `?Sized`.
+    MaybeUnsized,
+}
+
+#[derive(Debug, Clone)]
+pub struct TraitBound {
+    pub path: Vec<String>,
+    pub args: Vec<GenericArg>,
+    pub assocs: Vec<AssocConstraint>,
+    pub span: Span,
+}
+
+/// `Name<Args> = Type` or `Name<Args>: Bounds` among the arguments of a trait.
+#[derive(Debug, Clone)]
+pub struct AssocConstraint {
+    pub name: String,
+    pub args: Vec<GenericArg>,
+    pub kind: AssocConstraintKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum AssocConstraintKind {
+    Is(TypeExpr),
+    Bounds(Vec<Bound>),
+}
+
+/// `Type: Bounds` in a where clause.
+#[derive(Debug, Clone)]
+pub struct WherePredicate {
+    pub ty: TypeExpr,
+    pub bounds: Vec<Bound>,
+}
+
+impl Bound {
+    fn any(&self, f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool {
+        match self {
+            Bound::Trait(t) => {
+                any_arg(&t.args, f)
+                    || t.assocs.iter().any(|a| {
+                        any_arg(&a.args, f)
+                            || match &a.kind {
+                                AssocConstraintKind::Is(ty) => ty.any(f),
+                                AssocConstraintKind::Bounds(list) => list.iter().any(|b| b.any(f)),
+                            }
+                    })
+            }
+            Bound::Fn(b) => b.any(f),
+            Bound::MaybeUnsized => false,
+        }
+    }
+
+    fn for_each_type(&mut self, f: &mut dyn FnMut(&mut TypeExpr)) {
+        match self {
+            Bound::Trait(t) => {
+                types_of_args(&mut t.args, f);
+                for a in &mut t.assocs {
+                    types_of_args(&mut a.args, f);
+                    match &mut a.kind {
+                        AssocConstraintKind::Is(ty) => ty.for_each_type(f),
+                        AssocConstraintKind::Bounds(list) => {
+                            list.iter_mut().for_each(|b| b.for_each_type(f));
+                        }
+                    }
+                }
+            }
+            Bound::Fn(b) => {
+                let types = b.params.iter_mut().chain(b.ret.as_deref_mut());
+                types.for_each(|t| t.for_each_type(f));
+            }
+            Bound::MaybeUnsized => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TypeGenericParam {
     pub name: String,
+    pub bounds: Vec<Bound>,
     pub fn_bound: Option<FnBound>,
     pub trait_bounds: Vec<Vec<String>>,
     pub trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
     pub default: Option<TypeExpr>,
     pub span: Span,
-}
-
-impl TypeGenericParam {
-    /// The trait bounds in the declaration and its where clause, with their arguments.
-    pub fn declared_bounds(&self) -> impl Iterator<Item = (&Vec<String>, &[GenericArg])> {
-        let with_args = &self.trait_bound_args;
-        let plain = self
-            .trait_bounds
-            .iter()
-            .filter(|p| with_args.iter().all(|(q, _)| q != *p));
-        with_args
-            .iter()
-            .map(|(p, a)| (p, &a[..]))
-            .chain(plain.map(|p| (p, &[][..])))
-    }
-
-    /// Whether `?Sized` lifts the implicit `Sized` bound, here or in a where clause.
-    pub fn may_be_unsized(
-        &self,
-        where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
-    ) -> bool {
-        let lifts = |path: &[String]| path.last().is_some_and(|s| s == "?Sized");
-        self.trait_bounds.iter().any(|p| lifts(p))
-            || where_bounds
-                .iter()
-                .any(|(lhs, path, _)| lifts(path) && lhs.as_ident() == Some(&self.name))
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -510,6 +566,7 @@ pub enum GenericArg {
 pub struct FnDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub where_assoc_bounds: Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
     pub where_trait_bounds: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
     pub is_unsafe: bool,
@@ -563,6 +620,7 @@ pub enum FnParam {
 pub struct StructDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub where_bounds: WhereBounds,
     pub kind: StructKind,
     pub span: Span,
@@ -633,6 +691,7 @@ impl StructKind {
 pub struct EnumDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub where_bounds: WhereBounds,
     pub variants: Vec<VariantDecl>,
     pub span: Span,
@@ -652,6 +711,7 @@ pub struct VariantDecl {
 pub struct UnionDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub where_bounds: WhereBounds,
     pub fields: Vec<FieldDecl>,
     pub span: Span,
@@ -685,6 +745,9 @@ pub struct ExternBlock {
 pub struct TraitDecl {
     pub name: String,
     pub generics: Vec<GenericParam>,
+    /// The supertraits.
+    pub bounds: Vec<Bound>,
+    pub where_clause: Vec<WherePredicate>,
     pub supertraits: Vec<Vec<String>>,
     pub supertrait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub supertrait_assocs: Vec<(Vec<String>, String, TypeExpr)>,
@@ -699,12 +762,23 @@ pub struct TraitDecl {
     pub span: Span,
 }
 
+impl TraitDecl {
+    /// The bounds of `Self`, which declare the supertraits.
+    pub fn self_bounds(&self) -> impl Iterator<Item = &Bound> {
+        let is_self = |w: &&WherePredicate| w.ty.as_ident() == Some("Self");
+        let clause = self.where_clause.iter().filter(is_self);
+        self.bounds.iter().chain(clause.flat_map(|w| &w.bounds))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TraitItem {
     Fn(FnDecl),
     Type {
         name: String,
         generics: Vec<GenericParam>,
+        bounds: Vec<Bound>,
+        where_clause: Vec<WherePredicate>,
         fn_bound: Option<Box<FnBound>>,
         trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
         assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
@@ -724,9 +798,12 @@ pub struct ImplBlock {
     pub is_negative: bool,
     pub is_default: bool,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub where_assoc_bounds: Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
     pub where_trait_bounds: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
     pub trait_path: Option<(Vec<String>, Vec<GenericArg>)>,
+    /// The place of the trait, or else of the type.
+    pub trait_span: Span,
     pub target: TypeExpr,
     pub items: Vec<Item>,
     pub span: Span,
@@ -765,6 +842,7 @@ impl TypeExpr {
             | TypeExprKind::Ptr { inner: t, .. }
             | TypeExprKind::Ref { inner: t, .. } => t.any(f),
             TypeExprKind::FnPtr(p) => p.params.iter().chain(p.ret.as_deref()).any(|t| t.any(f)),
+            TypeExprKind::Impl(list) | TypeExprKind::Dyn(list) => list.iter().any(|b| b.any(f)),
             TypeExprKind::ImplFn(b) => b.any(f),
             TypeExprKind::ImplTrait(t) => {
                 t.bound_args.iter().any(|(_, args)| any_arg(args, f))
@@ -778,6 +856,43 @@ impl TypeExpr {
             }
             TypeExprKind::Never | TypeExprKind::Infer => false,
         }
+    }
+
+    /// Calls `f` for the types written inside this one and then for this one.
+    pub fn for_each_type(&mut self, f: &mut dyn FnMut(&mut TypeExpr)) {
+        match &mut self.kind {
+            TypeExprKind::Path { args, .. } => types_of_args(args, f),
+            TypeExprKind::Qualified(q) => {
+                q.self_ty.for_each_type(f);
+                types_of_args(&mut q.trait_args, f);
+                types_of_args(&mut q.args, f);
+            }
+            TypeExprKind::Tuple(ts) => ts.iter_mut().for_each(|t| t.for_each_type(f)),
+            TypeExprKind::Array(t, _)
+            | TypeExprKind::Slice(t)
+            | TypeExprKind::Ptr { inner: t, .. }
+            | TypeExprKind::Ref { inner: t, .. } => t.for_each_type(f),
+            TypeExprKind::FnPtr(p) => {
+                let types = p.params.iter_mut().chain(p.ret.as_deref_mut());
+                types.for_each(|t| t.for_each_type(f));
+            }
+            TypeExprKind::Impl(list) | TypeExprKind::Dyn(list) => {
+                list.iter_mut().for_each(|b| b.for_each_type(f));
+            }
+            TypeExprKind::ImplFn(_)
+            | TypeExprKind::ImplTrait(_)
+            | TypeExprKind::DynTrait(_)
+            | TypeExprKind::Never
+            | TypeExprKind::Infer => {}
+        }
+        f(self);
+    }
+
+    pub fn is_impl_trait(&self) -> bool {
+        matches!(
+            self.kind,
+            TypeExprKind::Impl(_) | TypeExprKind::ImplTrait(_) | TypeExprKind::ImplFn(_)
+        )
     }
 
     /// The name that is the whole type.
@@ -811,10 +926,16 @@ fn any_arg(args: &[GenericArg], f: &mut dyn FnMut(TypePart<'_>) -> bool) -> bool
     })
 }
 
+fn types_of_args(args: &mut [GenericArg], f: &mut dyn FnMut(&mut TypeExpr)) {
+    for a in args {
+        if let GenericArg::Type(t) = a {
+            t.for_each_type(f);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct QualifiedTypeExpr {
-    /// Made from a bound `Trait<assoc: ..>`, whose `assoc` a supertrait may declare.
-    pub is_implied: bool,
     pub self_ty: Box<TypeExpr>,
     pub trait_path: Option<Vec<String>>,
     pub trait_args: Vec<GenericArg>,
@@ -854,13 +975,9 @@ pub struct ImplTraitTypeExpr {
     pub bounds: Vec<Vec<String>>,
     pub bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
-    /// The bounds of its associated types, `impl Trait<Item: Bound>`. They name the type
-    /// itself by [`OPAQUE_SELF`].
+    /// The bounds of its associated types, `impl Trait<Item: Bound>`.
     pub where_bounds: WhereBounds,
 }
-
-/// The path segment by which the bounds of an `impl Trait` type name that type.
-pub const OPAQUE_SELF: &str = "$self";
 
 /// The bounds that a where clause puts on types other than a parameter.
 #[derive(Debug, Clone, Default)]
@@ -883,41 +1000,6 @@ impl WhereBounds {
     pub fn is_empty(&self) -> bool {
         self.assocs.is_empty() && self.traits.is_empty()
     }
-
-    /// Adds the bounds of `ty` that [`Bounds`] lists.
-    pub fn add(&mut self, ty: &TypeExpr, bounds: Bounds) {
-        if let Some(fb) = bounds.fn_bound {
-            let sig = TypeExpr {
-                kind: TypeExprKind::ImplFn(Box::new(fb)),
-                span: ty.span,
-            };
-            let path = alloc::vec![String::from("$fn")];
-            self.traits
-                .push((ty.clone(), path, alloc::vec![GenericArg::Type(sig)]));
-        }
-        for path in bounds.traits {
-            if !bounds.trait_args.iter().any(|(p, _)| *p == path) {
-                self.traits.push((ty.clone(), path, Vec::new()));
-            }
-        }
-        for (path, args) in bounds.trait_args {
-            self.traits.push((ty.clone(), path, args));
-        }
-        for (path, name, bound) in bounds.assocs {
-            self.assocs.push((ty.clone(), path, name, bound));
-        }
-    }
-}
-
-/// The bounds after `:` or `impl`.
-#[derive(Debug, Clone, Default)]
-pub struct Bounds {
-    pub fn_bound: Option<FnBound>,
-    /// Every trait, with and without arguments.
-    pub traits: Vec<Vec<String>>,
-    /// The traits with arguments.
-    pub trait_args: Vec<(Vec<String>, Vec<GenericArg>)>,
-    pub assocs: Vec<(Vec<String>, String, TypeExpr)>,
 }
 
 #[derive(Debug, Clone)]
@@ -947,6 +1029,9 @@ pub enum TypeExprKind {
         inner: Box<TypeExpr>,
     },
     FnPtr(Box<FnPtrTypeExpr>),
+    Impl(Vec<Bound>),
+    Dyn(Vec<Bound>),
+    // The kinds in place of the two above that only the old type checker knows.
     ImplFn(Box<FnBound>),
     ImplTrait(Box<ImplTraitTypeExpr>),
     DynTrait(Box<DynTraitTypeExpr>),

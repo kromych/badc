@@ -4,14 +4,14 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::Sema;
 use super::super::constant::Queries;
-use super::super::generics::GenericFnId;
+use super::super::generics::{GenericFnId, GenericTypeId, GenericTypeKind};
+use super::super::{Sema, TraitId};
 use super::body::{Body, BodyDecl, BodyTypes};
 use super::defs::*;
-use super::ty::Args;
+use super::ty::{AdtId, Args};
 use crate::rust::ast::*;
-use crate::rust::diag::RustError;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 
 pub(crate) type Bodies = Queries<DefId, Rc<BodyTypes>>;
@@ -174,7 +174,8 @@ impl Sema {
     /// Checks every body that the crate being compiled declares, used or not, and evaluates its
     /// constants and statics.
     pub(crate) fn check_own_bodies(&mut self) -> Vec<RustError> {
-        let mut errors = self.check_own_aliases();
+        let mut errors = self.check_own_declarations();
+        errors.extend(self.check_own_aliases());
         for (def, mod_id) in self.all_bodies() {
             if self.modules[mod_id].crate_root != 0 {
                 continue;
@@ -187,6 +188,90 @@ impl Sema {
                 _ => self.body_types(id).map(|_| ()),
             };
             if let Err(e) = checked {
+                errors.push(e.or_at(self.item_name(def).1));
+            }
+        }
+        for e in self.check_type_constants() {
+            let is_same = |f: &RustError| (f.span, &f.message) == (e.span, &e.message);
+            if !errors.iter().any(is_same) {
+                errors.push(e);
+            }
+        }
+        errors
+    }
+
+    /// The errors in the types and bounds of this crate's items.
+    fn check_own_declarations(&mut self) -> Vec<RustError> {
+        let is_own = |s: &Self, mod_id: usize| s.modules[mod_id].crate_root == 0;
+        let mut errors = Vec::new();
+        let mut defs = Vec::new();
+        for i in 0..self.trait_impls.len() {
+            if is_own(self, self.trait_impls[i].mod_id) {
+                match self.trait_impl(i) {
+                    Ok(_) => {
+                        let items = 0..self.trait_impls[i].block.items.len() as u32;
+                        defs.extend(items.map(|k| Def::ImplItem(i, k)));
+                    }
+                    Err(e) => errors.push(e.or_at(self.trait_impls[i].block.span)),
+                }
+            }
+        }
+        for i in 0..self.generic_impls.len() {
+            if is_own(self, self.generic_impls[i].mod_id) {
+                match self.inherent_impl(i) {
+                    Ok(_) => {
+                        let items = 0..self.generic_impls[i].block.items.len() as u32;
+                        defs.extend(items.map(|k| Def::Inherent(i, k)));
+                    }
+                    Err(e) => errors.push(e.or_at(self.generic_impls[i].block.span)),
+                }
+            }
+        }
+        for i in 0..self.generic_types.len() {
+            let gid = GenericTypeId(i as u32);
+            let decl = &self.generic_types[i];
+            let (is_alias, span) = (matches!(decl.kind, GenericTypeKind::Alias(_)), decl.span);
+            if !is_own(self, decl.mod_id) {
+                continue;
+            }
+            match is_alias {
+                true => defs.push(Def::Alias(gid)),
+                false => {
+                    let checked = self.adt_info(AdtId::Generic(gid));
+                    errors.extend(checked.err().map(|e| e.or_at(span)));
+                }
+            }
+        }
+        for i in 0..self.traits.len() {
+            let tid = TraitId(i as u32);
+            let (decl, mod_id) = (Rc::clone(&self.traits[i].decl), self.traits[i].mod_id);
+            if !is_own(self, mod_id) {
+                continue;
+            }
+            for bound in decl.self_bounds() {
+                if let Bound::Trait(b) = bound
+                    && let Some(id) = self.resolve_trait_path(&b.path, mod_id)
+                    && self.collect_supertraits(id).contains(&tid)
+                {
+                    let message = alloc::format!(
+                        "cycle detected when computing the super clauses of `{}`",
+                        decl.name
+                    );
+                    errors.push(RustError::new(Phase::Sema, b.span, message));
+                }
+            }
+            match self.trait_info(tid) {
+                Ok(_) => {
+                    let items = decl.items.iter().enumerate();
+                    let items = items.filter(|(_, it)| !matches!(it, TraitItem::Type { .. }));
+                    defs.extend(items.map(|(k, _)| Def::Trait(tid, k as u32)));
+                }
+                Err(e) => errors.push(e.or_at(decl.span)),
+            }
+        }
+        for def in defs {
+            let id = self.def_id(def);
+            if let Err(e) = self.def_info(id) {
                 errors.push(e.or_at(self.item_name(def).1));
             }
         }
@@ -219,7 +304,7 @@ impl Sema {
             all.extend(items.map(|k| (Def::ImplItem(i, k), imp.mod_id)));
         }
         for (i, t) in self.traits.iter().enumerate() {
-            let id = super::super::TraitId(i as u32);
+            let id = TraitId(i as u32);
             let items = 0..t.decl.items.len() as u32;
             all.extend(items.map(|k| (Def::Trait(id, k), t.mod_id)));
         }

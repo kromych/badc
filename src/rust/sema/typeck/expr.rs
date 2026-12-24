@@ -698,9 +698,8 @@ impl Checker<'_> {
     fn method_call(&mut self, key: Key, m: &MethodCallExpr, exp: Expect) -> Res<Ty> {
         let recv = self.expr(&m.receiver, Expect::None)?;
         let Some((found, adjust, _)) = self.find_method(recv, &m.method)? else {
-            let ty = self.show(recv);
-            let msg = alloc::format!("no method named `{}` found for type `{ty}`", m.method);
-            return self.err(msg);
+            self.span = m.span;
+            return self.not_found("method", &m.method, recv);
         };
         let def = found.def;
         self.complete_assoc(def, &found.args, &m.ty_args)?;

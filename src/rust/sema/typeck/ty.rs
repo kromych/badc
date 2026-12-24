@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::super::TraitId;
+use super::super::constant::ExprId;
 use super::super::generics::GenericTypeId;
 use super::defs::DefId;
 use crate::rust::ast::FnKind;
@@ -34,6 +35,11 @@ pub(crate) enum Const {
     Value(i128),
     Param(u32, Symbol),
     Var(u32),
+    /// An expression in a declaration, until something normalizes the type. The declaration can
+    /// be needed to evaluate it.
+    Expr(ExprId),
+    /// An expression without a value.
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +106,7 @@ pub(crate) enum TyKind {
 
 pub(crate) const HAS_VAR: u8 = 1;
 pub(crate) const HAS_PARAM: u8 = 2;
+/// Projections, and constants that are not evaluated yet.
 pub(crate) const HAS_PROJ: u8 = 4;
 /// Closures and coroutines, which only an instance makes concrete.
 pub(crate) const HAS_LOCAL: u8 = 8;
@@ -397,6 +404,8 @@ fn const_flags(c: Const) -> u8 {
         Const::Value(_) => 0,
         Const::Param(..) => HAS_PARAM,
         Const::Var(_) => HAS_VAR,
+        Const::Expr(_) => HAS_PROJ,
+        Const::Error => HAS_ERROR,
     }
 }
 
@@ -537,7 +546,8 @@ impl TyTable {
         match c {
             Const::Value(v) => alloc::format!("{v}"),
             Const::Param(_, n) => String::from(self.name(n)),
-            Const::Var(_) => String::from("_"),
+            Const::Var(_) | Const::Expr(_) => String::from("_"),
+            Const::Error => String::from("{error}"),
         }
     }
 

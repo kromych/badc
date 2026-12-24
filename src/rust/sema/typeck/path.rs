@@ -368,6 +368,7 @@ impl Checker<'_> {
             && types.resolve_type_path(owner, mod_id, None).is_none()
             && types.resolve_generic_type_path(owner, mod_id).is_none()
             && let Some(trait_id) = types.resolve_trait_path(owner, mod_id)
+            && types.trait_item(trait_id, name).is_some()
         {
             let self_ty = self.fresh();
             let args = self.lower_with(|l| {
@@ -375,7 +376,7 @@ impl Checker<'_> {
                 l.trait_args(trait_id, self_ty, owner_args)
             })?;
             let tr = TraitRef { trait_id, args };
-            let found = self.trait_assoc(&tr, name)?;
+            let found = self.trait_assoc(&tr, name);
             return self.assoc_value(found, self_ty, name, own);
         }
         let ty = self.type_path(owner, owner_args, span)?;
@@ -402,7 +403,7 @@ impl Checker<'_> {
         name: &str,
         own: &[GenericArg],
     ) -> Res<(Value, Ty)> {
-        let ty = self.known(ty)?;
+        let ty = self.structural(ty)?;
         if let Some((adt, i, mut args)) = self.variant_of(ty, name)? {
             // `Enum::Variant::<Args>` gives the arguments of the enum.
             if !own.is_empty() {
@@ -410,7 +411,15 @@ impl Checker<'_> {
             }
             return self.ctor(adt, i, args);
         }
+        // An error is at the name, unless arguments follow it.
+        let path = self.span;
+        if own.is_empty() {
+            self.span = path.end_of(name.len());
+        }
         let found = self.find_assoc(ty, name)?;
+        if found.is_some() {
+            self.span = path;
+        }
         self.assoc_value(found, ty, name, own)
     }
 
@@ -432,8 +441,13 @@ impl Checker<'_> {
         own: &[GenericArg],
     ) -> Res<(Value, Ty)> {
         let Some(Assoc { def, args }) = found else {
-            let ty = self.show(ty);
-            return self.err(alloc::format!("no associated item `{name}` for `{ty}`"));
+            let what = match self.kind(ty) {
+                TyKind::Adt(id, _) if self.sema.adt_info(id)?.kind == AdtKind::Enum => {
+                    "variant, associated function, or constant"
+                }
+                _ => "associated function or constant",
+            };
+            return self.not_found(what, name, ty);
         };
         if !self.sema.is_constant(def) {
             self.complete_assoc(def, &args, own)?;
@@ -450,6 +464,55 @@ impl Checker<'_> {
         Ok((Value::Const(def, args), ty))
     }
 
+    /// The error that the type `ty` has no `name`, which is `what`.
+    pub(super) fn not_found<T>(&mut self, what: &str, name: &str, ty: Ty) -> Res<T> {
+        let kind = self.kind_of_ty(ty)?;
+        let ty = self.show(ty);
+        self.err(alloc::format!(
+            "no {what} named `{name}` found for {kind} `{ty}` in the current scope"
+        ))
+    }
+
+    /// What messages call the kind of the type `ty`.
+    fn kind_of_ty(&mut self, ty: Ty) -> Res<&'static str> {
+        Ok(match self.kind(ty) {
+            TyKind::Never
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Str
+            | TyKind::Var(_)
+            | TyKind::Error => "type",
+            TyKind::Tuple(ts) if ts.is_empty() => "unit type",
+            TyKind::Tuple(_) => "tuple",
+            TyKind::Adt(id, _) => match self.sema.adt_info(id)?.kind {
+                AdtKind::Struct => "struct",
+                AdtKind::Enum => "enum",
+                AdtKind::Union => "union",
+            },
+            TyKind::Array(..) => "array",
+            TyKind::Slice(_) => "slice",
+            TyKind::Ptr(..) => "raw pointer",
+            TyKind::Ref(true, _) => "mutable reference",
+            TyKind::Ref(false, _) => "reference",
+            TyKind::FnDef(def, _) => match self.sema.def(def) {
+                Def::Ctor(adt, _) if self.sema.adt_info(adt)?.kind == AdtKind::Enum => {
+                    "enum constructor"
+                }
+                Def::Ctor(..) => "struct constructor",
+                _ => "fn item",
+            },
+            TyKind::FnPtr(_) => "fn pointer",
+            TyKind::Dyn(_) => "trait object",
+            TyKind::Closure(..) => "closure",
+            TyKind::Coroutine(..) => "`async` block",
+            TyKind::Proj(..) => "associated type",
+            TyKind::Opaque(..) => "opaque type",
+            TyKind::Param(..) => "type parameter",
+        })
+    }
+
     /// `<Type as Trait>::item` or `<Type>::item`.
     pub(super) fn qualified_path(&mut self, q: &QualifiedPathExpr, span: Span) -> Res<(Value, Ty)> {
         let ty = self.lower_ty(&q.self_ty)?;
@@ -461,7 +524,16 @@ impl Checker<'_> {
             let args = l.trait_args(trait_id, ty, &q.trait_args)?;
             Ok(TraitRef { trait_id, args })
         })?;
-        let found = self.trait_assoc(&tr, &q.item)?;
+        if self.sema.trait_item(tr.trait_id, &q.item).is_none() {
+            let (item, name) = (&q.item, path.last().map_or("", |s| s.as_str()));
+            if q.ty_args.is_empty() {
+                self.span = self.span.end_of(item.len());
+            }
+            return self.err(alloc::format!(
+                "cannot find method or associated constant `{item}` in trait `{name}`"
+            ));
+        }
+        let found = self.trait_assoc(&tr, &q.item);
         self.assoc_value(found, ty, &q.item, &q.ty_args)
     }
 

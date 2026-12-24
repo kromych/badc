@@ -187,7 +187,7 @@ impl Sema {
                 if let Some(k) = fn_named(items, method_name) {
                     (Def::ImplItem(*impl_idx, k), args)
                 } else {
-                    let Some(info) = self.trait_impl(*impl_idx) else {
+                    let Ok(info) = self.trait_impl(*impl_idx) else {
                         return missing(self);
                     };
                     let Some(tr) = &info.trait_ref else {

@@ -233,6 +233,43 @@ fn the_jit_links_a_bundled_module_once_with_objects_that_carry_it() {
     assert_eq!((out.status.code(), text.as_str()), EXPECTED, "{err}");
 }
 
+/// The linked JIT exports the shared image's code and data. The bundled
+/// members coalesce within that image and belong to its own runtime.
+#[test]
+fn shared_images_export_the_user_modules_and_keep_their_bundled_state_private() {
+    let dir = units("link_once_shared");
+    for target in ["linux-aarch64", "linux-x64"] {
+        let out = badc(
+            &dir,
+            &[
+                &format!("--target={target}"),
+                "--m2-dialect=iso",
+                "--shared",
+                "--export-all",
+                "--export-data",
+                "a.mod",
+                "b.mod",
+                "-o",
+                "lib.so",
+            ],
+        );
+        ok(&out, target);
+        let bytes = std::fs::read(dir.path.join("lib.so")).unwrap();
+        let lib = badc::parse_shared_library(&bytes).unwrap();
+        for name in ["a__Hello", "a__entry", "b__Done"] {
+            assert!(lib.exports.contains(name), "{target}: missing {name}");
+        }
+        for name in [
+            "STextIO__WriteString",
+            "InOut__Done",
+            "InOut____inited",
+            "__badc_m2_active",
+        ] {
+            assert!(!lib.exports.contains(name), "{target}: exported {name}");
+        }
+    }
+}
+
 /// A user's module with a bundled module's name, compiled apart, still
 /// conflicts with the bundled copy another object carries.
 #[test]

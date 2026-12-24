@@ -334,9 +334,10 @@ END Cyc.\n";
     assert_eq!(pv.value, "NULL");
     let zv = find_var(&vars.globals, "Cyc.z");
     assert_eq!(zv.value, "[]");
-    assert!(
-        vars.globals.iter().all(|g| !g.name.starts_with("__M2")),
-        "internal __M2 stdlib globals leaked: {:?}",
+    assert_eq!(
+        vars.globals.len(),
+        2,
+        "only the two declared globals should be visible: {:?}",
         vars.globals
     );
 }

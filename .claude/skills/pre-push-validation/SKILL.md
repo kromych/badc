@@ -63,7 +63,8 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
   * the opt-in language frontends (`modula2`, `hare`, `c3`, `zig`, `fortran`,
     outside `full`), as CI's `frontends` job runs them: badc built with `full`
     and all five into `target/frontends`, beside the `full` binary, and the
-    frontends' unit tests (`--lib -- m2:: hare:: c3:: zig:: fortran::`) and
+    frontends' unit tests and shared debugger and Wasm checks
+    (`--lib -- m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_`) and
     CLI tests (`cli_modula2`, `cli_hare_smoke`, `cli_c3`, `cli_zig`,
     `cli_fortran`, `cli_wasm_frontends`, `cli_variadic_calls`) against it,
     on every lane; the Wasm runs in `cli_wasm_frontends` need node and

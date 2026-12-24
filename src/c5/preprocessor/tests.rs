@@ -4627,6 +4627,7 @@ fn builtin_calls_take_the_prototype_they_spell() {
                          typedef __WCHAR_TYPE__ wchar_t;\n\
                          typedef __WINT_TYPE__ wint_t;\n\
                          typedef __builtin_va_list va_list;\n\
+                         static va_list ap;\n\
                          typedef int pid_t;\n\
                          typedef void FILE;\n";
     for target in [
@@ -4641,13 +4642,15 @@ fn builtin_calls_take_the_prototype_they_spell() {
             let open = proto.find('(').expect("a parameter list");
             let params = &proto[open + 1..proto.len() - 1];
             let fixed = params.split(", ").filter(|p| !matches!(*p, "void" | "..."));
-            let zeros: Vec<&str> = fixed.map(|_| "0").collect();
+            let args: Vec<&str> = fixed
+                .map(|p| if p == "va_list" { "ap" } else { "0" })
+                .collect();
             let spelled = proto.replace("struct tm", "void");
             let (ret, list) = spelled.split_at(spelled.find('(').expect("a parameter list"));
             src += &format!(
                 "void call_{name}(void) {{ if (0) __builtin_{name}({}); }}\n\
                  {ret} spelled_{name}{list};\n",
-                zeros.join(", ")
+                args.join(", ")
             );
         }
         let opts = CompileOptions::default()

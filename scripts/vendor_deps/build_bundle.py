@@ -438,7 +438,7 @@ SOURCES = [
         sha_kind="git",
     ),
     # Distribution kernel configurations, one per (distribution, architecture)
-    # cloud image pinned in demos/linux/packages.py. They are not published
+    # cloud image pinned in demos/linux/package_common.py. They are not published
     # anywhere upstream: each is /boot/config-$(uname -r) taken out of the
     # booted image, so the image digest is what pins them and the file's own
     # sha256 is what names the asset. The version field is empty because the

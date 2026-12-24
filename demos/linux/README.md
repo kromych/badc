@@ -870,7 +870,7 @@ on aarch64 are covered. qemu's `megasas` model rejects every pass-through frame
 that carries no scatter-gather entry (`megasas_map_sgl`), so the TEST UNIT READY
 the sd driver issues at probe returns `Hardware Error` /
 `Internal target failure` -- measured identical with a gcc-built `megaraid_sas`
-swapped into the same boot. `MODEL_SENSE` in `packages.py` records that answer:
+swapped into the same boot. `MODEL_SENSE` in `package_common.py` records that answer:
 the scans report those lines for the model's SCSI host and assert nothing on
 them, and the drive rides with `write-cache=off` so the filesystem issues no
 SYNCHRONIZE CACHE, which the same rejection fails.
@@ -955,7 +955,7 @@ cloud image is, and caches it under `.cache/configs`; the asset is named
 image and copies `/boot/config-$(uname -r)` out of it, which is the one source
 that cannot drift from the kernel the distribution ships. It is how the asset
 is refreshed when an image pin moves -- run it, then add the new digest to
-`DISTROS` in `packages.py` and to `scripts/vendor_deps/build_bundle.py`, and
+`DISTROS` in `package_common.py` and to `scripts/vendor_deps/build_bundle.py`, and
 publish. A package build itself boots no VM to read a config.
 
 `--config <path>` names an ad-hoc file, and without `--config` the tree's own

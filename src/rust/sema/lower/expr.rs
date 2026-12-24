@@ -42,13 +42,7 @@ impl Lowerer<'_> {
                     HirExprKind::Block { label_id, block }
                 }
             },
-            ExprKind::ConstBlock(b) => {
-                let value = self.block_expr(b, ty)?;
-                return Ok(match self.sema.eval_hir_const(&value) {
-                    Some(cv) => self.sema.const_val_to_hir(&cv, ty, span),
-                    None => value,
-                });
-            }
+            ExprKind::ConstBlock(b) => return self.const_block(b, ty, span),
             ExprKind::If {
                 cond,
                 then_blk,
@@ -139,7 +133,10 @@ impl Lowerer<'_> {
                 return self.compound_assign(e, *op, lhs, rhs);
             }
             ExprKind::Cast { expr, .. } => {
-                let v = self.expr(expr)?;
+                let v = match self.named_discriminant(expr)? {
+                    Some(v) => v,
+                    None => self.expr(expr)?,
+                };
                 return Ok(HirExpr {
                     span,
                     ..self.cast_to(v, ty)?
@@ -308,6 +305,41 @@ impl Lowerer<'_> {
     }
 
     /// The block, whose tail is coerced to the type `to`.
+    fn const_block(&mut self, b: &Block, ty: TypeId, span: Span) -> Res<HirExpr> {
+        let outer = core::mem::take(&mut self.sema.const_eval_touched_async);
+        self.sema.constants.enter(span)?;
+        self.frames.push(Frame::new(ty));
+        let value = self.block_expr(b, ty);
+        let locals = self.frames.pop().map(|f| f.locals).unwrap_or_default();
+        let value = value.and_then(|value| self.sema.interpret(&locals.0, &value));
+        self.sema.constants.leave();
+        let is_late = core::mem::replace(&mut self.sema.const_eval_touched_async, outer);
+        let value = value.map_err(|e| e.or_at(span))?;
+        if is_late && !self.sema.async_layouts_finalized {
+            // The layouts of `async` blocks are known at run time.
+            return self.block_expr(b, ty);
+        }
+        Ok(self.sema.const_val_to_hir(&value, ty, span))
+    }
+
+    /// The discriminant of the variant that the path `e` names. It does not depend on the
+    /// layout of the enum, whose other discriminants can depend on it.
+    fn named_discriminant(&mut self, e: &Expr) -> Res<Option<HirExpr>> {
+        let key = expr_key(e);
+        let (Some(&Value::Unit(_, index)), Some(&ty)) =
+            (self.types.values.get(&key), self.types.exprs.get(&key))
+        else {
+            return Ok(None);
+        };
+        let ty = self.sema.instance_ty(ty, &self.args)?;
+        let id = self.sema.type_id_of(ty)?;
+        let Some(ty) = self.sema.declaration(id).map(|d| d.discriminant_ty()) else {
+            return Ok(None);
+        };
+        let value = self.sema.discriminant(id, index as usize)?;
+        Ok(Some(HirExpr::int(value, ty, e.span)))
+    }
+
     pub(super) fn block(&mut self, b: &Block, to: TypeId) -> Res<HirBlock> {
         let outer = self.mods.len();
         let mod_id = self.sema.block_scope(self.mod_id(), b);
@@ -509,8 +541,12 @@ impl Lowerer<'_> {
         if !self.is_scalar(v.ty) {
             return self.call_operator(e, alloc::vec![v]);
         }
+        // `-128i8` is a number. The negation of another expression can overflow.
+        let is_literal = matches!(x.kind, ExprKind::IntLit { .. });
         let kind = match (op, v.kind) {
-            (UnaryOp::Neg, HirExprKind::IntLit(v)) => HirExprKind::IntLit(v.wrapping_neg()),
+            (UnaryOp::Neg, HirExprKind::IntLit(v)) if is_literal => {
+                HirExprKind::IntLit(v.wrapping_neg())
+            }
             (UnaryOp::Neg, HirExprKind::FloatLit(v)) => HirExprKind::FloatLit(-v),
             (_, kind) => {
                 let expr = Box::new(HirExpr { kind, ..v });
@@ -699,14 +735,12 @@ impl Lowerer<'_> {
 
     /// The default value of the field `i` of the struct or variant.
     fn default_field(&mut self, ty: TypeId, variant: usize, i: usize, span: Span) -> Res<HirExpr> {
-        let field = &self.sema.struct_fields(ty, variant)[i];
-        let field_ty = field.ty;
-        let Some((value, mod_id)) = self.sema.field_default(ty, variant, &field.name) else {
-            return self.err(span, alloc::format!("missing the field `{}`", field.name));
+        let value = self.sema.default_value(ty, variant, i);
+        let Some((value, field_ty)) = value.map_err(|e| e.or_at(span))? else {
+            let name = &self.sema.struct_fields(ty, variant)[i].name;
+            return self.err(span, alloc::format!("missing the field `{name}`"));
         };
-        let sema = &mut self.sema;
-        let (cv, _) = sema.eval_const_expr(&value, Some(field_ty), mod_id, Some(ty))?;
-        Ok(self.sema.const_val_to_hir(&cv, field_ty, span))
+        Ok(self.sema.const_val_to_hir(&value, field_ty, span))
     }
 
     /// The pattern of the variant `name` of the enum `ty`.

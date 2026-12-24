@@ -90,7 +90,7 @@ pub mod collections {
         }
 
         impl<K, V, S> HashMap<K, V, S> {
-            pub fn with_hasher(hash_builder: S) -> HashMap<K, V, S> {
+            pub const fn with_hasher(hash_builder: S) -> HashMap<K, V, S> {
                 HashMap {
                     entries: Vec::new(),
                     hashes: Vec::new(),
@@ -1059,7 +1059,7 @@ pub mod collections {
         }
 
         impl<T, S> HashSet<T, S> {
-            pub fn with_hasher(hasher: S) -> HashSet<T, S> {
+            pub const fn with_hasher(hasher: S) -> HashSet<T, S> {
                 HashSet {
                     map: super::hash_map::HashMap::with_hasher(hasher),
                 }

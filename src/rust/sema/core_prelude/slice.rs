@@ -20,12 +20,12 @@ pub mod slice {
     }
 
     #[inline]
-    pub fn from_ref<T>(s: &T) -> &[T] {
+    pub const fn from_ref<T>(s: &T) -> &[T] {
         unsafe { from_raw_parts(s as *const T, 1) }
     }
 
     #[inline]
-    pub fn from_mut<T>(s: &mut T) -> &mut [T] {
+    pub const fn from_mut<T>(s: &mut T) -> &mut [T] {
         unsafe { from_raw_parts_mut(s as *mut T, 1) }
     }
 
@@ -702,7 +702,7 @@ pub mod slice {
         select_nth_unstable_by(s, index, |a, b| f(a).cmp(&f(b)))
     }
 
-    pub fn swap<T>(s: &mut [T], a: usize, b: usize) {
+    pub const fn swap<T>(s: &mut [T], a: usize, b: usize) {
         let a: *mut T = &mut s[a];
         let b: *mut T = &mut s[b];
         unsafe { crate::ptr::swap(a, b); }

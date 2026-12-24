@@ -325,7 +325,7 @@ pub mod fmt {
         }
 
         #[inline]
-        pub fn as_str(&self) -> Option<&'static str> {
+        pub const fn as_str(&self) -> Option<&'static str> {
             let bits = self.args.addr();
             if bits & 1 == 0 {
                 return None;

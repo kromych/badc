@@ -9,7 +9,9 @@ mod builtin_methods;
 mod closures;
 mod collect;
 mod const_eval;
+mod constant;
 pub(crate) mod core_prelude;
+mod declare;
 mod derive;
 mod drops;
 mod duplicates;
@@ -17,6 +19,7 @@ mod entry;
 pub(crate) mod exhaustiveness;
 pub(crate) mod generics;
 pub(crate) mod infer_cx;
+mod interpret;
 mod lower;
 mod promote;
 mod resolve;
@@ -124,6 +127,7 @@ pub(crate) struct ModuleScope {
     pub is_transparent_scope: bool,
     pub submodules: HashMap<String, usize>,
     pub types: HashMap<String, TypeId>,
+    pub const_items: HashMap<String, constant::ConstId>,
     pub consts: HashMap<String, (ConstVal, TypeId)>,
     pub statics: HashMap<String, (GlobalId, TypeId)>,
     pub fns: HashMap<String, FnId>,
@@ -154,6 +158,7 @@ impl ModuleScope {
             + self.fns.len()
             + self.extern_fns.len()
             + self.consts.len()
+            + self.const_items.len()
             + self.statics.len()
             + self.enum_variants.len()
             + self.generic_types.len()
@@ -535,7 +540,13 @@ pub(crate) struct Sema {
     pub(crate) layouts_resolved: bool,
 
     /// The structs, unions, and enums without parameters whose fields are not known yet.
-    pending_types: Vec<TypeId>,
+    pending_types: BTreeSet<TypeId>,
+    pub(crate) constants: constant::Constants,
+    /// The values of the discriminants that enums declare, by the indices of the variants.
+    discriminants: constant::Queries<(TypeId, usize), i128>,
+    /// The declarations of the extern functions, by their ids.
+    pub(crate) extern_decls: Vec<(usize, Rc<FnDecl>)>,
+    roles: Vec<(generics::GenericFnId, declare::Role)>,
     pending_aliases: Vec<PendingTypeAlias>,
     pub(super) pending_alias_names: BTreeSet<(usize, String)>,
     pub(super) pending_use_names: BTreeSet<(usize, String)>,
@@ -710,7 +721,11 @@ impl Sema {
             drop_glue_cache: HashMap::new(),
             drop_glue_fn_ids: HashSet::new(),
             layouts_resolved: false,
-            pending_types: Vec::new(),
+            pending_types: BTreeSet::new(),
+            constants: constant::Constants::default(),
+            discriminants: HashMap::new(),
+            extern_decls: Vec::new(),
+            roles: Vec::new(),
             pending_aliases: Vec::new(),
             pending_alias_names: BTreeSet::new(),
             pending_use_names: BTreeSet::new(),
@@ -1368,6 +1383,13 @@ impl Sema {
             self.collect_module_items(root, &items);
         }
         self.log_phase("collect");
+        if super::next() {
+            self.declare_program();
+            return match self.errors.is_empty() {
+                true => Ok(()),
+                false => Err(core::mem::take(&mut self.errors)),
+            };
+        }
 
         // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
         self.resolve_uses();
@@ -2355,8 +2377,8 @@ impl Sema {
     pub(crate) fn check_fn_instance(&mut self, pf: PendingFn) -> Result<HirFn, RustError> {
         let span = pf.decl.span;
         let instance = pf.subst.clone().map(|s| (pf.decl.name.clone(), s));
-        let checked = if crate::rust::next() {
-            self.lower_fn(pf)
+        let checked = if let Some(key) = &pf.instance {
+            self.lower_fn(pf.fn_id, key)
         } else {
             if let Some((_, s)) = &instance {
                 self.push_subst(s.clone());
@@ -2558,7 +2580,9 @@ impl Sema {
         self.deferred_async_consts = Vec::new();
         self.deferred_async_const_cache = BTreeMap::new();
         self.pending_derives = Vec::new();
-        self.pending_types = Vec::new();
+        self.pending_types = BTreeSet::new();
+        self.constants = constant::Constants::default();
+        self.extern_decls = Vec::new();
         self.pending_aliases = Vec::new();
         self.pending_alias_names = BTreeSet::new();
         self.pending_use_names = BTreeSet::new();

@@ -3190,7 +3190,9 @@ impl Sema {
         const_name: &str,
     ) -> Option<(TypeExpr, Expr, usize)> {
         if let Some((ty, init)) = imp.block.items.iter().find_map(|it| match &it.kind {
-            ItemKind::Const(c) if c.name == const_name => Some((c.ty.clone(), c.init.clone())),
+            ItemKind::Const(c) if c.name == const_name => {
+                Some((c.ty.clone(), Expr::clone(&c.init)))
+            }
             _ => None,
         }) {
             return Some((ty, init, imp.mod_id));
@@ -3203,7 +3205,7 @@ impl Sema {
                     ty,
                     default: Some(init),
                     ..
-                } if name == const_name => Some((ty.clone(), init.clone())),
+                } if name == const_name => Some((ty.clone(), Expr::clone(init))),
                 _ => None,
             }) {
                 return Some((ty, init, tr.mod_id));

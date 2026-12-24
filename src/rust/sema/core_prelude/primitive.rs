@@ -8,6 +8,7 @@ mod __primitive {
     macro_rules! integers {
         ($($t:ident $bytes:literal)*) => {$(
             impl $t {
+                pub const BITS: u32 = $bytes * 8;
                 #[rustc_intrinsic]
                 pub const fn wrapping_add(self, rhs: $t) -> $t;
                 #[rustc_intrinsic]
@@ -79,6 +80,8 @@ mod __primitive {
     macro_rules! unsigned {
         ($($t:ident)*) => {$(
             impl $t {
+                pub const MIN: $t = 0;
+                pub const MAX: $t = !0;
                 pub const fn bit_width(self) -> u32 {
                     $t::BITS - self.leading_zeros()
                 }
@@ -93,6 +96,8 @@ mod __primitive {
     macro_rules! signed {
         ($($t:ident)*) => {$(
             impl $t {
+                pub const MIN: $t = 1 << ($t::BITS - 1);
+                pub const MAX: $t = !$t::MIN;
                 #[inline]
                 pub const unsafe fn unchecked_neg(self) -> $t {
                     self.wrapping_neg()
@@ -106,6 +111,11 @@ mod __primitive {
         ($($t:ident $bits:ident $signed:ident $bytes:literal, $sign:literal $exponent:literal
             $degrees:literal, { $($method:ident($($arg:ident)?) = $c:ident;)* })*) => {$(
             impl $t {
+                pub const RADIX: u32 = 2;
+                pub const NAN: $t = 0.0 / 0.0;
+                pub const INFINITY: $t = 1.0 / 0.0;
+                pub const NEG_INFINITY: $t = -1.0 / 0.0;
+                pub const MIN: $t = -$t::MAX;
                 pub const SIGN_MASK: $bits = $sign;
                 pub const EXPONENT_MASK: $bits = $exponent;
                 pub const MANTISSA_MASK: $bits = !($sign | $exponent);
@@ -383,7 +393,16 @@ mod __primitive {
         }
     }
     impl f32 {
-        pub fn mul_add(self, a: f32, b: f32) -> f32 {
+        pub const MANTISSA_DIGITS: u32 = 24;
+        pub const DIGITS: u32 = 6;
+        pub const EPSILON: f32 = 1.19209290e-07;
+        pub const MIN_POSITIVE: f32 = 1.17549435e-38;
+        pub const MAX: f32 = 3.40282347e+38;
+        pub const MIN_EXP: i32 = -125;
+        pub const MAX_EXP: i32 = 128;
+        pub const MIN_10_EXP: i32 = -37;
+        pub const MAX_10_EXP: i32 = 38;
+        pub const fn mul_add(self, a: f32, b: f32) -> f32 {
             crate::__fmath::fmaf(self, a, b)
         }
         pub const fn midpoint(self, other: f32) -> f32 {
@@ -391,7 +410,16 @@ mod __primitive {
         }
     }
     impl f64 {
-        pub fn mul_add(self, a: f64, b: f64) -> f64 {
+        pub const MANTISSA_DIGITS: u32 = 53;
+        pub const DIGITS: u32 = 15;
+        pub const EPSILON: f64 = 2.2204460492503131e-16;
+        pub const MIN_POSITIVE: f64 = 2.2250738585072014e-308;
+        pub const MAX: f64 = 1.7976931348623157e+308;
+        pub const MIN_EXP: i32 = -1021;
+        pub const MAX_EXP: i32 = 1024;
+        pub const MIN_10_EXP: i32 = -307;
+        pub const MAX_10_EXP: i32 = 308;
+        pub const fn mul_add(self, a: f64, b: f64) -> f64 {
             crate::__fmath::fma(self, a, b)
         }
         pub const fn midpoint(self, other: f64) -> f64 {

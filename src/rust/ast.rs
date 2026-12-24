@@ -286,8 +286,9 @@ pub enum AttrMeta {
     Int(i64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Vis {
+    #[default]
     Private,
     Pub,
     PubCrate,
@@ -660,7 +661,7 @@ pub struct UnionDecl {
 pub struct ConstDecl {
     pub name: String,
     pub ty: TypeExpr,
-    pub init: Expr,
+    pub init: alloc::rc::Rc<Expr>,
     pub span: Span,
 }
 
@@ -669,7 +670,7 @@ pub struct StaticDecl {
     pub name: String,
     pub is_mut: bool,
     pub ty: TypeExpr,
-    pub init: Option<Expr>,
+    pub init: Option<alloc::rc::Rc<Expr>>,
     pub span: Span,
 }
 
@@ -713,7 +714,7 @@ pub enum TraitItem {
     Const {
         name: String,
         ty: TypeExpr,
-        default: Option<Expr>,
+        default: Option<alloc::rc::Rc<Expr>>,
         span: Span,
     },
 }

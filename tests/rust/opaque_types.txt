@@ -1,0 +1,56 @@
+== a generic alias and its inverse
+#![feature(type_alias_impl_trait)]
+pub trait Erasable: Copy { type Storage: Copy; fn into(self) -> Self::Storage; fn from(s: Self::Storage) -> Self; }
+impl Erasable for u8 { type Storage = [u8; 1]; fn into(self) -> [u8; 1] { [self] } fn from(s: [u8; 1]) -> u8 { s[0] } }
+impl Erasable for char { type Storage = u32; fn into(self) -> u32 { self as u32 } fn from(s: u32) -> char { char::from_u32(s).unwrap() } }
+#[derive(Copy, Clone)] pub struct Data<T> { data: T }
+pub type Erased<T: Erasable> = impl Copy;
+#[define_opaque(Erased)] pub fn erase<T: Erasable>(value: T) -> Erased<T> { Data { data: value.into() } }
+#[define_opaque(Erased)] pub fn restore<T: Erasable>(value: Erased<T>) -> T { let value: Data<T::Storage> = value; T::from(value.data) }
+fn main() {
+    let (a, b) = (erase(7u8), erase('x')); let c = b;
+    println!("{} {} {} {} {}", restore::<u8>(a), restore::<char>(b), restore::<char>(c), size_of::<Erased<u8>>(), size_of::<Erased<char>>());
+}
+-- prints
+7 x x 1 4
+== an associated type
+#![feature(impl_trait_in_assoc_type)]
+struct Countdown(u32);
+impl IntoIterator for Countdown {
+    type Item = u32; type IntoIter = impl Iterator<Item = u32>;
+    fn into_iter(self) -> Self::IntoIter { let n = self.0; (0..n).map(move |i| n - i) }
+}
+trait Make { type Out<T: Clone>; fn make<T: Clone>(&self, t: T) -> Self::Out<T>; fn len(&self) -> usize { 1 } }
+impl Make for usize { type Out<T: Clone> = impl ExactSizeIterator<Item = T>; fn len(&self) -> usize { *self } fn make<T: Clone>(&self, t: T) -> Self::Out<T> { std::iter::repeat_n(t, self.len()) } }
+fn main() {
+    println!("{:?}", Countdown(3).into_iter().collect::<Vec<_>>());
+    for i in Countdown(2) { print!("{i} "); }
+    println!("{} {:?}", 4usize.make('a').len(), 2usize.make("b").collect::<String>());
+}
+-- prints
+[3, 2, 1]
+2 1 4 "bb"
+== an alias that no function defines
+#![feature(type_alias_impl_trait)]
+type Lost = impl Copy;
+fn f(x: Lost) -> Lost { x }
+fn main() { let _ = f; }
+-- error
+2:13 unconstrained opaque type
+== an alias that functions define
+#![feature(type_alias_impl_trait)]
+mod helper {
+    pub type Numbers<'a> = impl DoubleEndedIterator<Item = u32> + 'a;
+    #[define_opaque(Numbers)] pub fn all(v: &[u32], last: Option<u32>) -> Numbers<'_> { v.iter().copied().chain(last) }
+    #[define_opaque(Numbers)] pub fn none(v: &[u32]) -> Numbers<'_> { v[..0].iter().copied().chain(None) }
+    pub struct Holder<'a> { pub inner: Numbers<'a> }
+    pub fn hold(v: &[u32]) -> Holder<'_> { Holder { inner: all(v, None) } }
+}
+fn main() {
+    let v = [1, 2, 3];
+    println!("{:?} {}", helper::all(&v, Some(9)).rev().collect::<Vec<_>>(), helper::none(&v).count());
+    println!("{}", helper::hold(&v).inner.sum::<u32>());
+}
+-- prints
+[9, 3, 2, 1] 0
+6

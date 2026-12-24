@@ -9,10 +9,10 @@ pub mod str {
     }
 
     impl Utf8Error {
-        pub fn valid_up_to(&self) -> usize {
+        pub const fn valid_up_to(&self) -> usize {
             self.valid_up_to
         }
-        pub fn error_len(&self) -> Option<usize> {
+        pub const fn error_len(&self) -> Option<usize> {
             Option::Some(1)
         }
     }
@@ -25,15 +25,15 @@ pub mod str {
 
     impl crate::error::Error for Utf8Error {}
 
-    pub unsafe fn from_utf8_unchecked(v: &[u8]) -> &str {
+    pub const unsafe fn from_utf8_unchecked(v: &[u8]) -> &str {
         unsafe { *(&v as *const &[u8] as *const &str) }
     }
 
-    pub unsafe fn from_utf8_unchecked_mut(mut v: &mut [u8]) -> &mut str {
+    pub const unsafe fn from_utf8_unchecked_mut(mut v: &mut [u8]) -> &mut str {
         unsafe { *(&mut v as *mut &mut [u8] as *mut &mut str) }
     }
 
-    pub fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
+    pub const fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
         let len = v.len();
         let ptr = v.as_ptr() as usize;
         let mut i: usize = 0;
@@ -107,7 +107,7 @@ pub mod str {
         Result::Ok(unsafe { from_utf8_unchecked(v) })
     }
 
-    pub fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> {
+    pub const fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> {
         match from_utf8(v) {
             Result::Ok(_) => Result::Ok(unsafe { from_utf8_unchecked_mut(v) }),
             Result::Err(e) => Result::Err(e),
@@ -1910,7 +1910,7 @@ pub mod str {
         out
     }
 
-    pub fn replace(s: &str, from: &str, to: &str) -> crate::string::String {
+    pub const fn replace(s: &str, from: &str, to: &str) -> crate::string::String {
         let mut out = crate::string::String::new();
         if from.len() == 0 {
             out.push_str(s);

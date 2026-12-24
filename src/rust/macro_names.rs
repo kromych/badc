@@ -5,7 +5,7 @@
 //! name belongs to a module. A single name is looked up in textual scope, in the module it is
 //! used in, among the macros of `#[macro_use]` crates, and in the standard prelude.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -13,7 +13,7 @@ use core::cell::RefCell;
 
 use super::ast::{UseTree, Vis};
 use super::diag::RustError;
-use super::hygiene::{Context, Contexts};
+use super::hygiene::{Context, Contexts, MacroId};
 use super::macros::{MacroDef, parse_macro_items};
 use super::span::SourceMap;
 
@@ -147,6 +147,8 @@ pub struct ProcMacro {
     pub krate: String,
     pub function: String,
     pub kind: MacroKind,
+    /// The attributes in the input of a derive that belong to it.
+    pub helpers: Vec<String>,
 }
 
 /// What is in scope at a place in the text, the latest first: the names of `macro_rules!` items
@@ -166,8 +168,21 @@ enum TextEntry {
     /// The scope after a macro invocation, known once it is expanded.
     Expansion(RefCell<Option<TextScope>>),
     Local(Local),
+    /// The place of a `macro` item. Its name is not looked up here.
+    Site(MacroId),
     /// The start of an item, which does not see the locals around it.
     Item,
+}
+
+impl TextEntry {
+    /// The macro that is defined here.
+    fn definition(&self) -> Option<MacroId> {
+        match self {
+            Self::Def(def) => Some(def.id),
+            Self::Site(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,7 +282,7 @@ impl TextScope {
         let mut found = self.links().filter_map(|link| match &link.entry {
             TextEntry::Def(def) => (def.name == name).then_some(false),
             TextEntry::Expansion(_) => Some(true),
-            TextEntry::Local(_) | TextEntry::Item => None,
+            TextEntry::Local(_) | TextEntry::Site(_) | TextEntry::Item => None,
         });
         found.next().unwrap_or(false)
     }
@@ -281,6 +296,21 @@ impl TextScope {
 
     pub fn add_local(&mut self, local: Local) {
         self.push(TextEntry::Local(local));
+    }
+
+    /// Notes the place of a `macro` item.
+    pub fn add_site(&mut self, id: MacroId) {
+        self.push(TextEntry::Site(id));
+    }
+
+    /// Whether a local variable with this name is in scope.
+    pub fn has_variable(&self, name: &str) -> bool {
+        let links = self.links();
+        let mut links = links.take_while(|link| !matches!(link.entry, TextEntry::Item));
+        links.any(|link| match &link.entry {
+            TextEntry::Local(l) => l.kind == LocalKind::Variable && l.name == name,
+            _ => false,
+        })
     }
 
     /// Enters an item, which does not see the locals so far.
@@ -305,16 +335,15 @@ impl TextScope {
                     }
                     hidden |= local.alias == name;
                 }
+                TextEntry::Item => break,
                 // Before the definition of its macro, the name is the one in the definition.
-                TextEntry::Def(def) => {
+                entry => {
                     if let Some((mac, inner)) = contexts.definition(context)
-                        && mac == def.id
+                        && entry.definition() == Some(mac)
                     {
                         context = inner;
                     }
                 }
-                TextEntry::Item => break,
-                _ => {}
             }
         }
         match hidden {
@@ -332,9 +361,8 @@ impl TextScope {
                 TextEntry::Local(local) if local.kind == kind && local.alias == name => {
                     return !after_macro && local.name == name && local.context == context;
                 }
-                TextEntry::Def(_) => after_macro = true,
                 TextEntry::Item => break,
-                _ => {}
+                entry => after_macro |= entry.definition().is_some(),
             }
         }
         true
@@ -357,9 +385,12 @@ struct Import {
 struct Module {
     parent: Option<ModId>,
     name: String,
+    vis: Vis,
     /// Whether this is the scope of a block, whose names shadow those around it.
     is_block: bool,
     children: BTreeMap<String, ModId>,
+    /// The names of the other items that are declared here, which are no macros.
+    items: BTreeSet<String>,
     macros: BTreeMap<String, Vec<(MacroRef, Vis)>>,
     imports: Vec<Import>,
     /// For a crate root: `#[macro_use]` crates, each with the names it lists, if any.
@@ -411,6 +442,8 @@ pub struct MacroNames {
     crates: BTreeMap<String, ModId>,
     /// The macros of the standard library that are defined by rules.
     std_rules: BTreeMap<String, Rc<MacroDef>>,
+    /// The macros of a crate have tokens with contexts, so all crates share the table.
+    pub contexts: Rc<RefCell<Contexts>>,
 }
 
 impl MacroNames {
@@ -496,6 +529,10 @@ impl MacroNames {
         m
     }
 
+    pub fn set_vis(&mut self, m: ModId, vis: Vis) {
+        self.module_mut(m).vis = vis;
+    }
+
     /// The scope of a block in `parent`.
     pub fn block(&mut self, parent: ModId) -> ModId {
         self.add_module(Module {
@@ -518,6 +555,20 @@ impl MacroNames {
         }
         path.reverse();
         path
+    }
+
+    /// The macro that `macro name` declares in `m` itself.
+    pub fn own_macro(&self, m: ModId, name: &str) -> Option<Rc<MacroDef>> {
+        let mut named = self.module(m).macros.get(name).into_iter().flatten();
+        named.find_map(|(mac, _)| match mac {
+            MacroRef::Rules(def) => Some(Rc::clone(def)),
+            _ => None,
+        })
+    }
+
+    /// Declares an item that is no macro.
+    pub fn declare_item(&mut self, m: ModId, name: &str) {
+        self.module_mut(m).items.insert(String::from(name));
     }
 
     /// Declares a macro that `use` and paths can name.
@@ -640,23 +691,26 @@ impl MacroNames {
         Some(rules.map_or(found, |def| MacroRef::Rules(Rc::clone(def))))
     }
 
-    /// The names that `use` declarations bind in `m` and in the blocks around it, with their
-    /// paths, which do not depend on the module.
-    pub fn named_imports(&self, m: ModId) -> BTreeMap<String, Vec<String>> {
-        let mut named = BTreeMap::new();
+    /// The path of the item that `name` means in `m`, which does not depend on the module. There
+    /// is none if a glob import or the prelude provides the item.
+    pub fn path_of(&self, m: ModId, name: &str) -> Option<Vec<String>> {
         let mut cur = m;
         loop {
             let module = self.module(cur);
-            for import in &module.imports {
-                if let Some(name) = &import.name {
-                    let path = || self.absolute(cur, &import.path);
-                    named.entry(name.clone()).or_insert_with(path);
-                }
+            let mut imports = module.imports.iter();
+            if let Some(import) = imports.find(|i| i.name.as_deref() == Some(name)) {
+                return Some(self.absolute(cur, &import.path));
             }
-            match module.parent {
-                Some(parent) if module.is_block => cur = parent,
-                _ => return named,
+            if !module.is_block {
+                let is_declared = module.items.contains(name)
+                    || module.children.contains_key(name)
+                    || module.macros.contains_key(name);
+                let mut path = alloc::vec![String::from("crate")];
+                path.append(&mut self.path(cur));
+                path.push(String::from(name));
+                return is_declared.then_some(path);
             }
+            cur = module.parent?;
         }
     }
 
@@ -834,7 +888,9 @@ impl MacroNames {
 
     /// The module that `name` is in `m`: a child or an import.
     fn child_scope(&self, m: ModId, name: &str, from: ModId, search: &mut Search) -> Option<Scope> {
-        if let Some(&child) = self.module(m).children.get(name) {
+        if let Some(&child) = self.module(m).children.get(name)
+            && self.is_visible(self.module(child).vis, m, from)
+        {
             return Some(Scope::Module(child));
         }
         if !visit(&mut search.modules, m, name) {
@@ -850,11 +906,19 @@ impl MacroNames {
             }
         }
         for import in imports.iter().filter(usable) {
-            if import.name.is_none()
-                && let Some(Scope::Module(target)) = self.scope(m, &import.path, search)
-                && let Some(found) = self.child_scope(target, name, m, search)
-            {
-                return Some(found);
+            if import.name.is_some() {
+                continue;
+            }
+            let found = match self.scope(m, &import.path, search) {
+                Some(Scope::Module(target)) => self.child_scope(target, name, m, search),
+                Some(Scope::Std(mut path)) => {
+                    path.push(String::from(name));
+                    is_std_module(&path).then_some(Scope::Std(path))
+                }
+                None => None,
+            };
+            if found.is_some() {
+                return found;
             }
         }
         None
@@ -915,6 +979,17 @@ fn prelude_macro(name: &str, kind: MacroKind) -> Option<MacroRef> {
             .map(|(n, ..)| *n),
     };
     found.map(|n| MacroRef::Std(n, kind))
+}
+
+/// Whether the module `path` of the standard library has macros.
+fn is_std_module(path: &[String]) -> bool {
+    match path.get(1..) {
+        Some([module]) => module == "prelude" || STD_MODULES.iter().any(|(m, _)| m == module),
+        Some([module, edition]) => {
+            module == "prelude" && (edition == "v1" || edition.starts_with("rust_"))
+        }
+        _ => false,
+    }
 }
 
 /// The macro `name` of the standard library module `path`, whose first segment is the crate.
@@ -1068,6 +1143,47 @@ mod tests {
     }
 
     #[test]
+    fn a_private_module_does_not_hide_the_crate_with_its_name() {
+        let mut names = MacroNames::default();
+        let lib = names.crate_root("same");
+        names.child(lib, "same");
+        names.export(lib, def("same"));
+        let app = names.crate_root("app");
+        names.import(
+            app,
+            &tree("same::same"),
+            Vis::Private,
+            &TextScope::default(),
+        );
+        assert_eq!(found(&names, app, "same").as_deref(), Some("same"));
+        let open = names.child(lib, "open");
+        names.declare(open, "m", MacroRef::Rules(def("m")), Vis::Pub);
+        assert_eq!(found(&names, app, "same::open::m"), None);
+        names.set_vis(open, Vis::Pub);
+        assert_eq!(found(&names, app, "same::open::m").as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn a_glob_import_provides_the_modules_of_the_standard_library() {
+        let mut names = MacroNames::default();
+        let root = names.crate_root("a");
+        let all = names.child(root, "all");
+        names.import(all, &tree("core::*"), Vis::Pub, &TextScope::default());
+        let of = found(&names, root, "all::ptr::addr_of");
+        assert_eq!(of.as_deref(), Some("std addr_of"));
+        assert_eq!(found(&names, root, "all::ptr::missing"), None);
+        names.import(
+            root,
+            &tree("std::prelude::v1::*"),
+            Vis::Private,
+            &TextScope::default(),
+        );
+        let lib = names.crate_root("lib");
+        names.export(lib, def("lib"));
+        assert_eq!(found(&names, root, "lib::lib").as_deref(), Some("lib"));
+    }
+
+    #[test]
     fn a_macro_outside_the_prelude_needs_an_import() {
         let mut names = MacroNames::default();
         let root = names.crate_root("a");
@@ -1131,6 +1247,7 @@ mod tests {
                 krate: String::from("pm"),
                 function: String::from(function),
                 kind,
+                helpers: Vec::new(),
             }))
         };
         names.declare(

@@ -10,6 +10,7 @@ use super::super::generics::GenericTypeId;
 use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::infer::{Infer, VarKind, is_instance, parts};
+use super::opaque::Defining;
 use super::ty::*;
 use crate::rust::ast::FnKind;
 use crate::rust::diag::{Phase, RustError};
@@ -97,6 +98,7 @@ pub(crate) struct Cx<'a> {
     pub lang: Rc<Lang>,
     /// Whether `impl Trait` types are replaced by what they stand for.
     pub reveals: bool,
+    pub defining: Vec<Defining>,
     /// The signatures of the closures and coroutines of the body, by their ids.
     pub closures: HashMap<u32, Callable>,
     pub span: Span,
@@ -148,6 +150,7 @@ impl<'a> Cx<'a> {
             pending: Vec::new(),
             lang,
             reveals: false,
+            defining: Vec::new(),
             closures: HashMap::new(),
             span: Span::DUMMY,
             open: Vec::new(),
@@ -1085,16 +1088,33 @@ impl<'a> Cx<'a> {
         self.normalize_at(ty, 0)
     }
 
+    fn is_defining(&self, alias: DefId) -> bool {
+        self.defining.iter().any(|d| d.alias == alias)
+    }
+
+    /// The variable for the `impl Trait` type `i` of an alias that the body defines.
+    fn defined_type(&mut self, alias: DefId, i: u32, args: Args) -> Ty {
+        let found = self.defining.iter_mut().find(|d| d.alias == alias);
+        found.map_or(self.sema.tys.error, |d| {
+            d.args.get_or_insert(args);
+            d.types[i as usize]
+        })
+    }
+
     /// `ty` with each projection replaced by its type, by a variable for one that is still
     /// open, or by itself if only an instance decides it.
     fn normalize_at(&mut self, ty: Ty, depth: u32) -> Ty {
-        let opaque = if self.reveals { HAS_OPAQUE } else { 0 };
+        let knows_opaque = self.reveals || !self.defining.is_empty();
+        let opaque = if knows_opaque { HAS_OPAQUE } else { 0 };
         if !self.sema.tys.has(ty, HAS_PROJ | opaque) {
             return ty;
         }
         let ty = self.normalize_parts(ty, depth);
         match self.sema.tys.kind(ty).clone() {
             TyKind::Proj(..) => {}
+            TyKind::Opaque(def, i, args) if self.is_defining(def) => {
+                return self.defined_type(def, i, args);
+            }
             TyKind::Opaque(def, i, args) if self.reveals && depth <= MAX_DEPTH => {
                 return match self.sema.opaque_ty(def, i, &args) {
                     Ok(t) => self.normalize_at(t, depth + 1),
@@ -1258,7 +1278,7 @@ impl Sema {
         lang
     }
 
-    pub(super) fn show_trait(&self, t: &TraitRef) -> String {
+    pub(crate) fn show_trait(&self, t: &TraitRef) -> String {
         let name = &self.traits[t.trait_id.0 as usize].decl.name;
         let args: Vec<String> = t.args[1..]
             .iter()

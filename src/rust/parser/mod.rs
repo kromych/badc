@@ -6,6 +6,7 @@
 
 mod asm;
 mod attr;
+mod bridge;
 mod builtin_macros;
 mod cfg;
 mod expand;
@@ -34,13 +35,14 @@ use core::cell::{Cell, RefCell};
 use super::ast::*;
 use super::cursor::{Cursor, Mark};
 use super::diag::{Phase, RustError};
-use super::hygiene::Contexts;
+use super::hygiene::{Contexts, Hygiene, MacroId};
 use super::macro_names::{Local, MacroNames, ModId, ProcMacro, TextScope};
 use super::macros::{self, FragSpec, MAX_MACRO_DEPTH, MacroDef};
 use super::span::{Origin, Source, SourceMap, Span};
 use super::token::{Delim, Kw, Token, TokenKind};
 
 pub use cfg::CfgContext;
+use expand::CallSite;
 use files::{Dirs, ModuleFile};
 
 pub(crate) type GenericArgList = (Vec<GenericArg>, Vec<(String, TypeExpr)>);
@@ -50,6 +52,16 @@ const MAX_NESTING: usize = 256;
 /// The highest limit that `#![recursion_limit]` can set.
 const MAX_RECURSION_LIMIT: usize = 4096;
 
+/// What follows a message of the program that runs a procedural macro.
+pub enum Next {
+    /// The program waits for this message.
+    Answer(Vec<u8>),
+    /// The expansion is complete. The program waits for the next request.
+    Done,
+    /// The message has an error. The program cannot go on.
+    Stop,
+}
+
 /// What the parse of a crate asks of the program that runs it.
 pub trait ParseHost {
     /// The contents of a file, `None` if there is no such file, or why it cannot be read.
@@ -58,9 +70,14 @@ pub trait ParseHost {
     /// The value of an environment variable for `env!`.
     fn env(&self, key: &str) -> Option<String>;
 
-    /// The expansion of a procedural macro, or why there is none. `input` has the tokens in the
-    /// invocation or, for a derive, the item; `item` is what an attribute applies to.
-    fn expand(&self, mac: &ProcMacro, input: &str, item: Option<&str>) -> Result<String, String>;
+    /// Runs a procedural macro: sends `request` to its program and gives each message of the
+    /// program to `reply`, up to the last one.
+    fn expand(
+        &self,
+        mac: &ProcMacro,
+        request: &[u8],
+        reply: &mut dyn FnMut(&[u8]) -> Next,
+    ) -> Result<(), String>;
 }
 
 /// What the parsers of one crate share.
@@ -83,7 +100,9 @@ pub struct ParseEnv<'a> {
     /// The number of token streams so far.
     streams: Cell<u32>,
     recursion_limit: Cell<usize>,
-    contexts: RefCell<Contexts>,
+    contexts: Rc<RefCell<Contexts>>,
+    /// What is in scope at the `macro` items that the parse has come to.
+    macro_sites: RefCell<BTreeMap<MacroId, TextScope>>,
     /// The number of locals that have a name of their own in the syntax tree.
     aliases: Cell<u32>,
     /// The names with which paths in the files of the crate begin.
@@ -111,7 +130,8 @@ impl<'a> ParseEnv<'a> {
             expansions: RefCell::default(),
             streams: Cell::new(0),
             recursion_limit: Cell::new(MAX_MACRO_DEPTH),
-            contexts: RefCell::default(),
+            contexts: Rc::clone(&names.borrow().contexts),
+            macro_sites: RefCell::default(),
             aliases: Cell::new(0),
             path_roots: RefCell::default(),
             errors: RefCell::default(),
@@ -138,6 +158,7 @@ impl<'a> ParseEnv<'a> {
             text: TextScope::default(),
             dirs: Rc::new(Dirs::of_file(&source.name, None)),
             depth: 0,
+            helpers: Rc::default(),
         };
         let stream = self.new_stream();
         scan::scan(self, stream, &tokens, place.clone());
@@ -173,6 +194,19 @@ pub(crate) struct Place {
     dirs: Rc<Dirs>,
     /// The number of macros whose expansions the token is in.
     depth: usize,
+    /// The attributes that belong to the derives of the item that an attribute macro made.
+    helpers: Rc<[String]>,
+}
+
+impl Place {
+    /// The place of what a macro makes here.
+    fn inside_macro(&self) -> Self {
+        Self {
+            depth: self.depth + 1,
+            helpers: Rc::default(),
+            ..self.clone()
+        }
+    }
 }
 
 pub(crate) struct Parser<'a> {
@@ -366,7 +400,7 @@ impl<'a> Parser<'a> {
                 let sp = self.bump().span;
                 Ok((name, sp))
             }
-            TokenKind::Kw(k @ (Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)) => {
+            TokenKind::Kw(k) if k.is_path_root() => {
                 let name = String::from(k.as_str());
                 let sp = self.bump().span;
                 Ok((name, sp))
@@ -383,12 +417,22 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn is_path_start(&self) -> bool {
-        matches!(
-            self.cur().kind,
-            TokenKind::ColonColon
-                | TokenKind::Ident(_)
-                | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-        )
+        self.at(&TokenKind::ColonColon) || is_segment(&self.cur().kind)
+    }
+
+    /// Takes `$crate` and returns the path that it stands for.
+    fn eat_dollar_crate(&mut self) -> Option<Vec<String>> {
+        if !self.at_kw(Kw::DollarCrate) {
+            return None;
+        }
+        let context = self.bump().context;
+        let contexts = self.env.contexts.borrow();
+        Some(match contexts.crate_of(context) {
+            Some(name) if self.env.crate_name != Some(name) => {
+                alloc::vec![String::new(), name.into()]
+            }
+            _ => alloc::vec!["crate".into()],
+        })
     }
 
     pub(crate) fn parse_simple_path(&mut self) -> Result<(Vec<String>, Span), RustError> {
@@ -397,15 +441,13 @@ impl<'a> Parser<'a> {
         if self.eat(&TokenKind::ColonColon) {
             segs.push(String::new());
         }
-        let (first, mut end) = self.expect_path_seg()?;
-        segs.push(first);
-        while self.at(&TokenKind::ColonColon)
-            && matches!(
-                self.peek(1).kind,
-                TokenKind::Ident(_)
-                    | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-            )
-        {
+        let mut end = self.cur().span;
+        if let Some(mut root) = self.eat_dollar_crate() {
+            segs.append(&mut root);
+        } else {
+            segs.push(self.expect_path_seg()?.0);
+        }
+        while self.at(&TokenKind::ColonColon) && is_segment(&self.peek(1).kind) {
             self.bump();
             let (seg, sp) = self.expect_path_seg()?;
             segs.push(seg);
@@ -474,9 +516,9 @@ impl<'a> Parser<'a> {
         &self,
         def: &MacroDef,
         args: &[Token],
-        span: Span,
+        at: CallSite,
     ) -> Result<Vec<Token>, RustError> {
-        self.check_depth(&def.name, span)?;
+        self.check_depth(&def.name, at.span)?;
         let prober = |tokens: &[Token], frag: FragSpec| -> Option<Mark> {
             let mut sub = self.sub_parser_slice(tokens);
             sub.skip_macros = true;
@@ -495,14 +537,22 @@ impl<'a> Parser<'a> {
             let end = sub.cursor.mark();
             (is_ok && end > Mark::START).then_some(end)
         };
-        let imports = match def.site {
-            Some(site) => self.env.names.borrow().named_imports(site),
-            None => BTreeMap::new(),
-        };
         let site = macros::Site {
-            span,
-            krate: self.env.crate_name,
-            imports: &imports,
+            span: at.span,
+            context: at.context,
+            path_of: &|name| {
+                let Hygiene::Definition(module) = def.hygiene else {
+                    return None;
+                };
+                let sites = self.env.macro_sites.borrow();
+                let is_local = sites
+                    .get(&def.id)
+                    .is_some_and(|text| text.has_variable(name));
+                match is_local {
+                    true => None,
+                    false => self.env.names.borrow().path_of(module, name),
+                }
+            },
             contexts: &self.env.contexts,
             probe: &prober,
         };
@@ -540,13 +590,7 @@ impl<'a> Parser<'a> {
             }
             if self.at_generic_args() {
                 let _ = self.parse_type_generic_args()?;
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(
-                        self.peek(1).kind,
-                        TokenKind::Ident(_)
-                            | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-                    )
-                {
+                if self.at(&TokenKind::ColonColon) && is_segment(&self.peek(1).kind) {
                     self.bump();
                     let _ = self.expect_path_seg()?;
                     continue;
@@ -561,11 +605,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     continue;
                 }
-                if matches!(
-                    self.peek(1).kind,
-                    TokenKind::Ident(_)
-                        | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-                ) {
+                if is_segment(&self.peek(1).kind) {
                     self.bump();
                     let _ = self.expect_path_seg()?;
                     continue;
@@ -574,5 +614,14 @@ impl<'a> Parser<'a> {
             break;
         }
         Ok(())
+    }
+}
+
+/// Whether a token can be a segment of a path.
+fn is_segment(kind: &TokenKind) -> bool {
+    match kind {
+        TokenKind::Ident(_) => true,
+        TokenKind::Kw(kw) => kw.is_path_root(),
+        _ => false,
     }
 }

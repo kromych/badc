@@ -52,13 +52,6 @@ impl Sema {
     /// the worklist reaches it.
     pub(crate) fn fn_instance(&mut self, def: DefId, args: &Args) -> Res<FnId> {
         let declared = self.def(def);
-        if let Def::Fn(id) = declared {
-            if core::mem::take(&mut self.fn_sigs[id.0 as usize].is_rpit) {
-                let ret = self.fn_types(def, args)?.1;
-                self.fn_sigs[id.0 as usize].ret = ret;
-            }
-            return Ok(id);
-        }
         let key = (def, Rc::clone(args));
         if let Some(&id) = self.defs.instances.fns.get(&key) {
             return Ok(id);
@@ -94,6 +87,7 @@ impl Sema {
         self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         // Entered before its types, which can need the function itself.
         self.defs.instances.fns.insert(key.clone(), id);
+        self.defs.instances.keys.insert(id, key.clone());
         let (mut params, ret) = self.fn_types(def, args)?;
         if self.is_tracked(id) {
             params.push(self.location_ref());
@@ -110,15 +104,20 @@ impl Sema {
         pf.self_ty = self_ty;
         pf.subst = Some(env);
         pf.instance = Some(key);
-        self.mono_worklist.push_back(pf);
+        if self.constants.are_evaluated() {
+            // The program has the function only if the value of the constant refers to it.
+            self.discarded_pending_fns.insert(id, pf);
+        } else {
+            self.mono_worklist.push_back(pf);
+        }
         Ok(id)
     }
 
-    pub(super) fn attrs_of(&self, def: Def) -> &[Attr] {
+    pub(crate) fn attrs_of(&self, def: Def) -> &[Attr] {
         match def {
             Def::Free(g) => &self.generic_fns[g.0 as usize].attrs,
             Def::Inherent(i, k) => &self.generic_impls[i].block.items[k as usize].attrs,
-            Def::ImplMethod(i, k) => &self.trait_impls[i].block.items[k as usize].attrs,
+            Def::ImplItem(i, k) => &self.trait_impls[i].block.items[k as usize].attrs,
             Def::Trait(t, k) => &self.traits[t.0 as usize].decl.item_attrs[k as usize],
             _ => &[],
         }
@@ -126,7 +125,7 @@ impl Sema {
 
     /// `#[track_caller]` on a method of a trait applies to every implementation of it.
     fn is_tracked_by_trait(&self, def: Def) -> bool {
-        let Def::ImplMethod(i, k) = def else {
+        let Def::ImplItem(i, k) = def else {
             return false;
         };
         let t = &self.trait_impls[i];
@@ -186,7 +185,7 @@ impl Sema {
             } => {
                 let items = &self.trait_impls[*impl_idx].block.items;
                 if let Some(k) = fn_named(items, method_name) {
-                    (Def::ImplMethod(*impl_idx, k), args)
+                    (Def::ImplItem(*impl_idx, k), args)
                 } else {
                     let Some(info) = self.trait_impl(*impl_idx) else {
                         return missing(self);

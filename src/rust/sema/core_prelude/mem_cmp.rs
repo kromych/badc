@@ -116,7 +116,7 @@ pub mod cmp {
             }
         }
         #[inline]
-        pub fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering {
+        pub const fn then_with<F: FnOnce() -> Ordering>(self, f: F) -> Ordering {
             match self {
                 Ordering::Equal => f(),
                 _ => self,
@@ -463,11 +463,11 @@ pub mod cmp {
     }
 
     #[inline]
-    pub fn min<T: Ord>(v1: T, v2: T) -> T { v1.min(v2) }
+    pub const fn min<T: Ord>(v1: T, v2: T) -> T { v1.min(v2) }
 
     /// `v2` if both are equal.
     #[inline]
-    pub fn max<T: Ord>(v1: T, v2: T) -> T { v1.max(v2) }
+    pub const fn max<T: Ord>(v1: T, v2: T) -> T { v1.max(v2) }
 
     #[inline]
     pub fn min_by<T, F: crate::ops::FnOnce(&T, &T) -> Ordering>(v1: T, v2: T, compare: F) -> T {
@@ -507,26 +507,26 @@ pub mod cmp {
 
 pub mod mem {
     #[inline]
-    pub fn drop<T>(_x: T) {}
+    pub const fn drop<T>(_x: T) {}
     #[inline]
-    pub fn forget<T>(t: T) {
+    pub const fn forget<T>(t: T) {
         let _ = crate::mem::ManuallyDrop::new(t);
     }
 
     #[inline]
-    pub fn swap<T>(x: &mut T, y: &mut T) {
+    pub const fn swap<T>(x: &mut T, y: &mut T) {
         unsafe {
             crate::ptr::swap(x as *mut T, y as *mut T);
         }
     }
 
     #[inline]
-    pub fn replace<T>(dest: &mut T, src: T) -> T {
+    pub const fn replace<T>(dest: &mut T, src: T) -> T {
         unsafe { crate::ptr::replace(dest as *mut T, src) }
     }
 
     #[inline]
-    pub fn take<T: crate::default::Default>(dest: &mut T) -> T {
+    pub const fn take<T: crate::default::Default>(dest: &mut T) -> T {
         replace(dest, <T as crate::default::Default>::default())
     }
 
@@ -609,11 +609,11 @@ pub mod mem {
             slot.__md_value
         }
         #[inline]
-        pub unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
+        pub const unsafe fn take(slot: &mut ManuallyDrop<T>) -> T {
             unsafe { crate::ptr::read(&slot.__md_value as *const T) }
         }
         #[inline]
-        pub unsafe fn drop(slot: &mut ManuallyDrop<T>) {
+        pub const unsafe fn drop(slot: &mut ManuallyDrop<T>) {
             unsafe {
                 crate::ptr::drop_in_place(&mut slot.__md_value as *mut T);
             }
@@ -687,7 +687,7 @@ pub mod mem {
         pub const fn zeroed() -> MaybeUninit<T> {
             unsafe { zeroed::<MaybeUninit<T>>() }
         }
-        pub fn write(&mut self, val: T) -> &mut T {
+        pub const fn write(&mut self, val: T) -> &mut T {
             unsafe {
                 crate::ptr::write(&mut self.value as *mut T, val);
             }
@@ -696,22 +696,22 @@ pub mod mem {
         pub const fn as_ptr(&self) -> *const T {
             &self.value as *const T
         }
-        pub fn as_mut_ptr(&mut self) -> *mut T {
+        pub const fn as_mut_ptr(&mut self) -> *mut T {
             &mut self.value as *mut T
         }
-        pub unsafe fn assume_init(self) -> T {
+        pub const unsafe fn assume_init(self) -> T {
             self.value
         }
-        pub unsafe fn assume_init_ref(&self) -> &T {
+        pub const unsafe fn assume_init_ref(&self) -> &T {
             &self.value
         }
-        pub unsafe fn assume_init_mut(&mut self) -> &mut T {
+        pub const unsafe fn assume_init_mut(&mut self) -> &mut T {
             &mut self.value
         }
-        pub unsafe fn assume_init_read(&self) -> T {
+        pub const unsafe fn assume_init_read(&self) -> T {
             unsafe { *(&self.value as *const T) }
         }
-        pub unsafe fn assume_init_drop(&mut self) {
+        pub const unsafe fn assume_init_drop(&mut self) {
             unsafe {
                 crate::ptr::drop_in_place(self.as_mut_ptr());
             }
@@ -724,14 +724,14 @@ pub mod mem {
     }
     impl<T, F: crate::ops::FnOnce(T)> DropGuard<T, F> {
         #[inline]
-        pub fn new(inner: T, f: F) -> Self {
+        pub const fn new(inner: T, f: F) -> Self {
             DropGuard {
                 inner: ManuallyDrop::new(inner),
                 f: ManuallyDrop::new(f),
             }
         }
         #[inline]
-        pub fn dismiss(guard: Self) -> T {
+        pub const fn dismiss(guard: Self) -> T {
             let mut guard = ManuallyDrop::new(guard);
             unsafe {
                 ManuallyDrop::drop(&mut guard.f);
@@ -878,7 +878,7 @@ pub mod ptr {
         unsafe { crate::slice::from_raw_parts_mut(data, len) as *mut [T] }
     }
     #[inline]
-    pub unsafe fn replace<T>(dst: *mut T, src: T) -> T {
+    pub const unsafe fn replace<T>(dst: *mut T, src: T) -> T {
         unsafe {
             let old = read::<T>(dst);
             write::<T>(dst, src);
@@ -886,7 +886,7 @@ pub mod ptr {
         }
     }
     #[inline]
-    pub unsafe fn swap<T>(x: *mut T, y: *mut T) {
+    pub const unsafe fn swap<T>(x: *mut T, y: *mut T) {
         if x == y || crate::mem::size_of::<T>() == 0 {
             return;
         }
@@ -897,7 +897,7 @@ pub mod ptr {
         }
     }
     #[inline]
-    pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
+    pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
         let n = count * crate::mem::size_of::<T>();
         if n > 0 {
             unsafe {
@@ -1091,7 +1091,7 @@ pub mod ptr {
             }
         }
         #[inline]
-        pub fn new(ptr: *mut T) -> Option<NonNull<T>> {
+        pub const fn new(ptr: *mut T) -> Option<NonNull<T>> {
             if (ptr as *const u8 as usize) == 0 {
                 Option::None
             } else {
@@ -1211,7 +1211,7 @@ pub mod cell {
             this as *mut T
         }
         #[inline]
-        pub fn get_mut(&mut self) -> &mut T {
+        pub const fn get_mut(&mut self) -> &mut T {
             &mut self.value
         }
     }
@@ -1248,7 +1248,7 @@ pub mod cell {
             }
         }
         #[inline]
-        pub fn set(&self, val: T) {
+        pub const fn set(&self, val: T) {
             self.replace(val);
         }
         #[inline]
@@ -1267,7 +1267,7 @@ pub mod cell {
             unsafe { crate::ptr::swap(a, b) }
         }
         #[inline]
-        pub fn take(&self) -> T
+        pub const fn take(&self) -> T
         where
             T: crate::default::Default,
         {
@@ -1284,7 +1284,7 @@ pub mod cell {
             unsafe { *self.value.get() }
         }
         #[inline]
-        pub fn update(&self, f: impl FnOnce(T) -> T) {
+        pub const fn update(&self, f: impl FnOnce(T) -> T) {
             self.set(f(self.get()));
         }
     }
@@ -1419,7 +1419,7 @@ pub mod cell {
     }
     impl<'b, T: ?Sized> Ref<'b, T> {
         #[inline]
-        pub fn clone(orig: &Ref<'b, T>) -> Ref<'b, T> {
+        pub const fn clone(orig: &Ref<'b, T>) -> Ref<'b, T> {
             Ref { value: orig.value, borrow: orig.borrow.clone() }
         }
         #[inline]
@@ -1564,7 +1564,7 @@ pub mod cell {
             self.value.into_inner()
         }
         #[inline]
-        pub fn replace(&self, t: T) -> T {
+        pub const fn replace(&self, t: T) -> T {
             crate::mem::replace(&mut *self.borrow_mut(), t)
         }
         #[inline]
@@ -1574,7 +1574,7 @@ pub mod cell {
             crate::mem::replace(&mut *dst, replacement)
         }
         #[inline]
-        pub fn swap(&self, other: &RefCell<T>) {
+        pub const fn swap(&self, other: &RefCell<T>) {
             crate::mem::swap(&mut *self.borrow_mut(), &mut *other.borrow_mut())
         }
         #[inline]
@@ -1587,14 +1587,14 @@ pub mod cell {
     }
     impl<T: ?Sized> RefCell<T> {
         #[inline]
-        pub fn borrow(&self) -> Ref<'_, T> {
+        pub const fn borrow(&self) -> Ref<'_, T> {
             match self.try_borrow() {
                 crate::result::Result::Ok(b) => b,
                 crate::result::Result::Err(e) => panic!("{e}"),
             }
         }
         #[inline]
-        pub fn try_borrow(&self) -> crate::result::Result<Ref<'_, T>, BorrowError> {
+        pub const fn try_borrow(&self) -> crate::result::Result<Ref<'_, T>, BorrowError> {
             match BorrowRef::new(&self.borrow) {
                 crate::option::Option::Some(borrow) => {
                     crate::result::Result::Ok(Ref { value: self.value.get() as *const T, borrow })
@@ -1603,14 +1603,14 @@ pub mod cell {
             }
         }
         #[inline]
-        pub fn borrow_mut(&self) -> RefMut<'_, T> {
+        pub const fn borrow_mut(&self) -> RefMut<'_, T> {
             match self.try_borrow_mut() {
                 crate::result::Result::Ok(b) => b,
                 crate::result::Result::Err(e) => panic!("{e}"),
             }
         }
         #[inline]
-        pub fn try_borrow_mut(&self) -> crate::result::Result<RefMut<'_, T>, BorrowMutError> {
+        pub const fn try_borrow_mut(&self) -> crate::result::Result<RefMut<'_, T>, BorrowMutError> {
             match BorrowRefMut::new(&self.borrow) {
                 crate::option::Option::Some(borrow) => {
                     crate::result::Result::Ok(RefMut { value: self.value.get(), borrow })
@@ -1619,7 +1619,7 @@ pub mod cell {
             }
         }
         #[inline]
-        pub unsafe fn try_borrow_unguarded(&self) -> crate::result::Result<&T, BorrowError> {
+        pub const unsafe fn try_borrow_unguarded(&self) -> crate::result::Result<&T, BorrowError> {
             if self.borrow.get() < 0 {
                 return crate::result::Result::Err(BorrowError {});
             }
@@ -1925,18 +1925,18 @@ pub mod pin {
             pin.pointer
         }
         #[inline]
-        pub fn as_ref(&self) -> Pin<&Ptr::Target> {
+        pub const fn as_ref(&self) -> Pin<&Ptr::Target> {
             Pin { pointer: &*self.pointer }
         }
     }
 
     impl<Ptr: DerefMut> Pin<Ptr> {
         #[inline]
-        pub fn as_mut(&mut self) -> Pin<&mut Ptr::Target> {
+        pub const fn as_mut(&mut self) -> Pin<&mut Ptr::Target> {
             Pin { pointer: &mut *self.pointer }
         }
         #[inline]
-        pub fn as_deref_mut(self: Pin<&mut Self>) -> Pin<&mut Ptr::Target> {
+        pub const fn as_deref_mut(self: Pin<&mut Self>) -> Pin<&mut Ptr::Target> {
             unsafe { self.get_unchecked_mut() }.as_mut()
         }
         #[inline]
@@ -2060,7 +2060,7 @@ pub mod hint {
     pub const fn unlikely(b: bool) -> bool { b }
     #[inline]
     pub const unsafe fn assert_unchecked(_cond: bool) {}
-    pub unsafe fn unreachable_unchecked() -> ! {
+    pub const unsafe fn unreachable_unchecked() -> ! {
         panic!("entered unreachable_unchecked")
     }
     #[rustc_intrinsic]
@@ -2104,7 +2104,7 @@ pub mod intrinsics {
         unsafe { crate::ptr::copy(src, dst, count) }
     }
     #[inline]
-    pub unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
+    pub const unsafe fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize) {
         unsafe { crate::ptr::copy_nonoverlapping(src, dst, count) }
     }
     #[inline]

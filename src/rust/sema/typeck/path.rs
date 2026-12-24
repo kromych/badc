@@ -4,12 +4,12 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::Sema;
+use super::super::constant::ConstId;
 use super::super::generics::GenericTypeKind;
-use super::super::resolve::builtin_type_const;
+use super::super::{GlobalId, Sema};
 use super::body::*;
 use super::defs::*;
-use super::method::{Assoc, AssocItem};
+use super::method::Assoc;
 use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::names;
@@ -17,7 +17,8 @@ use crate::rust::span::Span;
 
 /// A name in the value namespace of a module.
 pub(super) enum Item {
-    Value(Value, Ty),
+    Const(ConstId),
+    Static(GlobalId),
     Fn(Def),
     Ctor(AdtId, u32),
 }
@@ -26,9 +27,8 @@ impl Sema {
     /// Whether the items of the module `m` itself declare the value `name`.
     pub(super) fn declares_value(&self, m: usize, name: &str) -> bool {
         let s = &self.modules[m];
-        s.consts.contains_key(name)
+        s.const_items.contains_key(name)
             || s.statics.contains_key(name)
-            || s.fns.contains_key(name)
             || s.generic_fns.contains_key(name)
             || s.extern_fns.contains_key(name)
             || s.enum_variants.contains_key(name)
@@ -57,18 +57,11 @@ impl Sema {
 
     pub(super) fn module_value(&mut self, m: usize, name: &str) -> Option<Item> {
         let s = &self.modules[m];
-        if let Some((v, t)) = s.consts.get(name) {
-            let (v, t) = (v.clone(), *t);
-            let ty = self.ty_of(t);
-            return Some(Item::Value(Value::Const(v, t), ty));
+        if let Some(&id) = s.const_items.get(name) {
+            return Some(Item::Const(id));
         }
-        if let Some(&(g, _)) = s.statics.get(name) {
-            let ty = self.globals[g.0 as usize].ty;
-            let ty = self.ty_of(ty);
-            return Some(Item::Value(Value::Static(g), ty));
-        }
-        if let Some(&f) = s.fns.get(name) {
-            return Some(Item::Fn(Def::Fn(f)));
+        if let Some(&(id, _)) = s.statics.get(name) {
+            return Some(Item::Static(id));
         }
         if let Some(&f) = s.generic_fns.get(name) {
             return Some(Item::Fn(Def::Free(f)));
@@ -171,7 +164,8 @@ impl Checker<'_> {
             }
         }
         match self.item_path(segs)? {
-            Some(Item::Value(v, ty)) => Ok((v, ty)),
+            Some(Item::Const(id)) => self.const_item(id),
+            Some(Item::Static(id)) => Ok((Value::Static(id), self.sema.static_ty(id)?)),
             Some(Item::Fn(def)) => {
                 let def = self.sema.def_id(def);
                 let info = self.sema.def_info(def)?;
@@ -194,6 +188,12 @@ impl Checker<'_> {
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
             }
         }
+    }
+
+    fn const_item(&mut self, id: ConstId) -> Res<(Value, Ty)> {
+        let def = self.sema.def_id(Def::Const(id));
+        let ty = self.sema.def_info(def)?.sig.ret;
+        Ok((Value::Const(def, Args::default()), self.normalize(ty)))
     }
 
     fn const_param(&mut self, name: &str) -> Option<(Value, Ty)> {
@@ -264,7 +264,11 @@ impl Checker<'_> {
     /// not visible, do not keep the name from being a new variable.
     pub(super) fn value_of_name(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         match self.item_path(&[String::from(name)])? {
-            Some(Item::Value(v, ty)) => Ok(Some((v, ty))),
+            Some(Item::Const(id)) => self.const_item(id).map(Some),
+            Some(Item::Static(id)) => {
+                let ty = self.sema.static_ty(id)?;
+                Ok(Some((Value::Static(id), ty)))
+            }
             Some(Item::Ctor(adt, index)) => {
                 let info = self.sema.adt_info(adt)?;
                 let v = &info.variants[index as usize];
@@ -312,9 +316,7 @@ impl Checker<'_> {
             Value::Local(_) => return Ok("local variable"),
             Value::ConstParam(_) => return Ok("const parameter"),
             Value::Static(_) => return Ok("static"),
-            Value::Const(..) | Value::TraitConst(..) | Value::ImplConst(..) => {
-                return Ok("constant");
-            }
+            Value::Const(..) => return Ok("constant"),
             Value::Unit(adt, _) => (*adt, "unit struct", "unit variant"),
             Value::Fn(def, _) => match self.sema.def(*def) {
                 Def::Ctor(adt, _) => (adt, "tuple struct", "tuple variant"),
@@ -417,13 +419,9 @@ impl Checker<'_> {
         let TyKind::Adt(adt, args) = self.kind(ty) else {
             return Ok(None);
         };
-        let info = self.sema.adt_info(adt)?;
-        if info.kind != AdtKind::Enum {
-            return Ok(None);
-        }
-        let symbol = self.sema.tys.symbol(name);
-        let i = info.variants.iter().position(|v| v.name == symbol);
-        Ok(i.map(|i| (adt, i as u32, args.to_vec())))
+        // The types of the fields can depend on what is looked up.
+        let i = self.sema.adt_decl(adt)?.variant(name);
+        Ok(i.map(|i| (adt, i, args.to_vec())))
     }
 
     pub(super) fn assoc_value(
@@ -433,54 +431,23 @@ impl Checker<'_> {
         name: &str,
         own: &[GenericArg],
     ) -> Res<(Value, Ty)> {
-        let Some(Assoc { item, args }) = found else {
-            if let Ok(id) = self.sema.type_id_of(ty)
-                && let Some((v, t)) = builtin_type_const(&self.sema.types, id, name)
-            {
-                let ty = self.sema.ty_of(t);
-                return Ok((Value::Const(v, t), ty));
-            }
+        let Some(Assoc { def, args }) = found else {
             let ty = self.show(ty);
             return self.err(alloc::format!("no associated item `{name}` for `{ty}`"));
         };
-        match item {
-            AssocItem::Fn(def) => {
-                self.complete_assoc(def, &args, own)?;
-                Ok(self.fn_value(def, args))
-            }
-            AssocItem::PlainConst(of) => {
-                let Some((v, t)) = self.sema.get_inherent_const(of, name).cloned() else {
-                    return self.err("the constant has no value");
-                };
-                let ty = self.sema.ty_of(t);
-                Ok((Value::Const(v, t), ty))
-            }
-            AssocItem::ImplConst(idx, i) => {
-                let imp = self.sema.inherent_impl(idx);
-                let block = Rc::clone(&self.sema.generic_impls[idx].block);
-                let (Some(imp), ItemKind::Const(c)) = (imp, &block.items[i as usize].kind) else {
-                    return self.err("the constant cannot be resolved");
-                };
-                let ty = super::lower::Lower::new(self.cx.sema, &imp.scope).ty(&c.ty)?;
-                let ty = self.sema.tys.subst(ty, &args);
-                let ty = self.normalize(ty);
-                Ok((Value::ImplConst(idx, i, args.into()), ty))
-            }
-            AssocItem::TraitConst(trait_id, i) => {
-                let info = self.sema.trait_info(trait_id)?;
-                let decl = Rc::clone(&self.sema.traits[trait_id.0 as usize].decl);
-                let TraitItem::Const { ty: te, .. } = &decl.items[i as usize] else {
-                    return self.err("the constant cannot be resolved");
-                };
-                let ty = super::lower::Lower::new(self.cx.sema, &info.scope).ty(te)?;
-                let ty = self.sema.tys.subst(ty, &args);
-                let ty = self.normalize(ty);
-                let args: Args = args.into();
-                let tr = TraitRef { trait_id, args };
-                self.require(Pred::Trait(tr.clone()), 0);
-                Ok((Value::TraitConst(tr, i), ty))
-            }
+        if !self.sema.is_constant(def) {
+            self.complete_assoc(def, &args, own)?;
+            return Ok(self.fn_value(def, args));
         }
+        let args: Args = args.into();
+        let ty = self.sema.def_info(def)?.sig.ret;
+        let ty = self.sema.tys.subst(ty, &args);
+        let ty = self.normalize(ty);
+        if let Def::Trait(trait_id, _) = self.sema.def(def) {
+            let args = Rc::clone(&args);
+            self.require(Pred::Trait(TraitRef { trait_id, args }), 0);
+        }
+        Ok((Value::Const(def, args), ty))
     }
 
     /// `<Type as Trait>::item` or `<Type>::item`.

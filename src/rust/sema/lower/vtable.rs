@@ -94,6 +94,7 @@ impl Sema {
         for &s in &layout.supers {
             super_vtables.push(Some(self.vtable_instance(concrete, s)?));
         }
+        self.demand_layout(concrete, Span::DUMMY)?;
         let id = VtableId(self.vtables.len() as u32);
         self.vtables.push(HirVtable {
             id,

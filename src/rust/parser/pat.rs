@@ -8,7 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
-use super::expand::{Invoked, misplaced_macro};
+use super::expand::{CallSite, Invoked, misplaced_macro};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::Context;
@@ -190,7 +190,7 @@ impl<'a> Parser<'a> {
                         }
                         Head::Qualified(q) => PatKind::QualifiedPath(q),
                         Head::Path(segs, _) if self.at(&TokenKind::Bang) => {
-                            return self.parse_pat_macro(&segs, start);
+                            return self.parse_pat_macro(segs, start, context);
                         }
                         Head::Path(segs, args) => {
                             self.parse_path_pat(segs, args, start, context)?
@@ -454,20 +454,24 @@ impl<'a> Parser<'a> {
     }
 
     /// The expansion of `path!(..)`, of which the path has been taken.
-    fn parse_pat_macro(&mut self, segs: &[String], start: Span) -> Result<Pat, RustError> {
-        self.expect(&TokenKind::Bang)?;
-        let (_, args, end) = self.parse_delim_group()?;
-        let span = start.merge(end);
+    fn parse_pat_macro(
+        &mut self,
+        path: Vec<String>,
+        span: Span,
+        context: Context,
+    ) -> Result<Pat, RustError> {
+        let call = self.finish_macro_call(path, CallSite { span, context })?;
+        let span = call.site.span;
         if self.skip_macros {
             let kind = PatKind::Wildcard;
             return Ok(Pat { kind, span });
         }
-        match self.invoke_macro(segs, args, span)? {
-            Invoked::Expansion(sub) => sub.parse_expansion(segs, Self::parse_pat),
-            Invoked::Std(name, args) => {
-                let value = self.eval_std_macro(name, args, span)?;
+        match self.invoke_macro(&call)? {
+            Invoked::Expansion(sub) => sub.parse_expansion(&call.path, Self::parse_pat),
+            Invoked::Std(name) => {
+                let value = self.eval_std_macro(name, call.args.clone(), span)?;
                 let Some(lit) = LitPat::from_expr(value.kind) else {
-                    return Err(misplaced_macro(segs, "a pattern", span));
+                    return Err(misplaced_macro(&call, "a pattern"));
                 };
                 let kind = PatKind::Lit(Box::new(lit));
                 Ok(Pat { kind, span })

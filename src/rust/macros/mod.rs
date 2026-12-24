@@ -13,9 +13,8 @@ use core::cell::RefCell;
 
 use super::cursor::Mark;
 use super::diag::{Phase, RustError};
-use super::hygiene::{Contexts, MacroId};
+use super::hygiene::{Context, Contexts, Hygiene, MacroId};
 use super::lexer;
-use super::macro_names::ModId;
 use super::span::{Source, Span};
 use super::token::{Delim, FragGroup, Token, TokenKind};
 use matcher::match_args;
@@ -141,8 +140,7 @@ pub struct MacroDef {
     pub name: String,
     pub origin_crate: Option<String>,
     pub is_macro_derive: bool,
-    /// The module of a `macro` item, in which the names of its bodies are looked up.
-    pub site: Option<ModId>,
+    pub hygiene: Hygiene,
     pub rules: Rc<Vec<MacroRule>>,
     pub span: Span,
 }
@@ -176,10 +174,10 @@ pub type FragmentProber<'a> = &'a dyn Fn(&[Token], FragSpec) -> Option<Mark>;
 pub struct Site<'a> {
     /// The place that the tokens of the body get.
     pub span: Span,
-    /// The crate of the invocation.
-    pub krate: Option<&'a str>,
-    /// The paths of the names that the definition site of a `macro` item imports.
-    pub imports: &'a BTreeMap<String, Vec<String>>,
+    /// The context of the invocation.
+    pub context: Context,
+    /// The path of the item that a name means at the definition site of a `macro` item.
+    pub path_of: &'a dyn Fn(&str) -> Option<Vec<String>>,
     pub contexts: &'a RefCell<Contexts>,
     pub probe: FragmentProber<'a>,
 }
@@ -312,7 +310,7 @@ pub fn parse_macro_rules_body(
         name,
         origin_crate: None,
         is_macro_derive,
-        site: None,
+        hygiene: Hygiene::Mixed,
         rules: Rc::new(rules),
         span,
     })
@@ -353,7 +351,7 @@ pub fn parse_decl_macro_single_arm(
         name,
         origin_crate: None,
         is_macro_derive: false,
-        site: None,
+        hygiene: Hygiene::Mixed,
         rules: Rc::new(alloc::vec![MacroRule { matcher, template }]),
         span,
     })

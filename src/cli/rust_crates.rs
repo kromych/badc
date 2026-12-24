@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use badc::rust::{
-    CfgContext, CompileOptions, CrateGraph, Errors, MacroNames, Origin, ParseEnv, ParseHost,
+    CfgContext, CompileOptions, CrateGraph, Errors, MacroNames, Next, Origin, ParseEnv, ParseHost,
     ProcMacro, RustError, Source, SourceMap,
 };
 
@@ -61,8 +61,13 @@ impl ParseHost for Host<'_> {
         value
     }
 
-    fn expand(&self, mac: &ProcMacro, input: &str, item: Option<&str>) -> Result<String, String> {
-        self.runners.expand(mac, input, item)
+    fn expand(
+        &self,
+        mac: &ProcMacro,
+        request: &[u8],
+        reply: &mut dyn FnMut(&[u8]) -> Next,
+    ) -> Result<(), String> {
+        self.runners.expand(mac, request, reply)
     }
 }
 

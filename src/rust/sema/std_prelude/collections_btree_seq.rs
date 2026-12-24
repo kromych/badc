@@ -2095,8 +2095,8 @@
                 VecDeque { buf: Vec::with_capacity(capacity), head: 0, len: 0 }
             }
 
-            pub fn len(&self) -> usize { self.len }
-            pub fn is_empty(&self) -> bool { self.len == 0 }
+            pub const fn len(&self) -> usize { self.len }
+            pub const fn is_empty(&self) -> bool { self.len == 0 }
             pub fn capacity(&self) -> usize { self.buf.capacity() }
 
             fn ptr(&self) -> *mut T {
@@ -2936,8 +2936,8 @@
             pub fn with_capacity(capacity: usize) -> BinaryHeap<T> {
                 BinaryHeap { data: Vec::with_capacity(capacity) }
             }
-            pub fn len(&self) -> usize { self.data.len() }
-            pub fn is_empty(&self) -> bool { self.data.is_empty() }
+            pub const fn len(&self) -> usize { self.data.len() }
+            pub const fn is_empty(&self) -> bool { self.data.is_empty() }
             pub fn clear(&mut self) { self.data.clear(); }
             pub fn drain(&mut self) -> crate::vec::IntoIter<T> {
                 let v = crate::mem::replace(&mut self.data, Vec::new());
@@ -3109,8 +3109,8 @@
         }
         impl<T> LinkedList<T> {
             pub const fn new() -> LinkedList<T> { LinkedList { inner: super::vec_deque::VecDeque::new() } }
-            pub fn len(&self) -> usize { self.inner.len() }
-            pub fn is_empty(&self) -> bool { self.inner.is_empty() }
+            pub const fn len(&self) -> usize { self.inner.len() }
+            pub const fn is_empty(&self) -> bool { self.inner.is_empty() }
             pub fn clear(&mut self) { self.inner.clear(); }
             pub fn push_back(&mut self, elt: T) { self.inner.push_back(elt); }
             pub fn push_front(&mut self, elt: T) { self.inner.push_front(elt); }

@@ -9,34 +9,40 @@ use alloc::vec::Vec;
 use hashbrown::HashMap;
 
 use super::super::builtin_methods::BuiltinClass;
+use super::super::constant::{ConstId, Queries};
 use super::super::generics::{
     GenericFnId, GenericTypeId, GenericTypeKind, GenericTypeTemplate, MonoArg,
 };
-use super::super::{ExternFnId, FnId, Sema, TraitId};
+use super::super::{ExternFnId, GlobalId, Sema, TraitId};
 use super::capture::Capture;
 use super::instance::Instances;
 use super::lower::Lower;
+use super::opaque::Definers;
 use super::select::Lang;
 use super::ty::*;
 use crate::rust::ast::*;
-use crate::rust::diag::RustError;
+use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::types::{TypeId, TypeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct DefId(pub u32);
 
-/// Something that a path or a method call can name as a function.
+/// A function, a constant, a static, or an alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Def {
-    /// A function without type parameters.
-    Fn(FnId),
+    Const(ConstId),
+    Static(GlobalId),
+    /// A type alias, which has the `impl Trait` types in it.
+    Alias(GenericTypeId),
     Extern(ExternFnId),
     Free(GenericFnId),
-    /// An item of the generic inherent impl with this index.
+    /// A function or a constant of the inherent impl with this index.
     Inherent(usize, u32),
-    /// An item of the trait impl with this index, with the signature that the impl writes.
-    ImplMethod(usize, u32),
+    /// One of the trait impl with this index, with the signature that the impl writes, or an
+    /// associated type.
+    ImplItem(usize, u32),
+    /// One that a trait declares.
     Trait(TraitId, u32),
     /// A method of a primitive type that the compiler implements.
     Builtin(BuiltinClass, u32),
@@ -98,9 +104,23 @@ pub(crate) struct Sig {
     pub is_variadic: bool,
 }
 
+impl Sig {
+    /// That of a constant with the type `ty`.
+    pub fn of_value(ty: Ty) -> Self {
+        Self {
+            params: Vec::new(),
+            ret: ty,
+            has_self: false,
+            is_c_abi: false,
+            is_variadic: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct DefInfo {
     pub generics: Rc<Generics>,
+    /// The signature of a function. The result is the type of a constant or a static.
     pub sig: Sig,
     pub preds: Rc<[Pred]>,
     /// The bounds of each `impl Trait` in the return type.
@@ -195,13 +215,12 @@ pub(crate) enum Head {
 pub(crate) struct DefTable {
     defs: Vec<Def>,
     ids: HashMap<Def, DefId>,
-    infos: HashMap<DefId, Rc<DefInfo>>,
-    adts: HashMap<AdtId, Rc<AdtInfo>>,
+    infos: Queries<DefId, Rc<DefInfo>>,
+    adts: Queries<AdtId, Rc<AdtInfo>>,
     adt_preds: HashMap<AdtId, Rc<[Pred]>>,
     traits: HashMap<TraitId, Rc<TraitInfo>>,
     trait_impls: HashMap<usize, Option<Rc<ImplInfo>>>,
     inherent_impls: HashMap<usize, Option<Rc<ImplInfo>>>,
-    aliases: HashMap<GenericTypeId, (Rc<Generics>, Ty)>,
     impl_assocs: HashMap<(usize, Symbol), Option<Ty>>,
     assoc_bounds: HashMap<(TraitId, Symbol), Rc<[Pred]>>,
     /// The impls of a trait. The impls of other types, by the head of `Self`.
@@ -218,6 +237,7 @@ pub(crate) struct DefTable {
     pub(super) next_local: u32,
     /// The types that the `impl Trait` types of signatures stand for.
     pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
+    pub(super) definers: Option<Rc<Definers>>,
     pub(super) lang: Option<Rc<Lang>>,
     /// Whether a type has no values, from a module.
     pub(super) empty: HashMap<(usize, Ty), bool>,
@@ -465,58 +485,73 @@ impl Sema {
     }
 
     pub(crate) fn def_info(&mut self, id: DefId) -> Res<Rc<DefInfo>> {
-        if let Some(d) = self.defs.infos.get(&id) {
-            return Ok(Rc::clone(d));
-        }
-        let info = Rc::new(self.make_def_info(id)?);
-        self.defs.infos.insert(id, Rc::clone(&info));
-        Ok(info)
+        let cycle = |s: &Self| s.cycle_of(id, "the signature of");
+        let make = |s: &mut Self| s.make_def_info(id).map(Rc::new);
+        self.query(|s| &mut s.defs.infos, id, cycle, make)
+    }
+
+    /// The error of the item `id`, of which `what` depends on itself.
+    pub(crate) fn cycle_of(&self, id: DefId, what: &str) -> RustError {
+        let (name, span) = self.item_name(self.def(id));
+        let message = alloc::format!("cycle detected when computing {what} `{name}`");
+        RustError::new(Phase::Sema, span, message)
+    }
+
+    /// The type, the parameters, and the bounds of a constant in `scope`.
+    fn value_info(&mut self, scope: &Rc<Scope>, ty: &TypeExpr) -> Res<DefInfo> {
+        Ok(DefInfo {
+            generics: Rc::clone(&scope.generics),
+            sig: Sig::of_value(Lower::new(self, scope).ty(ty)?),
+            preds: self.preds_of(scope)?,
+            opaques: Vec::new(),
+            scope: Rc::clone(scope),
+        })
+    }
+
+    /// The type of the alias `id` with this scope, whose `impl Trait` types belong to it.
+    fn alias_info(&mut self, id: DefId, scope: &Rc<Scope>, ty: &TypeExpr) -> Res<DefInfo> {
+        let mut lower = Lower::new(self, scope);
+        lower.opaque_of = Some(id);
+        let ty = lower.ty(ty)?;
+        let opaques = core::mem::take(&mut lower.opaques);
+        Ok(DefInfo {
+            generics: Rc::clone(&scope.generics),
+            sig: Sig::of_value(ty),
+            preds: Rc::default(),
+            opaques,
+            scope: Rc::clone(scope),
+        })
     }
 
     fn make_def_info(&mut self, id: DefId) -> Res<DefInfo> {
+        let module = |mod_id| {
+            Rc::new(Scope {
+                mod_id,
+                ..Scope::default()
+            })
+        };
         match self.def(id) {
-            Def::Fn(fid) => {
-                let mut sig = self.fn_sigs[fid.0 as usize].clone();
-                if self.is_tracked(fid) {
-                    sig.params.pop();
-                }
-                if let Some((mod_id, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
-                    let scope = Scope {
-                        mod_id,
-                        self_ty: self_ty.map(|t| self.ty_of(t)),
-                        ..Scope::default()
-                    };
-                    return self.decl_info(id, &decl, &scope, mod_id);
-                }
-                Ok(DefInfo {
-                    generics: Rc::default(),
-                    sig: Sig {
-                        params: sig.params.iter().map(|&p| self.ty_of(p)).collect(),
-                        ret: self.ty_of(sig.ret),
-                        has_self: sig.self_param.is_some(),
-                        is_c_abi: sig.head.is_c_abi,
-                        is_variadic: false,
-                    },
-                    preds: Rc::new([]),
-                    opaques: Vec::new(),
-                    scope: Rc::default(),
-                })
+            Def::Const(item) => {
+                let (mod_id, decl) = self.constants.item(item).clone();
+                self.value_info(&module(mod_id), &decl.ty)
+            }
+            Def::Static(item) => {
+                let (mod_id, decl) = self.constants.static_item(item).clone();
+                self.value_info(&module(mod_id), &decl.ty)
+            }
+            Def::Alias(gid) => {
+                let decl = Rc::clone(&self.generic_types[gid.0 as usize]);
+                let GenericTypeKind::Alias(ty) = &decl.kind else {
+                    return Err(self.bad_impl());
+                };
+                let scope = self.type_scope(gid)?;
+                self.alias_info(id, &scope, ty)
             }
             Def::Extern(eid) => {
-                let sig = self.extern_fns[eid.0 as usize].clone();
-                Ok(DefInfo {
-                    generics: Rc::default(),
-                    sig: Sig {
-                        params: sig.params.iter().map(|&p| self.ty_of(p)).collect(),
-                        ret: self.ty_of(sig.ret),
-                        has_self: false,
-                        is_c_abi: true,
-                        is_variadic: sig.is_variadic,
-                    },
-                    preds: Rc::new([]),
-                    opaques: Vec::new(),
-                    scope: Rc::default(),
-                })
+                let (mod_id, decl) = self.extern_decls[eid.0 as usize].clone();
+                let mut info = self.decl_info(id, &decl, &Scope::default(), mod_id)?;
+                info.sig.is_c_abi = true;
+                Ok(info)
             }
             Def::Free(gfid) => {
                 let tpl = self.generic_fns[gfid.0 as usize].clone();
@@ -526,28 +561,23 @@ impl Sema {
                 let imp = self.inherent_impl(idx).ok_or_else(|| self.bad_impl())?;
                 let tpl = &self.generic_impls[idx];
                 let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
-                let ItemKind::Fn(decl) = &block.items[item as usize].kind else {
-                    return Err(self.bad_impl());
-                };
-                self.decl_info(id, decl, &imp.scope, mod_id)
+                self.impl_item_info(id, &block.items[item as usize], &imp.scope, mod_id)
             }
-            Def::ImplMethod(idx, item) => {
+            Def::ImplItem(idx, item) => {
                 let imp = self.trait_impl(idx).ok_or_else(|| self.bad_impl())?;
                 let tpl = &self.trait_impls[idx];
                 let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
-                let ItemKind::Fn(decl) = &block.items[item as usize].kind else {
-                    return Err(self.bad_impl());
-                };
-                self.decl_info(id, decl, &imp.scope, mod_id)
+                self.impl_item_info(id, &block.items[item as usize], &imp.scope, mod_id)
             }
             Def::Trait(tid, item) => {
                 let tr = self.trait_info(tid)?;
                 let tpl = &self.traits[tid.0 as usize];
                 let (mod_id, decl) = (tpl.mod_id, Rc::clone(&tpl.decl));
-                let TraitItem::Fn(decl) = &decl.items[item as usize] else {
-                    return Err(self.bad_impl());
-                };
-                self.decl_info(id, decl, &tr.scope, mod_id)
+                match &decl.items[item as usize] {
+                    TraitItem::Fn(decl) => self.decl_info(id, decl, &tr.scope, mod_id),
+                    TraitItem::Const { ty, .. } => self.value_info(&tr.scope, ty),
+                    TraitItem::Type { .. } => Err(self.bad_impl()),
+                }
             }
             Def::Builtin(class, item) => {
                 let (decl, mod_id) = (self.builtin_decl(class), self.core_mod_id.unwrap_or(0));
@@ -575,6 +605,29 @@ impl Sema {
                     scope: Rc::default(),
                 })
             }
+        }
+    }
+
+    fn impl_item_info(
+        &mut self,
+        id: DefId,
+        item: &Item,
+        scope: &Rc<Scope>,
+        mod_id: usize,
+    ) -> Res<DefInfo> {
+        match &item.kind {
+            ItemKind::Fn(decl) => self.decl_info(id, decl, scope, mod_id),
+            ItemKind::Const(c) => self.value_info(scope, &c.ty),
+            ItemKind::TypeAlias(a) => {
+                let bounds = BoundDecls {
+                    mod_id,
+                    generics: a.generics.clone(),
+                    where_bounds: WhereBounds::default(),
+                };
+                let scope = self.extend_scope(scope, bounds, true)?;
+                self.alias_info(id, &scope, &a.ty)
+            }
+            _ => Err(self.bad_impl()),
         }
     }
 
@@ -859,18 +912,13 @@ impl Sema {
         let info = self.trait_impl(idx)?;
         let tpl = &self.trait_impls[idx];
         let (mod_id, block) = (tpl.mod_id, Rc::clone(&tpl.block));
-        let alias = block.items.iter().find_map(|it| match &it.kind {
-            ItemKind::TypeAlias(a) if a.name == self.tys.name(name) => Some(a),
-            _ => None,
-        });
-        if let Some(a) = alias {
-            let bounds = BoundDecls {
-                mod_id,
-                generics: a.generics.clone(),
-                where_bounds: WhereBounds::default(),
-            };
-            let scope = self.extend_scope(&info.scope, bounds, true).ok()?;
-            return Lower::new(self, &scope).ty(&a.ty).ok();
+        let is_it = |it: &Item| match &it.kind {
+            ItemKind::TypeAlias(a) => a.name == self.tys.name(name),
+            _ => false,
+        };
+        if let Some(k) = block.items.iter().position(is_it) {
+            let def = self.def_id(Def::ImplItem(idx, k as u32));
+            return Some(self.def_info(def).ok()?.sig.ret);
         }
         let trait_ref = info.trait_ref.clone()?;
         let decl = Rc::clone(&self.traits[trait_ref.trait_id.0 as usize].decl);
@@ -1007,16 +1055,10 @@ impl Sema {
         self.defs.by_item.get(name).cloned().unwrap_or_default()
     }
 
-    /// The generics and the type of a generic alias.
-    pub(crate) fn alias(&mut self, gid: GenericTypeId, te: &TypeExpr) -> Res<(Rc<Generics>, Ty)> {
-        if let Some(a) = self.defs.aliases.get(&gid) {
-            return Ok(a.clone());
-        }
-        let scope = self.type_scope(gid)?;
-        let ty = Lower::new(self, &scope).ty(te)?;
-        let alias = (Rc::clone(&scope.generics), ty);
-        self.defs.aliases.insert(gid, alias.clone());
-        Ok(alias)
+    /// The type of the alias `gid` in its parameters.
+    pub(crate) fn alias(&mut self, gid: GenericTypeId) -> Res<Ty> {
+        let def = self.def_id(Def::Alias(gid));
+        Ok(self.def_info(def)?.sig.ret)
     }
 
     pub(super) fn type_scope(&mut self, gid: GenericTypeId) -> Res<Rc<Scope>> {
@@ -1024,7 +1066,7 @@ impl Sema {
         self.decl_scope(AdtId::Generic(gid), &decl)
     }
 
-    fn decl_scope(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<Rc<Scope>> {
+    pub(crate) fn decl_scope(&mut self, id: AdtId, decl: &GenericTypeTemplate) -> Res<Rc<Scope>> {
         let bounds = BoundDecls {
             mod_id: decl.mod_id,
             generics: decl.generics.clone(),
@@ -1049,13 +1091,16 @@ impl Sema {
     }
 
     pub(crate) fn adt_info(&mut self, id: AdtId) -> Res<Rc<AdtInfo>> {
-        if let Some(a) = self.defs.adts.get(&id) {
-            return Ok(Rc::clone(a));
-        }
         let decl = self.adt_decl(id)?;
-        let info = Rc::new(self.declared_adt(id, &decl)?);
-        self.defs.adts.insert(id, Rc::clone(&info));
-        Ok(info)
+        let cycle = |_: &Self| {
+            let message = alloc::format!(
+                "cycle detected when computing the fields of `{}`",
+                decl.name
+            );
+            RustError::new(Phase::Sema, decl.span, message)
+        };
+        let make = |s: &mut Self| s.declared_adt(id, &decl).map(Rc::new);
+        self.query(|s| &mut s.defs.adts, id, cycle, make)
     }
 
     /// What the declaration of a type demands of its arguments.
@@ -1070,7 +1115,7 @@ impl Sema {
         Ok(preds)
     }
 
-    pub(super) fn adt_decl(&self, id: AdtId) -> Res<Rc<GenericTypeTemplate>> {
+    pub(crate) fn adt_decl(&self, id: AdtId) -> Res<Rc<GenericTypeTemplate>> {
         let decl = match id {
             AdtId::Generic(gid) => Some(&self.generic_types[gid.0 as usize]),
             AdtId::Plain(tid) => self.plain_types.get(&tid),

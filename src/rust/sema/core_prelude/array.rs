@@ -76,11 +76,11 @@ pub mod array {
         }
     }
 
-    pub fn from_ref<T>(s: &T) -> &[T; 1] {
+    pub const fn from_ref<T>(s: &T) -> &[T; 1] {
         unsafe { &*ptr::from_ref(s).cast() }
     }
 
-    pub fn from_mut<T>(s: &mut T) -> &mut [T; 1] {
+    pub const fn from_mut<T>(s: &mut T) -> &mut [T; 1] {
         unsafe { &mut *ptr::from_mut(s).cast() }
     }
 
@@ -97,7 +97,7 @@ pub mod array {
     type Wrap<R, const N: usize> =
         <<R as Try>::Residual as Residual<[<R as Try>::Output; N]>>::TryType;
 
-    pub fn try_from_fn<R, const N: usize, F>(mut f: F) -> Wrap<R, N>
+    pub const fn try_from_fn<R, const N: usize, F>(mut f: F) -> Wrap<R, N>
     where
         R: Try<Residual: Residual<[R::Output; N]>>,
         F: FnMut(usize) -> R,
@@ -122,7 +122,7 @@ pub mod array {
         from_fn(|_| f(unsafe { items.next().unwrap_unchecked() }))
     }
 
-    pub fn try_map<T, const N: usize, R>(array: [T; N], mut f: impl FnMut(T) -> R) -> Wrap<R, N>
+    pub const fn try_map<T, const N: usize, R>(array: [T; N], mut f: impl FnMut(T) -> R) -> Wrap<R, N>
     where
         R: Try<Residual: Residual<[R::Output; N]>>,
     {
@@ -138,11 +138,11 @@ pub mod array {
         array
     }
 
-    pub fn each_ref<T, const N: usize>(array: &[T; N]) -> [&T; N] {
+    pub const fn each_ref<T, const N: usize>(array: &[T; N]) -> [&T; N] {
         from_fn(|i| &array[i])
     }
 
-    pub fn each_mut<T, const N: usize>(array: &mut [T; N]) -> [&mut T; N] {
+    pub const fn each_mut<T, const N: usize>(array: &mut [T; N]) -> [&mut T; N] {
         let first = array.as_mut_ptr();
         from_fn(|i| unsafe { &mut *first.add(i) })
     }

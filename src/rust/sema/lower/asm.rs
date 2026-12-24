@@ -140,7 +140,8 @@ impl Lowerer<'_> {
         }
     }
 
-    fn check_asm_type(&self, ty: TypeId, span: Span) -> Res<()> {
+    fn check_asm_type(&mut self, ty: TypeId, span: Span) -> Res<()> {
+        self.sema.demand_layout(ty, span)?;
         let types = &self.sema.types;
         let fits = match types.get(ty) {
             TypeKind::Never | TypeKind::Int(_) | TypeKind::Float(_) | TypeKind::FnPtr(_) => true,
@@ -188,17 +189,10 @@ impl Lowerer<'_> {
 impl Sema {
     /// The code of a `global_asm!` item.
     pub(in super::super) fn lower_file_asm(&mut self, item: &PendingGlobalAsm) -> Res<HirNakedAsm> {
-        let never = self.tys.never;
-        let body = Expr {
+        let asm = Rc::new(Expr {
             kind: ExprKind::NakedAsm(Box::new(item.asm.clone())),
             span: item.span,
-        };
-        let body = Block {
-            stmts: Default::default(),
-            tail: Some(Box::new(body)),
-            items: None,
-            span: item.span,
-        };
+        });
         let types = self.check_body_types(&BodyDecl {
             scope: Rc::new(Scope {
                 mod_id: item.mod_id,
@@ -207,20 +201,14 @@ impl Sema {
             preds: Rc::default(),
             def: None,
             params: &[],
-            sig: Sig {
-                params: Vec::new(),
-                ret: never,
-                has_self: false,
-                is_c_abi: false,
-                is_variadic: false,
-            },
+            sig: Sig::of_value(self.tys.never),
             opaques: Vec::new(),
-            body: &body,
+            body: &Body::Value(Rc::clone(&asm)),
         })?;
         let mut l = Lowerer::new(self, item.mod_id, TY_NEVER);
         l.types = Rc::new(types);
-        match body.tail.as_deref().map(|e| &e.kind) {
-            Some(ExprKind::NakedAsm(a)) => l.naked_asm(a, item.span),
+        match &asm.kind {
+            ExprKind::NakedAsm(a) => l.naked_asm(a, item.span),
             _ => l.err(item.span, "the item is not assembly"),
         }
     }

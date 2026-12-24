@@ -35,7 +35,7 @@ impl Mark {
     }
 }
 
-#[derive(Clone)]
+/// A place in a list of tokens. It is not copied, as it can own the list.
 pub struct Cursor<'a> {
     tokens: Cow<'a, [Token]>,
     mark: Mark,

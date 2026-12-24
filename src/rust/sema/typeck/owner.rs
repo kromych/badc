@@ -1,6 +1,7 @@
 //! The declarations that function bodies belong to, and the types of checked bodies.
 
 use alloc::rc::Rc;
+use alloc::vec::Vec;
 
 use hashbrown::HashMap;
 
@@ -9,6 +10,7 @@ use super::super::{FnId, PendingFn, Sema, TraitId};
 use super::body::{BodyDecl, BodyTypes};
 use super::defs::*;
 use crate::rust::ast::*;
+use crate::rust::diag::RustError;
 
 /// The address of a body, which all instances of its function share.
 type BodyKey = usize;
@@ -98,8 +100,30 @@ impl Sema {
         types
     }
 
+    /// Checks every body that the crate being compiled declares, used or not.
+    pub(crate) fn check_own_bodies(&mut self) -> Vec<RustError> {
+        let mut errors = Vec::new();
+        for pf in self.all_bodies() {
+            if self.modules[pf.mod_id].crate_root == 0
+                && let Err(e) = self.body_types(&pf)
+            {
+                errors.push(e.or_in(&self.files[pf.file.0 as usize].path));
+            }
+        }
+        errors
+    }
+
     /// Checks every body that the program and its libraries declare.
     pub(crate) fn check_all_bodies(&mut self) {
+        for pf in self.all_bodies() {
+            let _ = self.body_types(&pf);
+        }
+        for e in self.check_overlaps() {
+            std::eprintln!("typeck: ERR 0 `impl` {}", e.message);
+        }
+    }
+
+    fn all_bodies(&self) -> Vec<PendingFn> {
         let mut all = self.pending_fns.clone();
         let mut add = |mod_id, file, decl: &FnDecl| {
             all.push(PendingFn {
@@ -131,12 +155,8 @@ impl Sema {
                 }
             }
         }
-        for pf in all.iter().filter(|pf| pf.decl.body.is_some()) {
-            let _ = self.body_types(pf);
-        }
-        for e in self.check_overlaps() {
-            std::eprintln!("typeck: ERR 0 `impl` {}", e.message);
-        }
+        all.retain(|pf| pf.decl.body.is_some());
+        all
     }
 
     fn make_body_types(

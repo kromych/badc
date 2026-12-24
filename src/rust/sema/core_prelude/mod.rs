@@ -17,6 +17,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("core/unicode_tables.rs", include_str!("unicode_tables.rs")),
     ("core/fmt.rs", include_str!("fmt.rs")),
     ("core/fmt_new.rs", include_str!("fmt_new.rs")),
+    ("core/panicking.rs", include_str!("panicking.rs")),
     ("core/mem_cmp.rs", include_str!("mem_cmp.rs")),
     ("core/sync.rs", include_str!("sync.rs")),
     ("core/traits.rs", include_str!("traits.rs")),

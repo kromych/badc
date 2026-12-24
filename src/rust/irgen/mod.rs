@@ -31,7 +31,7 @@ use crate::c5::token::{Token, Ty};
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
-use crate::rust::span::{LineCol, LineMap, Span};
+use crate::rust::span::{LineCol, Span};
 use crate::rust::types::*;
 
 use self::abi::{RustReturnAbi, rust_param_agg_desc, rust_return_abi};
@@ -99,6 +99,7 @@ pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) ->
 }
 
 type ConsumedFnBody = (HirBlock, Vec<HirLocal>, Option<HirAsyncMeta>);
+type SharedBytes = (Rc<Vec<u8>>, Rc<Vec<HirReloc>>);
 
 pub fn lower_to_program_consuming(
     hir: &mut HirProgram,
@@ -106,9 +107,6 @@ pub fn lower_to_program_consuming(
     opts: LowerOptions,
 ) -> Program {
     let reach = compute_reachability(hir, opts.test_mode, opts.freestanding);
-    if !opts.debug_info {
-        hir.debug_sources = Vec::new();
-    }
     for g in &mut hir.globals {
         if !g.is_extern && !reach.globals[g.id.0 as usize] {
             g.init = HirGlobalInit::Zero;
@@ -199,7 +197,6 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) no_fp_regs: bool,
     pub(crate) debug_info: bool,
     pub(crate) dwarf: DwarfBuilder,
-    pub(crate) line_maps: Vec<LineMap>,
     pub(crate) data: Vec<u8>,
     pub(crate) data_object_starts: Vec<i64>,
     pub(crate) const_data_ranges: Vec<(i64, i64)>,
@@ -219,7 +216,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) vtable_offsets: Vec<i64>,
     pub(crate) string_cache: BTreeMap<Vec<u8>, i64>,
     pub(crate) const_blob_cache: BTreeMap<(Vec<u8>, usize), i64>,
-    pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), i64>,
+    /// The offsets of shared buffers by address and alignment, with the buffers.
+    pub(crate) const_rc_blob_cache: BTreeMap<(usize, usize, usize), (i64, SharedBytes)>,
     /// The constants of type `Location` by file, line, and column.
     pub(crate) locations: BTreeMap<(FileId, u32, u32), i64>,
     pub(crate) symbols: Vec<Symbol>,
@@ -268,11 +266,6 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             DwarfBuilder::empty()
         };
-        let line_maps: Vec<LineMap> = if opts.debug_info {
-            hir.debug_sources.iter().map(|(_, lm)| lm.clone()).collect()
-        } else {
-            Vec::new()
-        };
         Self {
             hir,
             target,
@@ -282,7 +275,6 @@ impl<'a> ModuleIrGen<'a> {
             no_fp_regs: opts.no_fp_regs,
             debug_info: opts.debug_info,
             dwarf,
-            line_maps,
             data: vec![0u8; crate::c5::layout::DATA_GUARD],
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
@@ -546,7 +538,8 @@ impl<'a> ModuleIrGen<'a> {
                             Rc::as_ptr(sub_relocs) as usize,
                             *align,
                         );
-                        if let Some(&off) = self.const_rc_blob_cache.get(&rc_key) {
+                        let shared = (Rc::clone(bytes), Rc::clone(sub_relocs));
+                        if let Some(&(off, _)) = self.const_rc_blob_cache.get(&rc_key) {
                             off
                         } else if sub_relocs.is_empty() {
                             let key = (bytes.as_ref().clone(), *align);
@@ -557,11 +550,11 @@ impl<'a> ModuleIrGen<'a> {
                                 self.const_blob_cache.insert(key, off);
                                 off
                             };
-                            self.const_rc_blob_cache.insert(rc_key, off);
+                            self.const_rc_blob_cache.insert(rc_key, (off, shared));
                             off
                         } else {
                             let off = self.alloc_data(bytes, *align, false);
-                            self.const_rc_blob_cache.insert(rc_key, off);
+                            self.const_rc_blob_cache.insert(rc_key, (off, shared));
                             self.apply_hir_relocs(off, sub_relocs);
                             off
                         }
@@ -866,7 +859,9 @@ impl<'a> ModuleIrGen<'a> {
             let mut sym = make_symbol(g.name.clone(), Token::Id as i64);
             sym.asm_name = Some(g.link_name.clone());
             sym.binding.decl_file = g.file.0;
-            if let Some(lm) = self.line_maps.get(g.file.0 as usize) {
+            if self.debug_info
+                && let Some((_, lm)) = self.hir.debug_sources.get(g.file.0 as usize)
+            {
                 sym.binding.decl_line = lm.line_col(g.span.start).line as usize;
             }
             sym.class = Token::Glo as i64;
@@ -1676,7 +1671,7 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        let source_files: Vec<String> = if self.hir.debug_sources.is_empty() {
+        let source_files: Vec<String> = if !self.debug_info || self.hir.debug_sources.is_empty() {
             vec![String::from("<rust>")]
         } else {
             self.hir

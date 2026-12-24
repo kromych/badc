@@ -10,7 +10,7 @@ use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
 use crate::rust::types::*;
 
-use super::expr::{AggDst, FnIrGen, IrVal, collect_pat_local_ids, is_place_expr};
+use super::expr::{AggDst, FnIrGen, IrVal, collect_pat_local_ids};
 use super::int128::*;
 use super::load_kind_for;
 
@@ -61,7 +61,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let fslot = self.alloc_temp_slot(ptr_inner.ty);
             self.store_irval_to_slot(fslot, fv, ptr_inner.ty);
             ScrutStorage::UnsizedFat(fslot)
-        } else if is_place_expr(scrutinee) && !self.types().is_zero_sized(sty) {
+        } else if scrutinee.is_place() && !self.types().is_zero_sized(sty) {
             let (paddr, packed) = self.eval_lvalue_addr(scrutinee);
             if self.terminated {
                 self.scopes.pop();

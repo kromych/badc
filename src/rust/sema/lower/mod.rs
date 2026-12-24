@@ -1,5 +1,6 @@
 //! The lowering of checked bodies to HIR, for the concrete arguments of one instance.
 
+mod asm;
 mod call;
 mod closure;
 mod coerce;

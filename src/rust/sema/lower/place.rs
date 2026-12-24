@@ -33,6 +33,14 @@ pub(super) fn is_await(field: &FieldName) -> bool {
     matches!(field, FieldName::Named(n) if n == "await")
 }
 
+/// `e` as a value, which is not the place from which it is read.
+pub(super) fn as_value(e: HirExpr) -> HirExpr {
+    match e.is_place() {
+        true => block(Vec::new(), e),
+        false => e,
+    }
+}
+
 impl Lowerer<'_> {
     /// The place that `e` names, or else its value; `mutable` if the place is written or
     /// borrowed mutably.
@@ -60,7 +68,7 @@ impl Lowerer<'_> {
                 op: UnaryOp::Deref,
                 expr,
             } => self.derefs(expr, 1, mutable),
-            _ => Ok(Place::Hir(self.expr(e)?)),
+            _ => Ok(Place::Hir(as_value(self.expr(e)?))),
         }
     }
 

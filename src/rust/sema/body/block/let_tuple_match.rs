@@ -1290,6 +1290,7 @@ impl<'a> BodyChecker<'a> {
                                                 prefix,
                                                 rest: None,
                                                 suffix,
+                                                ..
                                             } = __sl.as_ref()
                                                 && let TypeExprKind::Array(_, len_e) = &rte.kind
                                                 && let ExprKind::Path { segs: lsegs, args: __pa } = &len_e.kind
@@ -1373,6 +1374,7 @@ impl<'a> BodyChecker<'a> {
                 prefix,
                 rest: None,
                 suffix,
+                ..
             } = __sl.as_ref()
             && let Some(ie) = init
             && (self.expr_has_unbound_generic_ret(ie) || expr_needs_inference_hint(ie))

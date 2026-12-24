@@ -1358,6 +1358,7 @@ impl<'a> BodyChecker<'a> {
                                 prefix,
                                 rest: None,
                                 suffix,
+                                ..
                             } = __sl.as_ref()
                             && !(prefix.is_empty() && suffix.is_empty())
                             && let Some(ref_arr) =
@@ -1370,6 +1371,7 @@ impl<'a> BodyChecker<'a> {
                             prefix,
                             rest: None,
                             suffix,
+                            ..
                         } = __sl.as_ref()
                         && !(prefix.is_empty() && suffix.is_empty())
                         && let ExprKind::MethodCall(__mc) = &receiver.kind
@@ -1663,6 +1665,7 @@ impl<'a> BodyChecker<'a> {
                                 prefix,
                                 rest: None,
                                 suffix,
+                                ..
                             } = __sl.as_ref()
                             && !(prefix.is_empty() && suffix.is_empty())
                             && let Some(ref_arr) =
@@ -1675,6 +1678,7 @@ impl<'a> BodyChecker<'a> {
                             prefix,
                             rest: None,
                             suffix,
+                            ..
                         } = __sl.as_ref()
                         && !(prefix.is_empty() && suffix.is_empty())
                         && let ExprKind::MethodCall(__mc) = &receiver.kind

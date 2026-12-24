@@ -316,7 +316,7 @@ impl<'a> Parser<'a> {
                             attrs,
                             vis,
                             is_default: false,
-                            kind: ItemKind::GlobalAsm(Box::new(GlobalAsmDecl {
+                            kind: ItemKind::GlobalAsm(Box::new(NakedAsmExpr {
                                 templates,
                                 operands,
                                 options,

@@ -8,8 +8,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    ConstControl, ConstVal, coerce_const_val, decode_const_val, encode_enum_tag_or_niche,
-    eval_int_binop, mask_int,
+    ConstControl, ConstVal, cast_scalar, coerce_const_val, decode_const_val,
+    encode_enum_tag_or_niche, eval_int_binop, mask_int,
 };
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -1218,42 +1218,6 @@ impl Sema {
                         };
                         ConstVal::Int(mask_int(&self.types, target_ty, disc))
                     }
-                    (ConstVal::Int(v), TypeKind::Int(_)) => {
-                        ConstVal::Int(mask_int(&self.types, target_ty, v))
-                    }
-                    (ConstVal::Int(v), TypeKind::Float(fk)) => {
-                        let f = if self.types.is_signed_int(src_ty) {
-                            if *fk == FloatKind::F32 {
-                                f64::from(v as f32)
-                            } else {
-                                v as f64
-                            }
-                        } else if *fk == FloatKind::F32 {
-                            f64::from((v as u128) as f32)
-                        } else {
-                            (v as u128) as f64
-                        };
-                        ConstVal::Float(f)
-                    }
-                    (ConstVal::Int(v), TypeKind::Ptr { .. }) => ConstVal::Int(v),
-                    (ConstVal::Int(v), TypeKind::Char) => ConstVal::Char(v as u32),
-                    (ConstVal::Float(f), TypeKind::Int(_)) => {
-                        let iv = if self.types.is_signed_int(target_ty) {
-                            f as i128
-                        } else {
-                            (f as u128) as i128
-                        };
-                        ConstVal::Int(mask_int(&self.types, target_ty, iv))
-                    }
-                    (ConstVal::Float(f), TypeKind::Float(fk)) => {
-                        ConstVal::Float(if *fk == FloatKind::F32 {
-                            f64::from(f as f32)
-                        } else {
-                            f
-                        })
-                    }
-                    (ConstVal::Bool(b), TypeKind::Int(_)) => ConstVal::Int(i128::from(b)),
-                    (ConstVal::Char(c), TypeKind::Int(_)) => ConstVal::Int(i128::from(c)),
                     (ConstVal::Aggregate { ref bytes, .. }, TypeKind::Int(_))
                         if matches!(self.types.get(src_ty), TypeKind::Enum(_)) =>
                     {
@@ -1275,7 +1239,9 @@ impl Sema {
                         ConstVal::Int(mask_int(&self.types, target_ty, disc))
                     }
                     (ConstVal::Bytes(b), TypeKind::Ptr { .. }) => ConstVal::Bytes(b),
-                    (other, _) => other,
+                    (other, _) => {
+                        cast_scalar(&self.types, &other, src_ty, target_ty).unwrap_or(other)
+                    }
                 };
                 Ok((out, target_ty))
             }

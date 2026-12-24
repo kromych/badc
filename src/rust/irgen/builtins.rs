@@ -32,6 +32,75 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.fp_cast(FpCastKind::BitsFp, bits)
     }
 
+    /// The `f64` value rounded toward zero as an integer of `kind`, which has at most 64 bits.
+    /// A value outside of its range gives the nearest end, NaN gives 0.
+    pub(super) fn float_to_int(&mut self, f: ValueId, kind: IntKind) -> ValueId {
+        let cast = match kind.signed() {
+            true => FpCastKind::FpToInt,
+            false => FpCastKind::UFpToInt,
+        };
+        let v = self.b.fp_cast(cast, f);
+        // `fcvtzs` and `fcvtzu` do the rest for 64 bits.
+        if self.m.target.is_aarch64() && kind.bits() == 64 {
+            return v;
+        }
+        let (min, max) = kind.limits();
+        let end = self.f64_const((max as u128 + 1) as f64);
+        let is_above = self.b.binop(BinOp::FgeQuiet, f, end);
+        let max = self.b.imm(max as i64);
+        let v = choose_i64(&mut self.b, is_above, max, v);
+        let end = self.f64_const(min as f64 - 1.0);
+        let is_not_below = self.b.binop(BinOp::FgtQuiet, f, end);
+        let min = self.b.imm(min as i64);
+        let v = choose_i64(&mut self.b, is_not_below, v, min);
+        if !kind.signed() {
+            return v;
+        }
+        let is_number = self.b.binop(BinOp::Feq, f, f);
+        let zero = self.b.imm(0);
+        choose_i64(&mut self.b, is_number, v, zero)
+    }
+
+    /// The unsigned integer `hi:lo` rounded once to the precision of `f32` or `f64`, as `f64`.
+    pub(super) fn u128_to_float(&mut self, lo: ValueId, hi: ValueId, to_f32: bool) -> ValueId {
+        let convert = |s: &mut Self, v: ValueId| match to_f32 {
+            true => {
+                let f = s.b.fp_cast_to_f32(FpCastKind::UIntToFp, v);
+                s.b.fp_widen_to_f64(f)
+            }
+            false => s.b.fp_cast(FpCastKind::UIntToFp, v),
+        };
+        let slot = self.b.alloc_synthetic_local();
+        let bb_wide = self.b.new_block();
+        let bb_narrow = self.b.new_block();
+        let bb_done = self.b.new_block();
+        self.b.branch_nonzero(hi, bb_wide, bb_narrow);
+
+        self.b.switch_to(bb_narrow);
+        let f = convert(self, lo);
+        self.b.store_local(slot, f, StoreKind::F64);
+        self.b.jmp(bb_done);
+
+        // The upper 64 significant bits, the last of which is set if a lower one is, round as
+        // the whole number does.
+        self.b.switch_to(bb_wide);
+        let shift = self.b.bit_count(BitCountOp::Clz, hi, 8);
+        let (rest, top) = shl128(&mut self.b, lo, hi, shift);
+        let sticky = self.b.binop_imm(BinOp::Ne, rest, 0);
+        let top = self.b.binop(BinOp::Or, top, sticky);
+        let f = convert(self, top);
+        let exponent = self.b.imm(1023 + 64);
+        let exponent = self.b.binop(BinOp::Sub, exponent, shift);
+        let scale = self.b.binop_imm(BinOp::Shl, exponent, 52);
+        let scale = self.b.fp_cast(FpCastKind::BitsFp, scale);
+        let f = self.b.binop(BinOp::Fmul, f, scale);
+        self.b.store_local(slot, f, StoreKind::F64);
+        self.b.jmp(bb_done);
+
+        self.b.switch_to(bb_done);
+        self.b.load_local(slot, LoadKind::F64)
+    }
+
     pub(super) fn store_signed_mag_i128(
         &mut self,
         lo_slot: i64,

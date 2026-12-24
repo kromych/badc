@@ -1929,8 +1929,14 @@ pub mod process {
 pub mod rt {
     /// Run `main`; the result is the exit status of the program.
     pub fn lang_start<T: crate::process::Termination>(main: fn() -> T) -> i32 {
+        #[cfg(all(badc_next, any(unix, windows)))]
+        crate::__std_panicking::enter_main();
         main().report().0 as i32
     }
+
+    /// `panic!` with a value that is not a format string.
+    #[cfg(all(badc_next, any(unix, windows)))]
+    pub use crate::__std_panicking::panic_any as begin_panic;
 }
 
 pub mod any {
@@ -1989,7 +1995,7 @@ pub mod any {
     }
 
     pub const fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str {
-        ""
+        type_name::<T>()
     }
 }
 

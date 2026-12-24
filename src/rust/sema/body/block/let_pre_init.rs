@@ -269,6 +269,7 @@ impl<'a> BodyChecker<'a> {
                 prefix,
                 rest: None,
                 suffix,
+                ..
             } = __sl.as_ref()
             && let Some(ie) = init.as_ref()
             && let ExprKind::Call {

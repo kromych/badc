@@ -1951,7 +1951,7 @@ impl<'a> Parser<'a> {
                 FragSpec::Path => sub.parse_type_path_fragment().is_ok(),
                 FragSpec::Expr => sub.parse_expr().is_ok(),
                 FragSpec::Ty => sub.parse_type().is_ok(),
-                FragSpec::Pat => sub.parse_pat().is_ok(),
+                FragSpec::Pat => sub.parse_pat_elem().is_ok(),
                 FragSpec::PatParam => sub.parse_pat_no_or().is_ok(),
                 FragSpec::Stmt => sub.parse_stmt_fragment().is_ok(),
                 FragSpec::Item => {

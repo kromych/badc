@@ -43,7 +43,7 @@ impl Sema {
         self.tys.show(ty, &|n| self.name_of(n))
     }
 
-    fn name_of(&self, name: Name) -> String {
+    pub(super) fn name_of(&self, name: Name) -> String {
         match name {
             Name::Int(k) => self.types.type_name(self.types.int_type(k)),
             Name::Adt(AdtId::Plain(id)) => self.types.type_name(id),

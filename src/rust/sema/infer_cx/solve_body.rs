@@ -471,7 +471,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 AsmOperandKind::Label(block) => {
                     let _ = self.infer_block(None, block, env, None);
                 }
-                AsmOperandKind::Sym { .. } => {}
+                AsmOperandKind::Sym(_) => {}
             }
         }
     }

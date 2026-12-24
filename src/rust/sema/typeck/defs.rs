@@ -140,6 +140,8 @@ pub(crate) struct AdtInfo {
     pub mod_id: usize,
     pub generics: Rc<Generics>,
     pub variants: Vec<VariantInfo>,
+    /// `#[non_exhaustive]`: other crates cannot rely on the fields or the variants.
+    pub is_open: bool,
 }
 
 #[derive(Debug)]
@@ -212,6 +214,8 @@ pub(crate) struct DefTable {
     /// The types that the `impl Trait` types of signatures stand for.
     pub(super) hidden: HashMap<DefId, Rc<[Ty]>>,
     pub(super) lang: Option<Rc<Lang>>,
+    /// Whether a type has no values, from a module.
+    pub(super) empty: HashMap<(usize, Ty), bool>,
     pub(crate) instances: Instances,
 }
 
@@ -467,7 +471,10 @@ impl Sema {
     fn make_def_info(&mut self, id: DefId) -> Res<DefInfo> {
         match self.def(id) {
             Def::Fn(fid) => {
-                let sig = self.fn_sigs[fid.0 as usize].clone();
+                let mut sig = self.fn_sigs[fid.0 as usize].clone();
+                if self.is_tracked(fid) {
+                    sig.params.pop();
+                }
                 if let Some((mod_id, _, self_ty, decl)) = self.rpit_decls.get(&fid).cloned() {
                     let scope = Scope {
                         mod_id,
@@ -1093,6 +1100,7 @@ impl Sema {
             variants: variants.collect(),
             mod_id,
             generics: Rc::default(),
+            is_open: self.non_exhaustive.contains(&AdtId::Plain(tid)),
         }
     }
 
@@ -1152,6 +1160,7 @@ impl Sema {
             mod_id: tpl.mod_id,
             generics: Rc::clone(&scope.generics),
             variants,
+            is_open: self.non_exhaustive.contains(&AdtId::Generic(gid)),
         })
     }
 }

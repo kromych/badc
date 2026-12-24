@@ -6,6 +6,7 @@ pub(crate) mod capture;
 mod coerce;
 mod coherence;
 pub(crate) mod defs;
+mod exhaustive;
 pub(crate) mod expr;
 pub(crate) mod infer;
 pub(crate) mod instance;

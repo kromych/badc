@@ -49,6 +49,12 @@ pub mod panic {
             Self(value)
         }
     }
+    impl<R, F: FnOnce() -> R> FnOnce<()> for AssertUnwindSafe<F> {
+        type Output = R;
+        extern "rust-call" fn call_once(self, _args: ()) -> R {
+            (self.0)()
+        }
+    }
     impl<F: Future> Future for AssertUnwindSafe<F> {
         type Output = F::Output;
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {

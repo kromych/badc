@@ -13,6 +13,7 @@ use super::resolve::{
     has_derive, has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
     parse_inline_attrs, parse_repr_attrs, type_expr_has_impl_trait,
 };
+use super::typeck::ty::AdtId;
 use super::{
     ExternFnSig, FieldList, FnSig, ModuleScope, PendingConst, PendingEnum, PendingExternFn,
     PendingFn, PendingGlobalAsm, PendingImpl, PendingStatic, PendingStruct, PendingTypeAlias,
@@ -64,6 +65,18 @@ impl Sema {
         }
     }
 
+    /// Records what the attributes of `item` say about the type `id` that it declares.
+    fn declared_type(&mut self, mod_id: usize, file: FileId, item: &Item, id: AdtId) {
+        if has_attr(&item.attrs, "non_exhaustive") {
+            self.non_exhaustive.insert(id);
+        }
+        let target = match id {
+            AdtId::Plain(ty) => Some(ty),
+            AdtId::Generic(_) => None,
+        };
+        self.queue_derives(mod_id, file, item, target);
+    }
+
     fn collect_module_items_with_prefix(
         &mut self,
         mod_id: usize,
@@ -89,7 +102,7 @@ impl Sema {
                         self.modules[mod_id]
                             .generic_types
                             .insert(s.name.clone(), gid);
-                        self.queue_derives(mod_id, file, item, None);
+                        self.declared_type(mod_id, file, item, AdtId::Generic(gid));
                     } else {
                         let ty_id =
                             self.types
@@ -110,7 +123,7 @@ impl Sema {
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
                         }
-                        self.queue_derives(mod_id, file, item, Some(ty_id));
+                        self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
                         if matches!(s.kind, StructKind::Unit) {
                             self.unit_struct_tys.insert(ty_id);
                         }
@@ -143,7 +156,7 @@ impl Sema {
                         self.modules[mod_id]
                             .generic_types
                             .insert(u.name.clone(), gid);
-                        self.queue_derives(mod_id, file, item, None);
+                        self.declared_type(mod_id, file, item, AdtId::Generic(gid));
                     } else {
                         let ty_id = self.types.push(TypeKind::Union(UnionType {
                             name: u.name.clone(),
@@ -166,7 +179,7 @@ impl Sema {
                             decl: u.as_ref().clone(),
                             repr,
                         });
-                        self.queue_derives(mod_id, file, item, Some(ty_id));
+                        self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
                     }
                 }
                 ItemKind::Enum(e) => {
@@ -184,7 +197,7 @@ impl Sema {
                         self.modules[mod_id]
                             .generic_types
                             .insert(e.name.clone(), gid);
-                        self.queue_derives(mod_id, file, item, None);
+                        self.declared_type(mod_id, file, item, AdtId::Generic(gid));
                     } else {
                         let ty_id = self.types.push(TypeKind::Enum(alloc::rc::Rc::new(EnumType {
                             name: e.name.clone(),
@@ -208,7 +221,8 @@ impl Sema {
                         if has_derive(&item.attrs, "PartialEq") || has_derive(&item.attrs, "Eq") {
                             self.derived_partial_eq.insert(ty_id);
                         }
-                        self.queue_derives(mod_id, file, item, Some(ty_id));
+                        self.declared_type(mod_id, file, item, AdtId::Plain(ty_id));
+                        self.field_vis.insert(ty_id, (mod_id, Vec::new()));
                         self.pending_enums.push(PendingEnum {
                             mod_id,
                             ty_id,
@@ -689,18 +703,11 @@ impl Sema {
                     });
                 }
                 ItemKind::MacroDef(_) => {}
-                ItemKind::GlobalAsm(__ga) => {
-                    let GlobalAsmDecl {
-                        templates,
-                        operands,
-                        options,
-                    } = __ga.as_ref();
+                ItemKind::GlobalAsm(asm) => {
                     self.pending_global_asms.push(PendingGlobalAsm {
                         mod_id,
                         file,
-                        templates: templates.clone(),
-                        operands: operands.clone(),
-                        options: options.clone(),
+                        asm: asm.as_ref().clone(),
                         span: item.span,
                     });
                 }
@@ -2119,7 +2126,7 @@ impl Sema {
                 },
                 None => (TY_UNIT, None, false),
             };
-            if crate::rust::next() && self.track_caller_fns.contains(&fid) {
+            if self.is_tracked(fid) {
                 param_tys.push(self.location_ref());
             }
             let sig = &mut self.fn_sigs[fid.0 as usize];

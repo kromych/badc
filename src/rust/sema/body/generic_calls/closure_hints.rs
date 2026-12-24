@@ -1206,6 +1206,7 @@ impl<'a> BodyChecker<'a> {
                         prefix,
                         rest,
                         suffix,
+                        ..
                     } = __sl.as_ref();
                     for e in prefix {
                         remove_pat_names(e, tracked);

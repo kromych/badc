@@ -349,8 +349,8 @@ impl Checker<'_> {
                 Ok(self.sema.tys.never)
             }
             ExprKind::InlineAsm(a) => {
-                self.asm_operands(&a.operands)?;
-                Ok(match a.options.noreturn {
+                let reaches_end = self.asm_operands(&a.operands)?;
+                Ok(match a.options.noreturn && !reaches_end {
                     true => self.sema.tys.never,
                     false => self.sema.tys.unit,
                 })
@@ -1119,8 +1119,8 @@ impl Checker<'_> {
             ExprKind::Array(es) => {
                 let ty = self.known(ty)?;
                 let elem = match self.kind(ty) {
-                    TyKind::Array(t, _) => t,
-                    _ => return self.err("mismatched types: expected an array"),
+                    TyKind::Array(t, _) | TyKind::Slice(t) => t,
+                    _ => return self.err("mismatched types: expected an array or a slice"),
                 };
                 for e in es.iter().filter(|e| !is_rest(e)) {
                     self.assign_to(e, elem)?;
@@ -1179,21 +1179,28 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn asm_operands(&mut self, operands: &[AsmOperandSpec]) -> Res<()> {
+    /// Checks the operands of an `asm!`. The result says whether the end of a label is reached.
+    fn asm_operands(&mut self, operands: &[AsmOperandSpec]) -> Res<bool> {
+        let mut reaches_end = false;
         for o in operands {
             match &o.kind {
-                AsmOperandKind::In { expr, .. } => {
-                    self.expr(expr, Expect::None)?;
-                }
+                AsmOperandKind::In { expr, .. } => self.asm_input(expr)?,
                 AsmOperandKind::Out { expr, .. } => {
                     if let Some(e) = expr {
                         self.expr(e, Expect::None)?;
                     }
                 }
                 AsmOperandKind::InOut {
-                    in_expr, out_expr, ..
+                    in_expr,
+                    out_expr,
+                    is_split,
+                    ..
                 } => {
-                    self.expr(in_expr, Expect::None)?;
+                    if *is_split {
+                        self.asm_input(in_expr)?;
+                    } else {
+                        self.expr(in_expr, Expect::None)?;
+                    }
                     if let Some(e) = out_expr {
                         self.expr(e, Expect::None)?;
                     }
@@ -1203,14 +1210,36 @@ impl Checker<'_> {
                     self.expr(e, Expect::None)?;
                     self.names.pop();
                 }
-                AsmOperandKind::Sym { .. } => {}
+                AsmOperandKind::Sym(e) => {
+                    self.expr(e, Expect::None)?;
+                    let value = self.out.values.get(&expr_key(e));
+                    if !matches!(value, Some(Value::Fn(..) | Value::Static(_))) {
+                        return self.err("a `sym` operand must be a function or a static");
+                    }
+                }
                 AsmOperandKind::Label(b) => {
                     let diverges = self.diverges;
-                    self.block(b, Expect::None)?;
+                    let ty = self.block(b, Expect::Has(self.sema.tys.unit))?;
+                    reaches_end |= ty != self.sema.tys.never;
                     self.diverges = diverges;
                 }
             }
         }
-        Ok(())
+        Ok(reaches_end)
+    }
+
+    /// References and function items are passed as pointers.
+    fn asm_input(&mut self, e: &Expr) -> Res<()> {
+        let ty = self.expr(e, Expect::None)?;
+        self.span = e.span;
+        let ty = self.known(ty)?;
+        let to = match self.kind(ty) {
+            TyKind::Ref(mutable, t) => Some(self.sema.tys.mk(TyKind::Ptr(mutable, t))),
+            _ => self.fn_ptr_of(ty),
+        };
+        match to {
+            Some(to) => self.coerce_expr(e, ty, to),
+            None => Ok(()),
+        }
     }
 }

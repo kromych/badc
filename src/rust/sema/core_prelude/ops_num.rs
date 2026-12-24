@@ -484,6 +484,24 @@ pub mod ops {
         type TryType: Try<Output = O, Residual = Self>;
     }
 
+    /// Calls that take ownership of the callee. The compiler implements the three traits for
+    /// functions, closures, and pointers to them.
+    #[cfg(badc_next)]
+    pub trait FnOnce<Args> {
+        type Output;
+        extern "rust-call" fn call_once(self, args: Args) -> Self::Output;
+    }
+
+    #[cfg(badc_next)]
+    pub trait FnMut<Args>: FnOnce<Args> {
+        extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output;
+    }
+
+    #[cfg(badc_next)]
+    pub trait Fn<Args>: FnMut<Args> {
+        extern "rust-call" fn call(&self, args: Args) -> Self::Output;
+    }
+
     /// Holds for function pointer types only. The compiler decides it.
     pub trait FnPtr: crate::marker::Copy {
         #[inline]
@@ -1158,6 +1176,7 @@ pub mod num {
         }
     }
 
+    #[non_exhaustive]
     #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
     pub enum IntErrorKind {
         Empty,

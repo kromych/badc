@@ -37,13 +37,6 @@ pub struct HirVtable {
     pub super_vtables: Vec<Option<VtableId>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct HirGlobalAsm {
-    pub template: String,
-    pub sym_fns: Vec<FnId>,
-    pub sym_globals: Vec<GlobalId>,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct HirGlobalAllocator {
     pub global: GlobalId,
@@ -61,7 +54,7 @@ pub struct HirProgram {
     pub entry_fn: Option<FnId>,
     pub panic_handler: Option<FnId>,
     pub global_allocator: Option<HirGlobalAllocator>,
-    pub file_asm: Vec<HirGlobalAsm>,
+    pub file_asm: Vec<HirNakedAsm>,
     pub tests: Vec<HirTest>,
     pub debug_sources: Vec<(String, LineMap)>,
     /// Functions whose integer arithmetic panics on overflow.
@@ -603,17 +596,26 @@ impl HirExpr {
         }
     }
 
+    /// Whether the expression denotes a place.
+    pub fn is_place(&self) -> bool {
+        matches!(
+            self.kind,
+            HirExprKind::Local(_)
+                | HirExprKind::Global(_)
+                | HirExprKind::Field { .. }
+                | HirExprKind::UnionField { .. }
+                | HirExprKind::Index { .. }
+                | HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    ..
+                }
+        )
+    }
+
     /// Whether the value may be read from a place instead of being a new temporary.
     pub fn reads_place(&self) -> bool {
         match &self.kind {
-            HirExprKind::Local(_)
-            | HirExprKind::Global(_)
-            | HirExprKind::Field { .. }
-            | HirExprKind::UnionField { .. }
-            | HirExprKind::Index { .. }
-            | HirExprKind::Unary {
-                op: UnaryOp::Deref, ..
-            } => true,
+            _ if self.is_place() => true,
             HirExprKind::Cast { expr } | HirExprKind::Transmute(expr) => expr.reads_place(),
             HirExprKind::Block { block, .. } => {
                 block.tail.as_ref().is_some_and(|e| e.reads_place())
@@ -738,6 +740,7 @@ pub struct HirAssertEq {
     pub msg: Option<String>,
 }
 
+/// The code of a naked function or of the file.
 #[derive(Debug, Clone)]
 pub struct HirNakedAsm {
     pub template: String,

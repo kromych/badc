@@ -1365,6 +1365,7 @@ impl<'a> BodyChecker<'a> {
                             prefix,
                             rest: None,
                             suffix,
+                            ..
                         } = __sl.as_ref() =>
                     {
                         Some((prefix.len() + suffix.len()) as u64)

@@ -4,7 +4,8 @@ pub mod thread {
     use crate::string::String;
     use crate::time::Duration;
 
-    pub type Result<T> = CoreResult<T, crate::boxed::Box<dyn crate::any::Any>>;
+    pub type Result<T> =
+        CoreResult<T, crate::boxed::Box<dyn crate::any::Any + Send + 'static>>;
 
     #[cfg(target_os = "macos")]
     type __PthreadKey = usize;
@@ -227,6 +228,7 @@ pub mod thread {
         }
     }
 
+    #[non_exhaustive]
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct AccessError;
 
@@ -737,7 +739,40 @@ pub mod thread {
         let cell = unsafe { &*__tls_get_or_init(&__CURRENT_THREAD, __default_current_thread) };
         cell.borrow().clone()
     }
-    pub fn panicking() -> bool { false }
+    pub fn panicking() -> bool {
+        #[cfg(all(badc_next, any(unix, windows)))]
+        return crate::__std_panicking::panicking();
+        #[cfg(not(all(badc_next, any(unix, windows))))]
+        false
+    }
+
+    /// The number of the current thread in the system.
+    #[cfg(badc_next)]
+    pub(crate) fn __os_id() -> u64 {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn pthread_threadid_np(thread: usize, id: *mut u64) -> i32;
+            }
+            let mut id = 0;
+            unsafe { pthread_threadid_np(0, &mut id) };
+            id
+        }
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn syscall(number: isize, ...) -> isize;
+            }
+            const GETTID: isize = if cfg!(target_arch = "x86_64") { 186 } else { 178 };
+            unsafe { syscall(GETTID) as u64 }
+        }
+        #[cfg(windows)]
+        unsafe {
+            GetCurrentThreadId() as u64
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        __current_os_tid()
+    }
     pub fn yield_now() {
         #[cfg(target_os = "windows")]
         unsafe { let _ = SwitchToThread(); }
@@ -774,6 +809,7 @@ pub mod thread {
     }
 }
 
+#[cfg(not(badc_next))]
 pub mod panic {
     pub trait UnwindSafe {}
     pub trait RefUnwindSafe {}
@@ -2390,6 +2426,7 @@ pub mod net {
 }
 
 pub mod backtrace {
+    #[non_exhaustive]
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub enum BacktraceStatus {
         Unsupported,

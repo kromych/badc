@@ -23,7 +23,7 @@ const MAX_DEPTH: u32 = 48;
 pub(crate) const FN_ONCE: TraitId = TraitId(u32::MAX);
 
 /// The traits with rules of their own.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Lang {
     pub sized: Option<TraitId>,
     pub copy: Option<TraitId>,
@@ -34,6 +34,8 @@ pub(crate) struct Lang {
     pub unsize: Option<TraitId>,
     pub coerce_unsized: Option<TraitId>,
     pub fn_ptr: Option<TraitId>,
+    /// `Fn`, `FnMut`, and `FnOnce`.
+    callable: [(FnKind, Option<TraitId>); 3],
     auto: Vec<TraitId>,
     pub boxed: Option<GenericTypeId>,
 }
@@ -127,6 +129,7 @@ impl Lang {
             unsize: get("marker", "Unsize"),
             coerce_unsized: get("ops", "CoerceUnsized"),
             fn_ptr: get("ops", "FnPtr"),
+            callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
             auto: auto.iter().filter_map(|(m, n)| get(m, n)).collect(),
             boxed: sema.core_box_gid(),
         }
@@ -538,38 +541,37 @@ impl<'a> Cx<'a> {
     }
 
     /// Decides the goals together. The types of projections bind variables, which can decide
-    /// other goals.
+    /// other goals. A goal that is decided is replaced by its nested goals.
     fn all_hold(&mut self, goals: Vec<Pred>, depth: u32) -> Holds {
-        let mut open = goals;
+        let mut open: Vec<(Pred, u32)> = goals.into_iter().map(|g| (g, depth)).collect();
         loop {
             let mut progress = false;
             let mut rest = Vec::new();
-            for g in open {
-                if let Pred::Trait(tr) = &g {
+            for (goal, depth) in open {
+                if depth > MAX_DEPTH {
+                    return Holds::Maybe;
+                }
+                if let Pred::Trait(tr) = &goal {
                     match self.trait_holds(tr, depth) {
                         Holds::No => return Holds::No,
-                        Holds::Maybe => rest.push(g),
+                        Holds::Maybe => rest.push((goal, depth)),
                         Holds::Yes => {}
                     }
                     continue;
                 }
-                match self.advance_all(&g, depth) {
+                match self.advance_all(&goal, depth) {
                     Answer::Yes(nested) => {
                         progress = true;
-                        match self.all_hold(nested, depth + 1) {
-                            Holds::No => return Holds::No,
-                            Holds::Maybe => rest.push(g),
-                            Holds::Yes => {}
-                        }
+                        rest.extend(nested.into_iter().map(|n| (n, depth + 1)));
                     }
-                    Answer::Maybe => rest.push(g),
+                    Answer::Maybe => rest.push((goal, depth)),
                     Answer::No => return Holds::No,
                 }
             }
             if rest.is_empty() {
                 return Holds::Yes;
             }
-            if !progress || depth > MAX_DEPTH {
+            if !progress {
                 return Holds::Maybe;
             }
             open = rest;
@@ -759,8 +761,7 @@ impl<'a> Cx<'a> {
                     None => Answer::No,
                 }
             }
-            _ => {
-                let mut first = None;
+            kind => {
                 for p in self.bounds_for(ty) {
                     let Pred::Fn(f) = p else {
                         continue;
@@ -779,11 +780,50 @@ impl<'a> Cx<'a> {
                         };
                         return Answer::Yes(c);
                     }
-                    first.get_or_insert(f);
                 }
-                Answer::No
+                match kind {
+                    TyKind::Adt(..) => self.callable_impl(ty, depth),
+                    _ => Answer::No,
+                }
             }
         }
+    }
+
+    /// The signature of a type with an impl of a function trait.
+    fn callable_impl(&mut self, ty: Ty, depth: u32) -> Answer<Callable> {
+        let lang = Rc::clone(&self.lang);
+        let [.., (_, once)] = lang.callable;
+        for (kind, trait_id) in lang.callable {
+            let (Some(trait_id), Some(once)) = (trait_id, once) else {
+                return Answer::No;
+            };
+            let args: Args = [Arg::Ty(ty), Arg::Ty(self.fresh())].into();
+            let goal = TraitRef { trait_id, args };
+            let idx = match self.select(&goal, depth + 1) {
+                Answer::Yes(Selection::Impl(idx)) => idx,
+                Answer::Maybe => return Answer::Maybe,
+                _ => continue,
+            };
+            let Some(impl_args) = self.match_impl(idx, &goal) else {
+                continue;
+            };
+            for p in self.impl_bounds(idx, &impl_args) {
+                self.require(p, depth + 1);
+            }
+            let params = goal.args[1].ty().map(|t| self.shallow(t));
+            let Some(TyKind::Tuple(params)) = params.map(|t| self.kind(t)) else {
+                continue;
+            };
+            let output = self.sema.tys.symbol("Output");
+            let ret = TyKind::Proj(once, output, goal.args);
+            let ret = self.sema.tys.mk(ret);
+            return Answer::Yes(Callable {
+                kind,
+                params: params.to_vec(),
+                ret: self.normalize_at(ret, depth + 1),
+            });
+        }
+        Answer::No
     }
 
     /// The signature of a closure of this body, or of one that is checked already.

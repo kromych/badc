@@ -40,6 +40,7 @@ impl<'a> BodyChecker<'a> {
                         prefix,
                         rest: None,
                         suffix,
+                        ..
                     } = __sl.as_ref()
                         && (!prefix.is_empty() || !suffix.is_empty()) =>
                 {
@@ -1743,6 +1744,7 @@ impl<'a> BodyChecker<'a> {
                             prefix,
                             rest: None,
                             suffix,
+                            ..
                         } = __sl.as_ref()
                             && (!prefix.is_empty() || !suffix.is_empty()) =>
                     {

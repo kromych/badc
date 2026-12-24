@@ -1477,6 +1477,7 @@ pub(super) fn collect_pat_bound_idents<'a>(pat: &'a Pat, out: &mut HashSet<&'a s
                 prefix,
                 rest,
                 suffix,
+                ..
             } = __sl.as_ref();
             for p in prefix {
                 collect_pat_bound_idents(p, out);
@@ -1518,6 +1519,7 @@ pub(super) fn pat_binds_any_in(pat: &Pat, set: &HashSet<&str>) -> bool {
                 prefix,
                 rest,
                 suffix,
+                ..
             } = __sl.as_ref();
             prefix.iter().any(|p| pat_binds_any_in(p, set))
                 || suffix.iter().any(|p| pat_binds_any_in(p, set))
@@ -2421,6 +2423,7 @@ pub(super) fn pat_binds_name(pat: &Pat, name: &str) -> bool {
                 prefix,
                 rest,
                 suffix,
+                ..
             } = __sl.as_ref();
             rest.as_ref().is_some_and(|r| r.as_deref() == Some(name))
                 || prefix.iter().any(|e| pat_binds_name(e, name))
@@ -2444,6 +2447,7 @@ pub(super) fn pat_binds_any_var(pat: &Pat) -> bool {
                 prefix,
                 rest,
                 suffix,
+                ..
             } = __sl.as_ref();
             rest.as_ref().is_some_and(|r| r.is_some())
                 || prefix.iter().any(pat_binds_any_var)

@@ -480,6 +480,7 @@ pub mod sync {
         use crate::cell::UnsafeCell;
         use crate::result::Result;
 
+        #[non_exhaustive]
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         pub enum Ordering {
             Relaxed,

@@ -626,6 +626,7 @@ pub mod collections {
             }
         }
 
+        #[non_exhaustive]
         pub struct OccupiedError<K, V> {
             pub entry: OccupiedEntry<K, V>,
             pub value: V,

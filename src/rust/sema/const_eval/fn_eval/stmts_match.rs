@@ -1586,6 +1586,7 @@ impl Sema {
                     prefix,
                     rest,
                     suffix,
+                    ..
                 } = __sl.as_ref();
                 if let TypeKind::Ref { inner, .. } = self.types.get(ty).clone() {
                     let dv = self.deref_const_val(val, ty);

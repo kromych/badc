@@ -2068,6 +2068,7 @@ impl Sema {
                     let body_block = Block {
                         stmts: Vec::new(),
                         tail: Some(cbody.clone()),
+                        items: None,
                         span: cbody.span,
                     };
                     let decl = FnDecl {

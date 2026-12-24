@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::macros::MacroDef;
 use super::span::Span;
@@ -285,6 +286,59 @@ pub struct Item {
     pub vis: Vis,
     pub kind: ItemKind,
     pub span: Span,
+    /// The items that blocks in this one declare.
+    pub blocks: Vec<BlockItems>,
+}
+
+impl Item {
+    /// An item without attributes, visible in its module.
+    pub fn new(kind: ItemKind, span: Span) -> Self {
+        Self {
+            attrs: Vec::new(),
+            vis: Vis::Private,
+            kind,
+            span,
+            blocks: Vec::new(),
+        }
+    }
+}
+
+/// Identifies a block that declares items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockId(u32);
+
+impl BlockId {
+    pub(crate) fn fresh() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        BlockId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// The items of the block `id`. Like those of a module they exist once, however often the
+/// function around the block is instantiated.
+#[derive(Debug, Clone)]
+pub struct BlockItems {
+    pub id: BlockId,
+    pub items: Vec<Item>,
+    /// The blocks inside this one that declare items.
+    pub blocks: Vec<BlockItems>,
+}
+
+impl BlockItems {
+    /// Calls `f` with the items of each of `blocks` and of the blocks inside them.
+    pub fn visit<'a>(blocks: &'a [BlockItems], f: &mut dyn FnMut(&'a [Item])) {
+        for block in blocks {
+            f(&block.items);
+            Self::visit(&block.blocks, f);
+        }
+    }
+
+    pub fn visit_mut(blocks: &mut [BlockItems], f: &mut dyn FnMut(&mut [Item])) {
+        for block in blocks {
+            f(&mut block.items);
+            Self::visit_mut(&mut block.blocks, f);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -777,6 +831,8 @@ pub enum LitPat {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub tail: Option<Box<Expr>>,
+    /// Set if the block declares items.
+    pub items: Option<BlockId>,
     pub span: Span,
 }
 
@@ -797,7 +853,6 @@ pub struct LetStmt {
 #[derive(Debug, Clone)]
 pub enum StmtKind {
     Let(Box<LetStmt>),
-    Item(Box<Item>),
     Expr { expr: Expr, has_semi: bool },
 }
 

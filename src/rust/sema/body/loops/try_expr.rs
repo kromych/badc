@@ -251,7 +251,6 @@ impl<'a> BodyChecker<'a> {
                             init.as_ref().is_some_and(expr_has_err_break)
                                 || else_blk.as_ref().is_some_and(blk_has_err_break)
                         }
-                        StmtKind::Item(_) => false,
                     }) || b.tail.as_deref().is_some_and(expr_has_err_break)
                 }
                 blk_has_err_break(body)

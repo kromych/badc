@@ -11,7 +11,6 @@ mod let_pre_init;
 mod let_tuple;
 mod let_tuple_match;
 
-use super::local_items::has_items;
 use super::*;
 use helpers::*;
 pub(crate) use helpers::{patch_provisional_either_block, patch_provisional_either_expr};
@@ -27,21 +26,11 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirBlock, RustError> {
         let propagate_rpit_to_tail = self.rpit_ret_active;
         self.rpit_ret_active = false;
-        let items_wl_start = has_items(block).then(|| self.sema.mono_worklist.len());
-        let outer_mod = match items_wl_start {
-            Some(_) => Some(self.enter_block_items(block)?),
-            None => None,
-        };
-        let res = self.check_block_inner_body(
-            block,
-            expected,
-            labeled_loop_idx,
-            items_wl_start,
-            propagate_rpit_to_tail,
-        );
-        if let Some(outer) = outer_mod {
-            self.mod_id = outer;
-        }
+        let outer = self.mod_id;
+        self.mod_id = self.sema.block_scope(outer, block);
+        let res =
+            self.check_block_inner_body(block, expected, labeled_loop_idx, propagate_rpit_to_tail);
+        self.mod_id = outer;
         res
     }
 
@@ -50,7 +39,6 @@ impl<'a> BodyChecker<'a> {
         block: &Block,
         expected: Option<TypeId>,
         labeled_loop_idx: Option<usize>,
-        items_wl_start: Option<usize>,
         propagate_rpit_to_tail: bool,
     ) -> Result<HirBlock, RustError> {
         let mut stmts = Vec::with_capacity(block.stmts.len());
@@ -171,7 +159,6 @@ impl<'a> BodyChecker<'a> {
                                             return Some(f);
                                         }
                                     }
-                                    StmtKind::Item(_) => {}
                                 }
                             }
                             b.tail.as_deref().and_then(|t| find_break_err(t, lbl))
@@ -876,8 +863,8 @@ impl<'a> BodyChecker<'a> {
                             && let PatKind::Ident {
                                 name, subpat: None, ..
                             } = &pat.kind
-                            && let Some((cgid, is_fut_container)) = partial_sv_defer
-                                .map(|(g, _, _)| (g, false))
+                            && let Some(cgid) = partial_sv_defer
+                                .map(|(g, _, _)| g)
                                 .or_else(|| self.untyped_deferred_container_gid(ie))
                             && {
                                 if partial_sv_defer.is_some() {
@@ -908,204 +895,7 @@ impl<'a> BodyChecker<'a> {
                                     }
                                 }
                             }
-                            && let Some(ph_elem) = if let Some((_, _, ph_arr)) = partial_sv_defer {
-                                Some(ph_arr)
-                            } else if is_fut_container {
-                                let ph_out = if !self.is_inferring_ret
-                                    && let TypeKind::Enum(ret_et) =
-                                        self.sema.types.get(self.ret_ty).clone()
-                                    && let Some(ev) = ret_et
-                                        .variants
-                                        .iter()
-                                        .find(|v| v.name == "Err" && v.fields.len() == 1)
-                                    && let Some(rgid) = self.sema.core_result_gid()
-                                {
-                                    fn block_uses_var_with_result_task_enum(
-                                        stmts: &[Stmt],
-                                        name: &str,
-                                    ) -> bool {
-                                        fn expr_has_map(e: &Expr, name: &str) -> bool {
-                                            match &e.kind {
-                                                ExprKind::MethodCall(__mc) => {
-                                                    let MethodCallExpr {
-                                                        receiver,
-                                                        method,
-                                                        args,
-                                                        ..
-                                                    } = __mc.as_ref();
-                                                    if method == "map"
-                                                        && args.len() == 1
-                                                        && matches!(
-                                                            &args[0].kind,
-                                                            ExprKind::Path { segs, .. }
-                                                                if segs.len() >= 2
-                                                        )
-                                                        && ast_util::expr_mentions_ident(
-                                                            receiver, name,
-                                                        )
-                                                    {
-                                                        return true;
-                                                    }
-                                                    expr_has_map(receiver, name)
-                                                        || args
-                                                            .iter()
-                                                            .any(|a| expr_has_map(a, name))
-                                                }
-                                                ExprKind::Tuple(es) => {
-                                                    es.iter().any(|x| expr_has_map(x, name))
-                                                }
-                                                ExprKind::Field { base, .. }
-                                                | ExprKind::Unary { expr: base, .. }
-                                                | ExprKind::Try(base) => expr_has_map(base, name),
-                                                ExprKind::Block { block, .. }
-                                                | ExprKind::Loop { body: block, .. } => {
-                                                    block_uses_var_with_result_task_enum(
-                                                        &block.stmts,
-                                                        name,
-                                                    ) || block
-                                                        .tail
-                                                        .as_deref()
-                                                        .is_some_and(|t| expr_has_map(t, name))
-                                                }
-                                                ExprKind::While(__wh) => {
-                                                    let WhileExpr { body: block, .. } =
-                                                        __wh.as_ref();
-                                                    block_uses_var_with_result_task_enum(
-                                                        &block.stmts,
-                                                        name,
-                                                    ) || block
-                                                        .tail
-                                                        .as_deref()
-                                                        .is_some_and(|t| expr_has_map(t, name))
-                                                }
-                                                ExprKind::WhileLet(__wl) => {
-                                                    let WhileLetExpr { body: block, .. } =
-                                                        __wl.as_ref();
-                                                    block_uses_var_with_result_task_enum(
-                                                        &block.stmts,
-                                                        name,
-                                                    ) || block
-                                                        .tail
-                                                        .as_deref()
-                                                        .is_some_and(|t| expr_has_map(t, name))
-                                                }
-                                                _ => false,
-                                            }
-                                        }
-                                        let has_res_enum = stmts.iter().any(|st| {
-                                            matches!(
-                                                &st.kind,
-                                                StmtKind::Item(it) if matches!(
-                                                    &it.kind,
-                                                    ItemKind::Enum(ed) if ed.variants.iter().any(|v| {
-                                                        matches!(
-                                                            &v.kind,
-                                                            StructKind::Tuple(tfs)
-                                                                if tfs.len() == 1
-                                                                    && matches!(
-                                                                        &tfs[0].ty.kind,
-                                                                        TypeExprKind::Path { segs, .. }
-                                                                            if segs.last().map(String::as_str) == Some("Result")
-                                                                    )
-                                                        )
-                                                    })
-                                                )
-                                            )
-                                        });
-                                        let has_map_in_block =
-                                            stmts.iter().any(|st| match &st.kind {
-                                                StmtKind::Expr { expr: e, .. } => {
-                                                    expr_has_map(e, name)
-                                                }
-                                                StmtKind::Let(__ls)
-                                                    if let LetStmt { init: Some(e), .. } =
-                                                        __ls.as_ref() =>
-                                                {
-                                                    expr_has_map(e, name)
-                                                }
-                                                _ => false,
-                                            });
-                                        if has_res_enum && has_map_in_block {
-                                            return true;
-                                        }
-                                        stmts.iter().any(|st| match &st.kind {
-                                            StmtKind::Expr { expr, .. } => match &expr.kind {
-                                                ExprKind::Loop { body, .. }
-                                                | ExprKind::Block { block: body, .. } => {
-                                                    block_uses_var_with_result_task_enum(
-                                                        &body.stmts,
-                                                        name,
-                                                    )
-                                                }
-                                                ExprKind::While(wh) => {
-                                                    block_uses_var_with_result_task_enum(
-                                                        &wh.body.stmts,
-                                                        name,
-                                                    )
-                                                }
-                                                ExprKind::WhileLet(wl) => {
-                                                    block_uses_var_with_result_task_enum(
-                                                        &wl.body.stmts,
-                                                        name,
-                                                    )
-                                                }
-                                                _ => false,
-                                            },
-                                            _ => false,
-                                        })
-                                    }
-                                    if block_uses_var_with_result_task_enum(
-                                        &block.stmts[stmt_idx + 1..],
-                                        name,
-                                    ) {
-                                        self.sema
-                                            .instantiate_generic_type_mono(
-                                                rgid,
-                                                vec![
-                                                    MonoArg::Type(TY_UNIT),
-                                                    MonoArg::Type(ev.fields[0].ty),
-                                                ],
-                                                ie.span,
-                                            )
-                                            .unwrap_or(TY_UNIT)
-                                    } else {
-                                        TY_UNIT
-                                    }
-                                } else {
-                                    TY_UNIT
-                                };
-                                let sa_mod = self.sema.generic_types[cgid.0 as usize].mod_id;
-                                let ph_gid = self.sema.modules[sa_mod]
-                                    .parent
-                                    .and_then(|pm| {
-                                        self.sema.resolve_generic_type_path(
-                                            &[String::from("Pending")],
-                                            pm,
-                                        )
-                                    })
-                                    .or_else(|| {
-                                        self.sema.resolve_generic_type_path(
-                                            &[
-                                                String::new(),
-                                                String::from("core"),
-                                                String::from("future"),
-                                                String::from("Pending"),
-                                            ],
-                                            self.mod_id,
-                                        )
-                                    });
-                                ph_gid.and_then(|pgid| {
-                                    self.sema
-                                        .instantiate_generic_type_mono(
-                                            pgid,
-                                            vec![MonoArg::Type(ph_out)],
-                                            ie.span,
-                                        )
-                                        .ok()
-                                })
-                            } else {
-                                Some(TY_UNIT)
-                            }
+                            && let ph_elem = partial_sv_defer.map_or(TY_UNIT, |(_, _, arr)| arr)
                             && let Ok(placeholder_vty) = self.sema.instantiate_generic_type_mono(
                                 cgid,
                                 vec![MonoArg::Type(ph_elem)],
@@ -1555,9 +1345,6 @@ impl<'a> BodyChecker<'a> {
                             });
                         }
                     }
-                    StmtKind::Item(_) => {
-                        // Already registered in the block pre-pass above.
-                    }
                     StmtKind::Expr { expr, has_semi } => {
                         let stmt_exp = if !*has_semi && matches!(&expr.kind, ExprKind::Block { .. })
                         {
@@ -1972,28 +1759,6 @@ impl<'a> BodyChecker<'a> {
                 self.param_trait_bound_hints.insert(k, v);
             } else {
                 self.param_trait_bound_hints.remove(&k);
-            }
-        }
-
-        if let Some(block_wl_start) = items_wl_start {
-            if self.sema.mono_worklist.len() > block_wl_start {
-                self.drain_local_worklist(block_wl_start, false);
-            }
-            let local_rpits: Vec<FnId> = self.sema.modules[self.mod_id]
-                .fns
-                .values()
-                .copied()
-                .filter(|fid| self.sema.pending_rpit_fns.contains_key(fid))
-                .collect();
-            for rfid in local_rpits {
-                if let Err(e) = self.sema.ensure_rpit_fn_checked(rfid) {
-                    self.sema.pending_rpit_fns.remove(&rfid);
-                    self.sema.fn_sigs[rfid.0 as usize].needs_rpit_body = false;
-                    self.sema.errors.push(e);
-                }
-            }
-            if self.sema.mono_worklist.len() > block_wl_start {
-                self.drain_local_worklist(block_wl_start, false);
             }
         }
 

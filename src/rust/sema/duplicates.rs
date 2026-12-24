@@ -31,8 +31,8 @@ fn defined_names(item: &Item) -> Vec<(Namespace, &str)> {
     }
 }
 
-/// Append one error for each repeated definition in `items` and the modules, impls, and enums
-/// they contain.
+/// Append one error for each repeated definition in `items` and the modules, impls, enums, and
+/// blocks they contain.
 pub(super) fn check(items: &[Item], errors: &mut Vec<RustError>) {
     let mut seen = BTreeSet::new();
     for item in items {
@@ -54,6 +54,7 @@ pub(super) fn check(items: &[Item], errors: &mut Vec<RustError>) {
             }
             _ => {}
         }
+        BlockItems::visit(&item.blocks, &mut |inner| check(inner, errors));
     }
 }
 

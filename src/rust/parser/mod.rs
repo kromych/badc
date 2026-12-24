@@ -217,7 +217,6 @@ pub struct ParseEnv<'a> {
     pub proc_macro_expander: Option<ProcMacroExpanderFn<'a>>,
     /// When true, skip the built-in `#[bitfield(...)]` parser desugaring so an
     /// external `bitfield_struct` proc-macro crate can expand it instead.
-    pub disable_builtin_bitfield: bool,
     /// Inherited crate-level `#![recursion_limit = "..."]` override for child
     /// module files and proc-macro expansions.
     pub macro_recursion_limit: Option<usize>,
@@ -885,7 +884,6 @@ pub(crate) struct Parser<'a> {
     pub(crate) bytes_loader: Option<BytesLoaderFn<'a>>,
     pub(crate) env_loader: Option<EnvLoaderFn<'a>>,
     pub(crate) proc_macro_expander: Option<ProcMacroExpanderFn<'a>>,
-    pub(crate) disable_builtin_bitfield: bool,
     pub(crate) file_mod_prefix: Vec<String>,
     pub(crate) mod_prefix: Vec<String>,
     pub(crate) active_macro_origin_crate: Option<String>,
@@ -906,6 +904,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) gen_buf_name: Option<String>,
     pub(crate) errors: Vec<RustError>,
     pub(crate) nesting: usize,
+    /// The blocks with items that were parsed since the start of the current item.
+    pub(crate) blocks: alloc::rc::Rc<core::cell::RefCell<Vec<BlockItems>>>,
 }
 
 const MAX_NESTING: usize = 256;
@@ -953,7 +953,6 @@ impl<'a> Parser<'a> {
             bytes_loader: env.bytes_loader,
             env_loader: env.env_loader,
             proc_macro_expander: env.proc_macro_expander,
-            disable_builtin_bitfield: env.disable_builtin_bitfield,
             file_mod_prefix: env.mod_prefix.to_vec(),
             mod_prefix: Vec::new(),
             active_macro_origin_crate: None,
@@ -978,6 +977,7 @@ impl<'a> Parser<'a> {
             gen_buf_name: None,
             errors: Vec::new(),
             nesting: 0,
+            blocks: Default::default(),
         }
     }
 
@@ -1092,7 +1092,6 @@ impl<'a> Parser<'a> {
             bytes_loader: self.bytes_loader,
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
-            disable_builtin_bitfield: self.disable_builtin_bitfield,
             file_mod_prefix: self.file_mod_prefix.clone(),
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
@@ -1113,6 +1112,7 @@ impl<'a> Parser<'a> {
             gen_buf_name: self.gen_buf_name.clone(),
             errors: Vec::new(),
             nesting: self.nesting,
+            blocks: self.blocks.clone(),
         }
     }
 
@@ -1132,7 +1132,6 @@ impl<'a> Parser<'a> {
             bytes_loader: self.bytes_loader,
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
-            disable_builtin_bitfield: self.disable_builtin_bitfield,
             file_mod_prefix: self.file_mod_prefix.clone(),
             mod_prefix: self.mod_prefix.clone(),
             active_macro_origin_crate: self.active_macro_origin_crate.clone(),
@@ -1153,6 +1152,7 @@ impl<'a> Parser<'a> {
             gen_buf_name: self.gen_buf_name.clone(),
             errors: Vec::new(),
             nesting: self.nesting,
+            blocks: Default::default(),
         }
     }
 
@@ -2193,7 +2193,7 @@ impl<'a> Parser<'a> {
             }
         } else if self.at(&TokenKind::LParen) {
             let needs_structured = (path.len() == 1
-                && (matches!(
+                && matches!(
                     path[0].as_str(),
                     "cfg"
                         | "cfg_attr"
@@ -2204,14 +2204,11 @@ impl<'a> Parser<'a> {
                         | "inline"
                         | "macro_export"
                         | "proc_macro_derive"
-                ) || (!self.disable_builtin_bitfield
-                    && matches!(path[0].as_str(), "bitfield" | "bits"))))
+                ))
                 || matches!(
                     path.last().map(String::as_str),
                     Some("derive" | "derive_const")
-                )
-                || (!self.disable_builtin_bitfield
-                    && path.last().map(String::as_str) == Some("bitfield"));
+                );
             if needs_structured {
                 self.bump();
                 let mut items = Vec::new();

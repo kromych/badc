@@ -426,7 +426,6 @@ impl<'a> BodyChecker<'a> {
                             init.as_ref().is_some_and(poll_body_needs_ret_hint)
                                 || else_blk.as_ref().is_some_and(blk_needs_ret_hint)
                         }
-                        StmtKind::Item(_) => false,
                     }) || b.tail.as_deref().is_some_and(poll_body_needs_ret_hint)
                 }
                 match &e.kind {

@@ -527,7 +527,6 @@ impl<'a> BodyChecker<'a> {
                                     return None;
                                 }
                             }
-                            StmtKind::Item(_) => {}
                         }
                     }
                     tail.and_then(|t| scan_e(var, t))

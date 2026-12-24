@@ -205,6 +205,7 @@ impl<'a> Parser<'a> {
                         .insert(def.name.clone(), def.clone());
                 }
                 return Ok(alloc::vec![Item {
+                    blocks: Vec::new(),
                     attrs,
                     vis,
                     kind: ItemKind::MacroDef(Box::new(def)),
@@ -252,6 +253,7 @@ impl<'a> Parser<'a> {
                     self.insert_exported_macro(def.name.clone(), def.clone());
                 }
                 return Ok(alloc::vec![Item {
+                    blocks: Vec::new(),
                     attrs,
                     vis,
                     kind: ItemKind::MacroDef(Box::new(def)),
@@ -307,6 +309,7 @@ impl<'a> Parser<'a> {
                             ..
                         } = *ia;
                         return Ok(alloc::vec![Item {
+                            blocks: Vec::new(),
                             attrs,
                             vis,
                             kind: ItemKind::GlobalAsm(Box::new(GlobalAsmDecl {
@@ -353,9 +356,6 @@ impl<'a> Parser<'a> {
                     // Propagate any macros defined or exported by the expansion into the current scope.
                     self.merge_sub_macros(sub);
                     return Ok(items);
-                }
-                if mname == "bitflags" {
-                    return self.expand_bitflags_macro(arg_toks, full_span);
                 }
                 if let Some(expanded) =
                     self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
@@ -422,11 +422,6 @@ impl<'a> Parser<'a> {
                 self.replay_pending_use_macros();
             }
             self.import_extern_crate_macros(&item.attrs, name);
-        }
-        if !self.disable_builtin_bitfield
-            && let Some(expanded) = self.try_expand_bitfield_struct(&item)?
-        {
-            return Ok(expanded);
         }
         let item_tok_end = self.pos;
         let local_item_name: Option<&str> = match &item.kind {
@@ -514,6 +509,25 @@ impl<'a> Parser<'a> {
         vis: Vis,
         start: Span,
     ) -> Result<Item, RustError> {
+        let outer = self.blocks.borrow().len();
+        let item = self.parse_item_kind(&attrs, &vis, start);
+        let blocks = self.blocks.borrow_mut().split_off(outer);
+        let (kind, span) = item?;
+        Ok(Item {
+            attrs,
+            vis,
+            kind,
+            span,
+            blocks,
+        })
+    }
+
+    fn parse_item_kind(
+        &mut self,
+        attrs: &[Attr],
+        vis: &Vis,
+        start: Span,
+    ) -> Result<(ItemKind, Span), RustError> {
         // Specialization (`#![feature(min_specialization)]`): contextual `default` prefix
         // on `impl`, `fn`, `const`, or `type` items.
         let is_default_item = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "default")
@@ -527,34 +541,19 @@ impl<'a> Parser<'a> {
         if self.at_kw(Kw::Struct) {
             let decl = self.parse_struct_decl()?;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Struct(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Struct(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Enum) {
             let decl = self.parse_enum_decl()?;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Enum(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Enum(Box::new(decl)), span));
         }
         if matches!(&self.cur().kind, TokenKind::Ident(s) if s == "union")
             && matches!(self.peek(1).kind, TokenKind::Ident(_))
         {
             let decl = self.parse_union_decl()?;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Union(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Union(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Type) {
             self.bump();
@@ -565,22 +564,15 @@ impl<'a> Parser<'a> {
             let ty = self.parse_type()?;
             self.parse_where_clause(&mut generics)?;
             let end = self.expect(&TokenKind::Semi)?;
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::TypeAlias(Box::new(TypeAliasDecl { name, generics, ty })),
-                span: start.merge(end),
-            });
+            return Ok((
+                ItemKind::TypeAlias(Box::new(TypeAliasDecl { name, generics, ty })),
+                start.merge(end),
+            ));
         }
         if self.at_kw(Kw::Static) {
             let decl = self.parse_static_decl(false)?;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Static(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Static(Box::new(decl)), span));
         }
         let is_const_trait = self.at_kw(Kw::Const)
             && (self.peek(1).kind == TokenKind::Kw(Kw::Trait)
@@ -593,12 +585,7 @@ impl<'a> Parser<'a> {
         if self.at_kw(Kw::Const) && !self.is_fn_start() && !is_const_trait && !is_const_impl {
             let decl = self.parse_const_decl()?;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Const(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Const(Box::new(decl)), span));
         }
         let is_trait_start = self.at_kw(Kw::Trait)
             || is_const_trait
@@ -623,12 +610,7 @@ impl<'a> Parser<'a> {
             let mut decl = self.parse_trait_decl()?;
             decl.is_auto = is_auto;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Trait(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Trait(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Impl)
             || is_const_impl
@@ -645,12 +627,7 @@ impl<'a> Parser<'a> {
                 decl.is_default = true;
             }
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Impl(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Impl(Box::new(decl)), span));
         }
         if self.at_kw(Kw::Extern) && self.peek(1).kind == TokenKind::Kw(Kw::Crate) {
             self.bump(); // extern
@@ -667,54 +644,37 @@ impl<'a> Parser<'a> {
                 None
             };
             let end = self.expect(&TokenKind::Semi)?;
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::ExternCrate(Box::new(ExternCrateDecl { name, alias })),
-                span: start.merge(end),
-            });
+            return Ok((
+                ItemKind::ExternCrate(Box::new(ExternCrateDecl { name, alias })),
+                start.merge(end),
+            ));
         }
         if self.at_kw(Kw::Mod) {
-            return self.parse_mod_item(attrs, vis, start);
+            return self.parse_mod_item(attrs, start);
         }
         if self.at_kw(Kw::Use) {
             self.bump();
             let tree = self.parse_use_tree()?;
             let end = self.expect(&TokenKind::Semi)?;
-            if self.cfg.attrs_enabled(&attrs) {
+            if self.cfg.attrs_enabled(attrs) {
                 self.record_use_imports(&tree);
             }
-            if vis != Vis::Private && self.cfg.attrs_enabled(&attrs) {
+            if *vis != Vis::Private && self.cfg.attrs_enabled(attrs) {
                 self.register_pub_use_macros(&tree);
             }
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Use(Box::new(tree)),
-                span: start.merge(end),
-            });
+            return Ok((ItemKind::Use(Box::new(tree)), start.merge(end)));
         }
         // `extern ["C"] { ... }` block (including Edition 2024 `unsafe extern "C" { ... }`).
         if self.is_extern_block_start() {
             let block = self.parse_extern_block()?;
             let span = start.merge(block.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::ExternBlock(Box::new(block)),
-                span,
-            });
+            return Ok((ItemKind::ExternBlock(Box::new(block)), span));
         }
         // Function declaration: `[const] [unsafe] [extern ["C"]] fn ...`
         if self.is_fn_start() {
             let decl = self.parse_fn_decl(false)?;
             let span = start.merge(decl.span);
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Fn(Box::new(decl)),
-                span,
-            });
+            return Ok((ItemKind::Fn(Box::new(decl)), span));
         }
 
         Err(RustError::new(
@@ -969,6 +929,7 @@ impl<'a> Parser<'a> {
             let span = self.skip_balanced_braces()?;
             (
                 Some(Block {
+                    items: None,
                     stmts: Vec::new(),
                     tail: None,
                     span,
@@ -1019,6 +980,7 @@ impl<'a> Parser<'a> {
                     span: bsp,
                 };
                 Block {
+                    items: None,
                     stmts: Vec::new(),
                     tail: Some(Box::new(async_expr)),
                     span: bsp,
@@ -1373,6 +1335,7 @@ impl<'a> Parser<'a> {
                 let span = istart.merge(sdecl.span);
                 if enabled {
                     items.push(Item {
+                        blocks: Vec::new(),
                         attrs,
                         vis,
                         kind: ItemKind::Static(Box::new(sdecl)),
@@ -1385,6 +1348,7 @@ impl<'a> Parser<'a> {
                 let end = self.expect(&TokenKind::Semi)?;
                 if enabled {
                     items.push(Item {
+                        blocks: Vec::new(),
                         attrs,
                         vis,
                         kind: ItemKind::Struct(Box::new(StructDecl {
@@ -1401,6 +1365,7 @@ impl<'a> Parser<'a> {
                 let span = istart.merge(fdecl.span);
                 if enabled {
                     items.push(Item {
+                        blocks: Vec::new(),
                         attrs,
                         vis,
                         kind: ItemKind::Fn(Box::new(fdecl)),
@@ -1717,6 +1682,7 @@ impl<'a> Parser<'a> {
             sub.expect(&TokenKind::Colon)?;
             let ty = sub.parse_type()?;
             sub.expect(&TokenKind::Eq)?;
+            let outer = sub.blocks.borrow().len();
             let init = if sub.at_kw(Kw::Const) && sub.peek(1).kind == TokenKind::LBrace {
                 sub.bump();
                 let blk = sub.parse_block()?;
@@ -1733,6 +1699,7 @@ impl<'a> Parser<'a> {
                 sub.parse_expr()?
             };
             let _ = sub.eat(&TokenKind::Semi);
+            let init_blocks = sub.blocks.borrow_mut().split_off(outer);
             if !sub.cfg.attrs_enabled(&attrs) {
                 continue;
             }
@@ -1758,6 +1725,7 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
             let cell_static = Item {
+                blocks: Vec::new(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Static(Box::new(StaticDecl {
@@ -1788,6 +1756,7 @@ impl<'a> Parser<'a> {
                 span: sp,
             };
             let init_fn = Item {
+                blocks: init_blocks,
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Fn(Box::new(FnDecl {
@@ -1802,6 +1771,7 @@ impl<'a> Parser<'a> {
                     is_variadic: false,
                     abi: None,
                     body: Some(alloc::rc::Rc::new(Block {
+                        items: None,
                         stmts: Vec::new(),
                         tail: Some(Box::new(init)),
                         span: sp,
@@ -1852,7 +1822,14 @@ impl<'a> Parser<'a> {
                 },
                 span: sp,
             };
+            let helper_items = BlockItems {
+                id: BlockId::fresh(),
+                items: alloc::vec![cell_static, init_fn],
+                blocks: Vec::new(),
+            };
+            let items = Some(helper_items.id);
             let helper_fn = Item {
+                blocks: alloc::vec![helper_items],
                 attrs: Vec::new(),
                 vis: Vis::Private,
                 kind: ItemKind::Fn(Box::new(FnDecl {
@@ -1867,16 +1844,8 @@ impl<'a> Parser<'a> {
                     is_variadic: false,
                     abi: None,
                     body: Some(alloc::rc::Rc::new(Block {
-                        stmts: alloc::vec![
-                            Stmt {
-                                kind: StmtKind::Item(Box::new(cell_static)),
-                                span: sp,
-                            },
-                            Stmt {
-                                kind: StmtKind::Item(Box::new(init_fn)),
-                                span: sp,
-                            },
-                        ],
+                        items,
+                        stmts: Vec::new(),
                         tail: Some(Box::new(get_or_init_call)),
                         span: sp,
                     })),
@@ -1921,6 +1890,7 @@ impl<'a> Parser<'a> {
             };
             out.push(helper_fn);
             out.push(Item {
+                blocks: Vec::new(),
                 attrs,
                 vis,
                 kind: ItemKind::Static(Box::new(StaticDecl {
@@ -1936,152 +1906,21 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    /// Expand a `bitflags! { #[derive(...)] pub struct Name: Repr { const A = ...; ... } }` block.
-    fn expand_bitflags_macro(
-        &mut self,
-        arg_toks: Vec<crate::rust::token::Token>,
-        span: Span,
-    ) -> Result<Vec<Item>, RustError> {
-        let mut sub = self.sub_parser(arg_toks, self.macro_depth + 1);
-        let mut out = Vec::new();
-        while !sub.at_eof() {
-            let attrs = sub.parse_outer_attrs()?;
-            let vis = sub.parse_vis()?;
-            sub.expect_kw(Kw::Struct)?;
-            let (name, _) = sub.expect_ident()?;
-            sub.expect(&TokenKind::Colon)?;
-            let repr_ty = sub.parse_type()?;
-            sub.expect(&TokenKind::LBrace)?;
-            let mut consts = Vec::new();
-            while !sub.at(&TokenKind::RBrace) && !sub.at_eof() {
-                let cattrs = sub.parse_outer_attrs()?;
-                let _cvis = sub.parse_vis()?;
-                sub.expect_kw(Kw::Const)?;
-                let (cname, _) = sub.expect_ident()?;
-                sub.expect(&TokenKind::Eq)?;
-                let init = sub.parse_expr()?;
-                let cend = sub.expect(&TokenKind::Semi)?;
-                if sub.cfg.attrs_enabled(&cattrs) {
-                    consts.push((cname, init, cend));
-                }
-            }
-            let _ = sub.expect(&TokenKind::RBrace)?;
-            if !sub.cfg.attrs_enabled(&attrs) {
-                continue;
-            }
-            let self_ty = TypeExpr {
-                kind: TypeExprKind::Path {
-                    segs: alloc::vec![name.clone()],
-                    args: ThinVec::new(),
-                },
-                span,
-            };
-            // `pub struct Name(pub Repr);`
-            out.push(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Struct(Box::new(StructDecl {
-                    name: name.clone(),
-                    generics: Vec::new(),
-                    kind: StructKind::Tuple(alloc::vec![TupleFieldDecl {
-                        attrs: Vec::new(),
-                        vis: Vis::Pub,
-                        ty: repr_ty.clone(),
-                        span,
-                    }]),
-                    span,
-                })),
-                span,
-            });
-            // `impl Name { const FLAG = Name(expr); empty(), from_bits_retain(), bits(), contains(), intersects(), is_empty() }`
-            let mut impl_items = Vec::new();
-            for (cname, cinit, cspan) in consts {
-                let wrapped = Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(Expr {
-                            kind: ExprKind::Path {
-                                segs: alloc::vec![name.clone()],
-                                args: PathArgs::EMPTY,
-                            },
-                            span: cspan,
-                        }),
-                        args: alloc::vec![cinit],
-                    },
-                    span: cspan,
-                };
-                impl_items.push(Item {
-                    attrs: Vec::new(),
-                    vis: Vis::Pub,
-                    kind: ItemKind::Const(Box::new(ConstDecl {
-                        name: cname,
-                        ty: self_ty.clone(),
-                        init: wrapped,
-                        span: cspan,
-                    })),
-                    span: cspan,
-                });
-            }
-            // Synthesize standard bitflags inherent methods by parsing a tiny snippet.
-            let repr_str = match &repr_ty.kind {
-                TypeExprKind::Path { segs, .. } => segs.join("::"),
-                _ => String::from("u64"),
-            };
-            let methods_src = format!(
-                "impl {name} {{\n\
-                    pub const fn empty() -> Self {{ Self(0) }}\n\
-                    pub const fn from_bits_retain(bits: {repr_str}) -> Self {{ Self(bits) }}\n\
-                    pub const fn bits(&self) -> {repr_str} {{ self.0 }}\n\
-                    pub const fn is_empty(&self) -> bool {{ self.0 == 0 }}\n\
-                    pub const fn contains(&self, other: Self) -> bool {{ (self.0 & other.0) == other.0 }}\n\
-                    pub const fn intersects(&self, other: Self) -> bool {{ (self.0 & other.0) != 0 }}\n\
-                }}"
-            );
-            let mtoks = crate::rust::lexer::lex(&methods_src).map_err(|mut es| es.remove(0))?;
-            let mut mp = self.sub_parser(mtoks, self.macro_depth + 1);
-            if let Ok(mut parsed) = mp.parse_items_or_macro()
-                && let Some(Item {
-                    kind: ItemKind::Impl(mut ib),
-                    ..
-                }) = parsed.pop()
-            {
-                impl_items.append(&mut ib.items);
-            }
-            out.push(Item {
-                attrs: Vec::new(),
-                vis: Vis::Private,
-                kind: ItemKind::Impl(Box::new(ImplBlock {
-                    is_negative: false,
-                    is_default: false,
-                    generics: Vec::new(),
-                    where_assoc_bounds: Vec::new(),
-                    where_trait_bounds: Vec::new(),
-                    trait_path: None,
-                    target: self_ty,
-                    items: impl_items,
-                    span,
-                })),
-                span,
-            });
-        }
-        Ok(out)
-    }
-
     fn parse_mod_item(
         &mut self,
-        attrs: Vec<Attr>,
-        vis: Vis,
+        attrs: &[Attr],
         start: Span,
-    ) -> Result<Item, RustError> {
+    ) -> Result<(ItemKind, Span), RustError> {
         self.expect_kw(Kw::Mod)?;
         let (name, _) = self.expect_ident()?;
-        let is_macro_use = has_attr(&attrs, "macro_use");
+        let is_macro_use = has_attr(attrs, "macro_use");
         if self.eat(&TokenKind::Semi) {
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             // Eagerly load external `#[macro_use] mod foo;` files (or external modules
             // containing inner `#![macro_use]`) so macros defined in them are available
             // to subsequent items in the parent file.
-            if !self.skip_macros && self.cfg.attrs_enabled(&attrs) {
-                let explicit_path = extract_path_attr(&attrs);
+            if !self.skip_macros && self.cfg.attrs_enabled(attrs) {
+                let explicit_path = extract_path_attr(attrs);
                 if let Some((child_display, child_src)) = self
                     .mod_loader
                     .and_then(|loader| loader(&self.mod_prefix, &name, explicit_path.as_deref()))
@@ -2091,35 +1930,29 @@ impl<'a> Parser<'a> {
                     let res = self.parse_included_items(&child_display, &child_src, false);
                     self.mod_prefix.pop();
                     let items = res?;
-                    return Ok(Item {
-                        attrs,
-                        vis,
-                        kind: ItemKind::Mod(Box::new(ModDecl {
+                    return Ok((
+                        ItemKind::Mod(Box::new(ModDecl {
                             name,
                             items: Some(items),
                         })),
-                        span: start.merge(end),
-                    });
+                        start.merge(end),
+                    ));
                 }
             }
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Mod(Box::new(ModDecl { name, items: None })),
-                span: start.merge(end),
-            });
+            return Ok((
+                ItemKind::Mod(Box::new(ModDecl { name, items: None })),
+                start.merge(end),
+            ));
         }
         if self.skip_macros && self.at(&TokenKind::LBrace) {
             let end = self.skip_balanced_braces()?;
-            return Ok(Item {
-                attrs,
-                vis,
-                kind: ItemKind::Mod(Box::new(ModDecl {
+            return Ok((
+                ItemKind::Mod(Box::new(ModDecl {
                     name,
                     items: Some(Vec::new()),
                 })),
-                span: start.merge(end),
-            });
+                start.merge(end),
+            ));
         }
         let has_non_builtin_attr = attrs.iter().any(|a| {
             let first = a.path.first().map(String::as_str).unwrap_or("");
@@ -2171,7 +2004,7 @@ impl<'a> Parser<'a> {
         let body_save = self.pos;
         let saved_err_len = self.errors.len();
         self.expect(&TokenKind::LBrace)?;
-        let inline_path = extract_path_attr(&attrs);
+        let inline_path = extract_path_attr(attrs);
         let pushed_prefix = match inline_path.as_deref() {
             Some(".") | Some("") => false,
             Some(ep) => {
@@ -2224,15 +2057,13 @@ impl<'a> Parser<'a> {
                 self.pos = body_save;
                 self.errors.truncate(saved_err_len);
                 let end = self.skip_balanced_braces()?;
-                return Ok(Item {
-                    attrs,
-                    vis,
-                    kind: ItemKind::Mod(Box::new(ModDecl {
+                return Ok((
+                    ItemKind::Mod(Box::new(ModDecl {
                         name,
                         items: Some(Vec::new()),
                     })),
-                    span: start.merge(end),
-                });
+                    start.merge(end),
+                ));
             }
             return Err(e);
         }
@@ -2246,7 +2077,7 @@ impl<'a> Parser<'a> {
             .iter()
             .any(|it| matches!(&it.kind, ItemKind::Mod(__md) if matches!(__md.as_ref(), ModDecl { items: None, .. })));
         if (is_macro_use || has_external_children)
-            && self.cfg.attrs_enabled(&attrs)
+            && self.cfg.attrs_enabled(attrs)
             && let Some(scope) = popped
         {
             for def in alloc::rc::Rc::unwrap_or_clone(scope).into_values() {
@@ -2256,19 +2087,17 @@ impl<'a> Parser<'a> {
         if pushed_prefix {
             self.mod_prefix.pop();
         }
-        if !self.skip_macros && self.cfg.attrs_enabled(&attrs) {
+        if !self.skip_macros && self.cfg.attrs_enabled(attrs) {
             self.replay_pending_use_macros();
         }
         let end = self.expect(&TokenKind::RBrace)?;
-        Ok(Item {
-            attrs,
-            vis,
-            kind: ItemKind::Mod(Box::new(ModDecl {
+        Ok((
+            ItemKind::Mod(Box::new(ModDecl {
                 name,
                 items: Some(items),
             })),
-            span: start.merge(end),
-        })
+            start.merge(end),
+        ))
     }
 
     pub(super) fn record_use_imports(&mut self, tree: &UseTree) {
@@ -2505,7 +2334,6 @@ impl<'a> Parser<'a> {
                 .map(|_| &nested_bytes_loader as super::BytesLoaderFn<'_>),
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
-            disable_builtin_bitfield: self.disable_builtin_bitfield,
             macro_recursion_limit: Some(self.macro_recursion_limit),
         };
         let mut child = Parser::new_with_env(tokens, file_name, &line_map, self.cfg, &env);
@@ -2984,125 +2812,6 @@ impl<'a> Parser<'a> {
                 alias: None,
             })
         }
-    }
-
-    /// Expand `#[bitfield(Repr)] struct Name { #[bits(W)] field: Ty, ... }` into a
-    /// newtype wrapper `struct Name(pub Repr)` plus `from_bits`/`into_bits`/getter methods.
-    fn try_expand_bitfield_struct(&mut self, item: &Item) -> Result<Option<Vec<Item>>, RustError> {
-        let repr_name = item.attrs.iter().find_map(|a| {
-            if a.path.last().map(String::as_str) == Some("bitfield")
-                && let AttrArgs::List(metas) = &a.args
-                && let Some(AttrMeta::Word(w)) = metas.first()
-            {
-                Some(w.clone())
-            } else {
-                None
-            }
-        });
-        let Some(repr_str) = repr_name else {
-            return Ok(None);
-        };
-        let ItemKind::Struct(sd) = &item.kind else {
-            return Ok(None);
-        };
-        let StructKind::Named(fields) = &sd.kind else {
-            return Ok(None);
-        };
-
-        let span = item.span;
-        let name = &sd.name;
-        let kept_attrs: Vec<Attr> = item
-            .attrs
-            .iter()
-            .filter(|a| a.path.last().map(String::as_str) != Some("bitfield"))
-            .cloned()
-            .collect();
-        let repr_ty = TypeExpr {
-            kind: TypeExprKind::Path {
-                segs: alloc::vec![repr_str.clone()],
-                args: ThinVec::new(),
-            },
-            span,
-        };
-        let struct_item = Item {
-            attrs: kept_attrs,
-            vis: item.vis,
-            kind: ItemKind::Struct(Box::new(StructDecl {
-                name: name.clone(),
-                generics: Vec::new(),
-                kind: StructKind::Tuple(alloc::vec![TupleFieldDecl {
-                    attrs: Vec::new(),
-                    vis: Vis::Pub,
-                    ty: repr_ty,
-                    span,
-                }]),
-                span,
-            })),
-            span,
-        };
-
-        let mut methods = format!(
-            "impl {name} {{\n\
-                pub const fn from_bits(bits: {repr_str}) -> Self {{ Self(bits) }}\n\
-                pub const fn into_bits(self) -> {repr_str} {{ self.0 }}\n\
-                pub const fn new() -> Self {{ Self(0) }}\n"
-        );
-        let mut bit_off: u64 = 0;
-        for f in fields {
-            let fty_str = match &f.ty.kind {
-                TypeExprKind::Path { segs, .. } => segs.join("::"),
-                _ => repr_str.clone(),
-            };
-            let width: u64 = f
-                .attrs
-                .iter()
-                .find_map(|a| {
-                    if a.path.last().map(String::as_str) == Some("bits")
-                        && let AttrArgs::List(metas) = &a.args
-                        && let Some(AttrMeta::Int(n)) = metas.first()
-                    {
-                        Some(*n as u64)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(match fty_str.as_str() {
-                    "bool" => 1,
-                    "u8" | "i8" => 8,
-                    "u16" | "i16" => 16,
-                    "u32" | "i32" => 32,
-                    "u64" | "i64" => 64,
-                    _ => 32,
-                });
-            if f.name != "_" && !f.name.starts_with("__") {
-                if fty_str == "bool" {
-                    methods.push_str(&format!(
-                        "pub const fn {}(&self) -> bool {{ ((self.0 >> {bit_off}) & 1) != 0 }}\n",
-                        f.name
-                    ));
-                } else {
-                    let mask: u128 = if width >= 64 {
-                        u64::MAX as u128
-                    } else {
-                        (1u128 << width) - 1
-                    };
-                    methods.push_str(&format!(
-                        "pub const fn {}(&self) -> {fty_str} {{ (((self.0 >> {bit_off}) & {mask}) as {fty_str}) }}\n",
-                        f.name
-                    ));
-                }
-            }
-            bit_off += width;
-        }
-        methods.push_str("}\n");
-
-        let mtoks = crate::rust::lexer::lex(&methods).map_err(|mut es| es.remove(0))?;
-        let mut mp = self.sub_parser(mtoks, self.macro_depth + 1);
-        let mut out = alloc::vec![struct_item];
-        while !mp.at_eof() {
-            out.extend(mp.parse_items_or_macro()?);
-        }
-        Ok(Some(out))
     }
 }
 

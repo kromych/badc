@@ -128,13 +128,11 @@ impl<'a> BodyChecker<'a> {
                     name,
                     subpat: None,
                 } => {
-                    if let Some((_, cty)) = self.lookup_local_const(name).or_else(|| {
-                        self.sema.resolve_const_path(
-                            core::slice::from_ref(name),
-                            self.mod_id,
-                            self.self_ty,
-                        )
-                    }) {
+                    if let Some((_, cty)) = self.sema.resolve_const_path(
+                        core::slice::from_ref(name),
+                        self.mod_id,
+                        self.self_ty,
+                    ) {
                         ty_ref_depth <= ref_depth_of(&self.sema.types, cty)
                     } else {
                         let mut deepest = inner;
@@ -275,13 +273,11 @@ impl<'a> BodyChecker<'a> {
                             span,
                         });
                     }
-                    if let Some((cv, _)) = self.lookup_local_const(name).or_else(|| {
-                        self.sema.resolve_const_path(
-                            core::slice::from_ref(name),
-                            self.mod_id,
-                            self.self_ty,
-                        )
-                    }) {
+                    if let Some((cv, _)) = self.sema.resolve_const_path(
+                        core::slice::from_ref(name),
+                        self.mod_id,
+                        self.self_ty,
+                    ) {
                         return self.const_val_to_pat(&cv, ty, span);
                     }
                 }

@@ -1877,7 +1877,6 @@ impl<'a> BodyChecker<'a> {
                                     depth + 1,
                                 );
                             }
-                            _ => {}
                         }
                     }
                     if let Some(t) = block.tail.as_deref() {

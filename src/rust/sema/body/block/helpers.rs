@@ -211,32 +211,6 @@ impl<'a> BodyChecker<'a> {
         out
     }
 
-    #[inline(never)]
-    pub(in super::super) fn drain_local_worklist(&mut self, wl_start: usize, mod_only: bool) {
-        let saved_subst = core::mem::take(&mut self.sema.subst_stack);
-        loop {
-            let mut batch = Vec::new();
-            let mut keep_rest = Vec::new();
-            if self.sema.mono_worklist.len() > wl_start {
-                for pf in self.sema.mono_worklist.drain(wl_start..) {
-                    if !mod_only || pf.mod_id == self.mod_id {
-                        batch.push(pf);
-                    } else {
-                        keep_rest.push(pf);
-                    }
-                }
-                self.sema.mono_worklist.extend(keep_rest);
-            }
-            if batch.is_empty() {
-                break;
-            }
-            for pf in batch {
-                self.sema.check_pending_fn(pf);
-            }
-        }
-        self.sema.subst_stack = saved_subst;
-    }
-
     pub(super) fn infer_zero_arg_closure_opt_tuple_ret(
         &mut self,
         fn_name: &str,
@@ -1393,7 +1367,6 @@ impl<'a> BodyChecker<'a> {
                             return None;
                         }
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             tail.and_then(|t| scan_expr(this, var, t))
@@ -1442,90 +1415,14 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn untyped_deferred_container_gid(
-        &mut self,
-        e: &Expr,
-    ) -> Option<(GenericTypeId, bool)> {
+    pub(super) fn untyped_deferred_container_gid(&mut self, e: &Expr) -> Option<GenericTypeId> {
         if self.is_core_vec_empty_init(e) {
-            return self.sema.core_vec_gid().map(|g| (g, false));
+            self.sema.core_vec_gid()
+        } else if ast_util::is_bare_none_path(e) {
+            self.sema.core_option_gid()
+        } else {
+            None
         }
-        if ast_util::is_bare_none_path(e) {
-            return self.sema.core_option_gid().map(|g| (g, false));
-        }
-        if let ExprKind::Call { callee, args } = &e.kind
-            && args.is_empty()
-            && let ExprKind::Path { segs, args: __pa } = &callee.kind
-            && __pa.parent_ty_args().is_empty()
-            && __pa.ty_args().is_empty()
-            && segs.len() >= 2
-            && segs.last().map(String::as_str) == Some("new")
-            && let Some(raw_gid) = self
-                .sema
-                .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
-            && self.sema.generic_types[raw_gid.0 as usize].generics.len() == 1
-            && let eff = self.unwrap_generic_type_alias(raw_gid)
-            && let Some((_, push_imp, push_fd, _)) =
-                self.sema.find_generic_impl_for_type_template(eff, "push")
-            && push_fd.params.len() == 2
-            && matches!(push_fd.params.first(), Some(FnParam::SelfParam { .. }))
-            && {
-                let fut_tid = self.sema.core_trait_id("future", "Future");
-                let has_fut_or_stream = |sema: &Sema,
-                                         gens: &[GenericParam],
-                                         wheres: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
-                                         m: usize| {
-                    gens.iter().any(|gp| {
-                        matches!(gp, GenericParam::Type(tp) if tp.trait_bounds.iter().any(|bp| {
-                            sema.resolve_trait_path(bp, m) == fut_tid
-                                || bp.last().map(String::as_str) == Some("Stream")
-                        }))
-                    }) || wheres.iter().any(|(_, bp, _)| {
-                        sema.resolve_trait_path(bp, m) == fut_tid
-                            || bp.last().map(String::as_str) == Some("Stream")
-                    })
-                };
-                self.sema.sync_trait_impl_index();
-                has_fut_or_stream(
-                    self.sema,
-                    &push_imp.block.generics,
-                    &push_imp.block.where_trait_bounds,
-                    push_imp.mod_id,
-                ) || self
-                    .sema
-                    .find_generic_impl_for_type_template(eff, "new")
-                    .is_some_and(|(_, imp, _, _)| {
-                        has_fut_or_stream(
-                            self.sema,
-                            &imp.block.generics,
-                            &imp.block.where_trait_bounds,
-                            imp.mod_id,
-                        )
-                    })
-                    || {
-                        let gt = &self.sema.generic_types[eff.0 as usize];
-                        has_fut_or_stream(self.sema, &gt.generics, &[], gt.mod_id)
-                    }
-                    || ["poll_next", "poll"].into_iter().any(|pm| {
-                        self.sema
-                            .trait_impl_by_generic_target
-                            .get(&super::super::super::GidNameRef(eff, pm))
-                            .is_some_and(|idxs| {
-                                idxs.iter().any(|&idx| {
-                                    let timpl = &self.sema.trait_impls[idx];
-                                    has_fut_or_stream(
-                                        self.sema,
-                                        &timpl.block.generics,
-                                        &timpl.block.where_trait_bounds,
-                                        timpl.mod_id,
-                                    )
-                                })
-                            })
-                    })
-            }
-        {
-            return Some((raw_gid, true));
-        }
-        None
     }
 }
 
@@ -1606,7 +1503,6 @@ pub(super) fn stmts_have_mut_ref_on(name: &str, stmts: &[Stmt], tail: Option<&Ex
                     .as_ref()
                     .is_some_and(|b| stmts_have_mut_ref_on(name, &b.stmts, b.tail.as_deref()))
         }
-        StmtKind::Item(_) => false,
     }) || tail.is_some_and(|t| expr_has_mut_ref(name, t))
 }
 
@@ -1733,7 +1629,6 @@ pub(super) fn stmts_have_push_on(name: &str, stmts: &[Stmt], tail: Option<&Expr>
                     return true;
                 }
             }
-            StmtKind::Item(_) => {}
         }
     }
     tail.is_some_and(|t| expr_has_push_on(name, t))
@@ -1824,7 +1719,6 @@ pub(super) fn stmts_have_assign_on(name: &str, stmts: &[Stmt], tail: Option<&Exp
                     return true;
                 }
             }
-            StmtKind::Item(_) => {}
         }
     }
     tail.is_some_and(|t| expr_has_assign_on(name, t))

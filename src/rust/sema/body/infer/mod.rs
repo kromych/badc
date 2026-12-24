@@ -1023,6 +1023,7 @@ impl<'a> BodyChecker<'a> {
                                 block: Box::new(Block {
                                     stmts: block.stmts[si + 1..].to_vec(),
                                     tail: block.tail.clone(),
+                                    items: block.items,
                                     span: block.span,
                                 }),
                                 is_unsafe: false,
@@ -1323,7 +1324,6 @@ impl<'a> BodyChecker<'a> {
                     StmtKind::Expr { expr, .. } => {
                         scan_expr_calls(this, var, expr, impl_methods, inf_types, inf_consts);
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             if let Some(t) = tail {

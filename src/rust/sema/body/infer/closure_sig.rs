@@ -419,7 +419,6 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         if found.as_ref().is_none_or(|(_, r)| r.is_none())

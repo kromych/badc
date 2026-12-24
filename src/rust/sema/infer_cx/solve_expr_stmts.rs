@@ -935,7 +935,6 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         self.collect_expr_constraints(expr, env, tracked, depth + 1);
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         if let Some(t) = tail {

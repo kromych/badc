@@ -496,7 +496,8 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         env: &Env,
         expected: Option<InferTyId>,
     ) -> InferTyId {
-        let entered = self.bc.enter_solved_block(block);
+        let outer = self.bc.mod_id;
+        self.bc.mod_id = self.bc.sema.block_scope(outer, block);
         let labeled = label.map(|l| {
             let ty = self
                 .coercion_target(expected)
@@ -538,7 +539,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             self.coerce(ty, bty);
             ty = bty;
         }
-        self.bc.leave_solved_block(entered);
+        self.bc.mod_id = outer;
         ty
     }
 
@@ -576,7 +577,6 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 self.cx.solve_obligations(self.bc.sema);
                 self.is_never(ty)
             }
-            StmtKind::Item(_) => false,
         }
     }
 

@@ -454,7 +454,6 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         if found.is_none()
@@ -1275,7 +1274,6 @@ impl<'a> BodyChecker<'a> {
                             return Some(g);
                         }
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             tail.and_then(|t| scan_expr(this, name, t))
@@ -1543,7 +1541,6 @@ impl<'a> BodyChecker<'a> {
                             return Some(t);
                         }
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             tail.and_then(|t| scan_expr(this, var, t))
@@ -1751,7 +1748,6 @@ impl<'a> BodyChecker<'a> {
                             return true;
                         }
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             tail.is_some_and(|t| scan_expr(this, var, t))
@@ -2415,7 +2411,6 @@ impl<'a> BodyChecker<'a> {
                             this.push_pat_hint_bindings(pat, bt, alias);
                         }
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             if found.is_none() {
@@ -2637,7 +2632,6 @@ impl<'a> BodyChecker<'a> {
                             break;
                         }
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             if found.is_none()

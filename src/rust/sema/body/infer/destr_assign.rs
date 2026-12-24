@@ -619,7 +619,6 @@ impl<'a> BodyChecker<'a> {
                         self.push_pat_shadow_none(pat, name);
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         let res =
@@ -766,7 +765,6 @@ impl<'a> BodyChecker<'a> {
                         return None;
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         tail.and_then(|e| self.scan_expr_untyped_assign(name, e))
@@ -997,7 +995,6 @@ impl<'a> BodyChecker<'a> {
                                             .as_ref()
                                             .is_some_and(|eb| blk_mutates_deref(eb, v))
                                 }
-                                StmtKind::Item(_) => false,
                             }) || b.tail.as_deref().is_some_and(|t| expr_mutates_deref(t, v))
                         }
                         if blk_mutates_deref(body, name) {

@@ -551,11 +551,6 @@ fn analyze_rust_sources(
                 } else {
                     Some(&pm_expander)
                 },
-                disable_builtin_bitfield: cli
-                    .front
-                    .rust_externs
-                    .iter()
-                    .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
                 macro_recursion_limit: crate_recursion_limit(
                     cur_files,
                     cur_file_crates,

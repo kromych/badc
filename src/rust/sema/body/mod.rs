@@ -12,7 +12,6 @@ mod format;
 mod generic_calls;
 mod infer;
 mod infer_scan;
-mod local_items;
 mod loops;
 mod methods;
 mod ops;
@@ -34,7 +33,6 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::closures::CapturedEnv;
-use super::const_eval::ConstVal;
 use super::generics::*;
 use super::infer_cx::solve_body::solve_body_types;
 use super::infer_cx::solve_expr::{ExprKey, SolvedCallMap, SolvedExprHint, pat_key};
@@ -174,7 +172,6 @@ pub(super) struct BodyChecker<'a> {
     pub(super) locals: Vec<HirLocal>,
     pub(super) uninit_locals: alloc::collections::BTreeSet<LocalId>,
     pub(super) scopes: Vec<BTreeMap<String, LocalId>>,
-    pub(super) local_consts: Vec<BTreeMap<String, (ConstVal, TypeId)>>,
     pub(super) or_pat_bindings: Option<BTreeMap<String, LocalId>>,
     pub(super) loops: Vec<LoopCtx>,
     pub(super) captured_env: Option<CapturedEnv>,
@@ -202,7 +199,6 @@ pub(super) struct BodyChecker<'a> {
     pub(super) deferred_empty_vecs: BTreeMap<LocalId, DeferredEmptyVec>,
     pub(super) rechecking_deferred_block: bool,
     pub(super) deferred_recheck_closures: BTreeMap<DeferredClosureKey, TypeId>,
-    pub(super) cur_local_block_span: Span,
     pub(super) solved_call_hints: SolvedCallMap,
     /// The types of the whole function body, when they were solved before this check.
     pub(super) body_types: Option<alloc::rc::Rc<SolvedCallMap>>,
@@ -989,7 +985,6 @@ impl Sema {
                                     .is_some_and(|eb| block_calls_fn(eb, target))
                         }
                         StmtKind::Expr { expr, .. } => expr_calls_fn(expr, target),
-                        StmtKind::Item(_) => false,
                     }) || b.tail.as_deref().is_some_and(|t| expr_calls_fn(t, target))
                 }
                 block_calls_fn(&body_ast, &sig.name)
@@ -1903,7 +1898,6 @@ impl Sema {
             locals: Vec::new(),
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
-            local_consts: vec![BTreeMap::new()],
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -1931,7 +1925,6 @@ impl Sema {
             deferred_empty_vecs: BTreeMap::new(),
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
-            cur_local_block_span: Span::DUMMY,
             solved_call_hints: BTreeMap::new(),
             body_types: None,
             current_expr_key: 0,
@@ -2164,7 +2157,6 @@ impl<'a> BodyChecker<'a> {
             locals: Vec::new(),
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
-            local_consts: vec![BTreeMap::new()],
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -2192,7 +2184,6 @@ impl<'a> BodyChecker<'a> {
             deferred_empty_vecs: BTreeMap::new(),
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
-            cur_local_block_span: Span::DUMMY,
             solved_call_hints: BTreeMap::new(),
             body_types: None,
             current_expr_key: 0,
@@ -2235,15 +2226,6 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
-    fn lookup_local_const(&self, name: &str) -> Option<(ConstVal, TypeId)> {
-        for scope in self.local_consts.iter().rev() {
-            if let Some(cv) = scope.get(name) {
-                return Some(cv.clone());
-            }
-        }
-        None
-    }
-
     /// What inference found for the expression or pattern at `key`.
     pub(super) fn solved_hint(&self, key: ExprKey) -> Option<&SolvedExprHint> {
         let body = self.body_types.as_ref().and_then(|m| m.get(&key));
@@ -2264,12 +2246,10 @@ impl<'a> BodyChecker<'a> {
 
     fn push_scope(&mut self) {
         self.scopes.push(BTreeMap::new());
-        self.local_consts.push(BTreeMap::new());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
-        self.local_consts.pop();
     }
 
     pub(super) fn check_block(

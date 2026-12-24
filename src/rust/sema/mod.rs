@@ -495,11 +495,8 @@ pub(crate) struct Sema {
     pub(crate) deferred_async_consts: Vec<DeferredAsyncConst>,
     pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
-    pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, Span, String), TypeId>,
-    pub(crate) local_generic_types:
-        BTreeMap<(FileId, usize, Span, Span, String, usize), GenericTypeId>,
-    pub(crate) local_traits: BTreeMap<(FileId, Span, String), TraitId>,
-    pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, Span, String)>,
+    /// The scope of the items of a block, by the scope around the block.
+    pub(crate) block_mods: HashMap<(usize, BlockId), usize>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
     pub(crate) derived_clone_impls: BTreeSet<usize>,
     pub(crate) tait_types: HashSet<TypeId>,
@@ -670,10 +667,7 @@ impl Sema {
             deferred_async_consts: Vec::new(),
             deferred_async_const_cache: BTreeMap::new(),
             static_vals: BTreeMap::new(),
-            local_item_types: BTreeMap::new(),
-            local_generic_types: BTreeMap::new(),
-            local_traits: BTreeMap::new(),
-            local_impl_spans: BTreeSet::new(),
+            block_mods: HashMap::new(),
             derived_partial_eq: BTreeSet::new(),
             derived_clone_impls: BTreeSet::new(),
             tait_types: HashSet::new(),
@@ -800,21 +794,6 @@ impl Sema {
         }
     }
 
-    #[inline]
-    pub(crate) fn invalidate_mod_in_scope_traits(&mut self, mod_id: usize) {
-        let mut cur = mod_id;
-        while cur < self.modules.len() {
-            self.mod_in_scope_traits_cache.remove(&cur);
-            if !self.modules[cur].is_transparent_scope {
-                break;
-            }
-            match self.modules[cur].parent {
-                Some(p) => cur = p,
-                None => break,
-            }
-        }
-    }
-
     /// Returns all traits directly visible in `mod_id`, walking outward through
     /// transparent lexical block modules to the enclosing real module.
     pub(crate) fn local_scope_traits(&self, mod_id: usize) -> Vec<TraitId> {
@@ -914,10 +893,6 @@ impl Sema {
         }
     }
 
-    pub(crate) fn contains_inherent_const(&self, ty: TypeId, name: &str) -> bool {
-        self.inherent_consts.contains_key(&TypeNameRef(ty, name))
-    }
-
     pub(crate) fn insert_inherent_const(
         &mut self,
         ty: TypeId,
@@ -1005,16 +980,6 @@ impl Sema {
             return;
         }
         list.push((ty, fid));
-    }
-
-    pub(crate) fn insert_inherent_method_if_vacant(&mut self, ty: TypeId, name: String, fid: FnId) {
-        if !self.inherent_methods.contains_key(&TypeNameRef(ty, &name)) {
-            self.inherent_methods.insert((ty, name.clone()), fid);
-            self.inherent_methods_by_name
-                .entry(name)
-                .or_default()
-                .push((ty, fid));
-        }
     }
 
     pub(crate) fn sync_traits_method_index(&mut self) {
@@ -1118,12 +1083,7 @@ impl Sema {
                     .file_asm
                     .iter()
                     .any(|ga| ga.sym_fns.contains(&pf.fn_id))
-                || self.fn_sigs[pf.fn_id.0 as usize].is_exported
-                || pf
-                    .decl
-                    .body
-                    .as_deref()
-                    .is_some_and(block_has_used_or_link_section_static);
+                || self.fn_sigs[pf.fn_id.0 as usize].is_exported;
             if is_root {
                 eager_pending.push(pf);
             } else {
@@ -2690,10 +2650,6 @@ impl Sema {
         self.fn_ptr_vtable_shims = BTreeMap::new();
         self.ctor_fn_cache = HashMap::new();
         self.static_vals = BTreeMap::new();
-        self.local_item_types = BTreeMap::new();
-        self.local_generic_types = BTreeMap::new();
-        self.local_traits = BTreeMap::new();
-        self.local_impl_spans = BTreeSet::new();
         self.derived_partial_eq = BTreeSet::new();
         self.derived_clone_impls = BTreeSet::new();
         self.tait_types = HashSet::new();
@@ -2838,6 +2794,7 @@ fn strip_struct_kind_attrs(kind: &mut StructKind) {
 
 fn strip_informational_attrs(items: &mut [Item]) {
     for item in items {
+        BlockItems::visit_mut(&mut item.blocks, &mut strip_informational_attrs);
         if !item.attrs.is_empty() {
             item.attrs.retain(|a| !is_informational_attr(a));
             if item.attrs.is_empty() {
@@ -2871,101 +2828,4 @@ fn strip_informational_attrs(items: &mut [Item]) {
             _ => {}
         }
     }
-}
-
-fn attr_is_used_or_link_section(attrs: &[Attr]) -> bool {
-    attrs.iter().any(|a| {
-        a.path.last().is_some_and(|s| {
-            matches!(
-                s.as_str(),
-                "used" | "link_section" | "export_name" | "no_mangle"
-            )
-        })
-    })
-}
-
-fn item_has_used_or_link_section_static(item: &Item) -> bool {
-    match &item.kind {
-        ItemKind::Static(_) => attr_is_used_or_link_section(&item.attrs),
-        ItemKind::Const(c) => expr_has_used_or_link_section_static(&c.init),
-        ItemKind::Fn(f) => {
-            attr_is_used_or_link_section(&item.attrs)
-                || f.body
-                    .as_deref()
-                    .is_some_and(block_has_used_or_link_section_static)
-        }
-        ItemKind::Mod(__md)
-            if let ModDecl {
-                items: Some(sub), ..
-            } = __md.as_ref() =>
-        {
-            sub.iter().any(item_has_used_or_link_section_static)
-        }
-        ItemKind::Impl(imp) => imp.items.iter().any(item_has_used_or_link_section_static),
-        _ => false,
-    }
-}
-
-fn expr_has_used_or_link_section_static(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
-            block_has_used_or_link_section_static(block)
-        }
-        ExprKind::If {
-            then_blk,
-            else_expr,
-            ..
-        } => {
-            block_has_used_or_link_section_static(then_blk)
-                || else_expr
-                    .as_deref()
-                    .is_some_and(expr_has_used_or_link_section_static)
-        }
-        ExprKind::IfLet(__il) => {
-            let IfLetExpr {
-                then_blk,
-                else_expr,
-                ..
-            } = __il.as_ref();
-            block_has_used_or_link_section_static(then_blk)
-                || else_expr
-                    .as_deref()
-                    .is_some_and(expr_has_used_or_link_section_static)
-        }
-        ExprKind::Loop { body, .. } => block_has_used_or_link_section_static(body),
-        ExprKind::While(__wh) => {
-            let WhileExpr { body, .. } = __wh.as_ref();
-            block_has_used_or_link_section_static(body)
-        }
-        ExprKind::WhileLet(__wl) => {
-            let WhileLetExpr { body, .. } = __wl.as_ref();
-            block_has_used_or_link_section_static(body)
-        }
-        ExprKind::For(__fe) => {
-            let ForExpr { body, .. } = __fe.as_ref();
-            block_has_used_or_link_section_static(body)
-        }
-        ExprKind::Match { arms, .. } => arms
-            .iter()
-            .any(|a| expr_has_used_or_link_section_static(&a.body)),
-        _ => false,
-    }
-}
-
-fn block_has_used_or_link_section_static(block: &Block) -> bool {
-    block.stmts.iter().any(|st| match &st.kind {
-        StmtKind::Item(it) => item_has_used_or_link_section_static(it),
-        StmtKind::Expr { expr, .. } => expr_has_used_or_link_section_static(expr),
-        StmtKind::Let(__ls) => {
-            let LetStmt { init, else_blk, .. } = __ls.as_ref();
-            init.as_ref()
-                .is_some_and(expr_has_used_or_link_section_static)
-                || else_blk
-                    .as_ref()
-                    .is_some_and(block_has_used_or_link_section_static)
-        }
-    }) || block
-        .tail
-        .as_deref()
-        .is_some_and(expr_has_used_or_link_section_static)
 }

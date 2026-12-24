@@ -528,6 +528,7 @@ impl<'a> BodyChecker<'a> {
                             body: Some(alloc::rc::Rc::new(Block {
                                 stmts: Vec::new(),
                                 tail: Some(Box::new(body_expr)),
+                                items: None,
                                 span,
                             })),
                             span,

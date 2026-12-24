@@ -1639,6 +1639,7 @@ impl<'a> BodyChecker<'a> {
                 let tmp_blk = Block {
                     stmts: then_blk.stmts[..then_pre_len].to_vec(),
                     tail: None,
+                    items: then_blk.items,
                     span: then_blk.span,
                 };
                 let hb = self.check_block_inner(&tmp_blk, None)?;
@@ -1672,6 +1673,7 @@ impl<'a> BodyChecker<'a> {
                 let tmp_blk = Block {
                     stmts: else_stmts[..else_pre_len].to_vec(),
                     tail: None,
+                    items: None,
                     span: ee.span,
                 };
                 let hb = self.check_block_inner(&tmp_blk, None)?;
@@ -1883,7 +1885,6 @@ impl<'a> BodyChecker<'a> {
                         StmtKind::Expr { expr, .. } => {
                             collect_expr_breaks(this, expr, target_label, inside_inner_loop, out);
                         }
-                        StmtKind::Item(_) => {}
                     }
                 }
                 if let Some(t) = &blk.tail {

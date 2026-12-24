@@ -1051,7 +1051,6 @@ impl<'a> BodyChecker<'a> {
                                     walk_stmts(rx, &eb.stmts, eb.tail.as_deref(), out);
                                 }
                             }
-                            StmtKind::Item(_) => {}
                         }
                     }
                     if let Some(t) = tail {

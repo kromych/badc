@@ -108,6 +108,7 @@ impl<'a> BodyChecker<'a> {
                 let rhs_blk = Block {
                     stmts: Vec::new(),
                     tail: Some(Box::new(rhs_hint.clone())),
+                    items: None,
                     span: rhs_hint.span,
                 };
                 let scrut_exp = self.infer_let_scrutinee_hint(pat, scrutinee, &rhs_blk, None);

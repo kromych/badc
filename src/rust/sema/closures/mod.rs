@@ -1031,7 +1031,6 @@ impl<'a> BodyChecker<'a> {
                             || else_blk.as_ref().is_some_and(block_has_value_return_or_try)
                     }
                     StmtKind::Expr { expr, .. } => expr_has_value_return_or_try(expr),
-                    StmtKind::Item(_) => false,
                 }) || b.tail.as_deref().is_some_and(expr_has_value_return_or_try)
             }
             let mut cur = body;
@@ -1120,7 +1119,6 @@ impl<'a> BodyChecker<'a> {
             locals: Vec::new(),
             uninit_locals: alloc::collections::BTreeSet::new(),
             scopes: vec![BTreeMap::new()],
-            local_consts: self.local_consts.clone(),
             or_pat_bindings: None,
             loops: Vec::new(),
             captured_env: None,
@@ -1152,7 +1150,6 @@ impl<'a> BodyChecker<'a> {
             deferred_empty_vecs: BTreeMap::new(),
             rechecking_deferred_block: self.rechecking_deferred_block,
             deferred_recheck_closures: BTreeMap::new(),
-            cur_local_block_span: Span::DUMMY,
             solved_call_hints: self.solved_call_hints.clone(),
             body_types: self.body_types.clone(),
             current_expr_key: 0,
@@ -1362,7 +1359,6 @@ impl<'a> BodyChecker<'a> {
                     init.as_ref().is_some_and(expr_has_return)
                         || else_blk.as_ref().is_some_and(block_has_return)
                 }
-                StmtKind::Item(_) => false,
             }) || b.tail.as_deref().is_some_and(expr_has_return)
         }
         let mut explicit_ret = explicit_ret;
@@ -1655,7 +1651,6 @@ impl<'a> BodyChecker<'a> {
                                     collect_block_returns(eb, ctx, out);
                                 }
                             }
-                            StmtKind::Item(_) => {}
                         }
                     }
                     if let Some(t) = &b.tail {
@@ -2057,7 +2052,6 @@ impl<'a> BodyChecker<'a> {
                                         return Some(et);
                                     }
                                 }
-                                StmtKind::Item(_) => {}
                             }
                         }
                         b.tail.as_deref().and_then(|t| find_try_err_in_expr(ibc, t))
@@ -2862,6 +2856,7 @@ impl<'a> BodyChecker<'a> {
                 })
                 .collect();
             let clone_body = Block {
+                items: None,
                 stmts: Vec::new(),
                 tail: Some(Box::new(Expr {
                     kind: ExprKind::StructLit(Box::new(StructLitExpr {
@@ -2928,6 +2923,7 @@ impl<'a> BodyChecker<'a> {
                             span: Span::DUMMY,
                         },
                         items: vec![Item {
+                            blocks: Vec::new(),
                             attrs: Vec::new(),
                             vis: Vis::Private,
                             kind: ItemKind::Fn(Box::new(clone_fn)),

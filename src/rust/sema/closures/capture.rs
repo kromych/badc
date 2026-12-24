@@ -143,7 +143,6 @@ impl<'a> BodyChecker<'a> {
                 StmtKind::Expr { expr, .. } => {
                     self.scan_expr_captures(expr, bound, out, indices, field_modes);
                 }
-                StmtKind::Item(_) => {}
             }
         }
         if let Some(tail) = &blk.tail {
@@ -1549,7 +1548,6 @@ pub(super) fn collect_block_field_capture_uses(
             StmtKind::Expr { expr, .. } => {
                 collect_field_capture_uses(expr, bound, whole, fields);
             }
-            StmtKind::Item(_) => {}
         }
     }
     if let Some(t) = &block.tail {

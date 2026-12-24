@@ -1173,7 +1173,6 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                 }
-                _ => {}
             }
         }
         if found.is_none()
@@ -2255,7 +2254,6 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                 }
-                _ => {}
             }
         }
         if res.is_none() {
@@ -2538,7 +2536,6 @@ impl<'a> BodyChecker<'a> {
                     let LetStmt { init, .. } = __ls.as_ref();
                     init.as_ref().is_some_and(|ie| expr_has_extend_on(var, ie))
                 }
-                StmtKind::Item(_) => false,
             }) || b
                 .tail
                 .as_deref()
@@ -2552,7 +2549,6 @@ impl<'a> BodyChecker<'a> {
                     let LetStmt { init, .. } = __ls.as_ref();
                     init.as_ref().is_some_and(|ie| expr_has_extend_on(name, ie))
                 }
-                StmtKind::Item(_) => false,
             })
             .cloned()
             .collect();
@@ -2660,7 +2656,6 @@ impl<'a> BodyChecker<'a> {
                         init.as_ref()
                             .is_some_and(|ie| has_untyped_int_elem_call(var, is_u8, ie))
                     }
-                    StmtKind::Item(_) => false,
                 }) || b
                     .tail
                     .as_deref()
@@ -2673,7 +2668,6 @@ impl<'a> BodyChecker<'a> {
                     init.as_ref()
                         .is_some_and(|ie| has_untyped_int_elem_call(name, is_u8, ie))
                 }
-                StmtKind::Item(_) => false,
             }) || tail
                 .is_some_and(|t| has_untyped_int_elem_call(name, is_u8, t));
             if found_int_call {
@@ -2795,7 +2789,6 @@ impl<'a> BodyChecker<'a> {
                     init.as_ref()
                 }
                 StmtKind::Expr { expr, .. } => Some(expr),
-                _ => None,
             };
             let Some(e) = e_opt else { continue };
             if let Some((params, body)) = find_inspect_closure(var, e) {

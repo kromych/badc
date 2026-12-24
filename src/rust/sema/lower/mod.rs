@@ -64,7 +64,6 @@ pub(crate) struct Lowerer<'a> {
     /// The arguments for the parameters of the function.
     args: Args,
     ids: HashMap<Ty, TypeId>,
-    file: FileId,
     /// The modules of the function and of the enclosing blocks with items.
     mods: Vec<usize>,
     frames: Vec<Frame>,
@@ -189,7 +188,7 @@ impl Sema {
         let (params, ret) = (sig.params.clone(), sig.ret);
         let decl = &pf.decl;
         let args = pf.instance.as_ref().map(|(_, args)| Rc::clone(args));
-        let mut l = Lowerer::new(self, (pf.file, pf.mod_id), ret);
+        let mut l = Lowerer::new(self, pf.mod_id, ret);
         l.types = types;
         l.args = args.unwrap_or_default();
         let pats: Vec<Option<&Pat>> = decl
@@ -206,7 +205,7 @@ impl Sema {
         }
         let body = l.fn_body(&body, ret, stmts)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
-        Ok(self.hir_fn(pf.fn_id, ids, locals, body, (pf.file, decl.span)))
+        Ok(self.hir_fn(pf.fn_id, ids, locals, body, decl.span))
     }
 
     /// The function `id` with this body. The rest is in its signature.
@@ -216,7 +215,7 @@ impl Sema {
         params: Vec<LocalId>,
         locals: Locals,
         body: HirBlock,
-        (file, span): (FileId, Span),
+        span: Span,
     ) -> HirFn {
         let sig = &self.fn_sigs[id.0 as usize];
         HirFn {
@@ -237,20 +236,18 @@ impl Sema {
             locals: locals.0,
             body,
             async_meta: None,
-            file,
             span,
         }
     }
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(sema: &'a mut Sema, (file, mod_id): (FileId, usize), ret: TypeId) -> Self {
+    fn new(sema: &'a mut Sema, mod_id: usize, ret: TypeId) -> Self {
         Self {
             sema,
             types: Rc::default(),
             args: Rc::default(),
             ids: HashMap::new(),
-            file,
             mods: alloc::vec![mod_id],
             frames: alloc::vec![Frame::new(ret)],
         }

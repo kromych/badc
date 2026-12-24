@@ -125,7 +125,7 @@ impl<'a> BodyChecker<'a> {
                     || self
                         .sema
                         .find_generic_impl_method(inner, method)
-                        .is_some_and(|(impl_idx, _, fdecl, _, imp_mod, _)| {
+                        .is_some_and(|(impl_idx, _, fdecl, _, imp_mod)| {
                             let is_foreign_private = self.sema.modules[self.mod_id].crate_root
                                 != self.sema.modules[imp_mod].crate_root
                                 && self.sema.generic_impls[impl_idx]
@@ -903,7 +903,7 @@ impl<'a> BodyChecker<'a> {
                             || self
                                 .sema
                                 .find_generic_impl_method(dcur, method)
-                                .is_some_and(|(impl_idx, _, fd, _, imp_mod, _)| {
+                                .is_some_and(|(impl_idx, _, fd, _, imp_mod)| {
                                     let is_foreign_private = self.sema.modules[self.mod_id]
                                         .crate_root
                                         != self.sema.modules[imp_mod].crate_root
@@ -1042,7 +1042,7 @@ impl<'a> BodyChecker<'a> {
                         }
                         let expected_matches_direct = expected.is_some_and(|exp_ty| {
                             matches_found.iter().any(|m| {
-                                let (_, ref imp_subst, ref fdecl, _, fn_mod, _) = *m;
+                                let (_, ref imp_subst, ref fdecl, _, fn_mod) = *m;
                                 fdecl.generics.is_empty()
                                     && fdecl.ret.as_ref().is_some_and(|ret_te| {
                                         self.try_resolve_under(
@@ -1103,7 +1103,7 @@ impl<'a> BodyChecker<'a> {
                             if arg_tys.iter().any(Option::is_some) {
                                 let arg_matched: Vec<_> = matches_found
                                     .iter()
-                                    .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                                    .filter(|(_, imp_subst, fdecl, _, fn_mod)| {
                                         fdecl.params.iter().skip(1).zip(arg_tys.iter()).all(
                                             |(fp, aty_opt)| {
                                                 let (FnParam::Typed { ty: pte, .. }, Some(aty)) =
@@ -1170,7 +1170,7 @@ impl<'a> BodyChecker<'a> {
                             && let Some(exp_ty) = expected
                         {
                             for m in &matches_found {
-                                let (_, ref imp_subst, ref fdecl, _, fn_mod, _) = *m;
+                                let (_, ref imp_subst, ref fdecl, _, fn_mod) = *m;
                                 if fdecl.generics.is_empty()
                                     && let Some(ref ret_te) = fdecl.ret
                                     && self.try_resolve_under(
@@ -1207,7 +1207,7 @@ impl<'a> BodyChecker<'a> {
                             if !assoc_bound_tids.is_empty() {
                                 found_tr = matches_found
                                     .iter()
-                                    .find(|(imp_idx, _, _, _, _, _)| {
+                                    .find(|(imp_idx, _, _, _, _)| {
                                         self.sema.trait_impls[*imp_idx]
                                             .trait_id
                                             .is_some_and(|tid| assoc_bound_tids.contains(&tid))
@@ -1218,7 +1218,7 @@ impl<'a> BodyChecker<'a> {
                         if found_tr.is_none() {
                             found_tr = matches_found
                                 .iter()
-                                .find(|(imp_idx, _, _, _, _, _)| {
+                                .find(|(imp_idx, _, _, _, _)| {
                                     let imp = &self.sema.trait_impls[*imp_idx];
                                     imp.resolved_target.is_some()
                                         || !matches!(
@@ -1726,7 +1726,7 @@ impl<'a> BodyChecker<'a> {
                         .collect();
                     let filtered: Vec<_> = matches_found
                         .iter()
-                        .filter(|(_, _, fdecl, _, _, _)| {
+                        .filter(|(_, _, fdecl, _, _)| {
                             let typed_ps: Vec<&TypeExpr> = fdecl
                                 .params
                                 .iter()
@@ -1789,7 +1789,7 @@ impl<'a> BodyChecker<'a> {
                     if arg_tys.iter().any(Option::is_some) {
                         let arg_matched: Vec<_> = matches_found
                             .iter()
-                            .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                            .filter(|(_, imp_subst, fdecl, _, fn_mod)| {
                                 fdecl.params.iter().skip(1).zip(arg_tys.iter()).all(
                                     |(fp, aty_opt)| {
                                         let (FnParam::Typed { ty: pte, .. }, Some(aty)) =
@@ -1852,7 +1852,7 @@ impl<'a> BodyChecker<'a> {
                         && let Some(exp_ty) = expected
                     {
                         for m in &matches_found {
-                            let (_, ref imp_subst, ref fdecl, _, fn_mod, _) = *m;
+                            let (_, ref imp_subst, ref fdecl, _, fn_mod) = *m;
                             if fdecl.generics.is_empty()
                                 && let Some(ref ret_te) = fdecl.ret
                                 && self.try_resolve_under(
@@ -1889,7 +1889,7 @@ impl<'a> BodyChecker<'a> {
                         if !assoc_bound_tids.is_empty() {
                             found_tr = matches_found
                                 .iter()
-                                .find(|(imp_idx, _, _, _, _, _)| {
+                                .find(|(imp_idx, _, _, _, _)| {
                                     self.sema.trait_impls[*imp_idx]
                                         .trait_id
                                         .is_some_and(|tid| assoc_bound_tids.contains(&tid))
@@ -1901,7 +1901,7 @@ impl<'a> BodyChecker<'a> {
                         // Prefer concrete / non-blanket trait impl over blanket impl.
                         found_tr = matches_found
                             .iter()
-                            .find(|(imp_idx, _, _, _, _, _)| {
+                            .find(|(imp_idx, _, _, _, _)| {
                                 let imp = &self.sema.trait_impls[*imp_idx];
                                 imp.resolved_target.is_some()
                                     || !matches!(
@@ -2184,7 +2184,7 @@ impl<'a> BodyChecker<'a> {
                             }
                             None
                         });
-                    if let Some((ref f_idx, _, ref fdecl, _, _, _)) = found_tr
+                    if let Some((ref f_idx, _, ref fdecl, _, _)) = found_tr
                         && (fdecl.params.len() != args.len() + 1
                             || fdecl.generics.len() < ty_args.len())
                     {
@@ -2261,7 +2261,7 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                     }
-                    if let Some((ref f_idx, _, ref fdecl, _, _, _)) = found_tr
+                    if let Some((ref f_idx, _, ref fdecl, _, _)) = found_tr
                         && !args.is_empty()
                     {
                         let expects_fn_mismatch = {
@@ -2345,7 +2345,7 @@ impl<'a> BodyChecker<'a> {
             // Disambiguate multiple impls of the same generic trait for `tr_self`
             // (e.g. `ArraySplitMap<I, O, 4, 4>` vs `ArraySplitMap<I, O, 8, 2>` for `[u8; 16]`)
             // using concrete callable argument parameter types or expected return array length.
-            if let Some((cur_idx, ref cur_subst, ref cur_fdecl, _, cur_mod, _)) = found_tr
+            if let Some((cur_idx, ref cur_subst, ref cur_fdecl, _, cur_mod)) = found_tr
                 && !args.is_empty()
                 && let Some(cur_tid) = self.sema.trait_impls[cur_idx].trait_id
             {
@@ -2443,7 +2443,7 @@ impl<'a> BodyChecker<'a> {
                             ) else {
                                 continue;
                             };
-                            let Some((cfdecl, cfattrs, cfmod, cffile)) =
+                            let Some((cfdecl, cfattrs, cfmod)) =
                                 self.sema.lookup_trait_impl_or_default_method(&cimp, method)
                             else {
                                 continue;
@@ -2461,7 +2461,7 @@ impl<'a> BodyChecker<'a> {
                                 && cfb.params.len() == arg_fps.len()
                                 && fb_matches(self, &cfb, &csub, cfmod)
                             {
-                                found_tr = Some((cidx, csub, cfdecl, cfattrs, cfmod, cffile));
+                                found_tr = Some((cidx, csub, cfdecl, cfattrs, cfmod));
                                 break;
                             }
                         }
@@ -2470,7 +2470,7 @@ impl<'a> BodyChecker<'a> {
             }
             // Disambiguate multiple impls of the same generic trait for `tr_self`
             // (e.g. `DataProvider<M1>` vs `DataProvider<M2>` for `Baked`) using `eff_expected`.
-            if let Some((cur_idx, ref cur_subst, ref cur_fdecl, _, cur_mod, _)) = found_tr
+            if let Some((cur_idx, ref cur_subst, ref cur_fdecl, _, cur_mod)) = found_tr
                 && let Some(exp_ty) = expected
                 && let Some(cur_ret_te) = &cur_fdecl.ret
                 && let Some(cur_tid) = self.sema.trait_impls[cur_idx].trait_id
@@ -2512,7 +2512,7 @@ impl<'a> BodyChecker<'a> {
                     ) else {
                         continue;
                     };
-                    let Some((cfdecl, cfattrs, cfmod, cffile)) =
+                    let Some((cfdecl, cfattrs, cfmod)) =
                         self.sema.lookup_trait_impl_or_default_method(&cimp, method)
                     else {
                         continue;
@@ -2527,12 +2527,12 @@ impl<'a> BodyChecker<'a> {
                             &BTreeMap::new(),
                         ) == Some(exp_ty)
                     {
-                        found_tr = Some((cidx, csub, cfdecl, cfattrs, cfmod, cffile));
+                        found_tr = Some((cidx, csub, cfdecl, cfattrs, cfmod));
                         break;
                     }
                 }
             }
-            if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found_tr
+            if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod)) = found_tr
                 && let Some(FnParam::SelfParam {
                     is_ref,
                     is_mut: want_mut,
@@ -2800,7 +2800,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: String::from(method),
                         },
                         fn_mod,
-                        fn_file,
                         Some(tr_self),
                         &impl_generics,
                         Some(&impl_subst),

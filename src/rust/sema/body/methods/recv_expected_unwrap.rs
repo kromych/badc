@@ -111,11 +111,11 @@ impl<'a> BodyChecker<'a> {
                         let m_opt = self
                             .sema
                             .find_generic_impl_method(base_ir, im)
-                            .map(|(_, _, fd, _, fm, _)| (fd, fm))
+                            .map(|(_, _, fd, _, fm)| (fd, fm))
                             .or_else(|| {
                                 self.sema
                                     .find_trait_impl_method(base_ir, im, None)
-                                    .map(|(_, _, fd, _, fm, _)| (fd, fm))
+                                    .map(|(_, _, fd, _, fm)| (fd, fm))
                             });
                         if let Some((fdecl, fn_mod)) = m_opt
                             && let Some(ref ret_te) = fdecl.ret
@@ -780,7 +780,7 @@ impl<'a> BodyChecker<'a> {
                 && self.sema.fn_sigs[fid.0 as usize].params.len() == 1
             {
                 Some(self.sema.fn_sigs[fid.0 as usize].params[0])
-            } else if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+            } else if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                 .sema
                 .find_trait_impl_method(concrete, qitem, req_tid)
                 .or_else(|| {
@@ -858,7 +858,7 @@ impl<'a> BodyChecker<'a> {
                     })
                     .or_else(|| {
                         let mname = segs.last().unwrap().as_str();
-                        let (imp_idx, imp_subst, fdecl, _, fn_mod, _) =
+                        let (imp_idx, imp_subst, fdecl, _, fn_mod) =
                             self.sema.find_trait_impl_method(owner_ty, mname, None)?;
                         if let Some(tid) = self.sema.trait_impls[imp_idx].trait_id
                             && !self.sema.traits[tid.0 as usize].decl.generics.is_empty()
@@ -1168,7 +1168,7 @@ impl<'a> BodyChecker<'a> {
                 let ret_te_opt = self
                     .sema
                     .find_generic_impl_method(base_mr, mm)
-                    .and_then(|(_, _, fdecl, _, fmod, _)| Some((fdecl.ret?, fmod)));
+                    .and_then(|(_, _, fdecl, _, fmod)| Some((fdecl.ret?, fmod)));
                 if let Some((ret_te, fmod)) = ret_te_opt
                     && let TypeExprKind::Path { segs, args: rargs } = &ret_te.kind
                     && matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
@@ -2168,7 +2168,7 @@ impl<'a> BodyChecker<'a> {
             if self
                 .sema
                 .find_generic_impl_method(exp_ty, method)
-                .is_some_and(|(_, _, fdecl, _, _, _)| {
+                .is_some_and(|(_, _, fdecl, _, _)| {
                     fdecl.ret.as_ref().is_some_and(|rt| {
                         matches!(&rt.kind, TypeExprKind::Path { segs, .. } if segs.as_slice() == ["Self"])
                     })
@@ -2180,7 +2180,7 @@ impl<'a> BodyChecker<'a> {
                 for (mi, ma) in emargs.iter().enumerate() {
                     if let MonoArg::Type(cand_ty) = *ma
                         && !self.sema.types.is_unsized(cand_ty)
-                        && let Some((_, _, fdecl, _, fn_mod, _)) =
+                        && let Some((_, _, fdecl, _, fn_mod)) =
                             self.sema.find_generic_impl_method(cand_ty, method)
                         && let Some(TypeExpr {
                             kind: TypeExprKind::Path { segs: rsegs, args: rargs },
@@ -2245,7 +2245,7 @@ impl<'a> BodyChecker<'a> {
                 && self
                     .sema
                     .find_generic_impl_method(exp_ty, method)
-                    .is_some_and(|(_, _, fdecl, _, _, _)| {
+                    .is_some_and(|(_, _, fdecl, _, _)| {
                         fdecl.ret.as_ref().is_some_and(|rt| {
                             matches!(&rt.kind, TypeExprKind::Path { segs, .. } if segs.as_slice() == ["Self"])
                         })
@@ -2510,7 +2510,7 @@ impl<'a> BodyChecker<'a> {
                             if imp.trait_id.is_none_or(|tid| !in_scope.contains(&tid)) {
                                 continue;
                             }
-                            let Some((fdecl, _, _, _)) =
+                            let Some((fdecl, _, _)) =
                                 self.sema.lookup_trait_impl_or_default_method(imp, method)
                             else {
                                 continue;

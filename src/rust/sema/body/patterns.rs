@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
+use crate::rust::names;
 use crate::rust::sema::const_eval::ConstVal;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -128,8 +129,9 @@ impl<'a> BodyChecker<'a> {
                     name,
                     subpat: None,
                 } => {
+                    let item = String::from(names::written(name));
                     if let Some((_, cty)) = self.sema.resolve_const_path(
-                        core::slice::from_ref(name),
+                        core::slice::from_ref(&item),
                         self.mod_id,
                         self.self_ty,
                     ) {
@@ -143,13 +145,13 @@ impl<'a> BodyChecker<'a> {
                             self.sema.types.get(deepest),
                             TypeKind::Struct(st) if st.fields.is_empty()
                         ) && self.sema.resolve_type_path(
-                            core::slice::from_ref(name),
+                            core::slice::from_ref(&item),
                             self.mod_id,
                             self.self_ty,
                         ) == Some(deepest);
                         !is_unit_struct
                             && self
-                                .resolve_pat_enum_variant(core::slice::from_ref(name), deepest)
+                                .resolve_pat_enum_variant(core::slice::from_ref(&item), deepest)
                                 .is_none()
                     }
                 }
@@ -228,8 +230,9 @@ impl<'a> BodyChecker<'a> {
                 // If bare identifier without `mut`/`ref`/`@` resolves to a unit enum variant
                 // or a constant item, treat it as a pattern match rather than a fresh binding.
                 if !is_mut && !by_ref && subpat.is_none() {
+                    let item = String::from(names::written(name));
                     if let Some((enum_ty, v_idx)) =
-                        self.resolve_pat_enum_variant(core::slice::from_ref(name), ty)
+                        self.resolve_pat_enum_variant(core::slice::from_ref(&item), ty)
                         && enum_ty == ty
                     {
                         let disc = match self.sema.types.get(enum_ty) {
@@ -250,7 +253,7 @@ impl<'a> BodyChecker<'a> {
                         self.sema.types.get(ty),
                         TypeKind::Struct(st) if st.fields.is_empty()
                     ) && self.sema.resolve_type_path(
-                        core::slice::from_ref(name),
+                        core::slice::from_ref(&item),
                         self.mod_id,
                         self.self_ty,
                     ) == Some(ty)
@@ -262,7 +265,7 @@ impl<'a> BodyChecker<'a> {
                         });
                     }
                     if let Some((cv, _)) = self.sema.resolve_const_path(
-                        core::slice::from_ref(name),
+                        core::slice::from_ref(&item),
                         self.mod_id,
                         self.self_ty,
                     ) {

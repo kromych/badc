@@ -933,7 +933,7 @@ impl<'a> BodyChecker<'a> {
                             && let Some(exp) = expected
                             && sig.ret != exp
                             && sig.ret != TY_NEVER
-                            && let Some((_, impl_subst, fdecl, _, fn_mod, _)) =
+                            && let Some((_, impl_subst, fdecl, _, fn_mod)) =
                                 self.sema.find_trait_impl_method(inh_self, method, None)
                         {
                             self.sema.push_subst(impl_subst);
@@ -1019,7 +1019,7 @@ impl<'a> BodyChecker<'a> {
                                         let trait_matches = self
                                             .sema
                                             .find_trait_impl_method(inh_self, method, None)
-                                            .is_some_and(|(_, impl_subst, fdecl, _, fn_mod, _)| {
+                                            .is_some_and(|(_, impl_subst, fdecl, _, fn_mod)| {
                                                 fdecl.params.len() == args.len() + 1
                                                     && match fdecl.params.get(ai + 1) {
                                                         Some(FnParam::Typed {
@@ -1108,7 +1108,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
 
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
                     self.sema.find_generic_impl_method(inh_self, method)
                     && let Some(self_is_ref) = match fdecl.params.first() {
                         Some(FnParam::SelfParam { is_ref, .. }) => Some(*is_ref),
@@ -1396,7 +1396,6 @@ impl<'a> BodyChecker<'a> {
                                 method_name: String::from(method),
                             },
                             imp_mod,
-                            imp_file,
                             Some(inh_self),
                             &impl_generics,
                             Some(&impl_subst),
@@ -1511,7 +1510,7 @@ impl<'a> BodyChecker<'a> {
                         });
                     }
                 }
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
                     self.sema.find_generic_impl_method(pin_inner, method)
                     && matches!(
                         fdecl.params.first(),
@@ -1535,7 +1534,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: String::from(method),
                         },
                         imp_mod,
-                        imp_file,
                         Some(pin_inner),
                         &impl_generics,
                         Some(&impl_subst),
@@ -1581,7 +1579,7 @@ impl<'a> BodyChecker<'a> {
                         if arg_tys.iter().any(Option::is_some) {
                             let arg_matched: Vec<_> = local_cands
                                 .iter()
-                                .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                                .filter(|(_, imp_subst, fdecl, _, fn_mod)| {
                                     fdecl.params.iter().skip(1).zip(arg_tys.iter()).all(
                                         |(fp, aty_opt)| {
                                             let (FnParam::Typed { ty: pte, .. }, Some(aty)) =
@@ -1633,7 +1631,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         let ret_matched: Vec<_> = local_cands
                             .iter()
-                            .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                            .filter(|(_, imp_subst, fdecl, _, fn_mod)| {
                                 fdecl.ret.as_ref().is_some_and(|ret_te| {
                                     self.try_resolve_under(
                                         ret_te,
@@ -1671,8 +1669,8 @@ impl<'a> BodyChecker<'a> {
                     }
                     local_cands.into_iter().next()
                 };
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = local_arb_tr
-                    .or_else(|| {
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) =
+                    local_arb_tr.or_else(|| {
                         self.sema
                             .find_trait_impl_method_ex(pin_inner, method, None, &[], false)
                     })
@@ -1698,7 +1696,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: String::from(method),
                         },
                         fn_mod,
-                        fn_file,
                         Some(pin_inner),
                         &impl_generics,
                         Some(&impl_subst),
@@ -1768,7 +1765,7 @@ impl<'a> BodyChecker<'a> {
                         });
                     }
                 }
-                if let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                if let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod)) =
                     self.sema.find_generic_impl_method(dyn_ty, method)
                     && matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
                 {
@@ -1795,7 +1792,6 @@ impl<'a> BodyChecker<'a> {
                             method_name: String::from(method),
                         },
                         fn_mod,
-                        fn_file,
                         Some(dyn_ty),
                         &impl_generics,
                         Some(&imp_subst),
@@ -2081,60 +2077,59 @@ impl<'a> BodyChecker<'a> {
                 };
             }
             if let Some(tf_tid) = self.sema.core_trait_id("convert", "TryFrom")
-                && let Some((autoref_mut, (impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file))) =
-                    self.sema
-                        .find_trait_impl_method_with_trait_args(
-                            target_ok,
-                            "try_from",
-                            Some(tf_tid),
-                            &[hrecv.ty],
-                        )
-                        .map(|m| (None, m))
-                        .or_else(|| {
-                            if self.sema.type_needs_drop(stripped_for_ti.ty)
-                                && stripped_for_ti.ty != hrecv.ty
-                            {
-                                None
-                            } else {
-                                self.sema
-                                    .find_trait_impl_method_with_trait_args(
-                                        target_ok,
-                                        "try_from",
-                                        Some(tf_tid),
-                                        &[stripped_for_ti.ty],
-                                    )
-                                    .map(|m| (None, m))
-                            }
-                        })
-                        .or_else(|| {
-                            if matches!(self.sema.types.get(hrecv.ty), TypeKind::Ref { .. }) {
-                                return None;
-                            }
-                            let imm = self.sema.types.intern_ref(false, hrecv.ty);
+                && let Some((autoref_mut, (impl_idx, impl_subst, fdecl, fattrs, fn_mod))) = self
+                    .sema
+                    .find_trait_impl_method_with_trait_args(
+                        target_ok,
+                        "try_from",
+                        Some(tf_tid),
+                        &[hrecv.ty],
+                    )
+                    .map(|m| (None, m))
+                    .or_else(|| {
+                        if self.sema.type_needs_drop(stripped_for_ti.ty)
+                            && stripped_for_ti.ty != hrecv.ty
+                        {
+                            None
+                        } else {
                             self.sema
                                 .find_trait_impl_method_with_trait_args(
                                     target_ok,
                                     "try_from",
                                     Some(tf_tid),
-                                    &[imm],
+                                    &[stripped_for_ti.ty],
                                 )
-                                .map(|m| (Some(false), m))
-                                .or_else(|| {
-                                    let mutr = self.sema.types.intern_ref(true, hrecv.ty);
-                                    self.sema
-                                        .find_trait_impl_method_with_trait_args(
-                                            target_ok,
-                                            "try_from",
-                                            Some(tf_tid),
-                                            &[mutr],
-                                        )
-                                        .map(|m| (Some(true), m))
-                                })
-                        })
+                                .map(|m| (None, m))
+                        }
+                    })
+                    .or_else(|| {
+                        if matches!(self.sema.types.get(hrecv.ty), TypeKind::Ref { .. }) {
+                            return None;
+                        }
+                        let imm = self.sema.types.intern_ref(false, hrecv.ty);
+                        self.sema
+                            .find_trait_impl_method_with_trait_args(
+                                target_ok,
+                                "try_from",
+                                Some(tf_tid),
+                                &[imm],
+                            )
+                            .map(|m| (Some(false), m))
+                            .or_else(|| {
+                                let mutr = self.sema.types.intern_ref(true, hrecv.ty);
+                                self.sema
+                                    .find_trait_impl_method_with_trait_args(
+                                        target_ok,
+                                        "try_from",
+                                        Some(tf_tid),
+                                        &[mutr],
+                                    )
+                                    .map(|m| (Some(true), m))
+                            })
+                    })
                 && fdecl.params.len() == 1
                 && let Ok(fid) = self.instantiate_trait_method_direct(
-                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, target_ok, "try_from",
-                    span,
+                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, target_ok, "try_from", span,
                 )
             {
                 let sig = self.sema.fn_sigs[fid.0 as usize].clone();

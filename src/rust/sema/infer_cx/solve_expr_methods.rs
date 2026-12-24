@@ -1017,7 +1017,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                             return Some(self.check_sig_call(args, &sig.params[1..], ret, env));
                         }
                     }
-                    if let Some((_, subst_env, fdecl, _, fn_mod, _)) =
+                    if let Some((_, subst_env, fdecl, _, fn_mod)) =
                         self.bc.sema.find_generic_impl_method(ct, method)
                         && let Some(ret) = self.apply_method_decl(
                             cand,
@@ -1074,7 +1074,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                                 return Some(self.check_sig_call(args, &sig.params[1..], ret, env));
                             }
                         }
-                        if let Some((_, subst_env, fdecl, _, fn_mod, _)) =
+                        if let Some((_, subst_env, fdecl, _, fn_mod)) =
                             self.bc.sema.find_generic_impl_method(ct, method)
                             && let Some(ret) = self.apply_method_decl(
                                 cand,
@@ -1434,7 +1434,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                         }
                     }
                 }
-                if !ambiguous && let Some((ti_idx, subst_env, fdecl, _, fn_mod, _)) = found {
+                if !ambiguous && let Some((ti_idx, subst_env, fdecl, _, fn_mod)) = found {
                     let trait_is_generic =
                         self.bc.sema.trait_impls[ti_idx]
                             .trait_id
@@ -1657,7 +1657,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     ptr: None,
                 }));
             }
-            if let Some((_, subst_env, fdecl, _, fn_mod, _)) =
+            if let Some((_, subst_env, fdecl, _, fn_mod)) =
                 self.bc.sema.find_generic_impl_method(ty, mname)
             {
                 let mut subst = InferSubst::default();
@@ -1750,7 +1750,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 }
             }
             if !multi
-                && let Some((matched_tid, (_, subst_env, fdecl, _, fn_mod, _))) = trait_hit
+                && let Some((matched_tid, (_, subst_env, fdecl, _, fn_mod))) = trait_hit
                 && fdecl.generics.is_empty()
             {
                 let mut subst = InferSubst {

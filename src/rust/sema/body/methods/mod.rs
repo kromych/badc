@@ -160,7 +160,7 @@ impl<'a> BodyChecker<'a> {
         trait_arg_tys: &[TypeId],
         require_self: bool,
         want_ref_opt: Option<bool>,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         for &tid in in_scope {
             if let Some(m) = self.sema.find_trait_impl_method_ex(
                 target_ty,
@@ -260,7 +260,7 @@ impl<'a> BodyChecker<'a> {
                         matches!(self.sema.types.get(p0), TypeKind::Ref { mutable: true, .. })
                     });
             }
-            if let Some((_, _, fdecl, _, _, _)) = self.sema.find_generic_impl_method(cur, method) {
+            if let Some((_, _, fdecl, _, _)) = self.sema.find_generic_impl_method(cur, method) {
                 return fdecl.params.first().is_some_and(fn_param_is_mut_self);
             }
             if matches!(
@@ -270,14 +270,12 @@ impl<'a> BodyChecker<'a> {
             {
                 return true;
             }
-            if let Some((_, _, fdecl, _, _, _)) =
-                self.sema.find_trait_impl_method(cur, method, None)
-            {
+            if let Some((_, _, fdecl, _, _)) = self.sema.find_trait_impl_method(cur, method, None) {
                 return fdecl.params.first().is_some_and(fn_param_is_mut_self);
             }
             if matches!(self.sema.types.get(cur), TypeKind::Slice(_)) {
                 let mr = self.sema.types.intern_ref(true, cur);
-                if let Some((_, _, fdecl, _, _, _)) =
+                if let Some((_, _, fdecl, _, _)) =
                     self.sema.find_trait_impl_method(mr, method, None)
                 {
                     return fdecl.params.first().is_some_and(fn_param_is_mut_self);
@@ -386,7 +384,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(raw_rty) = self.quick_infer_expr_ty(m_recv)
             {
                 let base_rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
-                if let Some((_, _, fdecl, _, fn_mod, _)) = self
+                if let Some((_, _, fdecl, _, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(base_rty, m_name)
                     .or_else(|| self.sema.find_trait_impl_method(base_rty, m_name, None))
@@ -573,7 +571,7 @@ impl<'a> BodyChecker<'a> {
             }
             if let Some(rty) = self.quick_infer_expr_ty(receiver) {
                 let base_rty = self.sema.types.deref_inner(rty).unwrap_or(rty);
-                if let Some((_, _, fdecl, _, fn_mod, _)) = self
+                if let Some((_, _, fdecl, _, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(base_rty, method)
                     .or_else(|| self.sema.find_trait_impl_method(base_rty, method, None))
@@ -607,7 +605,7 @@ impl<'a> BodyChecker<'a> {
                     .sema
                     .find_generic_impl_method(rty, method)
                     .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
-                    .map(|(_, _, fd, _, fm, _)| (fd, fm));
+                    .map(|(_, _, fd, _, fm)| (fd, fm));
                 if fdecl_opt.is_none()
                     && let TypeKind::Array { elem, .. } = *self.sema.types.get(rty)
                 {
@@ -615,7 +613,7 @@ impl<'a> BodyChecker<'a> {
                     fdecl_opt = self
                         .sema
                         .find_trait_impl_method(sl, method, None)
-                        .map(|(_, _, fd, _, fm, _)| (fd, fm));
+                        .map(|(_, _, fd, _, fm)| (fd, fm));
                 }
                 if fdecl_opt.is_none()
                     && let Some(deref_tid) = self.sema.core_trait_id("ops", "Deref")
@@ -625,7 +623,7 @@ impl<'a> BodyChecker<'a> {
                         .sema
                         .find_generic_impl_method(dt, method)
                         .or_else(|| self.sema.find_trait_impl_method(dt, method, None))
-                        .map(|(_, _, fd, _, fm, _)| (fd, fm));
+                        .map(|(_, _, fd, _, fm)| (fd, fm));
                     if fdecl_opt.is_none()
                         && let TypeKind::Array { elem, .. } = *self.sema.types.get(dt)
                     {
@@ -633,7 +631,7 @@ impl<'a> BodyChecker<'a> {
                         fdecl_opt = self
                             .sema
                             .find_trait_impl_method(sl, method, None)
-                            .map(|(_, _, fd, _, fm, _)| (fd, fm));
+                            .map(|(_, _, fd, _, fm)| (fd, fm));
                     }
                 }
                 if let Some((fdecl, fm)) = fdecl_opt
@@ -793,12 +791,11 @@ impl<'a> BodyChecker<'a> {
             if let Some(inner) = self.sema.rc_inner_ty(expr.ty)
                 && wraps_dyn_trait(self.sema, inner)
                 && let Some(deref_tid) = self.sema.core_trait_id("ops", "Deref")
-                && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+                && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                     .sema
                     .find_trait_impl_method(expr.ty, "deref", Some(deref_tid))
                 && let Ok(fid) = self.instantiate_trait_method_direct(
-                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, expr.ty, "deref",
-                    expr.span,
+                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, expr.ty, "deref", expr.span,
                 )
             {
                 let span = expr.span;
@@ -827,11 +824,11 @@ impl<'a> BodyChecker<'a> {
                     if let Some(rc_in) = self.sema.rc_inner_ty(inner)
                         && wraps_dyn_trait(self.sema, rc_in)
                         && let Some(deref_tid) = self.sema.core_trait_id("ops", "Deref")
-                        && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
+                        && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
                             .sema
                             .find_trait_impl_method(inner, "deref", Some(deref_tid))
                         && let Ok(fid) = self.instantiate_trait_method_direct(
-                            impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, inner, "deref",
+                            impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, inner, "deref",
                             expr.span,
                         )
                     {

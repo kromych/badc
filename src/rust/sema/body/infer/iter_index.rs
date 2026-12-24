@@ -24,7 +24,7 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let rty = self.quick_infer_expr_ty_ex(receiver, true)?;
-        let (_, imp_subst, fdecl, _, fn_mod, _) =
+        let (_, imp_subst, fdecl, _, fn_mod) =
             self.sema
                 .find_trait_impl_method_ex(rty, method, None, &[], true)?;
         if fdecl.generics.len() != 1 {
@@ -877,11 +877,11 @@ impl<'a> BodyChecker<'a> {
                         if let Some(m) = self
                             .sema
                             .find_generic_impl_method(base_rty, method)
-                            .map(|(_, isub, fd, _, fmod, _)| (isub, fd, fmod))
+                            .map(|(_, isub, fd, _, fmod)| (isub, fd, fmod))
                             .or_else(|| {
                                 self.sema
                                     .find_trait_impl_method(base_rty, method, None)
-                                    .map(|(_, isub, fd, _, fmod, _)| (isub, fd, fmod))
+                                    .map(|(_, isub, fd, _, fmod)| (isub, fd, fmod))
                             })
                         {
                             found_m = Some(m);
@@ -981,7 +981,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.self_ty,
                         )
-                        && let Some((_, isub, fd, _, fmod, _)) = self
+                        && let Some((_, isub, fd, _, fmod)) = self
                             .sema
                             .find_generic_impl_method(pty, segs.last().unwrap())
                             .or_else(|| {
@@ -1181,7 +1181,7 @@ impl<'a> BodyChecker<'a> {
                     } = __mc.as_ref();
                     if let Some(rty_raw) = this.quick_infer_expr_ty(receiver) {
                         let rty = this.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                        if let Some((_, _, fdecl, _, fn_mod, _)) = this
+                        if let Some((_, _, fdecl, _, fn_mod)) = this
                             .sema
                             .find_generic_impl_method(rty, method)
                             .or_else(|| this.sema.find_trait_impl_method(rty, method, None))
@@ -1419,7 +1419,7 @@ impl<'a> BodyChecker<'a> {
                             && let Some(mut rty) = this.quick_infer_expr_ty(receiver)
                         {
                             for _ in 0..4 {
-                                if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+                                if let Some((_, imp_subst, fdecl, _, fn_mod)) =
                                     this.sema.find_generic_impl_method(rty, method)
                                     && let Some(it) = extract_param_iter_item(
                                         this,

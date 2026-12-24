@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 
 use super::generics::TraitImplTemplate;
 use super::{Sema, has_derive, has_derive_const};
-use crate::rust::FileId;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
@@ -26,7 +25,6 @@ pub(crate) enum DeriveDecl {
 #[derive(Debug, Clone)]
 pub(crate) struct PendingDerive {
     pub mod_id: usize,
-    pub file: FileId,
     pub attrs: Vec<Attr>,
     pub decl: DeriveDecl,
     pub resolved_target: Option<TypeId>,
@@ -1198,13 +1196,7 @@ fn signature(name: &str) -> (Vec<FnParam>, Option<TypeExpr>) {
 impl Sema {
     /// Records the traits to derive for the type that `item` declares, which is `target` unless
     /// it has generics.
-    pub(crate) fn queue_derives(
-        &mut self,
-        mod_id: usize,
-        file: FileId,
-        item: &Item,
-        target: Option<TypeId>,
-    ) {
+    pub(crate) fn queue_derives(&mut self, mod_id: usize, item: &Item, target: Option<TypeId>) {
         let mut traits = DERIVABLE.iter();
         if !traits.any(|(_, name)| has_derive(&item.attrs, name)) {
             return;
@@ -1217,7 +1209,6 @@ impl Sema {
         };
         self.pending_derives.push(PendingDerive {
             mod_id,
-            file,
             attrs: item.attrs.clone(),
             decl,
             resolved_target: target,
@@ -1243,9 +1234,8 @@ impl Sema {
         };
         let decl = &pd.decl;
         let mut reject = |message: String| {
-            let file = self.files[pd.file.0 as usize].name.clone();
-            let e = RustError::new(Phase::Sema, decl.span(), message);
-            self.errors.push(e.with_file(file));
+            let error = RustError::new(Phase::Sema, decl.span(), message);
+            self.errors.push(error);
         };
         let is_union = matches!(decl, DeriveDecl::Union(_));
         // A `Copy` type without type parameters is cloned by copying it.
@@ -1334,7 +1324,6 @@ impl Sema {
         });
         self.trait_impls.push(TraitImplTemplate {
             mod_id: pd.mod_id,
-            file: pd.file,
             trait_id: Some(trait_id),
             resolved_target: pd.resolved_target,
             block: alloc::rc::Rc::new(ImplBlock {

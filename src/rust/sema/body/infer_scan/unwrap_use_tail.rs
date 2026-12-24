@@ -837,7 +837,7 @@ impl<'a> BodyChecker<'a> {
                     || self
                         .sema
                         .find_generic_impl_method(expected, method)
-                        .is_some_and(|(_, imp_subst, fdecl, _, imp_mod, _)| {
+                        .is_some_and(|(_, imp_subst, fdecl, _, imp_mod)| {
                             fdecl.generics.is_empty()
                                 && fdecl.params.len() == 1
                                 && matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))

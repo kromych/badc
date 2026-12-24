@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::expand::{Invoked, misplaced_macro};
 use super::path::PathStyle;
 use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
@@ -235,7 +236,7 @@ impl<'a> Parser<'a> {
             let mut is_variadic = false;
             while !self.at(&TokenKind::RParen) && !self.at_eof() {
                 let pattrs = self.parse_outer_attrs()?;
-                let param_enabled = self.cfg.attrs_enabled(&pattrs);
+                let param_enabled = self.env.cfg.attrs_enabled(&pattrs);
                 let prev_skip = self.skip_macros;
                 if !param_enabled {
                     self.skip_macros = true;
@@ -349,56 +350,22 @@ impl<'a> Parser<'a> {
             }
             if self.at(&TokenKind::Bang) {
                 self.bump();
-                let (_delim, arg_toks, grp_span) = self.parse_delim_group()?;
-                let full_span = span.merge(grp_span);
+                let (_, args, end) = self.parse_delim_group()?;
+                let span = span.merge(end);
                 if self.skip_macros {
-                    return Ok(TypeExpr {
-                        kind: TypeExprKind::Infer,
-                        span: full_span,
-                    });
+                    let kind = TypeExprKind::Infer;
+                    return Ok(TypeExpr { kind, span });
                 }
-                if Self::is_builtin_macro_path(&segs)
-                    && segs.last().map(String::as_str) == Some("compile_error")
-                {
-                    let _ = self.eval_builtin_macro_expr("compile_error", arg_toks, full_span)?;
-                    return Ok(TypeExpr {
-                        kind: TypeExprKind::Never,
-                        span: full_span,
-                    });
-                }
-                if Self::is_builtin_macro_path(&segs)
-                    && segs.last().map(String::as_str) == Some("cfg_select")
-                {
-                    let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
-                    let mut sub = self.sub_parser(selected, self.macro_depth + 1);
-                    return sub.parse_type();
-                }
-                if segs.last().map(String::as_str) == Some("pattern_type") {
-                    // `#![feature(pattern_types)]`: `pattern_type!(BaseTy is pat)` -> `BaseTy`.
-                    let mut sub = self.sub_parser(arg_toks, self.macro_depth + 1);
-                    return sub.parse_type();
-                }
-                if let Some(def) = self.lookup_macro_path_ex(&segs, false) {
-                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                    let mut sub = self.sub_parser_for_macro(expanded, &def);
-                    return sub.parse_type();
-                }
-                if let Some(expanded) =
-                    self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
-                {
-                    let mut sub = self.sub_parser_for_proc_macro(expanded);
-                    return sub.parse_type();
-                }
-                if let Some(def) = self.lookup_macro_path_ex(&segs, true) {
-                    let expanded = self.expand_user_macro(&def, &arg_toks, full_span)?;
-                    let mut sub = self.sub_parser_for_macro(expanded, &def);
-                    return sub.parse_type();
-                }
-                return Err(RustError::new(
-                    Phase::Macro,
-                    full_span,
-                    format!("unknown macro `{}!` in type position", segs.join("::")),
-                ));
+                return match self.invoke_macro(&segs, args, span)? {
+                    Invoked::Expansion(sub) => sub.parse_expansion(&segs, Self::parse_type),
+                    // `pattern_type!(T is pattern)`
+                    // TODO: the values that the pattern excludes are niches.
+                    Invoked::Std("pattern_type", args) => self.sub_parser(args).parse_type(),
+                    Invoked::Std(name, args) => {
+                        self.eval_std_macro(name, args, span)?;
+                        Err(misplaced_macro(&segs, "a type", span))
+                    }
+                };
             }
             if self.at(&TokenKind::ColonColon)
                 && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)

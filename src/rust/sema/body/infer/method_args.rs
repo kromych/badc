@@ -1400,7 +1400,7 @@ impl<'a> BodyChecker<'a> {
                                     }
                                 }
                             }
-                            if let Some((_, impl_subst, fdecl, _, imp_mod, _)) = found_gm
+                            if let Some((_, impl_subst, fdecl, _, imp_mod)) = found_gm
                                 && let Some(FnParam::Typed { ty: fpte, .. }) =
                                     fdecl.params.get(arg_i + 1)
                             {

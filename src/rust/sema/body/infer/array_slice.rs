@@ -106,7 +106,7 @@ impl<'a> BodyChecker<'a> {
                     continue;
                 };
                 let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                let Some((_, _, fdecl, _, imp_mod, _)) =
+                let Some((_, _, fdecl, _, imp_mod)) =
                     self.sema.find_generic_impl_method(rty, call_m)
                 else {
                     continue;
@@ -547,10 +547,10 @@ impl<'a> BodyChecker<'a> {
         }
         let rty_raw = self.quick_infer_expr_ty(receiver)?;
         let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-        let (_, imp_subst, fdecl, _, fn_mod, _) =
-            self.sema
-                .find_generic_impl_method(rty, method)
-                .or_else(|| self.sema.find_generic_impl_method(rty_raw, method))?;
+        let (_, imp_subst, fdecl, _, fn_mod) = self
+            .sema
+            .find_generic_impl_method(rty, method)
+            .or_else(|| self.sema.find_generic_impl_method(rty_raw, method))?;
         if fdecl.generics.is_empty() {
             return None;
         }

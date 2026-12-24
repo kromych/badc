@@ -319,13 +319,13 @@ impl<'a> BodyChecker<'a> {
                         {
                             let ptr_u8 = self.sema.types.intern_ptr(false, TY_U8);
                             let ref_ptr_u8 = self.sema.types.intern_ref(false, ptr_u8);
-                            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
-                                self.sema
-                                    .find_trait_impl_method(ptr_u8, "fmt", Some(debug_tid))
+                            if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = self
+                                .sema
+                                .find_trait_impl_method(ptr_u8, "fmt", Some(debug_tid))
                             {
                                 let fid = self.instantiate_trait_method_direct(
-                                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, ptr_u8,
-                                    "fmt", span,
+                                    impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, ptr_u8, "fmt",
+                                    span,
                                 )?;
                                 let f_param_ty =
                                     self.sema.fn_sigs[fid.0 as usize].params.get(1).copied();
@@ -850,7 +850,7 @@ impl<'a> BodyChecker<'a> {
                         self.sema
                             .find_trait_impl_method(cand_ty, fn_name, Some(trait_id))
                     };
-                    if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found_m {
+                    if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = found_m {
                         let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
                         let (self_recv, call_args) =
                             if matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
@@ -867,7 +867,6 @@ impl<'a> BodyChecker<'a> {
                                     method_name: fn_name.clone(),
                                 },
                                 fn_mod,
-                                fn_file,
                                 Some(cand_ty),
                                 &impl_generics,
                                 Some(&impl_subst),
@@ -898,7 +897,7 @@ impl<'a> BodyChecker<'a> {
         fn_name: &str,
         arg_tys: &[TypeId],
         required_trait: Option<TraitId>,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         self.sema.sync_trait_impl_index();
         let fn_key = String::from(fn_name);
         let mut concrete_cands: Vec<usize> = self
@@ -933,7 +932,7 @@ impl<'a> BodyChecker<'a> {
             concrete_cands.extend(b0.iter().copied());
             generic_cands.extend(b2.iter().copied());
         }
-        type TraitCallCandidate = (usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId);
+        type TraitCallCandidate = (usize, SubstEnv, FnDecl, Vec<Attr>, usize);
         let mut best_match: Option<(u8, TraitCallCandidate)> = None;
         let from_tid = self.sema.core_trait_id("convert", "From");
         let try_from_tid = self.sema.core_trait_id("convert", "TryFrom");
@@ -1031,7 +1030,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 };
-                let Some((fdecl, fattrs, fn_mod, fn_file)) =
+                let Some((fdecl, fattrs, fn_mod)) =
                     self.sema.lookup_trait_impl_or_default_method(&imp, fn_name)
                 else {
                     continue;
@@ -1384,10 +1383,10 @@ impl<'a> BodyChecker<'a> {
                         (false, false, false) => 7,
                     };
                     if score == 0 {
-                        return Some((idx, subst, fdecl, fattrs, fn_mod, fn_file));
+                        return Some((idx, subst, fdecl, fattrs, fn_mod));
                     }
                     if best_match.as_ref().is_none_or(|(bs, _)| score < *bs) {
-                        best_match = Some((score, (idx, subst, fdecl, fattrs, fn_mod, fn_file)));
+                        best_match = Some((score, (idx, subst, fdecl, fattrs, fn_mod)));
                     }
                 }
             }

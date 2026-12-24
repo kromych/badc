@@ -39,7 +39,6 @@ type PartialRetHint = (usize, TypeExpr, Option<SubstEnv>);
 #[derive(Clone, Copy)]
 struct GenericCallCtx<'b> {
     tpl_mod: usize,
-    tpl_file: FileId,
     self_ty: Option<TypeId>,
     impl_generics: &'b [GenericParam],
     impl_subst: Option<&'b SubstEnv>,
@@ -1380,7 +1379,6 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         key: MonoFnKey,
         tpl_mod: usize,
-        tpl_file: FileId,
         self_ty: Option<TypeId>,
         impl_generics: &[GenericParam],
         impl_subst: Option<&SubstEnv>,
@@ -1494,7 +1492,6 @@ impl<'a> BodyChecker<'a> {
         });
         let ctx = GenericCallCtx {
             tpl_mod,
-            tpl_file,
             self_ty,
             impl_generics,
             impl_subst,

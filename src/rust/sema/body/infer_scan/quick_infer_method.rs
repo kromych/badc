@@ -56,7 +56,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Some(self.sema.fn_sigs[fid.0 as usize].ret);
                     }
-                    if let Some((_, imp_sub, fdecl, _, fn_mod, _)) =
+                    if let Some((_, imp_sub, fdecl, _, fn_mod)) =
                         self.sema.find_generic_impl_method(cur, method)
                         && matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
                         && fdecl.generics.is_empty()
@@ -1349,7 +1349,7 @@ impl<'a> BodyChecker<'a> {
                 .cloned()
             && self.sema.generic_types[rpc_gid.0 as usize].name == "Rpc"
             && let Some(&MonoArg::Type(rpc_ret_ty)) = rpc_margs.get(1)
-            && let Some((_, _, fdecl, _, fmod, _)) =
+            && let Some((_, _, fdecl, _, fmod)) =
                 self.sema.find_trait_impl_method(rty, "call", None)
             && let Some(TypeExpr {
                 kind: TypeExprKind::Path { segs: rsegs, .. },
@@ -1726,7 +1726,7 @@ impl<'a> BodyChecker<'a> {
                 return Some(self.sema.fn_sigs[fid.0 as usize].ret);
             }
             if !skip_inherent_tp
-                && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                && let Some((impl_idx, imp_subst, fdecl, fattrs, imp_mod)) =
                     self.sema.find_generic_impl_method(cur, method)
                 && is_method_fn(&fdecl)
             {
@@ -2230,7 +2230,6 @@ impl<'a> BodyChecker<'a> {
                                 },
                                 mono_args,
                                 imp_mod,
-                                imp_file,
                                 Some(cur),
                                 &fdecl,
                                 &fattrs,
@@ -2446,7 +2445,7 @@ impl<'a> BodyChecker<'a> {
                 if found_tr.is_none() && !deref_has_in_scope && !in_scope_declares_method {
                     found_tr = self.sema.find_trait_impl_method(cur, method, None);
                 }
-                if let Some((impl_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) = found_tr
+                if let Some((impl_idx, imp_subst, fdecl, fattrs, fn_mod)) = found_tr
                     && is_method_fn(&fdecl)
                     && fdecl.params.len() == args.len() + 1
                     && !({
@@ -2594,7 +2593,6 @@ impl<'a> BodyChecker<'a> {
                             },
                             mono_args,
                             fn_mod,
-                            fn_file,
                             Some(cur),
                             &fdecl,
                             &fattrs,

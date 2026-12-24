@@ -12,6 +12,7 @@ use super::defs::*;
 use super::method::{Assoc, AssocItem};
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::names;
 use crate::rust::span::Span;
 
 /// A name in the value namespace of a module.
@@ -169,6 +170,8 @@ impl Checker<'_> {
                 return self.ctor(adt, 0, args.to_vec());
             }
         }
+        let item = names::item_path(segs);
+        let segs = item.as_ref().map_or(segs, |item| item);
         match self.item_path(segs)? {
             Some(Item::Value(v, ty)) => Ok((v, ty)),
             Some(Item::Fn(def)) => {

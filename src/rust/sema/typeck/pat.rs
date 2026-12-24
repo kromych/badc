@@ -10,6 +10,7 @@ use super::infer::VarKind;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
+use crate::rust::names;
 use crate::rust::types::{FloatKind, IntKind, TypeId};
 
 /// The variables that a pattern binds, with the nodes that bind them.
@@ -332,6 +333,7 @@ impl Checker<'_> {
 
     /// The constant, unit struct, or unit variant that an identifier pattern names.
     fn pat_name(&mut self, name: &str) -> Res<Option<PatPath>> {
+        let name = names::written(name);
         // Most identifiers name nothing; the lookup needs no result type then.
         if !self.cx.sema.names_value(self.mod_id(), name) {
             return Ok(None);

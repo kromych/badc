@@ -1,12 +1,15 @@
 //! Diagnostics for the Rust frontend.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt;
 
-use super::span::{LineMap, Span};
+use super::span::{SourceMap, Span};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
     Lex,
     Macro,
@@ -27,11 +30,11 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RustError {
     pub phase: Phase,
+    /// The place of the error; `Span::DUMMY` if it has none.
     pub span: Span,
-    pub file: Option<String>,
     pub message: String,
 }
 
@@ -40,74 +43,70 @@ impl RustError {
         Self {
             phase,
             span,
-            file: None,
             message: message.into(),
         }
     }
 
-    pub fn with_file(mut self, file: impl Into<String>) -> Self {
-        self.file = Some(file.into());
-        self
-    }
-
     /// The error at `span`, unless it has a place already.
     pub fn or_at(mut self, span: Span) -> Self {
-        if self.span == Span::DUMMY && self.file.is_none() {
+        if self.span == Span::DUMMY {
             self.span = span;
         }
         self
     }
 
-    /// The error in `file`, unless it names a file already.
-    pub fn or_in(mut self, file: &str) -> Self {
-        self.file.get_or_insert_with(|| String::from(file));
-        self
-    }
-
-    pub fn render_rich(&self, fallback_file: &str, source: &str, map: &LineMap) -> String {
-        let fname = self.file.as_deref().unwrap_or(fallback_file);
-        if source.is_empty() {
-            return format!("{fname}: error: {}", self.message);
+    /// The message with its place and the line of the text there.
+    pub fn render(&self, sources: &SourceMap) -> String {
+        let Some((_, source)) = sources.find(self.span.start) else {
+            return format!("error: {}\n", self.message);
+        };
+        let at = source.line_col(self.span.start);
+        let line = source.line(at.line);
+        let mut out = format!(
+            "{}:{}:{}: error: {}\n",
+            source.name, at.line, at.col, self.message
+        );
+        if line.is_empty() {
+            return out;
         }
-        let lc = map.line_col(self.span.start);
-        let line_text = map.line_slice(source, lc.line);
-        let caret_col = lc.col.saturating_sub(1) as usize;
-        let width = self.span.end.saturating_sub(self.span.start).clamp(1, 40) as usize;
-        let mut out = format!("{fname}:{}:{}: error: {}\n", lc.line, lc.col, self.message);
-        if !line_text.is_empty() {
-            let line_num = format!("{}", lc.line);
-            let pad = " ".repeat(line_num.len());
-            out.push_str(&format!("{pad} |\n{line_num} | {line_text}\n{pad} | "));
-            for ch in line_text.chars().take(caret_col) {
-                out.push(if ch == '\t' { '\t' } else { ' ' });
-            }
-            for _ in 0..width {
-                out.push('^');
-            }
-            out.push('\n');
-        }
+        let number = format!("{}", at.line);
+        let margin = " ".repeat(number.len());
+        let blank = |c: char| if c == '\t' { '\t' } else { ' ' };
+        let indent: String = line.chars().take(at.col as usize - 1).map(blank).collect();
+        let width = self.span.end.saturating_sub(self.span.start).clamp(1, 40);
+        let carets = "^".repeat(width as usize);
+        out.push_str(&format!(
+            "{margin} |\n{number} | {line}\n{margin} | {indent}{carets}\n"
+        ));
         out
+    }
+}
+
+impl From<RustError> for Vec<RustError> {
+    fn from(error: RustError) -> Self {
+        vec![error]
     }
 }
 
 impl fmt::Display for RustError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(file) = &self.file {
-            write!(
-                f,
-                "{file}:{} [{}]: {}",
-                self.span.start,
-                self.phase.as_str(),
-                self.message
-            )
-        } else {
-            write!(
-                f,
-                "{} [{}]: {}",
-                self.span.start,
-                self.phase.as_str(),
-                self.message
-            )
+        let (at, phase) = (self.span.start, self.phase.as_str());
+        write!(f, "{at} [{phase}]: {}", self.message)
+    }
+}
+
+/// The errors of a compilation with the texts that they refer to.
+#[derive(Debug)]
+pub struct Errors {
+    pub list: Vec<RustError>,
+    pub sources: Rc<SourceMap>,
+}
+
+impl fmt::Display for Errors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for error in &self.list {
+            f.write_str(&error.render(&self.sources))?;
         }
+        Ok(())
     }
 }

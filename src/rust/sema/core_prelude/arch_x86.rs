@@ -1,4 +1,6 @@
 pub mod __arch_x86 {
+    use crate::arch::asm;
+
     #[repr(C, align(16))]
     #[derive(Copy, Clone, Debug)]
     pub struct __m128(pub [f32; 4]);

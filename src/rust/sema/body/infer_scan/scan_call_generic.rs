@@ -146,7 +146,7 @@ impl<'a> BodyChecker<'a> {
                         } = __mc.as_ref()
                         && let Some(rty) = self.quick_infer_expr_ty(mrecv)
                         && let base_rty = self.sema.types.deref_inner(rty).unwrap_or(rty)
-                        && let Some((_, imp_subst, mfdecl, _, fn_mod, _)) =
+                        && let Some((_, imp_subst, mfdecl, _, fn_mod)) =
                             self.sema.find_generic_impl_method(base_rty, mmeth)
                         && let Some(mret_te) = &mfdecl.ret
                         && !crate::rust::sema::type_expr_has_impl_trait(mret_te)

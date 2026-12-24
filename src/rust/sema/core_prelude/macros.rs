@@ -249,3 +249,31 @@ macro_rules! vec {
     ($elem:expr; $n:expr) => { $crate::vec::from_elem($elem, $n) };
     ($($x:expr),+ $(,)?) => { $crate::vec::__from_array([$($x),+]) };
 }
+
+macro_rules! thread_local {
+    () => {};
+    ($(#[$attr:meta])* $vis:vis static $name:ident: $t:ty = const $init:block; $($rest:tt)*) => {
+        $crate::thread_local!(@key $(#[$attr])* $vis $name, $t, $init);
+        $crate::thread_local!($($rest)*);
+    };
+    ($(#[$attr:meta])* $vis:vis static $name:ident: $t:ty = const $init:block) => {
+        $crate::thread_local!(@key $(#[$attr])* $vis $name, $t, $init);
+    };
+    ($(#[$attr:meta])* $vis:vis static $name:ident: $t:ty = $init:expr; $($rest:tt)*) => {
+        $crate::thread_local!(@key $(#[$attr])* $vis $name, $t, $init);
+        $crate::thread_local!($($rest)*);
+    };
+    ($(#[$attr:meta])* $vis:vis static $name:ident: $t:ty = $init:expr) => {
+        $crate::thread_local!(@key $(#[$attr])* $vis $name, $t, $init);
+    };
+    (@key $(#[$attr:meta])* $vis:vis $name:ident, $t:ty, $init:expr) => {
+        $(#[$attr])* $vis static $name: $crate::thread::LocalKey<$t> = {
+            fn __get() -> *const $t {
+                static __CELL: $crate::thread::__TlsCell = $crate::thread::__TlsCell::new();
+                fn __init() -> $t { $init }
+                $crate::thread::__tls_get_or_init::<$t>(&__CELL, __init)
+            }
+            $crate::thread::LocalKey { __get: __get }
+        };
+    };
+}

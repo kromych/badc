@@ -932,7 +932,7 @@ impl Sema {
         &mut self,
         target_ty: TypeId,
         method: &str,
-    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize, FileId)> {
+    ) -> Option<(usize, SubstEnv, FnDecl, Vec<Attr>, usize)> {
         self.sync_generic_impl_index();
         let cur_len = self.generic_impls.len();
         if self.generic_impl_method_cache.0 != cur_len {
@@ -954,7 +954,6 @@ impl Sema {
                     f.as_ref().clone(),
                     item.attrs.clone(),
                     imp.mod_id,
-                    imp.file,
                 ));
             }
             return None;
@@ -962,7 +961,6 @@ impl Sema {
         let cands = self.generic_impl_method_index.get(method).cloned()?;
         for (idx, item_idx) in cands {
             let imp_mod = self.generic_impls[idx].mod_id;
-            let imp_file = self.generic_impls[idx].file;
             let block = Rc::clone(&self.generic_impls[idx].block);
             if let Some(mut subst) = self.match_impl_target_with_trait_args_where(
                 &block.generics,
@@ -1018,14 +1016,7 @@ impl Sema {
                             Some((idx, subst.clone(), item_idx)),
                         );
                     }
-                    return Some((
-                        idx,
-                        subst,
-                        f.as_ref().clone(),
-                        item.attrs.clone(),
-                        imp_mod,
-                        imp_file,
-                    ));
+                    return Some((idx, subst, f.as_ref().clone(), item.attrs.clone(), imp_mod));
                 }
             }
         }

@@ -9,11 +9,9 @@ use alloc::vec::Vec;
 use crate::c5::compiler::types::{UNSIGNED_BIT, enum_ty, struct_ty_for};
 use crate::c5::compiler::{EnumDef, StructDef, StructField};
 use crate::c5::debug_info::{FnShape, ObjectType, Shape, TypeShapes, VOID_TAG, int_tag};
-use crate::c5::program::{TypedefLayout, VariableInfo};
+use crate::c5::program::TypedefLayout;
 use crate::c5::token::Ty;
 
-use crate::rust::hir::HirFn;
-use crate::rust::span::LineMap;
 use crate::rust::types::{FloatKind, IntKind, TY_U8, TY_UNIT, TypeId, TypeKind, TypeTable};
 
 pub(crate) struct DwarfBuilder {
@@ -211,35 +209,6 @@ impl DwarfBuilder {
 
     pub(crate) fn object_type(&self, types: &TypeTable, tid: TypeId) -> ObjectType {
         ObjectType::of(&RustShapes { dwarf: self, types }, tid)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_fn_variables(
-        &self,
-        types: &TypeTable,
-        f: &HirFn,
-        ent_pc: usize,
-        local_slots: &[i64],
-        file_idx: u32,
-        line_map: Option<&LineMap>,
-        out: &mut Vec<VariableInfo>,
-    ) {
-        for (idx, loc) in f.locals.iter().enumerate() {
-            if loc.name.starts_with("__") || types.is_zero_sized(loc.ty) {
-                continue;
-            }
-            let slot = local_slots[idx];
-            if slot == 0 {
-                continue;
-            }
-            let ot = self.object_type(types, loc.ty);
-            let mut v = ot.variable(ent_pc, &loc.name, slot, loc.is_param);
-            v.decl_file = file_idx;
-            if let Some(lm) = line_map {
-                v.decl_line = lm.line_col(loc.span.start).line;
-            }
-            out.push(v);
-        }
     }
 }
 

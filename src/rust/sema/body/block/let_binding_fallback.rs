@@ -604,7 +604,7 @@ impl<'a> BodyChecker<'a> {
                 && dc_args.is_empty()
                 && let Some(raw_rty) = self.quick_infer_expr_ty(dc_recv)
                 && let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty)
-                && let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                && let Some((_, imp_subst, fdecl, _, imp_mod)) =
                     self.sema.find_generic_impl_method(rty, dc_m)
                 && fdecl.generics.len() == 1
                 && let GenericParam::Type(__tp) = &fdecl.generics[0]

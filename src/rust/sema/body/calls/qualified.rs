@@ -539,7 +539,7 @@ impl<'a> BodyChecker<'a> {
                     return self.call_concrete_fn(fid, args, span);
                 }
             }
-            if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+            if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
                 self.sema.find_generic_impl_method(concrete, item)
             {
                 let impl_generics = self.sema.generic_impls[impl_idx].block.generics.clone();
@@ -549,7 +549,6 @@ impl<'a> BodyChecker<'a> {
                         method_name: String::from(item),
                     },
                     imp_mod,
-                    imp_file,
                     Some(concrete),
                     &impl_generics,
                     Some(&impl_subst),
@@ -760,7 +759,7 @@ impl<'a> BodyChecker<'a> {
                 &resolved_trait_args,
             );
         }
-        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found_qtrait {
+        if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) = found_qtrait {
             let impl_generics = self.sema.trait_impls[impl_idx].block.generics.clone();
             return self.call_generic_fn_or_method(
                 MonoFnKey::TraitMethod {
@@ -768,7 +767,6 @@ impl<'a> BodyChecker<'a> {
                     method_name: String::from(item),
                 },
                 fn_mod,
-                fn_file,
                 Some(concrete),
                 &impl_generics,
                 Some(&impl_subst),

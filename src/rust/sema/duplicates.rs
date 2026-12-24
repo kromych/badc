@@ -44,7 +44,7 @@ pub(super) fn check(items: &[Item], errors: &mut Vec<RustError>) {
             errors.push(repeated(name, item.span));
         }
         match &item.kind {
-            ItemKind::Mod(m) => check(m.items.as_deref().unwrap_or_default(), errors),
+            ItemKind::Mod(m) => check(&m.items, errors),
             ItemKind::Impl(imp) => check(&imp.items, errors),
             ItemKind::Enum(e) => {
                 let mut variants = BTreeSet::new();
@@ -67,11 +67,11 @@ fn repeated(name: &str, span: Span) -> RustError {
 mod tests {
     use super::*;
     use crate::c5::Target;
-    use crate::rust::parser::{CfgContext, parse_with_cfg};
+    use crate::rust::sema::parse_library;
+    use crate::rust::{LibrarySources, SourceMap};
 
     #[test]
     fn the_bundled_library_defines_each_name_once() {
-        let library = SemaConfig::default().library;
         for target in [
             Target::MacOSAarch64,
             Target::LinuxX64,
@@ -79,16 +79,13 @@ mod tests {
             Target::WindowsX64,
             Target::WindowsAarch64,
         ] {
-            let cfg = CfgContext::for_target(target);
-            for (path, text) in [("<core>", &library.core), ("<std>", &library.std)] {
+            let sources = SourceMap::default();
+            sources.add_library(&LibrarySources::default()).unwrap();
+            for text in parse_library(&sources, target).unwrap() {
                 let mut errors = Vec::new();
-                check(
-                    &parse_with_cfg(text, path, &cfg).unwrap().items,
-                    &mut errors,
-                );
-                let line = |e: &RustError| text[..e.span.start as usize].matches('\n').count();
-                let repeated: Vec<_> = errors.iter().map(|e| (&e.message, line(e) + 1)).collect();
-                assert!(repeated.is_empty(), "{target:?} {path}: {repeated:#?}");
+                check(&text.items, &mut errors);
+                let repeated: Vec<_> = errors.iter().map(|e| e.render(&sources)).collect();
+                assert!(repeated.is_empty(), "{target:?}: {repeated:#?}");
             }
         }
     }

@@ -190,7 +190,7 @@ impl<'a> BodyChecker<'a> {
                 Some((false, _))
             );
         }
-        if let Some((_, _, fdecl, _, _, _)) = self.sema.find_generic_impl_method(ty, method) {
+        if let Some((_, _, fdecl, _, _)) = self.sema.find_generic_impl_method(ty, method) {
             return fdecl.params.first().is_some_and(param_is_val_self);
         }
         if matches!(self.sema.types.get(ty), TypeKind::Array { .. })
@@ -241,7 +241,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 return via_box_only && matches!(sig.self_param, Some((false, _)));
             }
-            if let Some((_, _, fdecl, _, _, _)) = self.sema.find_generic_impl_method(dty, method) {
+            if let Some((_, _, fdecl, _, _)) = self.sema.find_generic_impl_method(dty, method) {
                 let first = fdecl.params.first();
                 if first.is_some_and(param_is_typed_val_self) {
                     return true;
@@ -300,7 +300,7 @@ impl<'a> BodyChecker<'a> {
         if method == "into" {
             return true;
         }
-        if let Some((_, _, fdecl, _, _, _)) =
+        if let Some((_, _, fdecl, _, _)) =
             self.sema
                 .find_trait_impl_method_ex(ty, method, None, &[], true)
         {
@@ -308,7 +308,7 @@ impl<'a> BodyChecker<'a> {
         }
         if let Some(box_in) = self.sema.box_inner_ty(ty)
             && !matches!(self.sema.types.get(box_in), TypeKind::Ref { .. })
-            && let Some((_, _, fdecl, _, _, _)) =
+            && let Some((_, _, fdecl, _, _)) =
                 self.sema
                     .find_trait_impl_method_ex(box_in, method, None, &[], false)
         {

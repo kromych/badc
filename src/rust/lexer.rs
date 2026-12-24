@@ -11,11 +11,29 @@ use ra_ap_rustc_lexer::{
 };
 
 use super::diag::{Phase, RustError};
-use super::span::Span;
+use super::span::{Source, Span};
 use super::token::{FloatSuffix, IntSuffix, Kw, Token, TokenKind};
 
-/// Lex a Rust source string into a `Vec<Token>` terminated by `TokenKind::Eof`.
-pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
+/// The tokens of a text, with `TokenKind::Eof` at the end.
+pub fn lex(source: &Source) -> Result<Vec<Token>, Vec<RustError>> {
+    match lex_text(&source.text) {
+        Ok(mut tokens) => {
+            for token in &mut tokens {
+                token.span = token.span.shifted(source.start);
+            }
+            Ok(tokens)
+        }
+        Err(mut errors) => {
+            for error in &mut errors {
+                error.span = error.span.shifted(source.start);
+            }
+            Err(errors)
+        }
+    }
+}
+
+/// The tokens of a text outside of the position space; their spans are offsets.
+pub fn lex_text(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
     let mut errors = Vec::new();
     let mut raw_tokens: Vec<Token> = Vec::with_capacity(source.len() / 4 + 8);
 

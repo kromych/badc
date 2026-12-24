@@ -100,15 +100,12 @@ impl Sema {
         self.pop_subst();
         if std::env::var_os("BADC_RUST_TYPECK").is_some() {
             let us = start.elapsed().as_micros();
-            let file = &self.files[pf.file.0 as usize];
             let name = &pf.decl.name;
             match &types {
                 Ok(_) => std::eprintln!("typeck: ok {us} `{name}`"),
                 Err(e) => {
-                    let at = file.line_map.line_col(e.span.start);
-                    let (path, msg) = (&file.path, &e.message);
-                    let (line, col) = (at.line, at.col);
-                    std::eprintln!("typeck: ERR {us} `{name}` {path}:{line}:{col}: {msg}");
+                    let place = self.sources.place(e.span).unwrap_or_default();
+                    std::eprintln!("typeck: ERR {us} `{name}` {place}: {}", e.message);
                 }
             }
         }
@@ -123,7 +120,7 @@ impl Sema {
             if self.modules[pf.mod_id].crate_root == 0
                 && let Err(e) = self.body_types(&pf)
             {
-                errors.push(e.or_in(&self.files[pf.file.0 as usize].path));
+                errors.push(e.or_at(pf.decl.span));
             }
         }
         errors
@@ -141,11 +138,9 @@ impl Sema {
 
     fn all_bodies(&self) -> Vec<PendingFn> {
         let mut all = self.pending_fns.clone();
-        let mut add = |mod_id, file, decl: &FnDecl| {
+        let mut add = |mod_id, decl: &FnDecl| {
             all.push(PendingFn {
                 mod_id,
-                file,
-                origin_file: None,
                 self_ty: None,
                 impl_trait_id: None,
                 fn_id: FnId(0),
@@ -156,18 +151,18 @@ impl Sema {
             });
         };
         for f in &self.generic_fns {
-            add(f.mod_id, f.file, &f.decl);
+            add(f.mod_id, &f.decl);
         }
         for i in &self.generic_impls {
-            fns_of(&i.block).for_each(|(_, f)| add(i.mod_id, i.file, f));
+            fns_of(&i.block).for_each(|(_, f)| add(i.mod_id, f));
         }
         for i in &self.trait_impls {
-            fns_of(&i.block).for_each(|(_, f)| add(i.mod_id, i.file, f));
+            fns_of(&i.block).for_each(|(_, f)| add(i.mod_id, f));
         }
         for t in &self.traits {
             for item in &t.decl.items {
                 if let TraitItem::Fn(f) = item {
-                    add(t.mod_id, t.file, f);
+                    add(t.mod_id, f);
                 }
             }
         }

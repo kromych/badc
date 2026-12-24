@@ -14,6 +14,7 @@ use super::{
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::HirReloc;
+use crate::rust::names;
 use crate::rust::sema::Sema;
 use crate::rust::span::Span;
 use crate::rust::types::*;
@@ -169,6 +170,8 @@ impl Sema {
             ExprKind::Path { segs, args: __pa } => {
                 let parent_ty_args = __pa.parent_ty_args();
                 let ty_args = __pa.ty_args();
+                let item = names::item_path(segs);
+                let segs = item.as_ref().map_or(&segs[..], |item| item);
                 self.eval_const_path_expr(
                     expr,
                     segs,
@@ -2035,8 +2038,6 @@ impl Sema {
                     };
                     self.mono_worklist.push_back(crate::rust::sema::PendingFn {
                         mod_id,
-                        file: crate::rust::FileId(0),
-                        origin_file: None,
                         self_ty,
                         impl_trait_id: None,
                         fn_id: fid,

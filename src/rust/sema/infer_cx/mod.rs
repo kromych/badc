@@ -1438,11 +1438,13 @@ fn resolve_prim_name(s: &str) -> Option<TypeId> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::rc::Rc;
+
     use super::*;
     use crate::rust::span::Span;
 
     fn dummy_sema() -> Sema {
-        Sema::new(Vec::new(), super::super::SemaConfig::default())
+        Sema::new(Rc::default(), super::super::SemaConfig::default())
     }
 
     #[test]

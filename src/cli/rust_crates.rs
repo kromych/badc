@@ -1,0 +1,269 @@
+//! The crates of a Rust compilation: where their files, their environment, and the expansions
+//! of procedural macros come from.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use badc::rust::{
+    CfgContext, CompileOptions, CrateGraph, Errors, MacroNames, Origin, ParseEnv, ParseHost,
+    ProcMacro, RustError, Source, SourceMap,
+};
+
+use super::args::Cli;
+use super::diag::eprint_diagnostic;
+use super::inputs::StdinSource;
+use super::rust::rust_debug_assertions_enabled;
+use super::rust_macros::{Digest, PipeErrors, ProcMacros, Runners};
+
+/// What one crate asks for.
+struct Host<'a> {
+    env: Vec<(&'a str, &'a str)>,
+    runners: Runners<'a>,
+    /// Everything that the crate was made from so far.
+    digest: Cell<Digest>,
+}
+
+impl Host<'_> {
+    fn note(&self, parts: &[&[u8]]) {
+        let mut digest = self.digest.get();
+        parts.iter().for_each(|part| digest.add(part));
+        self.digest.set(digest);
+    }
+}
+
+impl ParseHost for Host<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                self.note(&[path.as_bytes(), &bytes]);
+                Ok(Some(bytes))
+            }
+            Err(e) => match e.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(None),
+                _ => Err(e.to_string()),
+            },
+        }
+    }
+
+    fn env(&self, key: &str) -> Option<String> {
+        // The last definition counts.
+        let given = self.env.iter().rev().find(|(k, _)| *k == key);
+        let value = match given {
+            Some((_, value)) => Some(String::from(*value)),
+            None => std::env::var(key).ok(),
+        };
+        self.note(&[
+            key.as_bytes(),
+            value.as_deref().unwrap_or_default().as_bytes(),
+        ]);
+        value
+    }
+
+    fn expand(&self, mac: &ProcMacro, input: &str, item: Option<&str>) -> Result<String, String> {
+        self.runners.expand(mac, input, item)
+    }
+}
+
+/// Counts for `BADC_RUST_STATS`.
+#[derive(Default)]
+pub(super) struct LoadStats {
+    pub(super) files: usize,
+    pub(super) expansions: usize,
+}
+
+pub(super) struct Loader<'a> {
+    cli: &'a Cli,
+    cfg: CfgContext,
+    sources: Rc<SourceMap>,
+    names: RefCell<MacroNames>,
+    macros: ProcMacros<'a>,
+    expansions: Cell<usize>,
+}
+
+impl<'a> Loader<'a> {
+    pub(super) fn new(cli: &'a Cli, opts: &CompileOptions) -> Result<Self, Errors> {
+        let sources = Rc::new(SourceMap::default());
+        let names = sources
+            .add_library(&opts.library)
+            .and_then(|()| MacroNames::new(&sources));
+        let names = names.map_err(|e| Errors {
+            list: vec![e],
+            sources: Rc::clone(&sources),
+        })?;
+        let mut library = Digest::new();
+        for source in sources.all() {
+            library.add(source.text.as_bytes());
+        }
+        Ok(Self {
+            cli,
+            cfg: opts.cfg_context(),
+            sources,
+            names: RefCell::new(names),
+            macros: ProcMacros::new(cli, library),
+            expansions: Cell::new(0),
+        })
+    }
+
+    /// Reads and parses the crate with the root file `root` and those of the `--extern` options.
+    pub(super) fn load(
+        &self,
+        root: &str,
+        stdin: &StdinSource,
+    ) -> Result<(CrateGraph, LoadStats), Errors> {
+        let fail = |list: Vec<RustError>| Errors {
+            list,
+            sources: Rc::clone(&self.sources),
+        };
+        let _pipes = PipeErrors::new();
+        let front = &self.cli.front;
+        let mut extern_crates = BTreeMap::new();
+        // Two names of one file, such as a renamed dependency has, are one crate.
+        let mut loaded: BTreeMap<PathBuf, (usize, &str)> = BTreeMap::new();
+        let mut externs = Vec::new();
+        for (name, path) in &front.rust_externs {
+            let file = canonical(Path::new(path));
+            if let Some(&(index, key)) = loaded.get(&file) {
+                self.names.borrow_mut().name_crate(name, key);
+                self.macros.name_crate(name, key);
+                extern_crates.insert(name.clone(), index);
+                continue;
+            }
+            let source = self
+                .root_source(path, Origin::Extern, stdin)
+                .map_err(&fail)?;
+            externs.push(self.parse(&source, Some(name)).map_err(&fail)?);
+            loaded.insert(file, (externs.len(), name));
+            extern_crates.insert(name.clone(), externs.len());
+        }
+        let source = self.root_source(root, Origin::Own, stdin).map_err(&fail)?;
+        let mut crates = vec![self.parse(&source, None).map_err(&fail)?];
+        crates.append(&mut externs);
+        if let Some(name) = &front.rust_crate_name {
+            extern_crates.entry(name.clone()).or_insert(0);
+        }
+        let deps = front.rust_extern_deps.iter();
+        let deps = deps.map(|(owner, alias, target)| {
+            let owner = (!owner.is_empty()).then(|| owner.clone());
+            ((owner, alias.clone()), target.clone())
+        });
+        let stats = LoadStats {
+            files: self.sources.all().len(),
+            expansions: self.expansions.get(),
+        };
+        let graph = CrateGraph {
+            sources: Rc::clone(&self.sources),
+            crates,
+            extern_crates,
+            extern_crate_deps: deps.collect(),
+        };
+        Ok((graph, stats))
+    }
+
+    /// The root file of a crate, which the command line names.
+    fn root_source(
+        &self,
+        path: &str,
+        origin: Origin,
+        stdin: &StdinSource,
+    ) -> Result<Rc<Source>, Vec<RustError>> {
+        let (name, text) = match path {
+            "-" => (String::from("<stdin>"), stdin.read()),
+            _ => match std::fs::read_to_string(path) {
+                Ok(text) => (String::from(path), text),
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: error: cannot read `{path}`: {e}"));
+                    std::process::exit(1);
+                }
+            },
+        };
+        Ok(self.sources.add(name, text, origin)?)
+    }
+
+    /// Parses the crate `name` of an `--extern` option, or the one to compile.
+    fn parse(
+        &self,
+        source: &Source,
+        name: Option<&str>,
+    ) -> Result<badc::rust::ast::Crate, Vec<RustError>> {
+        let front = &self.cli.front;
+        let cfg = self.cfg_of(name);
+        let given = front.rust_extern_envs.iter();
+        let given = given.filter(|(owner, ..)| Some(owner.as_str()) == name);
+        let env: Vec<_> = given.map(|(_, k, v)| (k.as_str(), v.as_str())).collect();
+        let host = Host {
+            runners: Runners::new(&self.macros, env.clone()),
+            env,
+            digest: Cell::new(Digest::new()),
+        };
+        host.note(&[source.name.as_bytes(), source.text.as_bytes()]);
+
+        let mut parse = ParseEnv::new(&self.sources, &self.names, &cfg);
+        parse.host = Some(&host);
+        parse.origin = source.origin;
+        let own_name = front.rust_crate_name.clone();
+        let own_name = own_name.unwrap_or_else(|| crate_name_of(&source.name));
+        parse.crate_name = Some(name.unwrap_or(&own_name));
+        {
+            let mut names = self.names.borrow_mut();
+            match name {
+                Some(name) => parse.root = names.crate_root(name),
+                // A dependency with the same name comes first.
+                None if front.rust_crate_name.is_some() => names.name_crate(&own_name, "crate"),
+                None => {}
+            }
+            for (owner, alias, target) in &front.rust_extern_deps {
+                if owner == name.unwrap_or_default() {
+                    names.add_extern(parse.root, alias, target);
+                }
+            }
+        }
+        let krate = parse.parse(source);
+        self.expansions
+            .set(self.expansions.get() + host.runners.count.get());
+        if let Some(name) = name {
+            let macros = self.names.borrow().proc_macros(name);
+            self.macros
+                .add_crate(name, host.digest.get(), &parse.path_roots(), &macros);
+        }
+        krate
+    }
+
+    /// The configuration of a crate of an `--extern` option, or of the one to compile.
+    fn cfg_of(&self, name: Option<&str>) -> CfgContext {
+        let Some(name) = name else {
+            return self.cfg.clone();
+        };
+        let mut cfg = CfgContext::for_target(self.cli.target);
+        cfg.debug_assertions = rust_debug_assertions_enabled(self.cli);
+        for (owner, key, value) in &self.cli.front.rust_extern_cfgs {
+            if owner != name {
+                continue;
+            }
+            match value {
+                Some(value) => {
+                    let values = cfg.key_values.entry(key.clone()).or_default();
+                    values.push(value.clone());
+                }
+                None => {
+                    cfg.flags.insert(key.clone());
+                }
+            }
+        }
+        cfg
+    }
+}
+
+/// The name of a crate for which there is no `--crate-name`.
+fn crate_name_of(path: &str) -> String {
+    let stem = Path::new(path).file_stem().and_then(|s| s.to_str());
+    match stem {
+        Some(stem) if !stem.starts_with('<') => stem.replace('-', "_"),
+        _ => String::from("main"),
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}

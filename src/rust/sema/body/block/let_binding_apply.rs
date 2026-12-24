@@ -418,7 +418,7 @@ impl<'a> BodyChecker<'a> {
             } = __mc.as_ref()
             && let Some(rty_raw) = self.quick_infer_expr_ty(receiver)
             && let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw)
-            && let Some((_, _, fdecl, _, _, _)) = self.sema.find_generic_impl_method(rty, method)
+            && let Some((_, _, fdecl, _, _)) = self.sema.find_generic_impl_method(rty, method)
             && let Some(ret_te) = &fdecl.ret
             && let TypeExprKind::Ref { mutable, inner } = &ret_te.kind
             && matches!(inner.kind, TypeExprKind::Slice(_))

@@ -118,15 +118,11 @@ impl super::super::Sema {
             let found = if crate::rust::next() {
                 self.lower_file_asm(&item)
             } else {
-                BodyChecker::new_minimal(self, item.mod_id, item.file)
-                    .check_naked_asm(&item.asm, item.span)
+                BodyChecker::new_minimal(self, item.mod_id).check_naked_asm(&item.asm, item.span)
             };
             match found {
                 Ok(asm) => self.file_asm.push(asm),
-                Err(e) => {
-                    let path = &self.files[item.file.0 as usize].path;
-                    self.errors.push(e.or_at(item.span).or_in(path));
-                }
+                Err(e) => self.errors.push(e.or_at(item.span)),
             }
         }
     }

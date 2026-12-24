@@ -15,6 +15,7 @@ use crate::c5::op::Intrinsic;
 
 use crate::rust::ast::{BinOpKind, UnaryOp};
 use crate::rust::hir::*;
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::types::*;
 
@@ -254,17 +255,18 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
     }
 
     if m.debug_info {
-        let file_idx = f.file.0;
-        let line_map = m.hir.debug_sources.get(f.file.0 as usize).map(|(_, l)| l);
-        m.dwarf.record_fn_variables(
-            &m.hir.types,
-            f,
-            ent_pc,
-            &local_slots,
-            file_idx,
-            line_map,
-            &mut m.variables,
-        );
+        let mut variables = Vec::new();
+        for (loc, &slot) in f.locals.iter().zip(&local_slots) {
+            if slot == 0 || !names::is_written(&loc.name) || m.hir.types.is_zero_sized(loc.ty) {
+                continue;
+            }
+            let ot = m.dwarf.object_type(&m.hir.types, loc.ty);
+            let name = names::written(&loc.name);
+            let mut v = ot.variable(ent_pc, name, slot, loc.is_param);
+            (v.decl_file, v.decl_line) = m.place(loc.span).unwrap_or_default();
+            variables.push(v);
+        }
+        m.variables.append(&mut variables);
     }
 
     let mut async_self_ptr = None;
@@ -358,16 +360,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if !self.m.debug_info {
             return;
         }
-        let file = self.f.file.0;
-        if let Some((_, lm)) = self.m.hir.debug_sources.get(file as usize) {
-            let line = lm.line_col(span.start).line;
-            if line > 0 {
-                self.b.set_src(InstSrc {
-                    line,
-                    file,
-                    offset: span.start,
-                });
-            }
+        if let Some((file, line)) = self.m.place(span) {
+            self.b.set_src(InstSrc {
+                line,
+                file,
+                offset: span.start,
+            });
         }
     }
 
@@ -987,7 +985,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let addr = self.local_addr_of(local);
             return self.b.load(addr, LoadKind::I64);
         }
-        let off = self.m.location(self.f.file, self.span);
+        let off = self.m.location(self.span);
         self.b.imm_data(off)
     }
 

@@ -219,7 +219,7 @@ impl<'a> BodyChecker<'a> {
                     } = __mc.as_ref();
                     let rty_raw = self.quick_infer_expr_ty(br)?;
                     let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                    let (_, imp_subst, fdecl, _, fn_mod, _) = self
+                    let (_, imp_subst, fdecl, _, fn_mod) = self
                         .sema
                         .find_generic_impl_method(rty, bm)
                         .or_else(|| self.sema.find_trait_impl_method(rty, bm, None))?;
@@ -1618,7 +1618,7 @@ impl<'a> BodyChecker<'a> {
                     let fdecl_mod = self
                         .sema
                         .find_generic_impl_method(rbase, mname)
-                        .map(|(_, _, fd, _, fm, _)| (fd, fm));
+                        .map(|(_, _, fd, _, fm)| (fd, fm));
                     if let Some((fd, fmod)) = fdecl_mod
                         && let Some(FnParam::Typed { ty: pte, .. }) = fd.params.get(arg_i + 1)
                         && let TypeExprKind::Path { segs, args: pargs } = &pte.kind

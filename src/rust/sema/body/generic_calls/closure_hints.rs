@@ -791,7 +791,6 @@ impl<'a> BodyChecker<'a> {
                 span,
             },
             async_meta: None,
-            file: self.file,
             span,
         });
         self.sema.closures.insert(
@@ -1275,7 +1274,7 @@ impl<'a> BodyChecker<'a> {
                     this.sema
                         .find_generic_impl_method(ty, fname)
                         .or_else(|| this.sema.find_trait_impl_method(ty, fname, None))
-                        .map(|(_, sub, fdecl, _, fmod, _)| (fmod, Some(ty), Some(sub), fdecl))
+                        .map(|(_, sub, fdecl, _, fmod)| (fmod, Some(ty), Some(sub), fdecl))
                 } else {
                     this.sema
                         .resolve_generic_fn_path(segs, this.mod_id)
@@ -1506,7 +1505,7 @@ impl<'a> BodyChecker<'a> {
                     return Some(sig.params[1..].to_vec());
                 }
             }
-            if let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+            if let Some((_, imp_subst, fdecl, _, imp_mod)) =
                 this.sema.find_generic_impl_method(cur, method)
             {
                 let typed_ps: Vec<&TypeExpr> = fdecl

@@ -155,7 +155,7 @@ impl<'a> BodyChecker<'a> {
                 if !elems.iter().any(|e| expr_mentions_ident(e, name)) {
                     continue;
                 }
-                if let Some((_, _, fdecl, _, imp_mod, _)) =
+                if let Some((_, _, fdecl, _, imp_mod)) =
                     self.sema.find_generic_impl_method(rty, method)
                     && let Some(FnParam::Typed { ty: p_te, .. }) = fdecl
                         .params
@@ -838,12 +838,10 @@ impl<'a> BodyChecker<'a> {
                             imp.block.target.clone(),
                         )
                     };
-                    let Some((fdecl, _, fn_mod, _)) =
-                        self.sema.lookup_trait_impl_or_default_method(
-                            &self.sema.trait_impls[ti_idx],
-                            method,
-                        )
-                    else {
+                    let Some((fdecl, _, fn_mod)) = self.sema.lookup_trait_impl_or_default_method(
+                        &self.sema.trait_impls[ti_idx],
+                        method,
+                    ) else {
                         continue;
                     };
                     let param_tes: Vec<&TypeExpr> = fdecl

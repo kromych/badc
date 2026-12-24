@@ -809,7 +809,7 @@ impl<'a> BodyChecker<'a> {
                                         self.sema.get_inherent_method(owner, segs.last().unwrap())
                                     {
                                         Some(self.sema.fn_sigs[fid.0 as usize].params.clone())
-                                    } else if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                                    } else if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                                         .sema
                                         .find_generic_impl_method(owner, segs.last().unwrap())
                                         && fdecl.generics.is_empty()
@@ -870,7 +870,7 @@ impl<'a> BodyChecker<'a> {
                         self.mod_id,
                         self.self_ty,
                     )
-                    && let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                    && let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                         .sema
                         .find_generic_impl_method(owner_ty, segs.last().unwrap())
                     && !fdecl.generics.is_empty()
@@ -1639,7 +1639,7 @@ impl<'a> BodyChecker<'a> {
                         {
                             return sig.params.get(i + 1).copied();
                         }
-                        if let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                        if let Some((_, imp_subst, fdecl, _, imp_mod)) =
                             self.sema.find_generic_impl_method(base_rty, method)
                             && let Some(FnParam::Typed { ty: pte, .. }) = fdecl
                                 .params
@@ -2107,7 +2107,7 @@ impl<'a> BodyChecker<'a> {
     ) -> Option<(Vec<TypeId>, Option<TypeId>)> {
         let mut cur = rty;
         loop {
-            if let Some((impl_idx, mut imp_subst, fdecl, _attrs, imp_mod, _file)) =
+            if let Some((impl_idx, mut imp_subst, fdecl, _attrs, imp_mod)) =
                 self.sema.find_generic_impl_method(cur, method)
             {
                 for gp in &fdecl.generics {
@@ -2147,7 +2147,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if let Some((impl_idx, mut imp_subst, fdecl, _attrs, fn_mod, _file)) = self
+            if let Some((impl_idx, mut imp_subst, fdecl, _attrs, fn_mod)) = self
                 .sema
                 .find_trait_impl_method_ex(cur, method, None, &[], true)
             {
@@ -2306,7 +2306,7 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
             let imp = self.sema.trait_impls[idx].clone();
-            let Some((fdecl, _, fn_mod, _)) =
+            let Some((fdecl, _, fn_mod)) =
                 self.sema.lookup_trait_impl_or_default_method(&imp, method)
             else {
                 continue;

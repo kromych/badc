@@ -126,7 +126,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(raw_rty) = self.quick_infer_expr_ty(m_recv)
             {
                 let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
-                if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                     .sema
                     .find_generic_impl_method(rty, m_name)
                     .or_else(|| self.sema.find_trait_impl_method(rty, m_name, None))
@@ -473,7 +473,7 @@ impl<'a> BodyChecker<'a> {
                         self.mod_id,
                         self.self_ty,
                     )
-                    && let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                    && let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                         .sema
                         .find_generic_impl_method(pty, segs.last().unwrap())
                         .or_else(|| {
@@ -611,7 +611,7 @@ impl<'a> BodyChecker<'a> {
                             .map(|m| (cand, m))
                     });
                     let ogid_opt = is_then_unzip.then(|| self.sema.core_option_gid()).flatten();
-                    if let Some((pty, (_, imp_subst, fdecl, _, fn_mod, _))) = found_m
+                    if let Some((pty, (_, imp_subst, fdecl, _, fn_mod))) = found_m
                         && let Some((umod, tup_tes)) = fdecl.ret.as_ref().and_then(|ret_te| {
                             let (umod, exp_ret) =
                                 self.expand_type_alias_for_unify(fn_mod, ret_te.clone());
@@ -1046,7 +1046,7 @@ impl<'a> BodyChecker<'a> {
                                                 ExprKind::MethodCall(__mc) if let MethodCallExpr { receiver, method, ty_args, args, .. } = __mc.as_ref() && ty_args.is_empty() => {
                                                     let rty_raw = self.quick_infer_expr_ty(receiver)?;
                                                     let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                                                    let (_, imp_subst, fdecl, _, fn_mod, _) =
+                                                    let (_, imp_subst, fdecl, _, fn_mod) =
                                                         self.sema.find_generic_impl_method(rty, method)?;
                                                     if fdecl.generics.is_empty() || fdecl.params.len() != args.len() + 1 {
                                                         return None;
@@ -1272,7 +1272,7 @@ impl<'a> BodyChecker<'a> {
                                     && let Some(rty_raw) = self.quick_infer_expr_ty(receiver)
                                 {
                                     let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                                    if let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                                    if let Some((_, imp_subst, fdecl, _, imp_mod)) =
                                         self.sema.find_generic_impl_method(rty, method)
                                         && !fdecl.generics.is_empty()
                                         && let Some(TypeExpr {
@@ -1486,7 +1486,7 @@ impl<'a> BodyChecker<'a> {
                         && let Some(rty_raw) = self.quick_infer_expr_ty(receiver)
                     {
                         let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                        if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = self
+                        if let Some((_, imp_subst, fdecl, _, fn_mod)) = self
                             .sema
                             .find_generic_impl_method(rty, method)
                             .or_else(|| self.sema.find_trait_impl_method(rty, method, None))

@@ -32,7 +32,7 @@ impl Sema {
         let Some(pending) = self.pending_fns.iter().find(|pf| pf.fn_id == f) else {
             return f;
         };
-        let (mod_id, file, span) = (pending.mod_id, pending.file, pending.decl.span);
+        let (mod_id, span) = (pending.mod_id, pending.decl.span);
         let name = pending.decl.name.clone();
         let sig = &self.fn_sigs[f.0 as usize];
         let (ret, opaque) = (sig.ret, sig.is_rpit);
@@ -63,7 +63,7 @@ impl Sema {
             body: Some(Rc::new(block_of(Vec::new(), Some(call)))),
             span,
         };
-        let entry = self.reserve_fn(mod_id, file, None, &decl, &[]);
+        let entry = self.reserve_fn(mod_id, None, &decl, &[]);
         self.fn_sigs[entry.0 as usize].ret = TY_I32;
         entry
     }

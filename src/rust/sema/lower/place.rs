@@ -218,7 +218,7 @@ impl Lowerer<'_> {
         if mutable {
             return unary(UnaryOp::AddrOfMut, e, ty);
         }
-        match self.sema.promote_ref(&e, ty, self.file, span) {
+        match self.sema.promote_ref(&e, ty, span) {
             Some(promoted) => promoted,
             None => unary(UnaryOp::AddrOf, e, ty),
         }

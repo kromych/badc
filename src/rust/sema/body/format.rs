@@ -41,7 +41,6 @@ impl<'a> BodyChecker<'a> {
             MonoFnKey::Free(gfid),
             vec![MonoArg::Type(w_ty)],
             tpl.mod_id,
-            tpl.file,
             None,
             &tpl.decl,
             &tpl.attrs,
@@ -570,7 +569,7 @@ impl<'a> BodyChecker<'a> {
             }
         };
 
-        let Some((w_imp_idx, w_imp_subst, w_fdecl, w_fattrs, w_mod, w_file)) = self
+        let Some((w_imp_idx, w_imp_subst, w_fdecl, w_fattrs, w_mod)) = self
             .sema
             .find_trait_impl_method(w_ty, "write_str", Some(write_tid))
         else {
@@ -579,7 +578,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(str_ty) = self.sema.core_string_ty()
                 && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
                 && let Some(str_as_bytes_fid) = self.sema.get_inherent_method(str_ty, "as_bytes")
-                && let Some((io_imp_idx, io_imp_subst, io_fdecl, io_fattrs, io_m, io_f)) = self
+                && let Some((io_imp_idx, io_imp_subst, io_fdecl, io_fattrs, io_m)) = self
                     .sema
                     .find_trait_impl_method(w_ty, "write_all", Some(io_write_tid))
             {
@@ -589,7 +588,6 @@ impl<'a> BodyChecker<'a> {
                     &io_fdecl,
                     &io_fattrs,
                     io_m,
-                    io_f,
                     w_ty,
                     "write_all",
                     span,
@@ -916,7 +914,7 @@ impl<'a> BodyChecker<'a> {
                 });
             }
             if let Some(dm_tid) = self.sema.core_trait_id("ops", "DerefMut")
-                && let Some((dm_imp_idx, dm_imp_subst, dm_fdecl, dm_fattrs, dm_mod, dm_file)) = self
+                && let Some((dm_imp_idx, dm_imp_subst, dm_fdecl, dm_fattrs, dm_mod)) = self
                     .sema
                     .find_trait_impl_method(w_ty, "deref_mut", Some(dm_tid))
                 && let Ok(dm_fid) = self.instantiate_trait_method_direct(
@@ -925,7 +923,6 @@ impl<'a> BodyChecker<'a> {
                     &dm_fdecl,
                     &dm_fattrs,
                     dm_mod,
-                    dm_file,
                     w_ty,
                     "deref_mut",
                     span,
@@ -1166,7 +1163,6 @@ impl<'a> BodyChecker<'a> {
             &w_fdecl,
             &w_fattrs,
             w_mod,
-            w_file,
             w_ty,
             "write_str",
             span,
@@ -1587,14 +1583,13 @@ impl<'a> BodyChecker<'a> {
                             } else {
                                 return Ok(None);
                             };
-                            let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                            let Some((imp_idx, imp_subst, fdecl, fattrs, fn_mod)) =
                                 this.sema.find_trait_impl_method(eff_ty, "fmt", Some(tid))
                             else {
                                 return Ok(None);
                             };
                             let fmt_fid = this.instantiate_trait_method_direct(
-                                imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, fn_file, eff_ty,
-                                "fmt", span,
+                                imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, eff_ty, "fmt", span,
                             )?;
                             let val_ref_ty = this.sema.types.intern_ref(false, eff_ty);
                             let val_ref = if pass_direct {

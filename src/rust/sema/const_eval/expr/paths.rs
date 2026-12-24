@@ -277,12 +277,8 @@ impl Sema {
                 if v.is_tuple
                     && let Some(exp) = expected_ty
                     && matches!(self.types.get(exp), TypeKind::FnPtr(_))
-                    && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
-                        enum_ty,
-                        Some(v_idx),
-                        crate::rust::FileId(0),
-                        expr.span,
-                    )
+                    && let Some((fid, fp_ty)) =
+                        self.synthesize_tuple_ctor_fn_id(enum_ty, Some(v_idx), expr.span)
                     && fp_ty == exp
                 {
                     return Ok((ConstVal::FnRef(fid), exp));
@@ -449,19 +445,14 @@ impl Sema {
             && let TypeKind::FnPtr(fp) = self.types.get(exp).clone()
         {
             if let Some((enum_ty, v_idx)) = self.resolve_enum_variant_path(segs, mod_id, self_ty)
-                && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
-                    enum_ty,
-                    Some(v_idx),
-                    crate::rust::FileId(0),
-                    expr.span,
-                )
+                && let Some((fid, fp_ty)) =
+                    self.synthesize_tuple_ctor_fn_id(enum_ty, Some(v_idx), expr.span)
                 && fp_ty == exp
             {
                 return Ok((ConstVal::FnRef(fid), exp));
             }
             if let Some(st_ty) = self.resolve_type_path(segs, mod_id, self_ty)
-                && let Some((fid, fp_ty)) =
-                    self.synthesize_tuple_ctor_fn_id(st_ty, None, crate::rust::FileId(0), expr.span)
+                && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(st_ty, None, expr.span)
                 && fp_ty == exp
             {
                 return Ok((ConstVal::FnRef(fid), exp));
@@ -470,12 +461,8 @@ impl Sema {
                 && let Some((egid, v_idx)) = self.resolve_generic_enum_variant_path(segs, mod_id)
                 && let Some(orig_gid) = self.mono_type_origin.get(&fp.ret).map(|(g, _)| *g)
                 && self.unwrap_generic_type_alias(egid) == orig_gid
-                && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
-                    fp.ret,
-                    Some(v_idx),
-                    crate::rust::FileId(0),
-                    expr.span,
-                )
+                && let Some((fid, fp_ty)) =
+                    self.synthesize_tuple_ctor_fn_id(fp.ret, Some(v_idx), expr.span)
                 && fp_ty == exp
             {
                 return Ok((ConstVal::FnRef(fid), exp));
@@ -483,12 +470,8 @@ impl Sema {
             if let Some(sgid) = self.resolve_generic_type_path(segs, mod_id)
                 && let Some(orig_gid) = self.mono_type_origin.get(&fp.ret).map(|(g, _)| *g)
                 && self.unwrap_generic_type_alias(sgid) == orig_gid
-                && let Some((fid, fp_ty)) = self.synthesize_tuple_ctor_fn_id(
-                    fp.ret,
-                    None,
-                    crate::rust::FileId(0),
-                    expr.span,
-                )
+                && let Some((fid, fp_ty)) =
+                    self.synthesize_tuple_ctor_fn_id(fp.ret, None, expr.span)
                 && fp_ty == exp
             {
                 return Ok((ConstVal::FnRef(fid), exp));
@@ -513,7 +496,7 @@ impl Sema {
                 cands.push(fp.ret);
             }
             for cand in cands {
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod)) =
                     self.find_trait_impl_method(cand, mname, Some(trait_id))
                     && fdecl.generics.is_empty()
                 {
@@ -543,7 +526,6 @@ impl Sema {
                         },
                         mono_args,
                         fn_mod,
-                        fn_file,
                         Some(cand),
                         &fdecl,
                         &fattrs,
@@ -560,7 +542,7 @@ impl Sema {
         if segs.len() >= 2
             && let Some(parent_ty) =
                 self.resolve_type_path_or_assoc(&segs[..segs.len() - 1], mod_id, self_ty)
-            && let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+            && let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod)) =
                 self.find_generic_impl_method(parent_ty, segs.last().unwrap())
             && (fdecl.generics.is_empty() || !ty_args.is_empty())
         {
@@ -650,7 +632,6 @@ impl Sema {
                     },
                     mono_args,
                     imp_mod,
-                    imp_file,
                     Some(parent_ty),
                     &fdecl,
                     &fattrs,
@@ -694,7 +675,7 @@ impl Sema {
                     )
                 })
                 .or_else(|| self.find_trait_impl_method(parent_ty, mname, None));
-            if let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod, imp_file)) = found_tm
+            if let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod)) = found_tm
                 && (fdecl.generics.is_empty() || !ty_args.is_empty())
             {
                 let impl_generics = self.trait_impls[impl_idx].block.generics.clone();
@@ -789,7 +770,6 @@ impl Sema {
                         },
                         mono_args,
                         imp_mod,
-                        imp_file,
                         Some(parent_ty),
                         &fdecl,
                         &fattrs,
@@ -917,7 +897,6 @@ impl Sema {
                     crate::rust::sema::generics::MonoFnKey::Free(gfid),
                     mono_args,
                     tpl.mod_id,
-                    tpl.file,
                     None,
                     &tpl.decl,
                     &tpl.attrs,
@@ -971,7 +950,7 @@ impl Sema {
                 }
             }
             if let Some(parent_ty) = parent_ty
-                && let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                && let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod)) =
                     self.find_generic_impl_method(parent_ty, segs.last().unwrap())
             {
                 let impl_generics = self.generic_impls[impl_idx].block.generics.clone();
@@ -1058,7 +1037,6 @@ impl Sema {
                         },
                         mono_args,
                         imp_mod,
-                        imp_file,
                         Some(parent_ty),
                         &fdecl,
                         &fattrs,
@@ -1137,7 +1115,7 @@ impl Sema {
         ) {
             return Ok(cv);
         }
-        if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+        if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
             self.find_trait_impl_method_with_trait_args(concrete, item, req_trait, &resolved_targs)
             && fdecl.generics.is_empty()
         {
@@ -1166,7 +1144,6 @@ impl Sema {
                 },
                 mono_args,
                 imp_mod,
-                imp_file,
                 Some(concrete),
                 &fdecl,
                 &fattrs,

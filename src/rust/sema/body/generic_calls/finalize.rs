@@ -13,7 +13,6 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirExpr, RustError> {
         let GenericCallCtx {
             tpl_mod,
-            tpl_file,
             self_ty,
             impl_generics,
             impl_subst,
@@ -1593,7 +1592,6 @@ impl<'a> BodyChecker<'a> {
             key,
             mono_args.clone(),
             tpl_mod,
-            tpl_file,
             self_ty,
             decl,
             attrs,

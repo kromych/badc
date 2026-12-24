@@ -207,27 +207,27 @@ impl Sema {
             ItemKind::Fn(f) => Some(FnDecl::clone(f)),
             _ => None,
         };
-        let (mod_id, file, self_ty, decl) = match def {
+        let (mod_id, self_ty, decl) = match def {
             Def::Fn(fid) => {
-                let (mod_id, file, self_ty, decl) = self.rpit_decls.get(&fid)?;
-                (*mod_id, *file, *self_ty, FnDecl::clone(decl))
+                let (mod_id, self_ty, decl) = self.rpit_decls.get(&fid)?;
+                (*mod_id, *self_ty, FnDecl::clone(decl))
             }
             Def::Free(g) => {
                 let t = &self.generic_fns[g.0 as usize];
-                (t.mod_id, t.file, None, t.decl.clone())
+                (t.mod_id, None, t.decl.clone())
             }
             Def::Inherent(i, k) => {
                 let t = &self.generic_impls[i];
-                (t.mod_id, t.file, None, own(&t.block, k)?)
+                (t.mod_id, None, own(&t.block, k)?)
             }
             Def::ImplMethod(i, k) => {
                 let t = &self.trait_impls[i];
-                (t.mod_id, t.file, None, own(&t.block, k)?)
+                (t.mod_id, None, own(&t.block, k)?)
             }
             Def::Trait(t, k) => {
                 let t = &self.traits[t.0 as usize];
                 match &t.decl.items[k as usize] {
-                    TraitItem::Fn(f) => (t.mod_id, t.file, None, f.clone()),
+                    TraitItem::Fn(f) => (t.mod_id, None, f.clone()),
                     _ => return None,
                 }
             }
@@ -239,8 +239,6 @@ impl Sema {
         };
         Some(PendingFn {
             mod_id,
-            file,
-            origin_file: None,
             self_ty,
             impl_trait_id: None,
             fn_id,

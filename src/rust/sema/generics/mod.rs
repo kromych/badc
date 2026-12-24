@@ -39,14 +39,12 @@ pub struct TraitId(pub u32);
 #[derive(Debug, Clone)]
 pub(crate) struct TraitTemplate {
     pub mod_id: usize,
-    pub file: FileId,
     pub decl: Rc<TraitDecl>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct TraitImplTemplate {
     pub mod_id: usize,
-    pub file: FileId,
     pub trait_id: Option<TraitId>,
     pub resolved_target: Option<TypeId>,
     pub block: Rc<ImplBlock>,
@@ -81,7 +79,6 @@ pub(crate) enum GenericTypeKind {
 #[derive(Debug, Clone)]
 pub(crate) struct GenericTypeTemplate {
     pub mod_id: usize,
-    pub file: FileId,
     pub span: Span,
     pub name: String,
     pub generics: Vec<GenericParam>,
@@ -92,7 +89,6 @@ pub(crate) struct GenericTypeTemplate {
 #[derive(Debug, Clone)]
 pub(crate) struct GenericFnTemplate {
     pub mod_id: usize,
-    pub file: FileId,
     pub name: String,
     pub decl: FnDecl,
     pub attrs: Vec<Attr>,
@@ -101,7 +97,6 @@ pub(crate) struct GenericFnTemplate {
 #[derive(Debug, Clone)]
 pub(crate) struct GenericImplTemplate {
     pub mod_id: usize,
-    pub file: FileId,
     pub block: Rc<ImplBlock>,
 }
 
@@ -1104,7 +1099,6 @@ impl Sema {
         key: MonoFnKey,
         mono_args: Vec<MonoArg>,
         mod_id: usize,
-        file: FileId,
         self_ty: Option<TypeId>,
         decl: &FnDecl,
         attrs: &[Attr],
@@ -1720,7 +1714,7 @@ impl Sema {
                 if self.fn_sigs.len() == fid.0 as usize + 1 {
                     self.fn_sigs.pop();
                 } else {
-                    self.push_discarded_hir_fn(fid, file, decl.span);
+                    self.push_discarded_hir_fn(fid, decl.span);
                 }
                 return Err(e);
             }
@@ -1770,8 +1764,6 @@ impl Sema {
         };
         let pf = PendingFn {
             mod_id,
-            file,
-            origin_file: super::extract_origin_file_attr(attrs),
             self_ty,
             impl_trait_id,
             fn_id: fid,

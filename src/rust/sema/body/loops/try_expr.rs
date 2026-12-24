@@ -1944,7 +1944,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         };
         let ety = he.ty;
-        let Some((br_impl_idx, br_subst, br_fdecl, br_fattrs, br_mod, br_file)) = self
+        let Some((br_impl_idx, br_subst, br_fdecl, br_fattrs, br_mod)) = self
             .sema
             .find_trait_impl_method(ety, "branch", Some(try_tid))
         else {
@@ -1957,7 +1957,6 @@ impl<'a> BodyChecker<'a> {
                 method_name: String::from("branch"),
             },
             br_mod,
-            br_file,
             Some(ety),
             &br_impl_gens,
             Some(&br_subst),
@@ -1998,7 +1997,7 @@ impl<'a> BodyChecker<'a> {
             } else {
                 self.inferred_ret.unwrap_or(self.ret_ty)
             };
-        let Some((fr_impl_idx, fr_subst, fr_fdecl, fr_fattrs, fr_mod, fr_file)) = self
+        let Some((fr_impl_idx, fr_subst, fr_fdecl, fr_fattrs, fr_mod)) = self
             .sema
             .find_trait_impl_method_with_trait_args(
                 ret_ty,
@@ -2038,7 +2037,6 @@ impl<'a> BodyChecker<'a> {
             },
             fr_mono_args,
             fr_mod,
-            fr_file,
             Some(ret_ty),
             &fr_fdecl,
             &fr_fattrs,

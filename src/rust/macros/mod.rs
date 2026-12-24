@@ -1,0 +1,850 @@
+//! Macros that are defined by rules: their definitions, and the choice of the rule for an
+//! invocation.
+
+mod matcher;
+mod transcribe;
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use super::diag::{Phase, RustError};
+use super::hygiene::{Contexts, MacroId};
+use super::lexer;
+use super::macro_names::ModId;
+use super::span::{Source, Span};
+use super::token::{Delim, FragGroup, Token, TokenKind};
+use matcher::match_seq;
+use transcribe::transcribe;
+
+pub const MAX_MACRO_DEPTH: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FragSpec {
+    Ident,
+    Expr,
+    Ty,
+    Pat,
+    PatParam,
+    Stmt,
+    Block,
+    Item,
+    Literal,
+    Tt,
+    Path,
+    Vis,
+    Meta,
+    Lifetime,
+}
+
+impl FragSpec {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "ident" => FragSpec::Ident,
+            "expr" | "expr_2021" => FragSpec::Expr,
+            "ty" => FragSpec::Ty,
+            "pat" => FragSpec::Pat,
+            "pat_param" => FragSpec::PatParam,
+            "stmt" => FragSpec::Stmt,
+            "block" => FragSpec::Block,
+            "item" => FragSpec::Item,
+            "literal" => FragSpec::Literal,
+            "tt" => FragSpec::Tt,
+            "path" => FragSpec::Path,
+            "vis" => FragSpec::Vis,
+            "meta" => FragSpec::Meta,
+            "lifetime" => FragSpec::Lifetime,
+            _ => return None,
+        })
+    }
+
+    pub fn group_tag(self) -> Option<FragGroup> {
+        match self {
+            FragSpec::Expr => Some(FragGroup::Expr),
+            FragSpec::Ty => Some(FragGroup::Ty),
+            FragSpec::Pat | FragSpec::PatParam => Some(FragGroup::Pat),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepKind {
+    ZeroOrMore,
+    OneOrMore,
+    ZeroOrOne,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatcherItem {
+    Token(TokenKind),
+    Group(Delim, Vec<MatcherItem>),
+    MetaVar {
+        name: String,
+        frag: FragSpec,
+    },
+    Repeat {
+        items: Vec<MatcherItem>,
+        sep: Option<TokenKind>,
+        kind: RepKind,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum ConcatArg {
+    Ident(String),
+    Literal(String),
+    MetaVar(String, Span),
+}
+
+#[derive(Debug, Clone)]
+pub enum MetaVarExpr {
+    Ignore(String),
+    Index(usize),
+    Len(usize),
+    Count(String, Option<usize>),
+    Concat { args: Vec<ConcatArg>, as_str: bool },
+}
+
+#[derive(Debug, Clone)]
+pub enum TemplateItem {
+    Token(Token),
+    /// The flags are `Token::is_joint` of the two delimiters.
+    Group(Delim, (bool, bool), Vec<TemplateItem>),
+    MetaVar(String, TokenKind, Span),
+    MetaVarExpr {
+        expr: MetaVarExpr,
+        raw: Vec<Token>,
+        span: Span,
+    },
+    Repeat {
+        items: Vec<TemplateItem>,
+        sep: Option<Token>,
+        kind: RepKind,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct MacroRule {
+    pub matcher: Vec<MatcherItem>,
+    pub template: Vec<TemplateItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MacroDef {
+    pub id: MacroId,
+    pub name: String,
+    pub origin_crate: Option<String>,
+    pub is_macro_derive: bool,
+    /// The module of a `macro` item, in which the names of its bodies are looked up.
+    pub site: Option<ModId>,
+    pub rules: Rc<Vec<MacroRule>>,
+    pub span: Span,
+}
+
+impl MacroDef {
+    /// Makes each `name!` in the bodies `$crate::name!`, as the option `local_inner_macros` of
+    /// `#[macro_export]` does.
+    pub fn qualify_inner_macros(&mut self) {
+        for rule in Rc::make_mut(&mut self.rules) {
+            qualify_macros(&mut rule.template);
+        }
+    }
+
+    /// The expansion of an invocation with the arguments `args`.
+    pub fn expand(&self, args: &[Token], site: &Site<'_>) -> Result<Vec<Token>, RustError> {
+        for rule in self.rules.iter() {
+            let mut bindings = Bindings::new();
+            let end = match_seq(&rule.matcher, args, 0, &mut bindings, site.probe);
+            if end == Some(args.len()) {
+                return transcribe(self, &rule.template, &bindings, site);
+            }
+        }
+        let message = format!("no rules expected the tokens in macro `{}!`", self.name);
+        Err(RustError::new(Phase::Macro, site.span, message))
+    }
+}
+
+/// Tells whether a fragment of the given kind starts at the index: the index after it.
+pub type FragmentProber<'a> = &'a dyn Fn(&[Token], usize, FragSpec) -> Option<usize>;
+
+/// The surroundings of an invocation.
+pub struct Site<'a> {
+    /// The place that the tokens of the body get.
+    pub span: Span,
+    /// The crate of the invocation.
+    pub krate: Option<&'a str>,
+    /// The paths of the names that the definition site of a `macro` item imports.
+    pub imports: &'a BTreeMap<String, Vec<String>>,
+    pub contexts: &'a RefCell<Contexts>,
+    pub probe: FragmentProber<'a>,
+}
+
+fn qualify_macros(template: &mut Vec<TemplateItem>) {
+    let kind = |item: Option<&TemplateItem>| match item {
+        Some(TemplateItem::Token(t)) => Some(t.kind.clone()),
+        _ => None,
+    };
+    let mut i = 0;
+    while i < template.len() {
+        if let TemplateItem::Group(_, _, items) | TemplateItem::Repeat { items, .. } =
+            &mut template[i]
+        {
+            qualify_macros(items);
+        }
+        let is_call = matches!(kind(template.get(i)), Some(TokenKind::Ident(_)))
+            && kind(template.get(i + 1)) == Some(TokenKind::Bang)
+            && matches!(template.get(i + 2), Some(TemplateItem::Group(..)));
+        let is_first = i == 0 || kind(template.get(i - 1)) != Some(TokenKind::ColonColon);
+        if is_call
+            && is_first
+            && let TemplateItem::Token(name) = &template[i]
+        {
+            let span = name.span;
+            let krate = TokenKind::Ident(String::from("crate"));
+            let root = [
+                TemplateItem::MetaVar(String::from("crate"), krate, span),
+                TemplateItem::Token(Token::new(TokenKind::ColonColon, span)),
+            ];
+            template.splice(i..i, root);
+            i += 2;
+        }
+        i += 1;
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Binding {
+    Single { tokens: Vec<Token>, frag: FragSpec },
+    Seq(Vec<Binding>),
+}
+
+type Bindings = BTreeMap<String, Binding>;
+
+/// Parse the body of `macro_rules! name { rule1; rule2; ... }` from the tokens
+/// *inside* the outer delimiters.
+pub fn parse_macro_rules_body(
+    name: String,
+    tokens: &[Token],
+    span: Span,
+) -> Result<MacroDef, RustError> {
+    let mut rules = Vec::new();
+    let mut is_macro_derive = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        // `#![feature(macro_derive)]` / `#![feature(macro_attr)]`: optional
+        // `derive(...)` or `attr(...)` rule header before the matcher delimiters.
+        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "derive" || s == "attr")
+            && i + 1 < tokens.len()
+            && let Some(hdr_delim) = tokens[i + 1].kind.is_open_delim()
+        {
+            if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "derive") {
+                is_macro_derive = true;
+            }
+            let (_, after_hdr) = slice_balanced(tokens, i + 1, hdr_delim)?;
+            i = after_hdr;
+            if i >= tokens.len() {
+                break;
+            }
+        }
+        let Some(open_delim) = tokens[i].kind.is_open_delim() else {
+            return Err(RustError::new(
+                Phase::Macro,
+                tokens[i].span,
+                format!(
+                    "expected macro rule matcher delimiter, found `{}`",
+                    tokens[i].kind.to_source_string()
+                ),
+            ));
+        };
+        let (m_slice, next_i) = slice_balanced(tokens, i, open_delim)?;
+        let matcher = parse_matcher(m_slice)?;
+        i = next_i;
+
+        if i >= tokens.len() || tokens[i].kind != TokenKind::FatArrow {
+            let sp = tokens.get(i).map_or(span, |t| t.span);
+            return Err(RustError::new(
+                Phase::Macro,
+                sp,
+                "expected `=>` after macro matcher",
+            ));
+        }
+        i += 1;
+
+        if i >= tokens.len() {
+            return Err(RustError::new(
+                Phase::Macro,
+                span,
+                "expected macro transcriber after `=>`",
+            ));
+        }
+        let Some(t_delim) = tokens[i].kind.is_open_delim() else {
+            return Err(RustError::new(
+                Phase::Macro,
+                tokens[i].span,
+                "expected delimiter for macro transcriber",
+            ));
+        };
+        let (t_slice, next_i) = slice_balanced(tokens, i, t_delim)?;
+        let template = parse_template(t_slice)?;
+        i = next_i;
+
+        rules.push(MacroRule { matcher, template });
+
+        if i < tokens.len() {
+            if tokens[i].kind == TokenKind::Semi || tokens[i].kind == TokenKind::Comma {
+                i += 1;
+            } else if t_delim != Delim::Brace {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    tokens[i].span,
+                    "expected `;` between macro rules",
+                ));
+            }
+        }
+    }
+    Ok(MacroDef {
+        id: MacroId::fresh(),
+        name,
+        origin_crate: None,
+        is_macro_derive,
+        site: None,
+        rules: Rc::new(rules),
+        span,
+    })
+}
+
+/// Parses a text of the standard library that consists of `macro_rules! name { rules }`.
+pub fn parse_macro_items(source: &Source) -> Result<BTreeMap<String, Rc<MacroDef>>, RustError> {
+    let tokens = lexer::lex(source).map_err(|mut errors| errors.remove(0))?;
+    let mut defs = BTreeMap::new();
+    let mut at = 0;
+    while let [_, _, name, open, ..] = &tokens[at..] {
+        // Without the prefix of a raw identifier.
+        let name = name.kind.to_source_string();
+        let Some(delim) = open.kind.is_open_delim() else {
+            let msg = "expected the rules of a macro";
+            return Err(RustError::new(Phase::Macro, open.span, msg));
+        };
+        let (rules, next) = slice_balanced(&tokens, at + 3, delim)?;
+        let mut def = parse_macro_rules_body(name, rules, open.span)?;
+        def.origin_crate = Some(String::from("core"));
+        defs.insert(def.name.clone(), Rc::new(def));
+        at = next;
+    }
+    Ok(defs)
+}
+
+/// Parse a single-arm declarative macro `macro name(matcher) { transcriber }`.
+pub fn parse_decl_macro_single_arm(
+    name: String,
+    matcher_tokens: &[Token],
+    template_tokens: &[Token],
+    span: Span,
+) -> Result<MacroDef, RustError> {
+    let matcher = parse_matcher(matcher_tokens)?;
+    let template = parse_template(template_tokens)?;
+    Ok(MacroDef {
+        id: MacroId::fresh(),
+        name,
+        origin_crate: None,
+        is_macro_derive: false,
+        site: None,
+        rules: Rc::new(alloc::vec![MacroRule { matcher, template }]),
+        span,
+    })
+}
+
+fn slice_balanced(
+    tokens: &[Token],
+    open_idx: usize,
+    delim: Delim,
+) -> Result<(&[Token], usize), RustError> {
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < tokens.len() {
+        if tokens[i].kind.is_open_delim() == Some(delim) {
+            depth += 1;
+        } else if tokens[i].kind.is_close_delim() == Some(delim) {
+            depth -= 1;
+            if depth == 0 {
+                return Ok((&tokens[open_idx + 1..i], i + 1));
+            }
+        }
+        i += 1;
+    }
+    Err(RustError::new(
+        Phase::Macro,
+        tokens[open_idx].span,
+        "unclosed delimiter in macro definition",
+    ))
+}
+
+fn parse_matcher(tokens: &[Token]) -> Result<Vec<MatcherItem>, RustError> {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].kind == TokenKind::Dollar {
+            let dspan = tokens[i].span;
+            if i + 1 >= tokens.len()
+                || !matches!(
+                    tokens[i + 1].kind,
+                    TokenKind::LParen | TokenKind::Ident(_) | TokenKind::Kw(_)
+                )
+            {
+                items.push(MatcherItem::Token(TokenKind::Dollar));
+                i += 1;
+                continue;
+            }
+            i += 1;
+            if tokens[i].kind == TokenKind::LParen {
+                let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
+                let sub_items = parse_matcher(inner)?;
+                i = next_i;
+                if i >= tokens.len() {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        dspan,
+                        "expected repetition operator `*`, `+`, or `?` after `$(...)`",
+                    ));
+                }
+                let (sep, kind) = parse_rep_op(tokens, &mut i, dspan)?;
+                items.push(MatcherItem::Repeat {
+                    items: sub_items,
+                    sep,
+                    kind,
+                });
+                continue;
+            }
+            let name = match &tokens[i].kind {
+                TokenKind::Ident(s) => s.clone(),
+                TokenKind::Kw(k) => String::from(k.as_str()),
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        tokens[i].span,
+                        "expected metavariable name after `$`",
+                    ));
+                }
+            };
+            i += 1;
+            if i >= tokens.len() || tokens[i].kind != TokenKind::Colon {
+                let sp = tokens.get(i).map_or(dspan, |t| t.span);
+                return Err(RustError::new(
+                    Phase::Macro,
+                    sp,
+                    format!("expected `:` and fragment specifier after `${name}`"),
+                ));
+            }
+            i += 1;
+            let frag_name = match tokens.get(i).map(|t| &t.kind) {
+                Some(TokenKind::Ident(s)) => s.as_str(),
+                Some(TokenKind::Kw(k)) => k.as_str(),
+                _ => {
+                    let sp = tokens.get(i).map_or(dspan, |t| t.span);
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        sp,
+                        "expected fragment specifier after `:`",
+                    ));
+                }
+            };
+            let frag = FragSpec::parse(frag_name).ok_or_else(|| {
+                RustError::new(
+                    Phase::Macro,
+                    tokens[i].span,
+                    format!("unknown macro fragment specifier `{frag_name}`"),
+                )
+            })?;
+            i += 1;
+            items.push(MatcherItem::MetaVar { name, frag });
+            continue;
+        }
+        if let Some(delim) = tokens[i].kind.is_open_delim() {
+            let (inner, next_i) = slice_balanced(tokens, i, delim)?;
+            items.push(MatcherItem::Group(delim, parse_matcher(inner)?));
+            i = next_i;
+            continue;
+        }
+        items.push(MatcherItem::Token(tokens[i].kind.clone()));
+        i += 1;
+    }
+    Ok(items)
+}
+
+fn parse_rep_op(
+    tokens: &[Token],
+    i: &mut usize,
+    span: Span,
+) -> Result<(Option<TokenKind>, RepKind), RustError> {
+    if let Some(kind) = token_to_rep_kind(&tokens[*i].kind) {
+        *i += 1;
+        return Ok((None, kind));
+    }
+    let sep = tokens[*i].kind.clone();
+    *i += 1;
+    if *i >= tokens.len() {
+        return Err(RustError::new(
+            Phase::Macro,
+            span,
+            "expected `*`, `+`, or `?` after repetition separator",
+        ));
+    }
+    let kind = token_to_rep_kind(&tokens[*i].kind).ok_or_else(|| {
+        RustError::new(
+            Phase::Macro,
+            tokens[*i].span,
+            format!(
+                "expected `*`, `+`, or `?` in macro repetition, found `{}`",
+                tokens[*i].kind.to_source_string()
+            ),
+        )
+    })?;
+    *i += 1;
+    Ok((Some(sep), kind))
+}
+
+fn token_to_rep_kind(kind: &TokenKind) -> Option<RepKind> {
+    match kind {
+        TokenKind::Star => Some(RepKind::ZeroOrMore),
+        TokenKind::Plus => Some(RepKind::OneOrMore),
+        TokenKind::Question => Some(RepKind::ZeroOrOne),
+        _ => None,
+    }
+}
+
+fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i].kind == TokenKind::Dollar {
+            let dspan = tokens[i].span;
+            if i + 1 < tokens.len() && tokens[i + 1].kind == TokenKind::Dollar {
+                // `$$` escapes a literal `$` inside a macro transcriber.
+                items.push(TemplateItem::Token(tokens[i + 1].clone()));
+                i += 2;
+                continue;
+            }
+            i += 1;
+            if i >= tokens.len() {
+                items.push(TemplateItem::Token(tokens[i - 1].clone()));
+                break;
+            }
+            if tokens[i].kind == TokenKind::LParen {
+                let (inner, next_i) = slice_balanced(tokens, i, Delim::Paren)?;
+                let sub = parse_template(inner)?;
+                i = next_i;
+                if i >= tokens.len() {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        dspan,
+                        "expected repetition operator after `$(...)` in transcriber",
+                    ));
+                }
+                let (sep, kind) = if let Some(k) = token_to_rep_kind(&tokens[i].kind) {
+                    i += 1;
+                    (None, k)
+                } else {
+                    let sep_tok = tokens[i].clone();
+                    i += 1;
+                    if i >= tokens.len() {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            dspan,
+                            "expected `*`, `+`, or `?` after transcriber separator",
+                        ));
+                    }
+                    let k = token_to_rep_kind(&tokens[i].kind).ok_or_else(|| {
+                        RustError::new(
+                            Phase::Macro,
+                            tokens[i].span,
+                            "expected `*`, `+`, or `?` in transcriber repetition",
+                        )
+                    })?;
+                    i += 1;
+                    (Some(sep_tok), k)
+                };
+                items.push(TemplateItem::Repeat {
+                    items: sub,
+                    sep,
+                    kind,
+                    span: dspan,
+                });
+                continue;
+            }
+            if tokens[i].kind == TokenKind::LBrace {
+                let (inner, next_i) = slice_balanced(tokens, i, Delim::Brace)?;
+                let mspan = dspan.merge(tokens[next_i - 1].span);
+                let expr = parse_metavar_expr(inner, mspan)?;
+                items.push(TemplateItem::MetaVarExpr {
+                    expr,
+                    raw: inner.to_vec(),
+                    span: mspan,
+                });
+                i = next_i;
+                continue;
+            }
+            let (name, raw_kind) = match &tokens[i].kind {
+                TokenKind::Ident(s) => (s.clone(), tokens[i].kind.clone()),
+                TokenKind::Kw(k) => (String::from(k.as_str()), tokens[i].kind.clone()),
+                _ => {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        tokens[i].span,
+                        "expected metavariable name after `$` in transcriber",
+                    ));
+                }
+            };
+            let mspan = dspan.merge(tokens[i].span);
+            i += 1;
+            items.push(TemplateItem::MetaVar(name, raw_kind, mspan));
+            continue;
+        }
+        if let Some(delim) = tokens[i].kind.is_open_delim() {
+            let (inner, next_i) = slice_balanced(tokens, i, delim)?;
+            // rustc does not keep the spacing after a bracket.
+            let ends_joint = delim != Delim::Bracket && tokens[next_i - 1].is_joint;
+            items.push(TemplateItem::Group(
+                delim,
+                (tokens[i].is_joint, ends_joint),
+                parse_template(inner)?,
+            ));
+            i = next_i;
+            continue;
+        }
+        items.push(TemplateItem::Token(tokens[i].clone()));
+        i += 1;
+    }
+    Ok(items)
+}
+
+fn parse_metavar_name_arg(tokens: &[Token], span: Span) -> Result<(String, usize), RustError> {
+    let mut pos = 0;
+    if pos < tokens.len() && tokens[pos].kind == TokenKind::Dollar {
+        pos += 1;
+    }
+    if pos >= tokens.len() {
+        return Err(RustError::new(
+            Phase::Macro,
+            span,
+            "expected metavariable name in metavariable expression",
+        ));
+    }
+    let name = match &tokens[pos].kind {
+        TokenKind::Ident(s) => s.clone(),
+        TokenKind::Kw(k) => String::from(k.as_str()),
+        _ => {
+            return Err(RustError::new(
+                Phase::Macro,
+                tokens[pos].span,
+                "expected identifier in metavariable expression",
+            ));
+        }
+    };
+    Ok((name, pos + 1))
+}
+
+fn parse_metavar_expr(inner: &[Token], span: Span) -> Result<MetaVarExpr, RustError> {
+    if inner.len() < 2 {
+        return Err(RustError::new(
+            Phase::Macro,
+            span,
+            "expected metavariable expression inside `${...}`",
+        ));
+    }
+    let op = match &inner[0].kind {
+        TokenKind::Ident(s) => s.as_str(),
+        TokenKind::Kw(k) => k.as_str(),
+        _ => {
+            return Err(RustError::new(
+                Phase::Macro,
+                inner[0].span,
+                "expected metavariable expression name after `${`",
+            ));
+        }
+    };
+    if inner[1].kind != TokenKind::LParen {
+        return Err(RustError::new(
+            Phase::Macro,
+            inner[1].span,
+            format!("expected `(` after `${{{op}`"),
+        ));
+    }
+    let (args_toks, after_paren) = slice_balanced(inner, 1, Delim::Paren)?;
+    if after_paren != inner.len() {
+        return Err(RustError::new(
+            Phase::Macro,
+            inner[after_paren].span,
+            "unexpected trailing tokens in metavariable expression",
+        ));
+    }
+    match op {
+        "ignore" => {
+            let (name, mut pos) = parse_metavar_name_arg(args_toks, span)?;
+            if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                pos += 1;
+            }
+            if pos != args_toks.len() {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    args_toks[pos].span,
+                    "unexpected trailing tokens in `${ignore(...)}`",
+                ));
+            }
+            Ok(MetaVarExpr::Ignore(name))
+        }
+        "index" | "len" => {
+            let depth = if args_toks.is_empty() {
+                0usize
+            } else {
+                let mut pos = 0;
+                let d = match &args_toks[pos].kind {
+                    TokenKind::IntLit {
+                        value,
+                        suffix: None,
+                        ..
+                    } => *value as usize,
+                    _ => {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            args_toks[pos].span,
+                            format!("expected unsigned integer depth in `${{{op}(...)}}`"),
+                        ));
+                    }
+                };
+                pos += 1;
+                if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                    pos += 1;
+                }
+                if pos != args_toks.len() {
+                    return Err(RustError::new(
+                        Phase::Macro,
+                        args_toks[pos].span,
+                        format!("unexpected trailing tokens in `${{{op}(...)}}`"),
+                    ));
+                }
+                d
+            };
+            if op == "index" {
+                Ok(MetaVarExpr::Index(depth))
+            } else {
+                Ok(MetaVarExpr::Len(depth))
+            }
+        }
+        "count" => {
+            let (name, mut pos) = parse_metavar_name_arg(args_toks, span)?;
+            let mut depth = None;
+            if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                pos += 1;
+                if pos < args_toks.len() {
+                    match &args_toks[pos].kind {
+                        TokenKind::IntLit {
+                            value,
+                            suffix: None,
+                            ..
+                        } => {
+                            depth = Some(*value as usize);
+                            pos += 1;
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                args_toks[pos].span,
+                                "expected unsigned integer depth in `${count(...)}`",
+                            ));
+                        }
+                    }
+                    if pos < args_toks.len() && args_toks[pos].kind == TokenKind::Comma {
+                        pos += 1;
+                    }
+                }
+            }
+            if pos != args_toks.len() {
+                return Err(RustError::new(
+                    Phase::Macro,
+                    args_toks[pos].span,
+                    "unexpected trailing tokens in `${count(...)}`",
+                ));
+            }
+            Ok(MetaVarExpr::Count(name, depth))
+        }
+        "concat" | "concat_str" => {
+            let mut args = Vec::new();
+            let mut pos = 0;
+            while pos < args_toks.len() {
+                let arg = if args_toks[pos].kind == TokenKind::Dollar {
+                    let dspan = args_toks[pos].span;
+                    pos += 1;
+                    if pos >= args_toks.len() {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            dspan,
+                            "expected metavariable name after `$` in `${concat(...)}`",
+                        ));
+                    }
+                    let name = match &args_toks[pos].kind {
+                        TokenKind::Ident(s) => s.clone(),
+                        TokenKind::Kw(k) => String::from(k.as_str()),
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                args_toks[pos].span,
+                                "expected metavariable name after `$` in `${concat(...)}`",
+                            ));
+                        }
+                    };
+                    let mspan = dspan.merge(args_toks[pos].span);
+                    pos += 1;
+                    ConcatArg::MetaVar(name, mspan)
+                } else {
+                    let tok = &args_toks[pos];
+                    let a = match &tok.kind {
+                        TokenKind::Ident(s) => ConcatArg::Ident(s.clone()),
+                        TokenKind::Kw(k) => ConcatArg::Ident(String::from(k.as_str())),
+                        TokenKind::StrLit(s) | TokenKind::RawStrLit(s, _) => {
+                            ConcatArg::Literal(s.clone())
+                        }
+                        TokenKind::CharLit(c) => ConcatArg::Literal(format!("{c}")),
+                        TokenKind::IntLit { suffix: None, .. } => {
+                            ConcatArg::Literal(tok.to_source_string())
+                        }
+                        _ => {
+                            return Err(RustError::new(
+                                Phase::Macro,
+                                tok.span,
+                                "unsupported argument in `${concat(...)}`",
+                            ));
+                        }
+                    };
+                    pos += 1;
+                    a
+                };
+                args.push(arg);
+                if pos < args_toks.len() {
+                    if args_toks[pos].kind == TokenKind::Comma {
+                        pos += 1;
+                    } else {
+                        return Err(RustError::new(
+                            Phase::Macro,
+                            args_toks[pos].span,
+                            "expected `,` in `${concat(...)}`",
+                        ));
+                    }
+                }
+            }
+            Ok(MetaVarExpr::Concat {
+                args,
+                as_str: op == "concat_str",
+            })
+        }
+        _ => Err(RustError::new(
+            Phase::Macro,
+            inner[0].span,
+            format!("unknown metavariable expression `{op}`"),
+        )),
+    }
+}

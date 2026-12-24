@@ -106,7 +106,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                     {
                         continue;
                     }
-                    let Some((fdecl, _, fn_mod, _)) =
+                    let Some((fdecl, _, fn_mod)) =
                         self.bc.sema.lookup_trait_impl_or_default_method(ti, method)
                     else {
                         continue;

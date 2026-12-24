@@ -8,8 +8,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
+use super::expand::{Invoked, misplaced_macro};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
+use crate::rust::hygiene::Context;
 use crate::rust::span::Span;
 use crate::rust::token::{FragGroup, Kw, TokenKind};
 
@@ -104,12 +106,8 @@ impl<'a> Parser<'a> {
         if let TokenKind::Ident(name) = &self.cur().kind
             && self.peek(1).kind == TokenKind::At
         {
-            let name = name.clone();
+            binding = Some((name.clone(), self.cur().context));
             self.pos += 2;
-            binding = Some(RestBinding {
-                name,
-                by_ref: by_ref.then_some(is_mut),
-            });
         }
         let is_binding = by_ref || is_mut || binding.is_some();
         if self.eat(&TokenKind::DotDot)
@@ -117,6 +115,10 @@ impl<'a> Parser<'a> {
             && is_binding == binding.is_some()
             && (!frag || self.eat(&TokenKind::FragClose(FragGroup::Pat)))
         {
+            let binding = binding.map(|(name, context)| RestBinding {
+                name: self.bind(&name, context),
+                by_ref: by_ref.then_some(is_mut),
+            });
             return Ok(PatElem::Rest(binding));
         }
         self.pos = start;
@@ -169,13 +171,15 @@ impl<'a> Parser<'a> {
             TokenKind::Kw(Kw::Ref | Kw::Mut) => {
                 let by_ref = self.eat_kw(Kw::Ref);
                 let is_mut = self.eat_kw(Kw::Mut);
+                let context = self.cur().context;
                 let (name, _) = self.expect_ident()?;
-                self.parse_binding(by_ref, is_mut, name)?
+                self.parse_binding(by_ref, is_mut, &name, context)?
             }
             TokenKind::LParen => self.parse_tuple_pat(start)?,
             TokenKind::LBracket => self.parse_slice_pat()?,
             _ if self.at_range_op() => self.parse_range_pat(None)?,
             _ => {
+                let context = self.cur().context;
                 let head = self.parse_pat_head()?;
                 if self.at_range_op() {
                     let lo = head.into_expr(start.merge(self.prev_span()));
@@ -196,7 +200,9 @@ impl<'a> Parser<'a> {
                         Head::Path(segs, _) if self.at(&TokenKind::Bang) => {
                             return self.parse_pat_macro(&segs, start);
                         }
-                        Head::Path(segs, args) => self.parse_path_pat(segs, args, start)?,
+                        Head::Path(segs, args) => {
+                            self.parse_path_pat(segs, args, start, context)?
+                        }
                     }
                 }
             }
@@ -217,8 +223,10 @@ impl<'a> Parser<'a> {
         &mut self,
         by_ref: bool,
         is_mut: bool,
-        name: String,
+        name: &str,
+        context: Context,
     ) -> Result<PatKind, RustError> {
+        let name = self.bind(name, context);
         let subpat = match self.eat(&TokenKind::At) {
             true => Some(Box::new(self.parse_pat_no_or()?)),
             false => None,
@@ -350,6 +358,7 @@ impl<'a> Parser<'a> {
         mut segs: Vec<String>,
         args: PathArgs,
         start: Span,
+        context: Context,
     ) -> Result<PatKind, RustError> {
         if self.eat(&TokenKind::LParen) {
             let (elems, rest, _) = self.parse_pat_list(&TokenKind::RParen)?;
@@ -371,7 +380,7 @@ impl<'a> Parser<'a> {
         }
         let name = segs.pop().unwrap_or_default();
         if parent.is_empty() {
-            return self.parse_binding(false, false, name);
+            return self.parse_binding(false, false, &name, context);
         }
         let kind = TypeExprKind::Path {
             segs,
@@ -403,7 +412,7 @@ impl<'a> Parser<'a> {
             }
             let start = self.cur().span;
             let field = self.parse_field_pat(start)?;
-            if self.cfg.attrs_enabled(&attrs) {
+            if self.env.cfg.attrs_enabled(&attrs) {
                 fields.push(field);
             }
             if !self.eat(&TokenKind::Comma) {
@@ -427,6 +436,7 @@ impl<'a> Parser<'a> {
             TokenKind::IntLit { value, .. } if !by_ref && !is_mut => Some(value),
             _ => None,
         };
+        let context = self.cur().context;
         let name = match index {
             Some(value) => {
                 self.bump();
@@ -442,7 +452,7 @@ impl<'a> Parser<'a> {
             let kind = PatKind::Ident {
                 is_mut,
                 by_ref,
-                name: name.clone(),
+                name: self.bind(&name, context),
                 subpat: None,
             };
             Pat { kind, span }
@@ -460,23 +470,17 @@ impl<'a> Parser<'a> {
             let kind = PatKind::Wildcard;
             return Ok(Pat { kind, span });
         }
-        if let Some(def) = self.lookup_macro_path(segs) {
-            let expanded = self.expand_user_macro(&def, &args, span)?;
-            return self.sub_parser_for_macro(expanded, &def).parse_pat();
+        match self.invoke_macro(segs, args, span)? {
+            Invoked::Expansion(sub) => sub.parse_expansion(segs, Self::parse_pat),
+            Invoked::Std(name, args) => {
+                let value = self.eval_std_macro(name, args, span)?;
+                let Some(lit) = LitPat::from_expr(value.kind) else {
+                    return Err(misplaced_macro(segs, "a pattern", span));
+                };
+                let kind = PatKind::Lit(Box::new(lit));
+                Ok(Pat { kind, span })
+            }
         }
-        let name = segs.last().map_or("", String::as_str);
-        if let Some(e) = self.eval_builtin_macro_expr(name, args.clone(), span)?
-            && let Some(lit) = LitPat::from_expr(e.kind)
-        {
-            let kind = PatKind::Lit(Box::new(lit));
-            return Ok(Pat { kind, span });
-        }
-        if let Some(expanded) = self.try_expand_func_proc_macro(segs, &args, span)? {
-            return self.sub_parser_for_proc_macro(expanded).parse_pat();
-        }
-        let name = segs.join("::");
-        let msg = format!("unknown macro `{name}!` in pattern position");
-        Err(RustError::new(Phase::Macro, span, msg))
     }
 
     fn try_parse_lit_pat(&mut self) -> Result<Option<LitPat>, RustError> {

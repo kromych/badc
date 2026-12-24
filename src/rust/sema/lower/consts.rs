@@ -14,7 +14,6 @@ struct Decl<'d> {
     ty: &'d TypeExpr,
     init: &'d Expr,
     mod_id: usize,
-    file: FileId,
 }
 
 impl Lowerer<'_> {
@@ -55,7 +54,7 @@ impl Sema {
         let mut found = None;
         if let Provider::Impl(idx, args) = self.provider(tr)? {
             let block = Rc::clone(&self.trait_impls[idx].block);
-            let (mod_id, file) = (self.trait_impls[idx].mod_id, self.trait_impls[idx].file);
+            let mod_id = self.trait_impls[idx].mod_id;
             let is_it = |it: &&Item| matches!(&it.kind, ItemKind::Const(c) if c.name == *name);
             if let (Some(it), Some(info)) = (block.items.iter().find(is_it), self.trait_impl(idx))
                 && let ItemKind::Const(c) = &it.kind
@@ -64,7 +63,6 @@ impl Sema {
                     ty: &c.ty,
                     init: &c.init,
                     mod_id,
-                    file,
                 };
                 found = Some(self.assoc_const(&decl, &info.generics, &args, tr.self_ty())?);
             }
@@ -73,14 +71,9 @@ impl Sema {
             (Some(v), _) => v,
             (None, Some(init)) => {
                 let t = &self.traits[tr.trait_id.0 as usize];
-                let (mod_id, file) = (t.mod_id, t.file);
+                let mod_id = t.mod_id;
                 let generics = Rc::clone(&self.trait_info(tr.trait_id)?.generics);
-                let decl = Decl {
-                    ty,
-                    init,
-                    mod_id,
-                    file,
-                };
+                let decl = Decl { ty, init, mod_id };
                 self.assoc_const(&decl, &generics, &tr.args, tr.self_ty())?
             }
             (None, None) => {
@@ -99,7 +92,7 @@ impl Sema {
             return Ok(c.clone());
         }
         let t = &self.generic_impls[idx];
-        let (block, mod_id, file) = (Rc::clone(&t.block), t.mod_id, t.file);
+        let (block, mod_id) = (Rc::clone(&t.block), t.mod_id);
         let info = self.inherent_impl(idx);
         let (ItemKind::Const(c), Some(info)) = (&block.items[item as usize].kind, info) else {
             return Err(self.type_error("the item is not a constant", self.tys.error));
@@ -108,7 +101,6 @@ impl Sema {
             ty: &c.ty,
             init: &c.init,
             mod_id,
-            file,
         };
         let self_ty = self.instance_ty(info.self_ty, args)?;
         let value = self.assoc_const(&decl, &info.generics, args, self_ty)?;
@@ -137,8 +129,7 @@ impl Sema {
         // The layouts of `async` blocks are not known before their bodies are transformed.
         let is_late = core::mem::replace(&mut self.const_eval_touched_async, outer);
         self.const_eval_touched_async |= is_late;
-        let path = &self.files[decl.file.0 as usize].path;
-        let (cv, ty) = value.map_err(|e| e.or_in(path))?;
+        let (cv, ty) = value.map_err(|e| e.or_at(decl.init.span))?;
         if !is_late || self.async_layouts_finalized || self.const_eval_depth > 0 {
             return Ok((cv, ty));
         }

@@ -423,7 +423,6 @@ impl Sema {
                     span,
                 },
                 async_meta: None,
-                file: FileId(0),
                 span,
             });
             return Ok(Some(fid));
@@ -468,7 +467,6 @@ impl Sema {
                         span,
                     },
                     async_meta: None,
-                    file: FileId(0),
                     span,
                 });
                 return Ok(Some(fid));
@@ -534,7 +532,6 @@ impl Sema {
                         span,
                     },
                     async_meta: None,
-                    file: FileId(0),
                     span,
                 });
                 return Ok(Some(fid));
@@ -1048,7 +1045,6 @@ impl Sema {
                 span,
             },
             async_meta: None,
-            file: FileId(0),
             span,
         });
         Ok(Some(fid))

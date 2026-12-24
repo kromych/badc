@@ -20,7 +20,7 @@ use crate::rust::hir::{
 };
 use crate::rust::sema::const_eval::ConstVal;
 use crate::rust::span::Span;
-use crate::rust::types::{FileId, TY_NEVER, TY_U32, TY_UNIT, TypeId, TypeKind};
+use crate::rust::types::{TY_NEVER, TY_U32, TY_UNIT, TypeId, TypeKind};
 
 use super::Sema;
 
@@ -31,7 +31,7 @@ struct TrackCallerCtx {
     caller_fn: FnId,
     swap_fn: FnId,
     get_fn: FnId,
-    loc_cache: HashMap<(FileId, u32, u32), GlobalId>,
+    loc_cache: HashMap<u32, GlobalId>,
 }
 
 impl Sema {
@@ -76,28 +76,19 @@ impl Sema {
                 continue;
             }
             let caller_is_tc = self.track_caller_fns.contains(&f.id);
-            let fn_file = f.file;
-            self.rewrite_tc_block(&mut ctx, caller_is_tc, fn_file, &mut f.locals, &mut f.body);
+            self.rewrite_tc_block(&mut ctx, caller_is_tc, &mut f.locals, &mut f.body);
         }
     }
 
-    fn intern_location_global(
-        &mut self,
-        ctx: &mut TrackCallerCtx,
-        file: FileId,
-        span: Span,
-    ) -> GlobalId {
-        let (file_path, line, col) = if let Some(sf) = self.files.get(file.0 as usize) {
-            let lc = sf.line_map.line_col(span.start);
-            (sf.path.as_str(), lc.line, lc.col)
-        } else {
-            ("<unknown>", 0, 0)
-        };
-        let key = (file, line, col);
+    fn intern_location_global(&mut self, ctx: &mut TrackCallerCtx, span: Span) -> GlobalId {
+        let key = span.start;
         if let Some(&gid) = ctx.loc_cache.get(&key) {
             return gid;
         }
-        let file_path = String::from(file_path);
+        let (file_path, line, col) = match self.sources.location(span) {
+            Some((source, line, col)) => (source.name.clone(), line, col),
+            None => (String::from("<unknown>"), 0, 0),
+        };
         let st = match self.types.get(ctx.loc_ty).clone() {
             TypeKind::Struct(st) => st,
             _ => unreachable!("core::panic::Location must be a struct"),
@@ -140,7 +131,6 @@ impl Sema {
             is_used: false,
             link_section: None,
             init: HirGlobalInit::Bytes { bytes, relocs },
-            file,
             span,
         });
         ctx.loc_cache.insert(key, gid);
@@ -151,23 +141,22 @@ impl Sema {
         &mut self,
         ctx: &mut TrackCallerCtx,
         caller_is_tc: bool,
-        fn_file: FileId,
         locals: &mut Vec<HirLocal>,
         block: &mut HirBlock,
     ) {
         for st in &mut block.stmts {
             match st {
                 HirStmt::Let { init: Some(e), .. } => {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, e);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, e);
                 }
                 HirStmt::Expr { expr: e, .. } => {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, e);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, e);
                 }
                 HirStmt::Let { init: None, .. } | HirStmt::StorageDead { .. } => {}
             }
         }
         if let Some(tail) = &mut block.tail {
-            self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, tail);
+            self.rewrite_tc_expr(ctx, caller_is_tc, locals, tail);
         }
     }
 
@@ -175,7 +164,6 @@ impl Sema {
         &mut self,
         ctx: &mut TrackCallerCtx,
         caller_is_tc: bool,
-        fn_file: FileId,
         locals: &mut Vec<HirLocal>,
         expr: &mut HirExpr,
     ) {
@@ -198,31 +186,31 @@ impl Sema {
             | HirExprKind::Continue { .. }
             | HirExprKind::NakedAsm(_) => {}
             HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
-                self.rewrite_tc_block(ctx, caller_is_tc, fn_file, locals, block);
+                self.rewrite_tc_block(ctx, caller_is_tc, locals, block);
             }
             HirExprKind::If {
                 cond,
                 then_blk,
                 else_expr,
             } => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, cond);
-                self.rewrite_tc_block(ctx, caller_is_tc, fn_file, locals, then_blk);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, cond);
+                self.rewrite_tc_block(ctx, caller_is_tc, locals, then_blk);
                 if let Some(ee) = else_expr {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, ee);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, ee);
                 }
             }
             HirExprKind::Match(m) => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut m.scrutinee);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut m.scrutinee);
                 for arm in &mut m.arms {
                     if let Some(g) = &mut arm.guard {
-                        self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, g);
+                        self.rewrite_tc_expr(ctx, caller_is_tc, locals, g);
                     }
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut arm.body);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut arm.body);
                 }
             }
             HirExprKind::Break { value, .. } | HirExprKind::Return { value } => {
                 if let Some(v) = value {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, v);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, v);
                 }
             }
             HirExprKind::Unary { expr: inner, .. }
@@ -240,10 +228,10 @@ impl Sema {
             | HirExprKind::DropBoxDyn { ptr: inner, .. }
             | HirExprKind::SliceLen(inner)
             | HirExprKind::SlicePtr(inner) => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, inner);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, inner);
             }
             HirExprKind::Await(aw) => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut aw.into_fut);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut aw.into_fut);
             }
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::Assign { lhs, rhs }
@@ -256,113 +244,113 @@ impl Sema {
             | HirExprKind::PtrWrite {
                 dst: lhs, val: rhs, ..
             } => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, lhs);
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, rhs);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, lhs);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, rhs);
             }
             HirExprKind::AssertEq(ae) => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut ae.lhs);
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut ae.rhs);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut ae.lhs);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut ae.rhs);
             }
             HirExprKind::BuiltinInt { lhs, rhs, .. }
             | HirExprKind::BuiltinFloat { lhs, rhs, .. } => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, lhs);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, lhs);
                 if let Some(r) = rhs {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, r);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, r);
                 }
             }
             HirExprKind::Slice {
                 base, start, end, ..
             } => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, base);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, base);
                 if let Some(s) = start {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, s);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, s);
                 }
                 if let Some(e) = end {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, e);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, e);
                 }
             }
             HirExprKind::AtomicOp(ao) => {
                 if let Some(p) = &mut ao.ptr {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, p);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, p);
                 }
                 if let Some(v) = &mut ao.val {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, v);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, v);
                 }
                 if let Some(v2) = &mut ao.val2 {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, v2);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, v2);
                 }
             }
             HirExprKind::CallExtern { args, .. }
             | HirExprKind::TupleInit(args)
             | HirExprKind::ArrayInit(args) => {
                 for a in args {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, a);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, a);
                 }
             }
             HirExprKind::FormatPrint(fp) => {
                 for a in &mut fp.args {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, a);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, a);
                 }
             }
             HirExprKind::Panic(p) => {
                 for a in &mut p.args {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, a);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, a);
                 }
             }
             HirExprKind::StructInit { fields } => {
                 for (_, fe) in fields {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, fe);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, fe);
                 }
             }
             HirExprKind::EnumInit(ei) => {
                 for (_, fe) in &mut ei.fields {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, fe);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, fe);
                 }
             }
             HirExprKind::CallIndirect(ci) => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut ci.callee);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut ci.callee);
                 for a in &mut ci.args {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, a);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, a);
                 }
             }
             HirExprKind::DynMethodCall(dmc) => {
-                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, &mut dmc.receiver);
+                self.rewrite_tc_expr(ctx, caller_is_tc, locals, &mut dmc.receiver);
                 for a in &mut dmc.args {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, a);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, a);
                 }
             }
             HirExprKind::InlineAsm(asm) => {
                 for op in &mut asm.operands {
                     match op {
                         HirAsmOperand::In { expr: e, .. } => {
-                            self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, e);
+                            self.rewrite_tc_expr(ctx, caller_is_tc, locals, e);
                         }
                         HirAsmOperand::Out { place: Some(p), .. } => {
-                            self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, p);
+                            self.rewrite_tc_expr(ctx, caller_is_tc, locals, p);
                         }
                         HirAsmOperand::Out { place: None, .. } => {}
                         HirAsmOperand::InOut {
                             in_expr, out_place, ..
                         } => {
-                            self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, in_expr);
+                            self.rewrite_tc_expr(ctx, caller_is_tc, locals, in_expr);
                             if let Some(p) = out_place {
-                                self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, p);
+                                self.rewrite_tc_expr(ctx, caller_is_tc, locals, p);
                             }
                         }
                     }
                 }
                 for lbl in &mut asm.labels {
-                    self.rewrite_tc_block(ctx, caller_is_tc, fn_file, locals, lbl);
+                    self.rewrite_tc_block(ctx, caller_is_tc, locals, lbl);
                 }
             }
             HirExprKind::CallDirect { callee, args } => {
                 let callee_id = *callee;
                 for a in args.iter_mut() {
-                    self.rewrite_tc_expr(ctx, caller_is_tc, fn_file, locals, a);
+                    self.rewrite_tc_expr(ctx, caller_is_tc, locals, a);
                 }
                 let span = expr.span;
                 if callee_id == ctx.caller_fn && args.is_empty() {
-                    let gid = self.intern_location_global(ctx, fn_file, span);
+                    let gid = self.intern_location_global(ctx, span);
                     let loc_ref = HirExpr {
                         kind: HirExprKind::Unary {
                             op: UnaryOp::AddrOf,
@@ -386,7 +374,7 @@ impl Sema {
                     return;
                 }
                 if !caller_is_tc && self.track_caller_fns.contains(&callee_id) {
-                    let gid = self.intern_location_global(ctx, fn_file, span);
+                    let gid = self.intern_location_global(ctx, span);
                     let orig_args = core::mem::take(args);
                     let ret_ty = expr.ty;
                     let mut stmts = Vec::with_capacity(orig_args.len() + 3);

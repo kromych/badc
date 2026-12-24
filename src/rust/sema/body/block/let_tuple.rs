@@ -308,7 +308,7 @@ impl<'a> BodyChecker<'a> {
                     {
                         self.quick_infer_expr_ty(receiver).and_then(|rty_raw| {
                             let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
-                            let (_, imp_subst, fdecl, _, fn_mod, _) =
+                            let (_, imp_subst, fdecl, _, fn_mod) =
                                 self.sema.find_generic_impl_method(rty, method)?;
                             if fdecl.generics.is_empty() || fdecl.params.len() != args.len() + 1 {
                                 return None;
@@ -951,7 +951,7 @@ impl<'a> BodyChecker<'a> {
                                                         .types
                                                         .deref_inner(raw_rty)
                                                         .unwrap_or(raw_rty);
-                                                    if let Some((_, _, fdecl, _, fn_mod, _)) = self
+                                                    if let Some((_, _, fdecl, _, fn_mod)) = self
                                                         .sema
                                                         .find_generic_impl_method(rty, method)
                                                         && let Some(ret_te) = &fdecl.ret

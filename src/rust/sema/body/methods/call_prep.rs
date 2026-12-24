@@ -110,7 +110,7 @@ impl<'a> BodyChecker<'a> {
                     d.resolved_ty = Some(real_vec_ty);
                     d.resolved_init = Some(real_init);
                 }
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod)) =
                     self.sema.find_generic_impl_method(real_vec_ty, method)
                 {
                     let margs = self
@@ -126,7 +126,6 @@ impl<'a> BodyChecker<'a> {
                         },
                         margs,
                         imp_mod,
-                        imp_file,
                         Some(real_vec_ty),
                         &fdecl,
                         &fattrs,
@@ -906,7 +905,7 @@ impl<'a> BodyChecker<'a> {
             let probe_info = self
                 .sema
                 .find_generic_impl_method(base_self_ty, "probe")
-                .and_then(|(_, imp_subst, fdecl, _, imp_mod, _)| {
+                .and_then(|(_, imp_subst, fdecl, _, imp_mod)| {
                     if fdecl.generics.len() != 2 {
                         return None;
                     }
@@ -1437,7 +1436,7 @@ impl<'a> BodyChecker<'a> {
                 ) {
                     let hrecv = self.check_expr(receiver, Some(cand_ty))?;
                     let fid_opt = self.sema.get_inherent_method(hrecv.ty, method).or_else(|| {
-                        let (gi_idx, imp_subst, fdecl, fattrs, fn_mod, fn_file) =
+                        let (gi_idx, imp_subst, fdecl, fattrs, fn_mod) =
                             self.sema.find_generic_impl_method(hrecv.ty, method)?;
                         let mono_args: Vec<MonoArg> = self.sema.generic_impls[gi_idx]
                             .block
@@ -1466,7 +1465,6 @@ impl<'a> BodyChecker<'a> {
                                 },
                                 mono_args,
                                 fn_mod,
-                                fn_file,
                                 Some(hrecv.ty),
                                 &fdecl,
                                 &fattrs,

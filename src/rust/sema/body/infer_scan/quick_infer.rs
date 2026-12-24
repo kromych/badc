@@ -1273,7 +1273,7 @@ impl<'a> BodyChecker<'a> {
                         .sema
                         .find_generic_impl_method(rty, mm)
                         .or_else(|| self.sema.find_trait_impl_method(rty, mm, None))
-                        .map(|(_, sub, fdecl, _, fmod, _)| (sub, fdecl, fmod));
+                        .map(|(_, sub, fdecl, _, fmod)| (sub, fdecl, fmod));
                     if let Some((imp_subst, fdecl, fmod)) = method_tpl
                         && let Some(TypeExpr {
                             kind: TypeExprKind::ImplTrait(__it),

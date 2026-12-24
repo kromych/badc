@@ -49,7 +49,6 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
             span: Span::DUMMY,
         },
         async_meta: None,
-        file: FileId(0),
         span: Span::DUMMY,
     };
     let mut ir = FnIrGen {

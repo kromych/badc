@@ -284,6 +284,8 @@ pub enum Vis {
 pub struct Item {
     pub attrs: Vec<Attr>,
     pub vis: Vis,
+    /// The `default` qualifier of a specializable impl or impl item.
+    pub is_default: bool,
     pub kind: ItemKind,
     pub span: Span,
     /// The items that blocks in this one declare.
@@ -296,6 +298,7 @@ impl Item {
         Self {
             attrs: Vec::new(),
             vis: Vis::Private,
+            is_default: false,
             kind,
             span,
             blocks: ThinVec::new(),
@@ -394,8 +397,27 @@ pub enum UseTree {
     Group(Vec<UseTree>),
 }
 
+/// The function traits. A closure of one kind is also of those after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FnKind {
+    Fn,
+    FnMut,
+    FnOnce,
+}
+
+impl FnKind {
+    pub fn trait_name(self) -> &'static str {
+        match self {
+            FnKind::Fn => "Fn",
+            FnKind::FnMut => "FnMut",
+            FnKind::FnOnce => "FnOnce",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FnBound {
+    pub kind: FnKind,
     pub params: Vec<TypeExpr>,
     pub ret: Option<Box<TypeExpr>>,
     pub is_async: bool,
@@ -600,8 +622,10 @@ pub struct TraitDecl {
     pub generics: Vec<GenericParam>,
     pub supertraits: Vec<Vec<String>>,
     pub supertrait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
-    pub supertrait_assocs: Vec<(String, TypeExpr)>,
+    pub supertrait_assocs: Vec<(Vec<String>, String, TypeExpr)>,
     pub supertrait_fn_bound: Option<FnBound>,
+    /// The where clause, without the bounds of parameters and of `Self`.
+    pub where_bounds: WhereBounds,
     pub items: Vec<TraitItem>,
     pub is_alias: bool,
     pub is_auto: bool,
@@ -614,7 +638,9 @@ pub enum TraitItem {
     Type {
         name: String,
         generics: Vec<GenericParam>,
+        fn_bound: Option<Box<FnBound>>,
         trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
+        assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
         default: Option<TypeExpr>,
         span: Span,
     },
@@ -646,6 +672,16 @@ pub struct TypeExpr {
 }
 
 impl TypeExpr {
+    pub fn ident(name: &str, span: Span) -> Self {
+        Self {
+            kind: TypeExprKind::Path {
+                segs: alloc::vec![String::from(name)],
+                args: ThinVec::new(),
+            },
+            span,
+        }
+    }
+
     /// The name that is the whole type.
     pub fn as_ident(&self) -> Option<&str> {
         match &self.kind {
@@ -698,6 +734,62 @@ pub struct ImplTraitTypeExpr {
     pub bounds: Vec<Vec<String>>,
     pub bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
+    /// The bounds of its associated types, `impl Trait<Item: Bound>`. They name the type
+    /// itself by [`OPAQUE_SELF`].
+    pub where_bounds: WhereBounds,
+}
+
+/// The path segment by which the bounds of an `impl Trait` type name that type.
+pub const OPAQUE_SELF: &str = "impl";
+
+/// The bounds that a where clause puts on types other than a parameter.
+#[derive(Debug, Clone, Default)]
+pub struct WhereBounds {
+    /// `Type: Trait<Name = Bound>`.
+    pub assocs: Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
+    /// `Type: Trait<Args>`.
+    pub traits: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
+}
+
+impl WhereBounds {
+    pub fn is_empty(&self) -> bool {
+        self.assocs.is_empty() && self.traits.is_empty()
+    }
+
+    /// Adds the bounds of `ty` that [`Bounds`] lists.
+    pub fn add(&mut self, ty: &TypeExpr, bounds: Bounds) {
+        if let Some(fb) = bounds.fn_bound {
+            let sig = TypeExpr {
+                kind: TypeExprKind::ImplFn(Box::new(fb)),
+                span: ty.span,
+            };
+            let path = alloc::vec![String::from("__fn_bound")];
+            self.traits
+                .push((ty.clone(), path, alloc::vec![GenericArg::Type(sig)]));
+        }
+        for path in bounds.traits {
+            if !bounds.trait_args.iter().any(|(p, _)| *p == path) {
+                self.traits.push((ty.clone(), path, Vec::new()));
+            }
+        }
+        for (path, args) in bounds.trait_args {
+            self.traits.push((ty.clone(), path, args));
+        }
+        for (path, name, bound) in bounds.assocs {
+            self.assocs.push((ty.clone(), path, name, bound));
+        }
+    }
+}
+
+/// The bounds after `:` or `impl`.
+#[derive(Debug, Clone, Default)]
+pub struct Bounds {
+    pub fn_bound: Option<FnBound>,
+    /// Every trait, with and without arguments.
+    pub traits: Vec<Vec<String>>,
+    /// The traits with arguments.
+    pub trait_args: Vec<(Vec<String>, Vec<GenericArg>)>,
+    pub assocs: Vec<(Vec<String>, String, TypeExpr)>,
 }
 
 #[derive(Debug, Clone)]

@@ -131,6 +131,12 @@ impl Sema {
                         if matches!(s.kind, StructKind::Unit) {
                             self.unit_struct_tys.insert(ty_id);
                         }
+                        let vis = match &s.kind {
+                            StructKind::Unit => Vec::new(),
+                            StructKind::Tuple(fs) => fs.iter().map(|f| f.vis).collect(),
+                            StructKind::Named(fs) => fs.iter().map(|f| f.vis).collect(),
+                        };
+                        self.field_vis.insert(ty_id, (mod_id, vis));
                         self.pending_structs.push(PendingStruct {
                             mod_id,
                             ty_id,
@@ -177,6 +183,8 @@ impl Sema {
                         } else {
                             self.modules[mod_id].private_types.remove(&u.name);
                         }
+                        let vis = u.fields.iter().map(|f| f.vis).collect();
+                        self.field_vis.insert(ty_id, (mod_id, vis));
                         self.pending_unions.push(PendingUnion {
                             mod_id,
                             ty_id,
@@ -801,6 +809,14 @@ impl Sema {
         if f.is_const {
             self.const_fns
                 .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
+        }
+        if f.ret.as_ref().is_some_and(type_expr_has_impl_trait) {
+            let head = FnDecl {
+                body: None,
+                ..f.clone()
+            };
+            self.rpit_decls
+                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(head)));
         }
         self.pending_fns.push(PendingFn {
             mod_id,

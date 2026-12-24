@@ -196,7 +196,7 @@ impl<'a> Parser<'a> {
             }
             self.no_bare_plus_type = prev_no_plus;
             if self.eat(&TokenKind::Plus) {
-                let _ = self.parse_bounds()?;
+                let _ = self.parse_bounds(&first)?;
             }
             let end = self.expect(&TokenKind::RParen)?;
             return Ok(TypeExpr {
@@ -365,20 +365,24 @@ impl<'a> Parser<'a> {
 
         // `impl Fn(...) [-> Ret]` or general `impl Trait + ...`.
         if self.eat_kw(Kw::Impl) {
-            let (fb, trait_bounds, trait_bound_args, assoc_bounds) = self.parse_bounds()?;
+            let outer = core::mem::take(&mut self.implied_bounds);
+            let bounds = self.parse_bounds(&TypeExpr::ident(OPAQUE_SELF, start));
+            let where_bounds = core::mem::replace(&mut self.implied_bounds, outer);
+            let bounds = bounds?;
             let end = self.tokens[self.pos.saturating_sub(1)].span;
-            if let Some(bound) = fb {
+            if let Some(bound) = bounds.fn_bound {
                 return Ok(TypeExpr {
                     kind: TypeExprKind::ImplFn(Box::new(bound)),
                     span: start.merge(end),
                 });
             }
-            if !trait_bounds.is_empty() {
+            if !bounds.traits.is_empty() {
                 return Ok(TypeExpr {
                     kind: TypeExprKind::ImplTrait(Box::new(ImplTraitTypeExpr {
-                        bounds: trait_bounds,
-                        bound_args: trait_bound_args,
-                        assoc_bounds,
+                        bounds: bounds.traits,
+                        bound_args: bounds.trait_args,
+                        assoc_bounds: bounds.assocs,
+                        where_bounds,
                     })),
                     span: start.merge(end),
                 });
@@ -404,17 +408,7 @@ impl<'a> Parser<'a> {
             )
         {
             self.bump();
-            let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
-            let end = self.tokens[self.pos.saturating_sub(1)].span;
-            return Ok(TypeExpr {
-                kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
-                    path,
-                    args,
-                    assoc_bindings,
-                    fn_bound,
-                })),
-                span: start.merge(end),
-            });
+            return self.parse_dyn_bounds(start);
         }
 
         // Named path or macro invocation in type position.
@@ -431,17 +425,7 @@ impl<'a> Parser<'a> {
             {
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Fn() + Send + Sync`.
                 self.pos = save_start;
-                let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
-                let end = self.tokens[self.pos.saturating_sub(1)].span;
-                return Ok(TypeExpr {
-                    kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
-                        path,
-                        args,
-                        assoc_bindings,
-                        fn_bound,
-                    })),
-                    span: start.merge(end),
-                });
+                return self.parse_dyn_bounds(start);
             }
             if self.at(&TokenKind::Bang) {
                 self.bump();
@@ -506,7 +490,7 @@ impl<'a> Parser<'a> {
                 if self.at(&TokenKind::Lt) || (!self.in_cast_type && self.at(&TokenKind::Shl)) {
                     let prev_cast = self.in_cast_type;
                     self.in_cast_type = false;
-                    let a = self.parse_type_generic_args_with_assoc();
+                    let a = self.parse_path_args_with_assoc();
                     self.in_cast_type = prev_cast;
                     let a = a?;
                     let end = self.tokens[self.pos.saturating_sub(1)].span;
@@ -530,17 +514,7 @@ impl<'a> Parser<'a> {
             {
                 // Bare Edition 2015/2018 trait object without `dyn`: e.g. `Box<Any + 'static>`.
                 self.pos = save_start;
-                let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
-                let end = self.tokens[self.pos.saturating_sub(1)].span;
-                return Ok(TypeExpr {
-                    kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
-                        path,
-                        args,
-                        assoc_bindings,
-                        fn_bound,
-                    })),
-                    span: start.merge(end),
-                });
+                return self.parse_dyn_bounds(start);
             }
             if !assoc_bindings.is_empty() && !self.at(&TokenKind::ColonColon) {
                 // Bare Edition 2015/2018 trait object with associated type bindings
@@ -673,14 +647,11 @@ impl<'a> Parser<'a> {
                 })));
             } else {
                 let (name, mut end) = self.expect_ident()?;
-                let (fn_bound, trait_bounds, trait_bound_args, assoc_bounds) =
-                    if self.eat(&TokenKind::Colon) {
-                        let b = self.parse_bounds()?;
-                        end = self.tokens[self.pos.saturating_sub(1)].span;
-                        b
-                    } else {
-                        (None, Vec::new(), Vec::new(), Vec::new())
-                    };
+                let mut bounds = Bounds::default();
+                if self.eat(&TokenKind::Colon) {
+                    bounds = self.parse_bounds(&TypeExpr::ident(&name, end))?;
+                    end = self.tokens[self.pos.saturating_sub(1)].span;
+                }
                 let default = if self.eat(&TokenKind::Eq) {
                     let t = self.parse_type()?;
                     end = t.span;
@@ -690,10 +661,10 @@ impl<'a> Parser<'a> {
                 };
                 params.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name,
-                    fn_bound,
-                    trait_bounds,
-                    trait_bound_args,
-                    assoc_bounds,
+                    fn_bound: bounds.fn_bound,
+                    trait_bounds: bounds.traits,
+                    trait_bound_args: bounds.trait_args,
+                    assoc_bounds: bounds.assocs,
                     default,
                     span: pstart.merge(end),
                 })));
@@ -706,238 +677,127 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
-    #[allow(clippy::type_complexity)]
+    /// Parses an optional where clause. The bounds of a parameter in `generics` join it. The
+    /// others are returned, with those that the bounds of associated types written before imply.
     pub(crate) fn parse_where_clause(
         &mut self,
         generics: &mut [GenericParam],
-    ) -> Result<
-        (
-            Vec<(TypeExpr, Vec<String>, String, TypeExpr)>,
-            Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)>,
-        ),
-        RustError,
-    > {
-        let mut extra_assoc_bounds = Vec::new();
-        let mut extra_trait_bounds = Vec::new();
-        if !self.eat_kw(Kw::Where) {
-            return Ok((extra_assoc_bounds, extra_trait_bounds));
-        }
-        while !self.at(&TokenKind::LBrace)
-            && !self.at(&TokenKind::Semi)
-            && !self.at(&TokenKind::Eq)
-            && !self.at_eof()
-        {
-            if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
-                self.expect(&TokenKind::Colon)?;
-                let _ = self.parse_bounds()?;
-            } else {
-                if self.at_kw(Kw::For) && self.peek(1).kind == TokenKind::Lt {
+    ) -> Result<WhereBounds, RustError> {
+        if self.eat_kw(Kw::Where) {
+            while !self.at(&TokenKind::LBrace)
+                && !self.at(&TokenKind::Semi)
+                && !self.at(&TokenKind::Eq)
+                && !self.at_eof()
+            {
+                if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
                     self.bump();
-                    let _ = self.parse_generic_params()?;
-                }
-                let ty = self.parse_type()?;
-                self.expect(&TokenKind::Colon)?;
-                let (fb, tbounds, tbargs, abounds) = self.parse_bounds()?;
-                let mut matched_param = false;
-                if let TypeExprKind::Path { segs, args } = &ty.kind
-                    && segs.len() == 1
-                    && args.is_empty()
-                {
-                    for gp in generics.iter_mut() {
-                        if let GenericParam::Type(__tp) = gp
-                            && let TypeGenericParam {
-                                name,
-                                fn_bound,
-                                trait_bounds,
-                                trait_bound_args,
-                                assoc_bounds,
-                                ..
-                            } = __tp.as_mut()
-                            && *name == segs[0]
-                        {
-                            matched_param = true;
-                            if let Some(bound) = &fb
-                                && fn_bound.is_none()
-                            {
-                                *fn_bound = Some(bound.clone());
-                            }
-                            trait_bounds.extend(tbounds.iter().cloned());
-                            trait_bound_args.extend(tbargs.iter().cloned());
-                            assoc_bounds.extend(abounds.iter().cloned());
-                        }
-                    }
-                }
-                if !matched_param {
-                    if let Some(bound) = fb {
-                        extra_trait_bounds.push((
-                            ty.clone(),
-                            vec![String::from("__fn_bound")],
-                            vec![GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::ImplFn(Box::new(bound)),
-                                span: ty.span,
-                            })],
-                        ));
-                    }
-                    for (tpath, aname, ate) in abounds {
-                        extra_assoc_bounds.push((ty.clone(), tpath, aname, ate));
-                    }
-                    for (tpath, targs) in tbargs {
-                        extra_trait_bounds.push((ty.clone(), tpath, targs));
-                    }
-                    for tpath in tbounds {
-                        if !extra_trait_bounds
-                            .iter()
-                            .any(|(lhs, tp, _)| *tp == tpath && lhs.span == ty.span)
-                        {
-                            extra_trait_bounds.push((ty.clone(), tpath, Vec::new()));
-                        }
-                    }
-                }
-            }
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
-        Ok((extra_assoc_bounds, extra_trait_bounds))
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn parse_dyn_trait_bounds(
-        &mut self,
-    ) -> Result<
-        (
-            Vec<String>,
-            Vec<GenericArg>,
-            Vec<(String, TypeExpr)>,
-            Option<FnBound>,
-        ),
-        RustError,
-    > {
-        let mut principal: Option<(Vec<String>, Vec<GenericArg>, Vec<(String, TypeExpr)>)> = None;
-        let mut fallback: Option<(Vec<String>, Vec<GenericArg>, Vec<(String, TypeExpr)>)> = None;
-        let mut found_fn: Option<(Vec<String>, FnBound)> = None;
-        loop {
-            if self.at_kw(Kw::For) && self.peek(1).kind == TokenKind::Lt {
-                self.bump();
-                let _ = self.parse_generic_params()?;
-            }
-            if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
-            } else if self.eat_kw(Kw::Use) {
-                if self.at_opening_angle() {
-                    let _ = self.parse_type_generic_args()?;
-                }
-            } else {
-                let in_parens = self.eat(&TokenKind::LParen);
-                let is_maybe = self.eat(&TokenKind::Question);
-                if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
-                    let bty = self.parse_type()?;
-                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-                    if in_parens {
-                        self.expect(&TokenKind::RParen)?;
-                    }
-                    if !is_maybe
-                        && let TypeExprKind::Path { segs, args } = bty.kind
-                        && principal.is_none()
-                    {
-                        principal = Some((segs, args.into_vec(), Vec::new()));
-                    }
-                    if !self.eat(&TokenKind::Plus) {
-                        break;
-                    }
-                    continue;
-                }
-                if !self.is_path_start() {
-                    if in_parens {
-                        self.expect(&TokenKind::RParen)?;
-                    }
-                    break;
-                }
-                let (segs, _) = self.parse_simple_path()?;
-                if let Some(last) = segs.last()
-                    && matches!(
-                        last.as_str(),
-                        "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
-                    )
-                    && (self.eat(&TokenKind::LParen)
-                        || (self.at(&TokenKind::ColonColon)
-                            && matches!(self.peek(1).kind, TokenKind::LParen)
-                            && {
-                                self.bump();
-                                self.bump();
-                                true
-                            }))
-                {
-                    let mut params = Vec::new();
-                    while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                        params.push(self.parse_type()?);
-                        if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::Colon)?;
+                    while matches!(self.cur().kind, TokenKind::Lifetime(_)) {
+                        self.bump();
+                        if !self.eat(&TokenKind::Plus) {
                             break;
                         }
                     }
-                    self.expect(&TokenKind::RParen)?;
-                    let ret = if self.eat(&TokenKind::Arrow) {
-                        Some(Box::new(self.parse_type_no_bare_plus()?))
-                    } else {
-                        None
-                    };
-                    if found_fn.is_none() {
-                        let is_async = last.starts_with("Async");
-                        found_fn = Some((
-                            segs,
-                            FnBound {
-                                params,
-                                ret,
-                                is_async,
-                            },
-                        ));
-                    }
                 } else {
-                    let (args, assocs) = if self.at_opening_angle() {
-                        self.parse_type_generic_args_with_assoc()?
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
-                    if !is_maybe {
-                        let is_auto = segs.last().is_some_and(|s| {
-                            matches!(s.as_str(), "Send" | "Sync" | "Unpin" | "Sized")
-                        });
-                        if !is_auto && principal.is_none() {
-                            principal = Some((segs, args, assocs));
-                        } else if fallback.is_none() {
-                            fallback = Some((segs, args, assocs));
+                    if self.at_kw(Kw::For) && self.peek(1).kind == TokenKind::Lt {
+                        self.bump();
+                        let _ = self.parse_generic_params()?;
+                    }
+                    let ty = self.parse_type()?;
+                    self.expect(&TokenKind::Colon)?;
+                    let bounds = self.parse_bounds(&ty)?;
+                    let param = generics.iter_mut().find_map(|gp| match gp {
+                        GenericParam::Type(tp) if ty.as_ident() == Some(&tp.name) => Some(tp),
+                        _ => None,
+                    });
+                    match param {
+                        Some(tp) => {
+                            if tp.fn_bound.is_none() {
+                                tp.fn_bound = bounds.fn_bound;
+                            }
+                            tp.trait_bounds.extend(bounds.traits);
+                            tp.trait_bound_args.extend(bounds.trait_args);
+                            tp.assoc_bounds.extend(bounds.assocs);
                         }
+                        None => self.implied_bounds.add(&ty, bounds),
                     }
                 }
-                if in_parens {
-                    self.expect(&TokenKind::RParen)?;
+                if !self.eat(&TokenKind::Comma) {
+                    break;
                 }
             }
-            if !self.eat(&TokenKind::Plus) {
-                break;
-            }
         }
-        if let Some((path, fb)) = found_fn {
-            return Ok((path, Vec::new(), Vec::new(), Some(fb)));
-        }
-        let (path, args, assocs) = principal
-            .or(fallback)
-            .unwrap_or_else(|| (vec![String::from("Any")], Vec::new(), Vec::new()));
-        Ok((path, args, assocs, None))
+        Ok(core::mem::take(&mut self.implied_bounds))
     }
 
-    pub(crate) fn parse_type_generic_args_with_assoc(
+    /// Parses the bounds of a trait object. Its principal trait is the one that is not an auto
+    /// trait.
+    fn parse_dyn_bounds(&mut self, start: Span) -> Result<TypeExpr, RustError> {
+        let outer = core::mem::take(&mut self.implied_bounds);
+        let bounds = self.parse_bounds(&TypeExpr::ident(OPAQUE_SELF, start));
+        self.implied_bounds = outer;
+        let Bounds {
+            fn_bound,
+            traits,
+            trait_args,
+            assocs,
+        } = bounds?;
+        let end = self.tokens[self.pos.saturating_sub(1)].span;
+        let is_auto = |p: &[String]| {
+            let name = p.last().map(String::as_str);
+            matches!(name, Some("Send" | "Sync" | "Unpin" | "Sized" | "?Sized"))
+        };
+        let dyn_ty = match fn_bound {
+            Some(fb) => DynTraitTypeExpr {
+                path: vec![String::from(fb.kind.trait_name())],
+                args: Vec::new(),
+                assoc_bindings: Vec::new(),
+                fn_bound: Some(fb),
+            },
+            None => {
+                let principal = traits.iter().find(|p| !is_auto(p)).or(traits.first());
+                let Some(path) = principal.cloned() else {
+                    return Err(RustError::new(
+                        Phase::Parse,
+                        start.merge(end),
+                        "at least one trait is required for an object type",
+                    ));
+                };
+                let of_path = |p: &Vec<String>| *p == path;
+                let args = trait_args.into_iter().find(|(p, _)| of_path(p));
+                let assocs = assocs.into_iter().filter(|(p, ..)| of_path(p));
+                DynTraitTypeExpr {
+                    args: args.map(|(_, a)| a).unwrap_or_default(),
+                    assoc_bindings: assocs.map(|(_, name, ty)| (name, ty)).collect(),
+                    path,
+                    fn_bound: None,
+                }
+            }
+        };
+        Ok(TypeExpr {
+            kind: TypeExprKind::DynTrait(Box::new(dyn_ty)),
+            span: start.merge(end),
+        })
+    }
+
+    /// Parses `<Args, Name = Type, Name: Bounds>` of the trait `path` in a bound of `subject`.
+    /// The bounds of an associated type are those of `<subject as path<Args>>::Name`.
+    fn parse_trait_args(
         &mut self,
+        subject: &TypeExpr,
+        path: &[String],
     ) -> Result<GenericArgList, RustError> {
-        let prev_no_plus = self.no_bare_plus_type;
-        self.no_bare_plus_type = false;
-        let res = self.parse_type_generic_args_with_assoc_inner();
+        let prev_no_plus = core::mem::replace(&mut self.no_bare_plus_type, false);
+        let res = self.parse_trait_args_inner(subject, path);
         self.no_bare_plus_type = prev_no_plus;
         res
     }
 
-    fn parse_type_generic_args_with_assoc_inner(&mut self) -> Result<GenericArgList, RustError> {
+    fn parse_trait_args_inner(
+        &mut self,
+        subject: &TypeExpr,
+        path: &[String],
+    ) -> Result<GenericArgList, RustError> {
         if !self.eat_opening_angle() {
             self.expect(&TokenKind::Lt)?;
         }
@@ -946,29 +806,6 @@ impl<'a> Parser<'a> {
         while !self.at(&TokenKind::Gt) && !self.at(&TokenKind::Shr) && !self.at_eof() {
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
                 self.bump();
-            } else if let TokenKind::Ident(aname) = self.cur().kind.clone()
-                && self.peek(1).kind == TokenKind::Eq
-            {
-                self.bump();
-                self.bump();
-                let aty = self.parse_type()?;
-                assocs.push((aname, aty));
-            } else if let TokenKind::Ident(aname) = self.cur().kind.clone()
-                && self.peek(1).kind == TokenKind::Colon
-            {
-                self.bump();
-                self.bump();
-                let (_, _, tbargs, _) = self.parse_bounds()?;
-                for (tpath, targs) in tbargs {
-                    if let Some(tlast) = tpath.last() {
-                        if let Some(GenericArg::Type(a0)) = targs.first() {
-                            assocs.push((format!("{aname}::{tlast}"), a0.clone()));
-                        }
-                        if let Some(GenericArg::Type(a1)) = targs.get(1) {
-                            assocs.push((format!("{aname}::{tlast}::target"), a1.clone()));
-                        }
-                    }
-                }
             } else if matches!(
                 self.cur().kind,
                 TokenKind::LBrace
@@ -979,33 +816,32 @@ impl<'a> Parser<'a> {
                     | TokenKind::ByteLit(_)
                     | TokenKind::Kw(Kw::True | Kw::False)
             ) {
-                let e = self.parse_const_generic_arg()?;
-                args.push(GenericArg::Const(e));
+                args.push(GenericArg::Const(self.parse_const_generic_arg()?));
             } else {
                 let ty = self.parse_type()?;
-                if let TypeExprKind::Path { ref segs, .. } = ty.kind
-                    && segs.len() == 1
-                    && self.eat(&TokenKind::Eq)
-                {
-                    let aty = self.parse_type()?;
-                    assocs.push((segs[0].clone(), aty));
-                } else if let TypeExprKind::Path { ref segs, .. } = ty.kind
-                    && segs.len() == 1
-                    && self.eat(&TokenKind::Colon)
-                {
-                    let (_, _, tbargs, _) = self.parse_bounds()?;
-                    for (tpath, targs) in tbargs {
-                        if let Some(tlast) = tpath.last() {
-                            if let Some(GenericArg::Type(a0)) = targs.first() {
-                                assocs.push((format!("{}::{tlast}", segs[0]), a0.clone()));
-                            }
-                            if let Some(GenericArg::Type(a1)) = targs.get(1) {
-                                assocs.push((format!("{}::{tlast}::target", segs[0]), a1.clone()));
-                            }
-                        }
+                let assoc = match &ty.kind {
+                    TypeExprKind::Path { segs, .. } if segs.len() == 1 => Some(segs[0].clone()),
+                    _ => None,
+                };
+                match assoc {
+                    Some(name) if self.eat(&TokenKind::Eq) => {
+                        assocs.push((name, self.parse_type()?));
                     }
-                } else {
-                    args.push(GenericArg::Type(ty));
+                    Some(assoc) if self.eat(&TokenKind::Colon) => {
+                        let projection = TypeExpr {
+                            kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                                self_ty: Box::new(subject.clone()),
+                                trait_path: Some(path.to_vec()),
+                                trait_args: args.clone(),
+                                assoc,
+                                args: Vec::new(),
+                            })),
+                            span: ty.span,
+                        };
+                        let bounds = self.parse_bounds(&projection)?;
+                        self.implied_bounds.add(&projection, bounds);
+                    }
+                    _ => args.push(GenericArg::Type(ty)),
                 }
             }
             if !self.eat(&TokenKind::Comma) {
@@ -1016,22 +852,9 @@ impl<'a> Parser<'a> {
         Ok((args, assocs))
     }
 
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn parse_bounds(
-        &mut self,
-    ) -> Result<
-        (
-            Option<FnBound>,
-            Vec<Vec<String>>,
-            Vec<(Vec<String>, Vec<GenericArg>)>,
-            Vec<(Vec<String>, String, TypeExpr)>,
-        ),
-        RustError,
-    > {
-        let mut found_fn: Option<FnBound> = None;
-        let mut traits: Vec<Vec<String>> = Vec::new();
-        let mut trait_args: Vec<(Vec<String>, Vec<GenericArg>)> = Vec::new();
-        let mut assoc_bounds: Vec<(Vec<String>, String, TypeExpr)> = Vec::new();
+    /// Parses the bounds after `subject:`. Those of associated types join the implied ones.
+    pub(crate) fn parse_bounds(&mut self, subject: &TypeExpr) -> Result<Bounds, RustError> {
+        let mut out = Bounds::default();
         loop {
             if self.at_kw(Kw::For) && self.peek(1).kind == TokenKind::Lt {
                 self.bump();
@@ -1043,91 +866,47 @@ impl<'a> Parser<'a> {
                 if self.at_opening_angle() {
                     let _ = self.parse_type_generic_args()?;
                 }
+            } else if self.eat(&TokenKind::LParen) {
+                let sub = self.parse_bounds(subject)?;
+                self.expect(&TokenKind::RParen)?;
+                out.fn_bound = out.fn_bound.or(sub.fn_bound);
+                out.traits.extend(sub.traits);
+                out.trait_args.extend(sub.trait_args);
+                out.assocs.extend(sub.assocs);
             } else {
-                if self.eat(&TokenKind::LParen) {
-                    let (sub_fb, sub_traits, sub_trait_args, sub_assoc_bounds) =
-                        self.parse_bounds()?;
-                    self.expect(&TokenKind::RParen)?;
-                    if found_fn.is_none() {
-                        found_fn = sub_fb;
-                    }
-                    traits.extend(sub_traits);
-                    trait_args.extend(sub_trait_args);
-                    assoc_bounds.extend(sub_assoc_bounds);
-                    if !self.eat(&TokenKind::Plus) {
-                        break;
-                    }
-                    continue;
-                }
                 let is_maybe = self.eat(&TokenKind::Question);
                 if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
                     let bty = self.parse_type()?;
                     self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
                     if !is_maybe && let TypeExprKind::Path { segs, args } = bty.kind {
                         if !args.is_empty() {
-                            trait_args.push((segs.clone(), args.into_vec()));
+                            out.trait_args.push((segs.clone(), args.into_vec()));
                         }
-                        traits.push(segs);
+                        out.traits.push(segs);
                     }
-                    if !self.eat(&TokenKind::Plus) {
-                        break;
-                    }
-                    continue;
-                }
-                if !self.is_path_start() {
+                } else if !self.is_path_start() {
                     break;
-                }
-                let (segs, _) = self.parse_simple_path()?;
-                if let Some(last) = segs.last()
-                    && matches!(
-                        last.as_str(),
-                        "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
-                    )
-                    && (self.eat(&TokenKind::LParen)
-                        || (self.at(&TokenKind::ColonColon)
-                            && matches!(self.peek(1).kind, TokenKind::LParen)
-                            && {
-                                self.bump();
-                                self.bump();
-                                true
-                            }))
-                {
-                    let mut params = Vec::new();
-                    while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                        params.push(self.parse_type()?);
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(&TokenKind::RParen)?;
-                    let ret = if self.eat(&TokenKind::Arrow) {
-                        Some(Box::new(self.parse_type_no_bare_plus()?))
-                    } else {
-                        None
-                    };
-                    if found_fn.is_none() {
-                        found_fn = Some(FnBound {
-                            params,
-                            ret,
-                            is_async: last.starts_with("Async"),
-                        });
-                    }
                 } else {
-                    let (gargs, assocs) = if self.at_opening_angle() {
-                        self.parse_type_generic_args_with_assoc()?
+                    let (segs, _) = self.parse_simple_path()?;
+                    if let Some(bound) = self.parse_fn_bound(&segs)? {
+                        out.fn_bound.get_or_insert(bound);
                     } else {
-                        (Vec::new(), Vec::new())
-                    };
-                    if !is_maybe {
-                        if !gargs.is_empty() {
-                            trait_args.push((segs.clone(), gargs));
+                        let (args, assocs) = if self.at_opening_angle() {
+                            self.parse_trait_args(subject, &segs)?
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
+                        if !is_maybe {
+                            if !args.is_empty() {
+                                out.trait_args.push((segs.clone(), args));
+                            }
+                            for (name, ty) in assocs {
+                                out.assocs.push((segs.clone(), name, ty));
+                            }
+                            out.traits.push(segs);
+                        } else if segs.last().is_some_and(|s| s == "Sized") {
+                            out.traits.push(vec![String::from("?Sized")]);
                         }
-                        for (aname, aty) in assocs {
-                            assoc_bounds.push((segs.clone(), aname, aty));
-                        }
-                        traits.push(segs);
-                    } else if segs.last().map(String::as_str) == Some("Sized") {
-                        traits.push(vec![String::from("?Sized")]);
                     }
                 }
             }
@@ -1135,73 +914,59 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Ok((found_fn, traits, trait_args, assoc_bounds))
+        Ok(out)
     }
 
-    pub(crate) fn parse_type_generic_args(&mut self) -> Result<Vec<GenericArg>, RustError> {
-        let prev_no_plus = self.no_bare_plus_type;
-        self.no_bare_plus_type = false;
-        let res = self.parse_type_generic_args_inner();
-        self.no_bare_plus_type = prev_no_plus;
-        res
-    }
-
-    fn parse_type_generic_args_inner(&mut self) -> Result<Vec<GenericArg>, RustError> {
-        if !self.eat_opening_angle() {
-            self.expect(&TokenKind::Lt)?;
+    /// Parses `(Params) -> Ret` after the path of one of the function traits.
+    fn parse_fn_bound(&mut self, path: &[String]) -> Result<Option<FnBound>, RustError> {
+        let (kind, is_async) = match path.last().map_or("", String::as_str) {
+            "Fn" => (FnKind::Fn, false),
+            "FnMut" => (FnKind::FnMut, false),
+            "FnOnce" => (FnKind::FnOnce, false),
+            "AsyncFn" => (FnKind::Fn, true),
+            "AsyncFnMut" => (FnKind::FnMut, true),
+            "AsyncFnOnce" => (FnKind::FnOnce, true),
+            _ => return Ok(None),
+        };
+        if self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::LParen {
+            self.bump();
         }
-        let mut args = Vec::new();
-        while !self.at(&TokenKind::Gt) && !self.at(&TokenKind::Shr) && !self.at_eof() {
-            if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
-                self.bump();
-            } else if matches!(self.cur().kind, TokenKind::Ident(_))
-                && self.peek(1).kind == TokenKind::Eq
-            {
-                // Associated type binding `Item = Self`, `Output = T`, etc.
-                self.bump();
-                self.bump();
-                let _ = self.parse_type()?;
-            } else if matches!(self.cur().kind, TokenKind::Ident(_))
-                && self.peek(1).kind == TokenKind::Colon
-            {
-                // Associated type bound `Item: Debug`.
-                self.bump();
-                self.bump();
-                let _ = self.parse_bounds()?;
-            } else if matches!(
-                self.cur().kind,
-                TokenKind::LBrace
-                    | TokenKind::FragOpen(FragGroup::Expr)
-                    | TokenKind::IntLit { .. }
-                    | TokenKind::Minus
-                    | TokenKind::CharLit(_)
-                    | TokenKind::ByteLit(_)
-                    | TokenKind::Kw(Kw::True | Kw::False)
-            ) {
-                let e = self.parse_const_generic_arg()?;
-                args.push(GenericArg::Const(e));
-            } else {
-                let t = self.parse_type()?;
-                if let TypeExprKind::Path { ref segs, .. } = t.kind
-                    && segs.len() == 1
-                    && self.eat(&TokenKind::Eq)
-                {
-                    let _ = self.parse_type()?;
-                } else if let TypeExprKind::Path { ref segs, .. } = t.kind
-                    && segs.len() == 1
-                    && self.eat(&TokenKind::Colon)
-                {
-                    let _ = self.parse_bounds()?;
-                } else {
-                    args.push(GenericArg::Type(t));
-                }
-            }
+        if !self.eat(&TokenKind::LParen) {
+            return Ok(None);
+        }
+        let mut params = Vec::new();
+        while !self.at(&TokenKind::RParen) && !self.at_eof() {
+            params.push(self.parse_type()?);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
-        self.expect_closing_angle()?;
-        Ok(args)
+        self.expect(&TokenKind::RParen)?;
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(Box::new(self.parse_type_no_bare_plus()?))
+        } else {
+            None
+        };
+        Ok(Some(FnBound {
+            kind,
+            params,
+            ret,
+            is_async,
+        }))
+    }
+
+    /// Parses the generic arguments of a path that names no trait bound.
+    pub(crate) fn parse_type_generic_args(&mut self) -> Result<Vec<GenericArg>, RustError> {
+        Ok(self.parse_path_args_with_assoc()?.0)
+    }
+
+    /// As [`Self::parse_type_generic_args`], with the associated types that it fixes.
+    pub(crate) fn parse_path_args_with_assoc(&mut self) -> Result<GenericArgList, RustError> {
+        let outer = core::mem::take(&mut self.implied_bounds);
+        let subject = TypeExpr::ident(OPAQUE_SELF, self.cur().span);
+        let res = self.parse_trait_args(&subject, &[]);
+        self.implied_bounds = outer;
+        res
     }
 
     fn parse_const_generic_arg(&mut self) -> Result<Expr, RustError> {

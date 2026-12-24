@@ -1468,6 +1468,7 @@ impl<'a> BodyChecker<'a> {
                                     bounds,
                                     bound_args,
                                     assoc_bounds,
+                                    ..
                                 } = __it.as_ref()
                                 && (!bound_args.is_empty() || !assoc_bounds.is_empty())
                             {

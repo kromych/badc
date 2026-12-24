@@ -2205,7 +2205,7 @@ impl Sema {
                 }
                 let tmod = self.traits[tid].mod_id;
                 let assocs = self.traits[tid].decl.supertrait_assocs.clone();
-                if let Some((_, ate)) = assocs.iter().find(|(n, _)| n == assoc_name) {
+                if let Some((.., ate)) = assocs.iter().find(|(_, n, _)| n == assoc_name) {
                     let subst = self.dyn_trait_subst(&dt);
                     self.push_subst(subst);
                     let res = self.resolve_type(ate, tmod, Some(concrete_ty)).ok();

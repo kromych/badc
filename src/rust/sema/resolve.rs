@@ -141,6 +141,7 @@ impl Sema {
                     bounds,
                     bound_args,
                     assoc_bounds,
+                    ..
                 } = __it.as_ref()
                     && self.allow_tait =>
             {
@@ -289,7 +290,7 @@ impl Sema {
                         }
                     }
                     self.push_subst(subst);
-                    for (aname, ate) in &tr_assocs {
+                    for (_, aname, ate) in &tr_assocs {
                         if !resolved_assocs.iter().any(|(n, _)| n == aname)
                             && let Ok(aty) = self.resolve_type(ate, tr_mod, None)
                         {

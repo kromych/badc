@@ -208,6 +208,7 @@ impl<'a> Parser<'a> {
                     blocks: ThinVec::new(),
                     attrs,
                     vis,
+                    is_default: false,
                     kind: ItemKind::MacroDef(Box::new(def)),
                     span: full_span,
                 }]);
@@ -256,6 +257,7 @@ impl<'a> Parser<'a> {
                     blocks: ThinVec::new(),
                     attrs,
                     vis,
+                    is_default: false,
                     kind: ItemKind::MacroDef(Box::new(def)),
                     span: full_span,
                 }]);
@@ -312,6 +314,7 @@ impl<'a> Parser<'a> {
                             blocks: ThinVec::new(),
                             attrs,
                             vis,
+                            is_default: false,
                             kind: ItemKind::GlobalAsm(Box::new(GlobalAsmDecl {
                                 templates,
                                 operands,
@@ -509,13 +512,26 @@ impl<'a> Parser<'a> {
         vis: Vis,
         start: Span,
     ) -> Result<Item, RustError> {
+        // Specialization: `default` before `impl`, `fn`, `const`, or `type`.
+        let is_default = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "default")
+            && (matches!(
+                self.peek(1).kind,
+                TokenKind::Kw(Kw::Impl | Kw::Unsafe | Kw::Fn | Kw::Const | Kw::Type | Kw::Extern)
+            ) || matches!(&self.peek(1).kind, TokenKind::Ident(s2) if s2 == "async"));
+        if is_default {
+            self.bump();
+        }
         let outer = self.blocks.borrow().len();
         let item = self.parse_item_kind(&attrs, &vis, start);
         let blocks = self.blocks.borrow_mut().split_off(outer);
-        let (kind, span) = item?;
+        let (mut kind, span) = item?;
+        if let ItemKind::Impl(decl) = &mut kind {
+            decl.is_default |= is_default;
+        }
         Ok(Item {
             attrs,
             vis,
+            is_default,
             kind,
             span,
             blocks: blocks.into(),
@@ -528,16 +544,6 @@ impl<'a> Parser<'a> {
         vis: &Vis,
         start: Span,
     ) -> Result<(ItemKind, Span), RustError> {
-        // Specialization (`#![feature(min_specialization)]`): contextual `default` prefix
-        // on `impl`, `fn`, `const`, or `type` items.
-        let is_default_item = matches!(&self.cur().kind, TokenKind::Ident(s) if s == "default")
-            && (matches!(
-                self.peek(1).kind,
-                TokenKind::Kw(Kw::Impl | Kw::Unsafe | Kw::Fn | Kw::Const | Kw::Type | Kw::Extern)
-            ) || matches!(&self.peek(1).kind, TokenKind::Ident(s2) if s2 == "async"));
-        if is_default_item {
-            self.bump();
-        }
         if self.at_kw(Kw::Struct) {
             let decl = self.parse_struct_decl()?;
             let span = start.merge(decl.span);
@@ -622,10 +628,7 @@ impl<'a> Parser<'a> {
             let c1 = self.eat_kw(Kw::Const);
             let _ = self.eat_kw(Kw::Unsafe);
             let c2 = self.eat_kw(Kw::Const);
-            let mut decl = self.parse_impl_block(c1 || c2)?;
-            if is_default_item {
-                decl.is_default = true;
-            }
+            let decl = self.parse_impl_block(c1 || c2)?;
             let span = start.merge(decl.span);
             return Ok((ItemKind::Impl(Box::new(decl)), span));
         }
@@ -828,7 +831,7 @@ impl<'a> Parser<'a> {
                             span: pspan.merge(end),
                         });
                     } else {
-                        let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                        let ty = self.desugar_arg_impl(raw_ty, &mut generics, &mut impl_param_idx);
                         params.push(FnParam::Typed {
                             pat: Pat {
                                 kind: PatKind::Ident {
@@ -878,7 +881,7 @@ impl<'a> Parser<'a> {
                 if let Some(raw_ty) = anon_ty {
                     let end = raw_ty.span;
                     if param_enabled {
-                        let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                        let ty = self.desugar_arg_impl(raw_ty, &mut generics, &mut impl_param_idx);
                         params.push(FnParam::Typed {
                             pat: Pat {
                                 kind: PatKind::Wildcard,
@@ -902,7 +905,7 @@ impl<'a> Parser<'a> {
                     let end = raw_ty.span;
                     if param_enabled {
                         // Desugar argument-position `impl Fn(...)` and `impl Trait` (including inside `&mut impl Write`).
-                        let ty = desugar_arg_impl_trait(raw_ty, &mut generics, &mut impl_param_idx);
+                        let ty = self.desugar_arg_impl(raw_ty, &mut generics, &mut impl_param_idx);
                         params.push(FnParam::Typed {
                             pat,
                             ty,
@@ -921,7 +924,10 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let (where_assoc_bounds, where_trait_bounds) = self.parse_where_clause(&mut generics)?;
+        let WhereBounds {
+            assocs: where_assoc_bounds,
+            traits: where_trait_bounds,
+        } = self.parse_where_clause(&mut generics)?;
         let (body, end) = if is_extern_item || self.at(&TokenKind::Semi) {
             let end = self.expect(&TokenKind::Semi)?;
             (None, end)
@@ -965,6 +971,7 @@ impl<'a> Parser<'a> {
                         String::from("Output"),
                         out_te.clone(),
                     )],
+                    where_bounds: WhereBounds::default(),
                 })),
                 span: start.merge(end),
             });
@@ -1338,6 +1345,7 @@ impl<'a> Parser<'a> {
                         blocks: ThinVec::new(),
                         attrs,
                         vis,
+                        is_default: false,
                         kind: ItemKind::Static(Box::new(sdecl)),
                         span,
                     });
@@ -1351,6 +1359,7 @@ impl<'a> Parser<'a> {
                         blocks: ThinVec::new(),
                         attrs,
                         vis,
+                        is_default: false,
                         kind: ItemKind::Struct(Box::new(StructDecl {
                             name,
                             generics: Vec::new(),
@@ -1368,6 +1377,7 @@ impl<'a> Parser<'a> {
                         blocks: ThinVec::new(),
                         attrs,
                         vis,
+                        is_default: false,
                         kind: ItemKind::Fn(Box::new(fdecl)),
                         span,
                     });
@@ -1381,69 +1391,44 @@ impl<'a> Parser<'a> {
         let start = self.expect_kw(Kw::Trait)?;
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
-        if self.eat(&TokenKind::Eq) {
-            let (supertrait_fn_bound, supertraits, supertrait_bound_args, assoc_bounds) =
-                self.parse_bounds()?;
-            let supertrait_assocs = assoc_bounds
-                .into_iter()
-                .map(|(_, aname, ate)| (aname, ate))
-                .collect();
-            self.parse_where_clause(&mut generics)?;
-            let end = self.expect(&TokenKind::Semi)?;
-            return Ok(TraitDecl {
-                name,
-                generics,
-                supertraits,
-                supertrait_bound_args,
-                supertrait_assocs,
-                supertrait_fn_bound,
-                items: Vec::new(),
-                is_alias: true,
-                is_auto: false,
-                span: start.merge(end),
-            });
+        let is_alias = self.eat(&TokenKind::Eq);
+        let mut supers = Bounds::default();
+        if is_alias || self.eat(&TokenKind::Colon) {
+            supers = self.parse_bounds(&TypeExpr::ident("Self", start))?;
         }
-        let (supertrait_fn_bound, supertraits, supertrait_bound_args, supertrait_assocs) =
-            if self.eat(&TokenKind::Colon) {
-                let (fn_bound, bounds, bound_args, assoc_bounds) = self.parse_bounds()?;
-                let assocs = assoc_bounds
-                    .into_iter()
-                    .map(|(_, aname, ate)| (aname, ate))
-                    .collect();
-                (fn_bound, bounds, bound_args, assocs)
-            } else {
-                (None, Vec::new(), Vec::new(), Vec::new())
-            };
-        self.parse_where_clause(&mut generics)?;
-        if self.skip_macros && self.at(&TokenKind::LBrace) {
-            let end = self.skip_balanced_braces()?;
-            return Ok(TraitDecl {
-                name,
-                generics,
-                supertraits,
-                supertrait_bound_args,
-                supertrait_assocs,
-                supertrait_fn_bound,
-                items: Vec::new(),
-                is_alias: false,
-                is_auto: false,
-                span: start.merge(end),
-            });
+        let mut where_bounds = self.parse_where_clause(&mut generics)?;
+        // A bound of `Self` in the where clause declares a supertrait.
+        let is_self = |ty: &TypeExpr| ty.as_ident() == Some("Self");
+        for (_, path, args) in where_bounds.traits.extract_if(.., |b| is_self(&b.0)) {
+            if !args.is_empty() {
+                supers.trait_args.push((path.clone(), args));
+            }
+            supers.traits.push(path);
         }
-        self.expect(&TokenKind::LBrace)?;
-        let _ = self.parse_inner_attrs()?;
+        for (_, path, name, ty) in where_bounds.assocs.extract_if(.., |b| is_self(&b.0)) {
+            supers.assocs.push((path, name, ty));
+        }
         let mut items = Vec::new();
-        self.parse_trait_items_into(&mut items, true)?;
-        let end = self.expect(&TokenKind::RBrace)?;
+        let end = if is_alias {
+            self.expect(&TokenKind::Semi)?
+        } else if self.skip_macros && self.at(&TokenKind::LBrace) {
+            self.skip_balanced_braces()?
+        } else {
+            self.expect(&TokenKind::LBrace)?;
+            let _ = self.parse_inner_attrs()?;
+            self.parse_trait_items_into(&mut items, true)?;
+            self.expect(&TokenKind::RBrace)?
+        };
         Ok(TraitDecl {
             name,
             generics,
-            supertraits,
-            supertrait_bound_args,
-            supertrait_assocs,
-            supertrait_fn_bound,
+            supertraits: supers.traits,
+            supertrait_bound_args: supers.trait_args,
+            supertrait_assocs: supers.assocs,
+            supertrait_fn_bound: supers.fn_bound,
+            where_bounds,
             items,
-            is_alias: false,
+            is_alias,
             is_auto: false,
             span: start.merge(end),
         })
@@ -1516,31 +1501,30 @@ impl<'a> Parser<'a> {
             if self.at_kw(Kw::Type) {
                 let tstart = self.bump().span;
                 let (tname, _) = self.expect_ident()?;
-                let generics = self.parse_generic_params()?;
-                let trait_bound_args = if self.eat(&TokenKind::Colon) {
-                    let (_, traits, mut targs, _) = self.parse_bounds()?;
-                    for tpath in traits {
-                        if !targs.iter().any(|(p, _)| p == &tpath) {
-                            targs.push((tpath, Vec::new()));
-                        }
+                let mut generics = self.parse_generic_params()?;
+                let mut bounds = Bounds::default();
+                if self.eat(&TokenKind::Colon) {
+                    bounds = self.parse_bounds(&TypeExpr::ident(&tname, tstart))?;
+                }
+                for path in bounds.traits {
+                    if !bounds.trait_args.iter().any(|(p, _)| *p == path) {
+                        bounds.trait_args.push((path, Vec::new()));
                     }
-                    targs
-                } else {
-                    Vec::new()
-                };
+                }
                 let default = if self.eat(&TokenKind::Eq) {
                     Some(self.parse_type()?)
                 } else {
                     None
                 };
-                let mut empty_gen = Vec::new();
-                self.parse_where_clause(&mut empty_gen)?;
+                self.parse_where_clause(&mut generics)?;
                 let tend = self.expect(&TokenKind::Semi)?;
                 if enabled {
                     items.push(TraitItem::Type {
                         name: tname,
                         generics,
-                        trait_bound_args,
+                        fn_bound: bounds.fn_bound.map(Box::new),
+                        trait_bound_args: bounds.trait_args,
+                        assoc_bounds: bounds.assocs,
                         default,
                         span: tstart.merge(tend),
                     });
@@ -1578,6 +1562,16 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Makes each `impl Trait` in the type of a parameter a type parameter of the function.
+    fn desugar_arg_impl(
+        &mut self,
+        ty: TypeExpr,
+        generics: &mut Vec<GenericParam>,
+        counter: &mut usize,
+    ) -> TypeExpr {
+        desugar_arg_impl_trait(ty, generics, counter, &mut self.implied_bounds)
+    }
+
     fn parse_impl_block(&mut self, mut is_const_impl: bool) -> Result<ImplBlock, RustError> {
         let start = self.expect_kw(Kw::Impl)?;
         let mut generics = self.parse_generic_params()?;
@@ -1613,7 +1607,10 @@ impl<'a> Parser<'a> {
         } else {
             (None, first_ty)
         };
-        let (where_assoc_bounds, where_trait_bounds) = self.parse_where_clause(&mut generics)?;
+        let WhereBounds {
+            assocs: where_assoc_bounds,
+            traits: where_trait_bounds,
+        } = self.parse_where_clause(&mut generics)?;
         if self.skip_macros && self.at(&TokenKind::LBrace) {
             let end = self.skip_balanced_braces()?;
             return Ok(ImplBlock {
@@ -1631,11 +1628,7 @@ impl<'a> Parser<'a> {
         self.expect(&TokenKind::LBrace)?;
         let _ = self.parse_inner_attrs()?;
         let mut items = Vec::new();
-        let mut has_default_item = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            // Detect `default fn` / `default const` / `default type` (including inside macros
-            // like `hashbrown`'s `default_fn!`) so specialization prioritizes non-default impls.
-            let look_start = self.pos;
             let mut parsed = self.parse_items_or_macro()?;
             if is_const_impl {
                 for item in &mut parsed {
@@ -1644,17 +1637,12 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            if self.tokens[look_start..self.pos].iter().any(
-                |t| matches!(&t.kind, TokenKind::Ident(s) if s == "default" || s == "default_fn"),
-            ) {
-                has_default_item = true;
-            }
             items.extend(parsed);
         }
         let end = self.expect(&TokenKind::RBrace)?;
         Ok(ImplBlock {
             is_negative,
-            is_default: has_default_item,
+            is_default: items.iter().any(|i: &Item| i.is_default),
             generics,
             where_assoc_bounds,
             where_trait_bounds,
@@ -1728,6 +1716,7 @@ impl<'a> Parser<'a> {
                 blocks: ThinVec::new(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
+                is_default: false,
                 kind: ItemKind::Static(Box::new(StaticDecl {
                     name: String::from("__CELL"),
                     is_mut: false,
@@ -1759,6 +1748,7 @@ impl<'a> Parser<'a> {
                 blocks: init_blocks.into(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
+                is_default: false,
                 kind: ItemKind::Fn(Box::new(FnDecl {
                     name: String::from("__init"),
                     generics: Vec::new(),
@@ -1832,6 +1822,7 @@ impl<'a> Parser<'a> {
                 blocks: alloc::vec![helper_items].into(),
                 attrs: Vec::new(),
                 vis: Vis::Private,
+                is_default: false,
                 kind: ItemKind::Fn(Box::new(FnDecl {
                     name: helper_name.clone(),
                     generics: Vec::new(),
@@ -1893,6 +1884,7 @@ impl<'a> Parser<'a> {
                 blocks: ThinVec::new(),
                 attrs,
                 vis,
+                is_default: false,
                 kind: ItemKind::Static(Box::new(StaticDecl {
                     name,
                     is_mut: false,
@@ -2838,6 +2830,7 @@ fn desugar_arg_impl_trait(
     ty: TypeExpr,
     generics: &mut Vec<GenericParam>,
     counter: &mut usize,
+    implied: &mut WhereBounds,
 ) -> TypeExpr {
     let span = ty.span;
     match ty.kind {
@@ -2866,6 +2859,7 @@ fn desugar_arg_impl_trait(
                 bounds,
                 bound_args,
                 assoc_bounds,
+                mut where_bounds,
             } = *__it;
             let bound_args = bound_args
                 .into_iter()
@@ -2874,9 +2868,9 @@ fn desugar_arg_impl_trait(
                         p,
                         args.into_iter()
                             .map(|a| match a {
-                                GenericArg::Type(t) => {
-                                    GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
-                                }
+                                GenericArg::Type(t) => GenericArg::Type(desugar_arg_impl_trait(
+                                    t, generics, counter, implied,
+                                )),
                                 other => other,
                             })
                             .collect(),
@@ -2885,10 +2879,16 @@ fn desugar_arg_impl_trait(
                 .collect();
             let assoc_bounds = assoc_bounds
                 .into_iter()
-                .map(|(p, n, t)| (p, n, desugar_arg_impl_trait(t, generics, counter)))
+                .map(|(p, n, t)| (p, n, desugar_arg_impl_trait(t, generics, counter, implied)))
                 .collect();
             let gname = format!("__impl_tr_{}", *counter);
             *counter += 1;
+            let subjects = where_bounds.assocs.iter_mut().map(|b| &mut b.0);
+            for ty in subjects.chain(where_bounds.traits.iter_mut().map(|b| &mut b.0)) {
+                name_opaque_self(ty, &gname);
+            }
+            implied.assocs.append(&mut where_bounds.assocs);
+            implied.traits.append(&mut where_bounds.traits);
             generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                 name: gname.clone(),
                 fn_bound: None,
@@ -2919,15 +2919,15 @@ fn desugar_arg_impl_trait(
                     args: args
                         .into_iter()
                         .map(|a| match a {
-                            GenericArg::Type(t) => {
-                                GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
-                            }
+                            GenericArg::Type(t) => GenericArg::Type(desugar_arg_impl_trait(
+                                t, generics, counter, implied,
+                            )),
                             other => other,
                         })
                         .collect(),
                     assoc_bindings: assoc_bindings
                         .into_iter()
-                        .map(|(n, t)| (n, desugar_arg_impl_trait(t, generics, counter)))
+                        .map(|(n, t)| (n, desugar_arg_impl_trait(t, generics, counter, implied)))
                         .collect(),
                     fn_bound,
                 })),
@@ -2937,14 +2937,14 @@ fn desugar_arg_impl_trait(
         TypeExprKind::Ref { mutable, inner } => TypeExpr {
             kind: TypeExprKind::Ref {
                 mutable,
-                inner: Box::new(desugar_arg_impl_trait(*inner, generics, counter)),
+                inner: Box::new(desugar_arg_impl_trait(*inner, generics, counter, implied)),
             },
             span,
         },
         TypeExprKind::Ptr { mutable, inner } => TypeExpr {
             kind: TypeExprKind::Ptr {
                 mutable,
-                inner: Box::new(desugar_arg_impl_trait(*inner, generics, counter)),
+                inner: Box::new(desugar_arg_impl_trait(*inner, generics, counter, implied)),
             },
             span,
         },
@@ -2952,18 +2952,20 @@ fn desugar_arg_impl_trait(
             kind: TypeExprKind::Tuple(
                 elems
                     .into_iter()
-                    .map(|e| desugar_arg_impl_trait(e, generics, counter))
+                    .map(|e| desugar_arg_impl_trait(e, generics, counter, implied))
                     .collect(),
             ),
             span,
         },
         TypeExprKind::Slice(inner) => TypeExpr {
-            kind: TypeExprKind::Slice(Box::new(desugar_arg_impl_trait(*inner, generics, counter))),
+            kind: TypeExprKind::Slice(Box::new(desugar_arg_impl_trait(
+                *inner, generics, counter, implied,
+            ))),
             span,
         },
         TypeExprKind::Array(inner, len) => TypeExpr {
             kind: TypeExprKind::Array(
-                Box::new(desugar_arg_impl_trait(*inner, generics, counter)),
+                Box::new(desugar_arg_impl_trait(*inner, generics, counter, implied)),
                 len,
             ),
             span,
@@ -2975,7 +2977,7 @@ fn desugar_arg_impl_trait(
                     .into_iter()
                     .map(|a| match a {
                         GenericArg::Type(t) => {
-                            GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
+                            GenericArg::Type(desugar_arg_impl_trait(t, generics, counter, implied))
                         }
                         other => other,
                     })
@@ -2984,6 +2986,15 @@ fn desugar_arg_impl_trait(
             span,
         },
         other => TypeExpr { kind: other, span },
+    }
+}
+
+/// Replaces the type that `ty`, a projection, names by [`OPAQUE_SELF`] with the parameter `name`.
+fn name_opaque_self(ty: &mut TypeExpr, name: &str) {
+    match &mut ty.kind {
+        TypeExprKind::Qualified(q) => name_opaque_self(&mut q.self_ty, name),
+        TypeExprKind::Path { segs, .. } if segs[0] == OPAQUE_SELF => segs[0] = String::from(name),
+        _ => {}
     }
 }
 

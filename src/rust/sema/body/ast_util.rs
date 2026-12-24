@@ -2428,6 +2428,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
             }))
         }
         TypeExprKind::ImplFn(fb) => TypeExprKind::ImplFn(Box::new(FnBound {
+            kind: fb.kind,
             params: fb
                 .params
                 .iter()
@@ -2444,6 +2445,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                 bounds,
                 bound_args,
                 assoc_bounds,
+                ..
             } = __it.as_ref();
             TypeExprKind::ImplTrait(Box::new(ImplTraitTypeExpr {
                 bounds: bounds.clone(),
@@ -2467,6 +2469,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                     .iter()
                     .map(|(p, n, t)| (p.clone(), n.clone(), replace_self_type_expr(t, self_te)))
                     .collect(),
+                where_bounds: __it.where_bounds.clone(),
             }))
         }
         TypeExprKind::DynTrait(__dt) => {
@@ -2490,6 +2493,7 @@ pub(super) fn replace_self_type_expr(te: &TypeExpr, self_te: &TypeExpr) -> TypeE
                     .map(|(n, t)| (n.clone(), replace_self_type_expr(t, self_te)))
                     .collect(),
                 fn_bound: fn_bound.as_ref().map(|fb| FnBound {
+                    kind: fb.kind,
                     params: fb
                         .params
                         .iter()

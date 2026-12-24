@@ -622,7 +622,8 @@ impl TypeTable {
         id
     }
 
-    pub fn intern_dyn_trait(&mut self, dt: DynTraitType) -> TypeId {
+    pub fn intern_dyn_trait(&mut self, mut dt: DynTraitType) -> TypeId {
+        dt.assoc_bindings.sort_by(|a, b| a.0.cmp(&b.0));
         if let Some(&id) = self.dyn_trait_cache.get(&dt) {
             return id;
         }

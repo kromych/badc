@@ -20,6 +20,8 @@ pub struct FnTemplateKey {
     pub file: FileId,
     pub container: ContainerId,
     pub decl: DeclId,
+    /// A coerced generic function instantiates with the signature at the call.
+    pub signature: Option<TypeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,6 +76,8 @@ pub struct BytesWithin {
 
 #[derive(Debug, Clone)]
 pub enum ComptimePtr {
+    /// An integer address when held in the pointer field of a slice.
+    Address(i128),
     Slot {
         slot: u32,
         path: Vec<ComptimePathStep>,
@@ -154,6 +158,7 @@ pub enum ComptimeKey {
     EnumLiteral(String),
     Error(u16),
     Bytes(Vec<u8>),
+    BytePtr(Vec<u8>, usize),
     Array(Vec<ComptimeKey>),
     Vector(Vec<ComptimeKey>),
     Struct(Vec<ComptimeKey>),
@@ -171,6 +176,13 @@ pub enum ComptimeKey {
 }
 
 impl ComptimePtr {
+    pub fn into_val(self) -> ComptimeVal {
+        match self {
+            Self::Address(value) => ComptimeVal::Int(value),
+            ptr => ComptimeVal::Ptr(ptr),
+        }
+    }
+
     /// The run-time object of the byte pointer `self`, its sentinel
     /// included, and the pointer's offset in it.
     pub fn byte_object(&self) -> Option<(Vec<u8>, usize)> {
@@ -199,8 +211,10 @@ impl ComptimePtr {
                 ComptimeKey::Slot(*slot, path.clone(), *offset)
             }
             ComptimePtr::Const { val, ty } => ComptimeKey::ConstPtr(*ty, Box::new(val.to_key())),
-            ComptimePtr::Bytes { bytes, offset, .. } => {
-                ComptimeKey::Bytes(bytes.get(*offset..).unwrap_or(&[]).to_vec())
+            ComptimePtr::Address(i) => ComptimeKey::Int(*i),
+            ComptimePtr::Bytes { .. } => {
+                let (bytes, at) = self.byte_object().unwrap();
+                ComptimeKey::BytePtr(bytes, at)
             }
             ComptimePtr::Global { id, offset } => ComptimeKey::Global(*id, *offset),
             ComptimePtr::Fn(id) => ComptimeKey::FnConcrete(*id),
@@ -1889,7 +1903,7 @@ fn write_ptr_at(
                 });
             }
         }
-        ComptimeVal::Int(addr) => {
+        ComptimeVal::Int(addr) | ComptimeVal::Ptr(ComptimePtr::Address(addr)) => {
             let psz = types.target.ptr_width_bytes();
             let ab = (*addr as u64).to_le_bytes();
             out[off..off + psz].copy_from_slice(&ab[..psz]);
@@ -1999,6 +2013,10 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
         }
         TypeKind::Optional(c) => {
             let some = match types.optional_null_is_zero(*c) {
+                true if types.is_slice(*c) => b
+                    .get(..types.target.ptr_width_bytes())?
+                    .iter()
+                    .any(|&x| x != 0),
                 true => b.iter().any(|&x| x != 0),
                 false => *b.get(types.optional_flag_offset(*c) as usize)? != 0,
             };

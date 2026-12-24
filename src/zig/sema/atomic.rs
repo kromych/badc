@@ -34,7 +34,7 @@ impl Sema {
             TypeKind::Struct(_) if self.types.is_packed(ty) => "integer",
             TypeKind::Float { .. } if !name.starts_with("cmpxchg") => "float",
             TypeKind::Pointer(p) if p.size != crate::zig::ast::PtrSize::Slice => "pointer",
-            TypeKind::Optional(child) if self.types.optional_null_is_zero(*child) => "pointer",
+            TypeKind::Optional(_) if !self.types.is_aggregate(ty) => "pointer",
             _ => {
                 let found = self.types.type_name(ty);
                 self.err(

@@ -3108,7 +3108,7 @@ impl<'a> FnAnalyzer<'a> {
                 }) => {
                     return HirExpr {
                         kind: HirExprKind::ExternFnAddr(eid),
-                        ty: self.sema.types.intern_one_ptr(ty, true),
+                        ty: self.sema.extern_fn_ptr_type(eid, ty),
                         span,
                     };
                 }
@@ -3671,7 +3671,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::BOOL,
                 span,
             },
-            ComptimeVal::Int(i) => HirExpr {
+            ComptimeVal::Int(i) | ComptimeVal::Ptr(ComptimePtr::Address(i)) => HirExpr {
                 kind: HirExprKind::Int(i),
                 ty,
                 span,
@@ -3810,10 +3810,10 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             ComptimeVal::Slice {
-                ptr: ComptimePtr::Global { id, offset },
+                ptr: ptr @ (ComptimePtr::Global { .. } | ComptimePtr::Address(_)),
                 len,
             } if self.sema.types.is_slice(ty) => {
-                // A slice of a global refers to the global, as `&global` does.
+                // A global or numeric address has no elements to copy.
                 let TypeKind::Pointer(p) = self.sema.types.get(ty).clone() else {
                     unreachable!()
                 };
@@ -3821,8 +3821,7 @@ impl<'a> FnAnalyzer<'a> {
                     .sema
                     .types
                     .intern_many_ptr(p.child, p.is_const, p.sentinel);
-                let at =
-                    TypedComptime::new(mptr, ComptimeVal::Ptr(ComptimePtr::Global { id, offset }));
+                let at = TypedComptime::new(mptr, ptr.into_val());
                 let ptr = self.comptime_to_hir(at, None, span);
                 let len = HirExpr {
                     kind: HirExprKind::Int(len as i128),
@@ -4038,7 +4037,8 @@ impl<'a> FnAnalyzer<'a> {
 
         // `orelse`: `opt orelse default`
         if op == BinaryOp::Orelse {
-            if let Some(taken) = self.unwrap_taken_branch(lhs_expr, None, rhs_expr, rl, span) {
+            if let Some(taken) = self.unwrap_taken_branch(lhs_expr, None, rhs_expr, rl, span, true)
+            {
                 return taken;
             }
             let l = self.check_expr(lhs_expr, None);
@@ -5417,10 +5417,16 @@ impl<'a> FnAnalyzer<'a> {
         rhs_expr: ExprId,
         rl: &ResultLoc,
         span: Span,
+        optional: bool,
     ) -> Option<HirExpr> {
         let target_ty = rl.ty();
         let cv =
             (self.try_eval_comptime(lhs_expr, None)).filter(|v| !self.sema.null_unknown(&v.val))?;
+        let cv = if optional {
+            self.sema.c_pointer_optional(cv)
+        } else {
+            cv
+        };
         match (self.sema.types.get(cv.ty).clone(), cv.val) {
             (TypeKind::ErrorUnion { payload, .. }, ComptimeVal::ErrorUnion(Ok(v)))
             | (TypeKind::Optional(payload), ComptimeVal::Optional(Some(v))) => {
@@ -5452,7 +5458,8 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let target_ty = rl.ty();
-        if let Some(taken) = self.unwrap_taken_branch(lhs_expr, capture, rhs_expr, rl, span) {
+        if let Some(taken) = self.unwrap_taken_branch(lhs_expr, capture, rhs_expr, rl, span, false)
+        {
             return taken;
         }
         let diags = self.sema.reports;
@@ -6451,9 +6458,9 @@ impl<'a> FnAnalyzer<'a> {
         };
         let proto = &fdecl.proto;
 
-        // First check if this is a type-returning function (`fn(...) type`): evaluate purely at comptime
+        let inline = self.sema.is_inline_fn(key);
         let returns_type = self.sema.is_bare_ident(key.file, proto.ret_ty, "type");
-        if returns_type {
+        if returns_type && !inline && pos.inline != Some(true) {
             let mut ct_args = Vec::new();
             for &ae in arg_exprs {
                 let env = self.current_comptime_env();
@@ -6473,7 +6480,6 @@ impl<'a> FnAnalyzer<'a> {
         if self.sema.fn_failed(key) {
             return self.void_expr(span);
         }
-        let inline = self.sema.is_inline_fn(key);
         if inline && pos.inline == Some(false) {
             let msg = "cannot perform inline call with 'never_inline' modifier";
             self.sema.err(self.file, span, msg);
@@ -6558,7 +6564,7 @@ impl<'a> FnAnalyzer<'a> {
                     continue;
                 }
                 // Check if `anytype` parameter receives a comptime-only value (e.g. a `type` or tuple with comptime fields).
-                if matches!(p.ty, ParamType::Anytype)
+                if p_expected.is_none()
                     && let Some(cv) = self.try_eval_comptime(ae, None)
                     && self.sema.comptime_only(cv.ty)
                 {
@@ -6578,11 +6584,13 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // A call whose return type is comptime-only is a comptime call, with
-        // every argument comptime-known, as in Zig's `analyzeCall`.
+        // An inline call may have run-time side effects and yield a type.
+        if inline && let Some(body) = fdecl.body {
+            return self.inline_call(key, proto, body, &arg_specs, runtime_args, span);
+        }
         let eval_ret_ty =
             self.sema
-                .eval_type_expr(key.file, key.container, &const_env(&ct_env), proto.ret_ty);
+                .instance_return_type(key, &const_env(&ct_env), proto.ret_ty, None);
         if eval_ret_ty.is_some_and(|rt| self.sema.comptime_only(rt))
             && let Some(ct_args) = self.comptime_call_args(&arg_specs, has_recv, arg_exprs)
             && let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span))
@@ -6590,9 +6598,6 @@ impl<'a> FnAnalyzer<'a> {
             return self.comptime_to_hir(res, target_ty, span);
         }
 
-        if inline && let Some(body) = fdecl.body {
-            return self.inline_call(key, proto, body, &arg_specs, runtime_args, span);
-        }
         let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
             return self.void_expr(span);
         };
@@ -6677,8 +6682,9 @@ impl<'a> FnAnalyzer<'a> {
         }
         let ies = (self.sema.infers_error_set(key.file, proto.ret_ty))
             .then(|| self.sema.inline_error_set(key));
-        let ret_ty = (self.sema)
-            .eval_return_type(key.file, key.container, &const_env(&env), proto.ret_ty, ies)
+        let ret_ty = self
+            .sema
+            .instance_return_type(key, &const_env(&env), proto.ret_ty, ies)
             .unwrap_or(TypeId::VOID);
         self.sema.ensure_type_laid_out(ret_ty);
         let label = self.sema.fresh_label();
@@ -6845,21 +6851,22 @@ impl<'a> FnAnalyzer<'a> {
     /// takes it: by address (`val` -> `&val`) or through the pointer
     /// (`*T` -> `T`) as that parameter needs.
     fn method_receiver(&mut self, recv: HirExpr, et: TypeId, span: Span) -> HirExpr {
-        let recv = match (self.sema.types.get(et), self.sema.types.get(recv.ty)) {
+        let inner = self.sema.receiver_type(et);
+        let recv = match (self.sema.types.get(inner), self.sema.types.get(recv.ty)) {
             (TypeKind::Pointer(ep), r) if ep.size == PtrSize::One => {
                 match matches!(r, TypeKind::Pointer(_)) {
                     true => recv,
                     false => HirExpr {
                         kind: HirExprKind::AddrOf(Box::new(recv)),
-                        ty: et,
+                        ty: inner,
                         span,
                     },
                 }
             }
             (TypeKind::Pointer(_), _) => recv,
-            (_, TypeKind::Pointer(rp)) if rp.size == PtrSize::One && rp.child == et => HirExpr {
+            (_, TypeKind::Pointer(rp)) if rp.size == PtrSize::One && rp.child == inner => HirExpr {
                 kind: HirExprKind::Deref(Box::new(recv)),
-                ty: et,
+                ty: inner,
                 span,
             },
             _ => recv,
@@ -7963,6 +7970,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<HirExpr> {
         let cv = (self.try_eval_comptime(cond_expr, None))
             .filter(|v| !self.sema.null_unknown(&v.val))?;
+        let cv = self.sema.capture_condition(cv, capture);
         match self.sema.types.get(cv.ty).clone() {
             TypeKind::Bool => {
                 let cspan = self.sema.files[self.file.0 as usize]

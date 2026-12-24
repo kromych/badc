@@ -194,18 +194,21 @@ pub struct FnTypeInfo {
     pub callconv: CallConvKind,
     /// The `incoming_stack_alignment` of the convention's options.
     pub stack_align: Option<u64>,
-    /// Bit `i` is set when parameter `i` is comptime, for the first 32.
+    /// Bit `i` is set when parameter `i` is declared `comptime`, for the first 32.
     pub comptime_params: u32,
     /// Bit `i` is set when parameter `i` is `noalias`, for the first 32.
     pub noalias_params: u32,
 }
 
 impl FnTypeInfo {
-    /// A function with comptime or `anytype` parameters, which only a call instantiates.
-    pub fn is_generic(&self) -> bool {
+    /// A function without runtime bits, as in Zig's `fnHasRuntimeBits`.
+    pub fn is_generic(&self, types: &TypeTable) -> bool {
         self.comptime_params != 0
-            || self.ret == TypeId::GENERIC
-            || self.params.contains(&TypeId::GENERIC)
+            || types.is_comptime_only(self.ret)
+            || self
+                .params
+                .iter()
+                .any(|&t| t == TypeId::NORETURN || types.is_comptime_only(t))
     }
 }
 
@@ -1448,14 +1451,11 @@ impl TypeTable {
         }
     }
 
-    /// Whether `?child` is a `child` whose zero value, which no value of
-    /// `child` takes, is null: a pointer that is not `allowzero`, and an
-    /// error set, whose codes start at 1.
+    /// Whether `?child` has no presence flag: a null pointer (the first
+    /// word for slices) or a zero error code denotes null.
     pub fn optional_null_is_zero(&self, child: TypeId) -> bool {
         match self.get(child) {
-            TypeKind::Pointer(p) => {
-                !p.is_allowzero && matches!(p.size, PtrSize::One | PtrSize::Many)
-            }
+            TypeKind::Pointer(p) => !p.is_allowzero && p.size != PtrSize::C,
             TypeKind::ErrorSet(_) | TypeKind::AnyError => true,
             _ => false,
         }
@@ -1722,7 +1722,9 @@ impl TypeTable {
             TypeKind::Array(_) => self.size_of(id) > 0,
             TypeKind::Vector(_) => self.size_of(id) > 0,
             TypeKind::Pointer(p) => p.size == PtrSize::Slice,
-            TypeKind::Optional(child) => !self.optional_null_is_zero(*child),
+            TypeKind::Optional(child) => {
+                self.is_slice(*child) || !self.optional_null_is_zero(*child)
+            }
             TypeKind::ErrorUnion { payload, .. } => self.size_of(*payload) > 0,
             TypeKind::Int { bits, .. } if *bits > 64 => true,
             TypeKind::Float { bits } if *bits > 64 => true,

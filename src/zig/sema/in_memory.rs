@@ -306,12 +306,26 @@ impl Sema {
             (TypeKind::Fn(df), TypeKind::Fn(sf)) => {
                 (df.callconv, df.stack_align) == (sf.callconv, sf.stack_align)
                     && df.is_varargs == sf.is_varargs
-                    && df.comptime_params == sf.comptime_params
+                    && df.noalias_params == sf.noalias_params
+                    && df.is_generic(&self.types) == sf.is_generic(&self.types)
                     && df.params.len() == sf.params.len()
-                    && (sf.ret == TypeId::NORETURN && !dest_is_mut
+                    && (sf.ret == TypeId::GENERIC
+                        || sf.ret == TypeId::NORETURN && !dest_is_mut
                         || self.in_memory(df.ret, sf.ret, dest_is_mut))
                     && (df.params.iter().zip(&sf.params))
-                        .all(|(&dp, &sp)| self.in_memory(sp, dp, dest_is_mut))
+                        .enumerate()
+                        .all(|(i, (&dp, &sp))| {
+                            let ct = |bits: u32| i < 32 && bits & (1 << i) != 0;
+                            let (src_ct, dst_ct) = (ct(sf.comptime_params), ct(df.comptime_params));
+                            (src_ct == dst_ct
+                                || !dest_is_mut
+                                    && src_ct
+                                    && dp != TypeId::GENERIC
+                                    && self.types.is_comptime_only(dp))
+                                && (sp == TypeId::GENERIC
+                                    || dp == TypeId::GENERIC
+                                    || self.in_memory(sp, dp, dest_is_mut))
+                        })
             }
             _ => false,
         }

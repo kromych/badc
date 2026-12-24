@@ -442,6 +442,7 @@ impl<'a> Parser<'a> {
                             span,
                         }),
                         then_blk: Box::new(Block {
+                            items: None,
                             stmts: vec![Stmt {
                                 kind: StmtKind::Expr {
                                     expr: Expr {
@@ -767,6 +768,7 @@ impl<'a> Parser<'a> {
                         label: None,
                         is_unsafe: false,
                         block: Box::new(Block {
+                            items: None,
                             stmts: Vec::new(),
                             tail: Some(Box::new(val_expr)),
                             span: val_span,
@@ -860,6 +862,7 @@ impl<'a> Parser<'a> {
                     let blk = match body.kind {
                         ExprKind::Block { block, .. } => *block,
                         _ => Block {
+                            items: None,
                             stmts: Vec::new(),
                             tail: Some(body),
                             span: bspan,
@@ -1014,6 +1017,7 @@ impl<'a> Parser<'a> {
                         label: None,
                         is_unsafe: false,
                         block: Box::new(Block {
+                            items: None,
                             stmts: vec![
                                 Stmt {
                                     kind: StmtKind::Let(Box::new(LetStmt {
@@ -1119,6 +1123,7 @@ impl<'a> Parser<'a> {
                         label: None,
                         is_unsafe: false,
                         block: Box::new(Block {
+                            items: None,
                             stmts: vec![
                                 Stmt {
                                     kind: StmtKind::Let(Box::new(LetStmt {
@@ -1232,6 +1237,7 @@ impl<'a> Parser<'a> {
                         span,
                     };
                     let loop_blk = Block {
+                        items: None,
                         stmts: vec![
                             Stmt {
                                 kind: StmtKind::Expr {
@@ -1299,6 +1305,7 @@ impl<'a> Parser<'a> {
                                 span,
                             }),
                             then_blk: Box::new(Block {
+                                items: None,
                                 stmts: vec![
                                     Stmt {
                                         kind: StmtKind::Let(Box::new(LetStmt {
@@ -1391,6 +1398,7 @@ impl<'a> Parser<'a> {
                             label: None,
                             is_unsafe: false,
                             block: Box::new(Block {
+                                items: None,
                                 stmts: vec![
                                     Stmt {
                                         kind: StmtKind::Let(Box::new(LetStmt {
@@ -1542,6 +1550,7 @@ impl<'a> Parser<'a> {
                         label: None,
                         is_unsafe: false,
                         block: Box::new(Block {
+                            items: None,
                             stmts,
                             tail: Some(Box::new(Expr {
                                 kind: ExprKind::Path {
@@ -1578,6 +1587,7 @@ impl<'a> Parser<'a> {
                             label: None,
                             is_unsafe: false,
                             block: Box::new(Block {
+                                items: None,
                                 stmts: vec![
                                     Stmt {
                                         kind: StmtKind::Let(Box::new(LetStmt {

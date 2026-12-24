@@ -387,7 +387,6 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                             init.as_ref().is_some_and(async_expr_needs_hint)
                                 || else_blk.as_ref().is_some_and(async_blk_needs_hint)
                         }
-                        StmtKind::Item(_) => false,
                     })
             }
             fn async_expr_needs_hint(e: &Expr) -> bool {
@@ -1050,7 +1049,6 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                                 collect_block_breaks(eb, any, all_hint);
                             }
                         }
-                        StmtKind::Item(_) => {}
                     }
                 }
                 if let Some(t) = b.tail.as_deref() {
@@ -1288,7 +1286,6 @@ pub(super) fn stmt_mentions_ident(st: &Stmt, name: &str) -> bool {
                     .is_some_and(|b| block_mentions_ident(b, name))
         }
         StmtKind::Expr { expr, .. } => expr_mentions_ident(expr, name),
-        StmtKind::Item(_) => false,
     }
 }
 
@@ -1479,7 +1476,6 @@ pub(super) fn collect_stmt_idents<'a>(st: &'a Stmt, out: &mut HashSet<&'a str>) 
             }
         }
         StmtKind::Expr { expr, .. } => collect_expr_idents(expr, out),
-        StmtKind::Item(_) => {}
     }
 }
 
@@ -1961,7 +1957,6 @@ pub(super) fn stmts_have_var_and_method(
                 StmtKind::Expr { expr, .. } => {
                     scan_expr(expr, var, methods, allow_entry, f);
                 }
-                StmtKind::Item(_) => {}
             }
         }
         if !f.done()
@@ -2005,7 +2000,6 @@ fn block_mentions_ident(block: &Block, name: &str) -> bool {
                     return true;
                 }
             }
-            StmtKind::Item(_) => {}
         }
     }
     block

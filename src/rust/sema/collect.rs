@@ -29,6 +29,42 @@ impl Sema {
         self.collect_module_items_with_prefix(mod_id, file, items, &[]);
     }
 
+    /// Collects the items of `blocks`, each into a scope of its own inside `mod_id`.
+    fn collect_blocks(
+        &mut self,
+        mod_id: usize,
+        file: FileId,
+        blocks: &[BlockItems],
+        inline_prefix: &[String],
+    ) {
+        for block in blocks {
+            let scope = self.modules.len();
+            let outer = &self.modules[mod_id];
+            let path_prefix = match outer.path_prefix.as_str() {
+                "" => format!("__block_{scope}"),
+                prefix => format!("{prefix}::__block_{scope}"),
+            };
+            self.modules.push(ModuleScope {
+                path_prefix,
+                crate_root: outer.crate_root,
+                parent: Some(mod_id),
+                is_transparent_scope: true,
+                ..Default::default()
+            });
+            self.block_mods.insert((mod_id, block.id), scope);
+            self.collect_module_items_with_prefix(scope, file, &block.items, inline_prefix);
+            self.collect_blocks(scope, file, &block.blocks, inline_prefix);
+        }
+    }
+
+    /// The scope of names in `block`, which is in the scope `mod_id`.
+    pub(crate) fn block_scope(&self, mod_id: usize, block: &Block) -> usize {
+        match block.items {
+            Some(id) => self.block_mods[&(mod_id, id)],
+            None => mod_id,
+        }
+    }
+
     fn collect_module_items_with_prefix(
         &mut self,
         mod_id: usize,
@@ -37,6 +73,7 @@ impl Sema {
         inline_prefix: &[String],
     ) {
         for item in items {
+            self.collect_blocks(mod_id, file, &item.blocks, inline_prefix);
             match &item.kind {
                 ItemKind::Struct(s) => {
                     let repr = parse_repr_attrs(&item.attrs);
@@ -363,41 +400,6 @@ impl Sema {
                     }
                 }
                 ItemKind::Const(c) => {
-                    // Anonymous `const _: () = { <items> };` blocks (used heavily by
-                    // `bitflags!` and `serde` to scope hidden structs and trait impls)
-                    // hoist their block items into a private anonymous child module so
-                    // multiple invocations in the same module never collide on names.
-                    if c.name == "_"
-                        && let ExprKind::Block { block, .. } = &c.init.kind
-                    {
-                        let mut block_items = Vec::new();
-                        for st in &block.stmts {
-                            if let StmtKind::Item(it) = &st.kind {
-                                block_items.push(it.as_ref().clone());
-                            }
-                        }
-                        if !block_items.is_empty() {
-                            let anon_id = self.modules.len();
-                            let crate_root = self.modules[mod_id].crate_root;
-                            let prefix = if self.modules[mod_id].path_prefix.is_empty() {
-                                format!("__const_anon_{anon_id}")
-                            } else {
-                                format!(
-                                    "{}::__const_anon_{anon_id}",
-                                    self.modules[mod_id].path_prefix
-                                )
-                            };
-                            self.modules.push(ModuleScope {
-                                path_prefix: prefix,
-                                crate_root,
-                                parent: Some(mod_id),
-                                is_transparent_scope: true,
-                                ..Default::default()
-                            });
-                            self.collect_module_items(anon_id, file, &block_items);
-                            continue;
-                        }
-                    }
                     if matches!(item.vis, Vis::Private) {
                         self.modules[mod_id].private_consts.insert(c.name.clone());
                     }
@@ -466,7 +468,8 @@ impl Sema {
                         if has_attr(&item.attrs, "panic_handler") {
                             self.panic_handler = Some(fid);
                         }
-                        if is_test_attr(&item.attrs) {
+                        let is_nested = self.modules[mod_id].is_transparent_scope;
+                        if is_test_attr(&item.attrs) && !is_nested {
                             let tname = if self.modules[mod_id].path_prefix.is_empty() {
                                 f.name.clone()
                             } else {
@@ -810,125 +813,6 @@ impl Sema {
         fid
     }
 
-    pub(super) fn register_local_fn(
-        &mut self,
-        mod_id: usize,
-        file: FileId,
-        self_ty: Option<TypeId>,
-        f: &FnDecl,
-        attrs: &[Attr],
-    ) -> Result<FnId, RustError> {
-        let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = is_c_abi(f.abi.as_deref());
-        let is_exported = has_export_attr(attrs);
-        let prefix = if let Some(st) = self_ty {
-            let tn = self.types.type_name(st);
-            if self.modules[mod_id].path_prefix.is_empty() {
-                tn
-            } else {
-                format!("{}::{tn}", self.modules[mod_id].path_prefix)
-            }
-        } else {
-            self.modules[mod_id].path_prefix.clone()
-        };
-        let raw_link = compute_link_name(&prefix, &f.name, attrs, !is_exported);
-        let link_name = if is_exported {
-            raw_link
-        } else {
-            format!("{raw_link}__l{}", fid.0)
-        };
-        let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
-        let is_cold = has_attr(attrs, "cold");
-        self.record_fn_attrs(fid, attrs);
-
-        let mut param_tys = Vec::new();
-        let mut self_param = None;
-        for p in &f.params {
-            match p {
-                FnParam::SelfParam {
-                    is_ref,
-                    is_mut,
-                    span,
-                } => {
-                    let Some(st) = self_ty else {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            *span,
-                            "`self` parameter is only allowed inside an `impl` block",
-                        ));
-                    };
-                    self_param = Some((*is_ref, *is_mut));
-                    let pty = if *is_ref {
-                        self.types.intern_ref(*is_mut, st)
-                    } else {
-                        st
-                    };
-                    param_tys.push(pty);
-                }
-                FnParam::Typed { pat, ty, .. } => {
-                    let pt = self.resolve_type(ty, mod_id, self_ty)?;
-                    if param_tys.is_empty()
-                        && self_param.is_none()
-                        && matches!(&pat.kind, PatKind::Ident { name, .. } if name == "self")
-                        && let Some(st) = self_ty
-                    {
-                        if pt == st {
-                            self_param = Some((false, false));
-                        } else if let TypeKind::Ref { mutable, inner } = *self.types.get(pt)
-                            && inner == st
-                        {
-                            self_param = Some((true, mutable));
-                        }
-                    }
-                    param_tys.push(pt);
-                }
-            }
-        }
-        let (ret_ty, is_rpit) = match &f.ret {
-            Some(rt) if type_expr_has_impl_trait(rt) => (TY_UNIT, true),
-            Some(rt) => (self.resolve_type(rt, mod_id, self_ty)?, false),
-            None => (TY_UNIT, false),
-        };
-
-        self.fn_sigs.push(FnSig {
-            name: f.name.clone(),
-            link_name,
-            is_exported,
-            is_c_abi,
-            is_inline,
-            is_always_inline,
-            is_noinline,
-            is_cold,
-            self_param,
-            params: param_tys,
-            ret: ret_ty,
-            rpit_sig: None,
-            is_rpit,
-            needs_rpit_body: is_rpit,
-        });
-        if f.is_const {
-            self.const_fns
-                .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
-        }
-        let pf = PendingFn {
-            mod_id,
-            file,
-            origin_file: super::extract_origin_file_attr(attrs),
-            self_ty,
-            impl_trait_id: None,
-            fn_id: fid,
-            decl: f.clone(),
-            subst: None,
-            enclosing_generics: Vec::new(),
-        };
-        if is_rpit {
-            self.pending_rpit_fns.insert(fid, pf);
-        } else {
-            self.mono_worklist.push_back(pf);
-        }
-        Ok(fid)
-    }
-
     fn is_descendant_mod(&self, mut child: usize, ancestor: usize) -> bool {
         loop {
             if child == ancestor {
@@ -948,14 +832,7 @@ impl Sema {
             let mut changed = false;
             for u in &uses {
                 prefix.clear();
-                self.apply_use_tree_inner(
-                    u.mod_id,
-                    &mut prefix,
-                    &u.tree,
-                    u.is_pub,
-                    false,
-                    &mut changed,
-                );
+                self.apply_use_tree(u.mod_id, &mut prefix, &u.tree, u.is_pub, &mut changed);
             }
             if !changed {
                 break;
@@ -964,31 +841,23 @@ impl Sema {
         self.pending_uses = uses;
     }
 
-    pub(super) fn apply_use_tree(&mut self, mod_id: usize, prefix: &[String], tree: &UseTree) {
-        let mut buf = prefix.to_vec();
-        let mut changed = false;
-        self.apply_use_tree_inner(mod_id, &mut buf, tree, false, true, &mut changed);
-        self.invalidate_mod_in_scope_traits(mod_id);
-    }
-
-    fn apply_use_tree_inner(
+    fn apply_use_tree(
         &mut self,
         mod_id: usize,
         prefix: &mut Vec<String>,
         tree: &UseTree,
         is_pub: bool,
-        overwrite_glob: bool,
         changed: &mut bool,
     ) {
         match tree {
             UseTree::Path { prefix: seg, rest } => {
                 prefix.push(seg.clone());
-                self.apply_use_tree_inner(mod_id, prefix, rest, is_pub, overwrite_glob, changed);
+                self.apply_use_tree(mod_id, prefix, rest, is_pub, changed);
                 prefix.pop();
             }
             UseTree::Group(list) => {
                 for sub in list {
-                    self.apply_use_tree_inner(mod_id, prefix, sub, is_pub, overwrite_glob, changed);
+                    self.apply_use_tree(mod_id, prefix, sub, is_pub, changed);
                 }
             }
             UseTree::Glob => {
@@ -998,12 +867,7 @@ impl Sema {
                 {
                     let evs = &mut self.modules[mod_id].enum_variants;
                     for (vi, v) in e.variants.iter().enumerate() {
-                        if overwrite_glob {
-                            if evs.get(&v.name) != Some(&(ty, vi)) {
-                                evs.insert(v.name.clone(), (ty, vi));
-                                *changed = true;
-                            }
-                        } else if !evs.contains_key(&v.name) {
+                        if !evs.contains_key(&v.name) {
                             evs.insert(v.name.clone(), (ty, vi));
                             *changed = true;
                         }
@@ -1016,12 +880,7 @@ impl Sema {
                 {
                     let gevs = &mut self.modules[mod_id].generic_enum_variants;
                     for (vi, v) in ed.variants.iter().enumerate() {
-                        if overwrite_glob {
-                            if gevs.get(&v.name) != Some(&(gid, vi)) {
-                                gevs.insert(v.name.clone(), (gid, vi));
-                                *changed = true;
-                            }
-                        } else if !gevs.contains_key(&v.name) {
+                        if !gevs.contains_key(&v.name) {
                             gevs.insert(v.name.clone(), (gid, vi));
                             *changed = true;
                         }
@@ -1039,9 +898,7 @@ impl Sema {
                     && target_mod != mod_id
                 {
                     let src_len = self.modules[target_mod].total_exported_len();
-                    if !overwrite_glob
-                        && self.glob_sync_lens.get(&(mod_id, target_mod, is_pub)) == Some(&src_len)
-                    {
+                    if self.glob_sync_lens.get(&(mod_id, target_mod, is_pub)) == Some(&src_len) {
                         return;
                     }
                     let can_see_priv = self.is_descendant_mod(mod_id, target_mod);
@@ -1056,15 +913,8 @@ impl Sema {
                         if !can_see_priv && src.private_types.contains(k) {
                             continue;
                         }
-                        if overwrite_glob
-                            || (!dst.types.contains_key(k)
-                                && !dst.explicit_generic_types.contains(k))
-                        {
+                        if !dst.types.contains_key(k) && !dst.explicit_generic_types.contains(k) {
                             dst.types.insert(k.clone(), v);
-                            if overwrite_glob {
-                                dst.generic_types.remove(k);
-                                dst.explicit_generic_types.remove(k);
-                            }
                             if !is_pub {
                                 dst.private_types.insert(k.clone());
                             }
@@ -1072,16 +922,13 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.fns {
-                        if overwrite_glob || !dst.fns.contains_key(k) {
+                        if !dst.fns.contains_key(k) {
                             dst.fns.insert(k.clone(), v);
-                            if overwrite_glob {
-                                dst.generic_fns.remove(k);
-                            }
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.extern_fns {
-                        if overwrite_glob || !dst.extern_fns.contains_key(k) {
+                        if !dst.extern_fns.contains_key(k) {
                             dst.extern_fns.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1090,19 +937,19 @@ impl Sema {
                         if !can_see_priv && src.private_consts.contains(k) {
                             continue;
                         }
-                        if overwrite_glob || !dst.consts.contains_key(k) {
+                        if !dst.consts.contains_key(k) {
                             dst.consts.insert(k.clone(), v.clone());
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.statics {
-                        if overwrite_glob || !dst.statics.contains_key(k) {
+                        if !dst.statics.contains_key(k) {
                             dst.statics.insert(k.clone(), v);
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.enum_variants {
-                        if overwrite_glob || !dst.enum_variants.contains_key(k) {
+                        if !dst.enum_variants.contains_key(k) {
                             dst.enum_variants.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1111,15 +958,8 @@ impl Sema {
                         if !can_see_priv && src.private_generic_types.contains(k) {
                             continue;
                         }
-                        if overwrite_glob
-                            || (!dst.generic_types.contains_key(k)
-                                && !dst.explicit_types.contains(k))
-                        {
+                        if !dst.generic_types.contains_key(k) && !dst.explicit_types.contains(k) {
                             dst.generic_types.insert(k.clone(), v);
-                            if overwrite_glob {
-                                dst.types.remove(k);
-                                dst.explicit_types.remove(k);
-                            }
                             if !is_pub {
                                 dst.private_generic_types.insert(k.clone());
                             }
@@ -1127,16 +967,13 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.generic_fns {
-                        if overwrite_glob || !dst.generic_fns.contains_key(k) {
+                        if !dst.generic_fns.contains_key(k) {
                             dst.generic_fns.insert(k.clone(), v);
-                            if overwrite_glob {
-                                dst.fns.remove(k);
-                            }
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.generic_enum_variants {
-                        if overwrite_glob || !dst.generic_enum_variants.contains_key(k) {
+                        if !dst.generic_enum_variants.contains_key(k) {
                             dst.generic_enum_variants.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1145,7 +982,7 @@ impl Sema {
                         if !can_see_priv && src.private_submodules.contains(k) {
                             continue;
                         }
-                        if overwrite_glob || !dst.submodules.contains_key(k) {
+                        if !dst.submodules.contains_key(k) {
                             dst.submodules.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1170,15 +1007,13 @@ impl Sema {
                             }
                             continue;
                         }
-                        if overwrite_glob || !dst.traits.contains_key(k) {
+                        if !dst.traits.contains_key(k) {
                             dst.traits.insert(k.clone(), v);
                             *changed = true;
                         }
                     }
-                    if !overwrite_glob {
-                        self.glob_sync_lens
-                            .insert((mod_id, target_mod, is_pub), src_len);
-                    }
+                    self.glob_sync_lens
+                        .insert((mod_id, target_mod, is_pub), src_len);
                 }
             }
             UseTree::Name { name, alias } => {

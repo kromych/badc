@@ -287,6 +287,9 @@ fn collect_mod_decls_in_items(
     out: &mut Vec<ModDeclInfo>,
 ) {
     for item in items {
+        ast::BlockItems::visit(&item.blocks, &mut |inner| {
+            collect_mod_decls_in_items(inner, prefix, cur_inc_dir, out);
+        });
         match &item.kind {
             ast::ItemKind::Mod(__md) => {
                 let ast::ModDecl { name, items: sub } = __md.as_ref();
@@ -327,99 +330,11 @@ fn collect_mod_decls_in_items(
                     }
                 }
             }
-            ast::ItemKind::Fn(f) => {
-                if let Some(body) = &f.body {
-                    collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
-                }
-            }
             ast::ItemKind::Impl(imp) => {
                 collect_mod_decls_in_items(&imp.items, prefix, cur_inc_dir, out);
             }
-            ast::ItemKind::Const(c) => {
-                collect_mod_decls_in_expr(&c.init, prefix, cur_inc_dir, out);
-            }
             _ => {}
         }
-    }
-}
-
-fn collect_mod_decls_in_block(
-    block: &ast::Block,
-    prefix: &mut Vec<String>,
-    cur_inc_dir: Option<&str>,
-    out: &mut Vec<ModDeclInfo>,
-) {
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            ast::StmtKind::Item(item) => {
-                collect_mod_decls_in_items(core::slice::from_ref(item), prefix, cur_inc_dir, out);
-            }
-            ast::StmtKind::Let(__ls) => {
-                let ast::LetStmt { init, else_blk, .. } = __ls.as_ref();
-                if let Some(e) = init {
-                    collect_mod_decls_in_expr(e, prefix, cur_inc_dir, out);
-                }
-                if let Some(eb) = else_blk {
-                    collect_mod_decls_in_block(eb, prefix, cur_inc_dir, out);
-                }
-            }
-            ast::StmtKind::Expr { expr, .. } => {
-                collect_mod_decls_in_expr(expr, prefix, cur_inc_dir, out);
-            }
-        }
-    }
-    if let Some(tail) = &block.tail {
-        collect_mod_decls_in_expr(tail, prefix, cur_inc_dir, out);
-    }
-}
-
-fn collect_mod_decls_in_expr(
-    expr: &ast::Expr,
-    prefix: &mut Vec<String>,
-    cur_inc_dir: Option<&str>,
-    out: &mut Vec<ModDeclInfo>,
-) {
-    match &expr.kind {
-        ast::ExprKind::Block { block, .. }
-        | ast::ExprKind::ConstBlock(block)
-        | ast::ExprKind::Loop { body: block, .. } => {
-            collect_mod_decls_in_block(block, prefix, cur_inc_dir, out);
-        }
-        ast::ExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        } => {
-            collect_mod_decls_in_expr(cond, prefix, cur_inc_dir, out);
-            collect_mod_decls_in_block(then_blk, prefix, cur_inc_dir, out);
-            if let Some(e) = else_expr {
-                collect_mod_decls_in_expr(e, prefix, cur_inc_dir, out);
-            }
-        }
-        ast::ExprKind::While(__wh) => {
-            let ast::WhileExpr { cond, body, .. } = __wh.as_ref();
-            collect_mod_decls_in_expr(cond, prefix, cur_inc_dir, out);
-            collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
-        }
-        ast::ExprKind::For(__fe) => {
-            let ast::ForExpr { iter, body, .. } = __fe.as_ref();
-            collect_mod_decls_in_expr(iter, prefix, cur_inc_dir, out);
-            collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
-        }
-        ast::ExprKind::Match { scrutinee, arms } => {
-            collect_mod_decls_in_expr(scrutinee, prefix, cur_inc_dir, out);
-            for arm in arms {
-                collect_mod_decls_in_expr(&arm.body, prefix, cur_inc_dir, out);
-            }
-        }
-        ast::ExprKind::Closure { body, .. } => {
-            collect_mod_decls_in_expr(body, prefix, cur_inc_dir, out);
-        }
-        ast::ExprKind::Async(__ae) => {
-            let ast::AsyncExpr { body, .. } = __ae.as_ref();
-            collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
-        }
-        _ => {}
     }
 }
 

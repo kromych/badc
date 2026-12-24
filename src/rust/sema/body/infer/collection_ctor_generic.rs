@@ -800,7 +800,6 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     StmtKind::Expr { expr, .. } => collect_expr(var, expr, out),
-                    _ => {}
                 }
             }
             if let Some(te) = tail {
@@ -1573,7 +1572,6 @@ impl<'a> BodyChecker<'a> {
                                                 return false;
                                             }
                                         }
-                                        StmtKind::Item(_) => {}
                                     }
                                 }
                                 tail.is_some_and(|t| {
@@ -1593,7 +1591,6 @@ impl<'a> BodyChecker<'a> {
                         );
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         if !*conflict && let Some(t) = tail {

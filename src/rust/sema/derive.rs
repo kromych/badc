@@ -127,6 +127,7 @@ fn ident_pat(name: &str) -> Pat {
 
 pub(super) fn block_of(stmts: Vec<Stmt>, tail: Option<Expr>) -> Block {
     Block {
+        items: None,
         stmts,
         tail: tail.map(Box::new),
         span: D,
@@ -1168,6 +1169,7 @@ impl Sema {
                     self,
                     &["core", "clone", "Clone"],
                     vec![Item {
+                        blocks: Vec::new(),
                         attrs: vec![Attr {
                             path: vec![String::from("inline")],
                             args: AttrArgs::Empty,
@@ -1217,6 +1219,7 @@ impl Sema {
                 self,
                 &["core", "fmt", "Debug"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: Vec::new(),
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(fmt_fn)),
@@ -1269,6 +1272,7 @@ impl Sema {
                 self,
                 &["core", "clone", "Clone"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: clone_attrs,
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(clone_fn)),
@@ -1301,6 +1305,7 @@ impl Sema {
                 self,
                 &["core", "default", "Default"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: Vec::new(),
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(def_fn)),
@@ -1328,6 +1333,7 @@ impl Sema {
                 self,
                 &["core", "cmp", "PartialEq"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: Vec::new(),
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(eq_fn)),
@@ -1370,6 +1376,7 @@ impl Sema {
                 self,
                 &["core", "cmp", "PartialOrd"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: Vec::new(),
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(pcmp_fn)),
@@ -1397,6 +1404,7 @@ impl Sema {
                 self,
                 &["core", "cmp", "Ord"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: Vec::new(),
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(cmp_fn)),
@@ -1450,6 +1458,7 @@ impl Sema {
                 self,
                 &["core", "hash", "Hash"],
                 vec![Item {
+                    blocks: Vec::new(),
                     attrs: Vec::new(),
                     vis: Vis::Private,
                     kind: ItemKind::Fn(Box::new(hash_fn)),

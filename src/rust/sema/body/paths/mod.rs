@@ -52,9 +52,6 @@ impl<'a> BodyChecker<'a> {
             if let Some(access) = self.emit_var_access(name, span) {
                 return Ok(access);
             }
-            if let Some((cv, ty)) = self.lookup_local_const(name) {
-                return Ok(self.const_val_to_hir(&cv, ty, span));
-            }
         }
         // Associated const or unit variant on explicit generic type:
         // `ArrayBuf::<i32, 8>::CAP` or `Option::<i32>::None`.

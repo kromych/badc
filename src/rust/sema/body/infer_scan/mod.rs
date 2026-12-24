@@ -336,7 +336,6 @@ impl<'a> BodyChecker<'a> {
                                     collect_blk_breaks(eb, target, in_inner_loop, out);
                                 }
                             }
-                            StmtKind::Item(_) => {}
                         }
                     }
                     if let Some(t) = blk.tail.as_deref() {
@@ -1819,7 +1818,6 @@ impl<'a> BodyChecker<'a> {
                         return Some(t);
                     }
                 }
-                StmtKind::Item(_) => {}
             }
         }
         let res = tail.and_then(|t| self.scan_expr_for_field_hint(var, target_field, t));

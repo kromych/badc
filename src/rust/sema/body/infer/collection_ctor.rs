@@ -1485,11 +1485,7 @@ impl<'a> BodyChecker<'a> {
                                 .sema
                                 .resolve_type(ty, self.mod_id, self.self_ty)
                                 .unwrap_or(TY_USIZE);
-                            let cv_opt = if segs.len() == 1
-                                && let Some((cv, _)) = self.lookup_local_const(&segs[0])
-                            {
-                                Some(cv)
-                            } else {
+                            let cv_opt = {
                                 let synth = Expr {
                                     kind: ExprKind::Path {
                                         segs: segs.clone(),
@@ -2805,7 +2801,6 @@ impl<'a> BodyChecker<'a> {
                             this.push_pat_hint_bindings(pat, bt, "");
                         }
                     }
-                    _ => {}
                 }
             }
             let res = tail.and_then(|t| scan_e(this, names, t, default_nums));
@@ -3293,7 +3288,6 @@ impl<'a> BodyChecker<'a> {
                             this.push_pat_hint_bindings(pat, bt, "");
                         }
                     }
-                    _ => {}
                 }
             }
             if let Some(t) = tail {

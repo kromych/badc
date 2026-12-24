@@ -466,6 +466,7 @@ impl<'a> BodyChecker<'a> {
                             let sub_blk = Block {
                                 stmts: body.stmts[si + 1..].to_vec(),
                                 tail: body.tail.clone(),
+                                items: body.items,
                                 span: body.span,
                             };
                             return resolve_slot_ty(
@@ -1019,7 +1020,6 @@ impl<'a> BodyChecker<'a> {
                             this, e, &sym_vars, generics, inf_t, inf_c, fn_mod, rty,
                         );
                     }
-                    StmtKind::Item(_) => {}
                 }
             }
             if let Some(t) = tail {

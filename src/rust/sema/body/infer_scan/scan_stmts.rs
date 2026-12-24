@@ -1498,93 +1498,6 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
-                StmtKind::Item(it) => match &it.kind {
-                    ItemKind::Static(s) => {
-                        if let Ok(sty) = self.sema.resolve_type(&s.ty, self.mod_id, self.self_ty)
-                            && s.name != name
-                        {
-                            self.hint_env.push((s.name.clone(), Some(sty)));
-                        }
-                    }
-                    ItemKind::Const(c) => {
-                        if let Ok(cty) = self.sema.resolve_type(&c.ty, self.mod_id, self.self_ty)
-                            && c.name != name
-                        {
-                            self.hint_env.push((c.name.clone(), Some(cty)));
-                        }
-                    }
-                    ItemKind::Fn(f) if f.generics.is_empty() && f.name != name => {
-                        let mut ptys = Vec::with_capacity(f.params.len());
-                        let mut ok = true;
-                        for p in &f.params {
-                            if let FnParam::Typed { ty, .. } = p
-                                && let Ok(pt) =
-                                    self.sema.resolve_type(ty, self.mod_id, self.self_ty)
-                            {
-                                ptys.push(pt);
-                            } else {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        if ok {
-                            let rty = f
-                                .ret
-                                .as_ref()
-                                .and_then(|rt| {
-                                    self.sema.resolve_type(rt, self.mod_id, self.self_ty).ok()
-                                })
-                                .unwrap_or(TY_UNIT);
-                            let fp = self.sema.types.intern_fn_ptr(FnPtrType {
-                                params: ptys,
-                                ret: rty,
-                                is_c_abi: false,
-                                is_variadic: f.is_variadic,
-                            });
-                            self.hint_env.push((f.name.clone(), Some(fp)));
-                        }
-                    }
-                    ItemKind::ExternBlock(eb) => {
-                        for eitem in &eb.items {
-                            if let ItemKind::Fn(ef) = &eitem.kind
-                                && ef.name != name
-                            {
-                                let mut ptys = Vec::with_capacity(ef.params.len());
-                                let mut ok = true;
-                                for p in &ef.params {
-                                    if let FnParam::Typed { ty, .. } = p
-                                        && let Ok(pt) =
-                                            self.sema.resolve_type(ty, self.mod_id, self.self_ty)
-                                    {
-                                        ptys.push(pt);
-                                    } else {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                if ok {
-                                    let rty = ef
-                                        .ret
-                                        .as_ref()
-                                        .and_then(|rt| {
-                                            self.sema
-                                                .resolve_type(rt, self.mod_id, self.self_ty)
-                                                .ok()
-                                        })
-                                        .unwrap_or(TY_UNIT);
-                                    let fp = self.sema.types.intern_fn_ptr(FnPtrType {
-                                        params: ptys,
-                                        ret: rty,
-                                        is_c_abi: true,
-                                        is_variadic: ef.is_variadic,
-                                    });
-                                    self.hint_env.push((ef.name.clone(), Some(fp)));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                },
             }
         }
         if found.is_none()
@@ -1939,7 +1852,6 @@ impl<'a> BodyChecker<'a> {
                         })
                     })
                 }
-                StmtKind::Item(_) => false,
             }) || (tail_mentions
                 && tail.is_some_and(|t| {
                     expr_mentions_ident(t, "Left") || expr_mentions_ident(t, "Right")
@@ -2154,7 +2066,6 @@ impl<'a> BodyChecker<'a> {
                         StmtKind::Expr { expr, .. } => {
                             collect_either_assigns(this, name, expr, either_gid, left_ty, right_ty);
                         }
-                        StmtKind::Item(_) => {}
                     }
                 }
                 if let Some(te) = tail {

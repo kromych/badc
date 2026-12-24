@@ -329,6 +329,7 @@ impl Sema {
                     bounds,
                     bound_args,
                     assoc_bounds,
+                    ..
                 } = __it.as_ref();
                 self.sync_trait_impl_index();
                 if let Some(ref s) = pf.subst {
@@ -553,6 +554,7 @@ impl Sema {
                         bounds,
                         bound_args,
                         assoc_bounds,
+                        ..
                     } = __it.as_ref();
                     (
                         Some((
@@ -570,6 +572,7 @@ impl Sema {
                                 bounds,
                                 bound_args,
                                 assoc_bounds,
+                                ..
                             } = __it.as_ref();
                             Some((
                                 bounds.as_slice(),
@@ -591,6 +594,7 @@ impl Sema {
                                 bounds,
                                 bound_args,
                                 assoc_bounds,
+                                ..
                             } = __it.as_ref();
                             Some((
                                 bounds.as_slice(),
@@ -607,6 +611,7 @@ impl Sema {
                                     bounds,
                                     bound_args,
                                     assoc_bounds,
+                                    ..
                                 } = __it.as_ref();
                                 Some((
                                     bounds.as_slice(),
@@ -705,7 +710,7 @@ impl Sema {
                         }
                         let saved = core::mem::take(&mut sema.subst_stack);
                         sema.subst_stack.push(subst);
-                        let mut found = tr_assocs.iter().find_map(|(aname, ate)| {
+                        let mut found = tr_assocs.iter().find_map(|(_, aname, ate)| {
                             if aname == target_assoc {
                                 sema.resolve_type(ate, tr_mod, None).ok()
                             } else {

@@ -18,6 +18,7 @@ pub(crate) mod infer_cx;
 mod resolve;
 pub(crate) mod std_prelude;
 mod track_caller;
+mod typeck;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::rc::Rc;
@@ -444,7 +445,7 @@ pub(crate) struct Sema {
     stats_start: Option<std::time::Instant>,
 
     pub(crate) core_mod_id: Option<usize>,
-    builtin_method_decls: Option<Rc<Vec<TraitDecl>>>,
+    builtin_method_decls: Option<Rc<Vec<Rc<TraitDecl>>>>,
     pub(crate) prelude_mod_id: Option<usize>,
     pub(crate) core_ids: CoreIds,
     pub(crate) extern_crates: HashMap<String, usize>,
@@ -525,6 +526,13 @@ pub(crate) struct Sema {
     pub(crate) completed_hir_fns: Vec<HirFn>,
     pub(crate) closures: BTreeMap<TypeId, ClosureInfo>,
     pub(crate) fn_def_zst_types: BTreeMap<FnId, TypeId>,
+    /// The types and items of the body checker.
+    pub(crate) tys: typeck::ty::TyTable,
+    pub(crate) defs: typeck::defs::DefTable,
+    /// The module and the visibility of the fields of the structs and unions without generics.
+    pub(crate) field_vis: HashMap<TypeId, (usize, Vec<Vis>)>,
+    /// The heads of the functions without generics whose return type has an `impl Trait`.
+    pub(crate) rpit_decls: HashMap<FnId, (usize, Option<TypeId>, alloc::rc::Rc<FnDecl>)>,
     pub(crate) next_closure_id: usize,
     pub(crate) async_futures: BTreeMap<TypeId, async_lower::AsyncFutureInfo>,
     pub(crate) async_cancel_drops:
@@ -695,6 +703,10 @@ impl Sema {
             completed_hir_fns: Vec::new(),
             closures: BTreeMap::new(),
             fn_def_zst_types: BTreeMap::new(),
+            tys: typeck::ty::TyTable::new(),
+            defs: typeck::defs::DefTable::default(),
+            field_vis: HashMap::new(),
+            rpit_decls: HashMap::new(),
             next_closure_id: 0,
             async_futures: BTreeMap::new(),
             async_cancel_drops: BTreeMap::new(),

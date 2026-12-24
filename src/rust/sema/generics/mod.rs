@@ -50,6 +50,8 @@ pub(crate) struct TraitImplTemplate {
     pub trait_id: Option<TraitId>,
     pub resolved_target: Option<TypeId>,
     pub block: Rc<ImplBlock>,
+    /// Made for a `#[derive]`.
+    pub is_derived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

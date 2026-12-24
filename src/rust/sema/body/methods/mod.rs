@@ -76,7 +76,7 @@ impl<'a> BodyChecker<'a> {
         method: &str,
     ) -> Vec<crate::rust::sema::TraitId> {
         self.sema.sync_trait_item_indices();
-        let Some(cand_tids) = self.sema.traits_by_method.get(method).cloned() else {
+        let Some(cand_tids) = self.sema.traits_by_item.get(method).cloned() else {
             return Vec::new();
         };
         if cand_tids.is_empty() {

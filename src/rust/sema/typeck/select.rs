@@ -1011,7 +1011,7 @@ impl<'a> Cx<'a> {
         for p in self.bounds_for(self_ty) {
             if let Pred::Proj(q, ty) = p
                 && matches!(self.sema.tys.kind(q), TyKind::Proj(t, n, _) if (*t, *n) == (trait_id, name))
-                && !found.iter().any(|(_, t)| *t == ty)
+                && !found.contains(&(q, ty))
                 && self.probe(|s| s.unify(q, proj))
             {
                 found.push((q, ty));

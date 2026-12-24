@@ -173,17 +173,12 @@ impl Lowerer<'_> {
     /// Calls the method of the `core` trait `(module, trait, method)` for these types.
     pub(super) fn call_trait(
         &mut self,
-        (module, name, method): (&str, &str, &str),
+        path: (&str, &str, &str),
         tys: &[TypeId],
         values: Vec<HirExpr>,
     ) -> Res<HirExpr> {
         let span = values.first().map_or(Span::DUMMY, |v| v.span);
-        let found = self.sema.core_trait_id(module, name);
-        let Some((t, item)) = found.and_then(|t| Some((t, self.sema.trait_item(t, method)?)))
-        else {
-            return self.err(span, alloc::format!("missing `core::{module}::{name}`"));
-        };
-        let def = self.sema.def_id(Def::Trait(t, item));
+        let def = self.sema.core_method(path).map_err(|e| e.or_at(span))?;
         let args = tys.iter().map(|&t| Arg::Ty(self.sema.ty_of(t))).collect();
         self.call_fn(def, &args, values, span)
     }

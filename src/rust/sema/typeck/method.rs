@@ -63,6 +63,20 @@ impl Sema {
         items.iter().position(is_it).map(|i| i as u32)
     }
 
+    /// Whether the module or a block that encloses it declares or imports the trait, or the
+    /// prelude has it. A supertrait is not in scope by itself.
+    fn is_trait_in_scope(&self, tid: TraitId, mut mod_id: usize) -> bool {
+        let has = |m: usize| self.modules[m].traits.values().any(|&t| t == tid);
+        while !has(mod_id) {
+            let m = &self.modules[mod_id];
+            match m.parent {
+                Some(p) if m.is_transparent_scope => mod_id = p,
+                _ => return self.prelude_mod_id.is_some_and(has),
+            }
+        }
+        true
+    }
+
     pub(crate) fn core_module(&self, name: &str) -> Option<usize> {
         self.modules[self.core_mod_id?]
             .submodules
@@ -150,18 +164,12 @@ impl Checker<'_> {
     fn extension(&mut self, name: &str) -> Vec<Candidate> {
         self.sema.sync_trait_item_indices();
         let mod_id = self.mod_id();
-        let in_scope = self.sema.mod_in_scope_traits(mod_id);
-        let mut out = Vec::new();
         let own = self.scope.self_trait.as_ref().map(|t| t.trait_id);
-        for tid in 0..self.sema.traits.len() as u32 {
-            let tid = TraitId(tid);
-            if (in_scope.contains(&tid) || Some(tid) == own)
-                && let Some(i) = self.sema.trait_item(tid, name)
-            {
-                out.push(Candidate::Trait(tid, i));
-            }
-        }
-        out
+        let traits = self.sema.traits_by_item.get(name).into_iter().flatten();
+        traits
+            .filter(|&&t| Some(t) == own || self.sema.is_trait_in_scope(t, mod_id))
+            .filter_map(|&t| Some(Candidate::Trait(t, self.sema.trait_item(t, name)?)))
+            .collect()
     }
 
     /// Matches the candidate with `ty`: the type of the receiver, or the owner of the item.
@@ -480,17 +488,36 @@ impl Checker<'_> {
         args: &[Arg],
         given: &[GenericArg],
     ) -> Res<()> {
+        self.complete(def, args, given, &[])
+    }
+
+    /// The same for a function that was found through a type. The library declares the methods
+    /// of strings, slices, and arrays as functions of modules, where the parameters of the
+    /// receiver are not the method's own.
+    pub(super) fn complete_assoc(
+        &mut self,
+        def: DefId,
+        args: &[Arg],
+        given: &[GenericArg],
+    ) -> Res<()> {
+        let mut hidden = Vec::new();
+        if let Def::Free(_) = self.sema.def(def)
+            && let Some(&receiver) = self.sema.def_info(def)?.sig.params.first()
+        {
+            self.sema.tys.params_of(receiver, &mut hidden);
+        }
+        self.complete(def, args, given, &hidden)
+    }
+
+    fn complete(
+        &mut self,
+        def: DefId,
+        args: &[Arg],
+        given: &[GenericArg],
+        hidden: &[u32],
+    ) -> Res<()> {
         let info = self.sema.def_info(def)?;
         if !given.is_empty() {
-            // The parameters of the receiver are not part of a method that is declared as a
-            // function of a module.
-            let mut hidden = Vec::new();
-            if let (Def::Free(_), true) = (self.sema.def(def), info.scope.self_ty.is_none())
-                && let Some(&first) = info.sig.params.first()
-                && self.is_module_method(def)
-            {
-                self.sema.tys.params_of(first, &mut hidden);
-            }
             let own = info.generics.parent..info.generics.params.len();
             let own: Vec<usize> = own.filter(|i| !hidden.contains(&(*i as u32))).collect();
             if given.len() > own.len() {
@@ -510,16 +537,6 @@ impl Checker<'_> {
         }
         self.require_all(&info.preds, args);
         Ok(())
-    }
-
-    fn is_module_method(&self, def: DefId) -> bool {
-        let Def::Free(f) = self.sema.def(def) else {
-            return false;
-        };
-        let m = self.sema.generic_fns[f.0 as usize].mod_id;
-        ["str", "slice", "array"]
-            .iter()
-            .any(|n| self.sema.core_module(n) == Some(m))
     }
 
     pub(super) fn lower_arg(&mut self, p: &Param, ga: &GenericArg) -> Res<Arg> {

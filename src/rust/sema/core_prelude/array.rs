@@ -1,6 +1,7 @@
 /// Arrays. A function here whose first parameter is the array is a method of `[T; N]`.
 #[cfg(badc_next)]
 pub mod array {
+    use crate::borrow::{Borrow, BorrowMut};
     use crate::fmt;
     use crate::iter::{
         DoubleEndedIterator, ExactSizeIterator, FusedIterator, IntoIterator, Iterator, remaining,
@@ -51,6 +52,16 @@ pub mod array {
         }
     }
 
+    impl<T, const N: usize> Borrow<[T]> for [T; N] {
+        fn borrow(&self) -> &[T] {
+            self
+        }
+    }
+    impl<T, const N: usize> BorrowMut<[T]> for [T; N] {
+        fn borrow_mut(&mut self) -> &mut [T] {
+            self
+        }
+    }
     impl<T: Copy, const N: usize> TryFrom<&[T]> for [T; N] {
         type Error = TryFromSliceError;
         fn try_from(slice: &[T]) -> Result<[T; N], TryFromSliceError> {

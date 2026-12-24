@@ -5,8 +5,8 @@ use super::super::async_lower::AsyncFutureInfo;
 use super::super::generics::MonoArg;
 use super::super::resolve::{has_attr, parse_inline_attrs};
 use super::super::typeck::capture::Mode;
-use super::super::typeck::defs::{ClosureDef, Def};
-use super::super::typeck::ty::TyKind;
+use super::super::typeck::defs::ClosureDef;
+use super::super::typeck::ty::{Arg, TyKind};
 use super::*;
 
 impl Sema {
@@ -342,19 +342,9 @@ impl Lowerer<'_> {
     }
 
     /// The method of a `core` trait for the type `ty`, and its result type.
-    pub(super) fn trait_fn(
-        &mut self,
-        (module, name, method): (&str, &str, &str),
-        ty: TypeId,
-    ) -> Res<(FnId, TypeId)> {
-        let of = self.sema.ty_of(ty);
-        let found = self.sema.core_trait_id(module, name);
-        let Some((t, item)) = found.and_then(|t| Some((t, self.sema.trait_item(t, method)?)))
-        else {
-            return Err(self.sema.type_error("missing a method of `core` for", of));
-        };
-        let def = self.sema.def_id(Def::Trait(t, item));
-        let args = Rc::new([super::super::typeck::ty::Arg::Ty(of)]) as Args;
+    pub(super) fn trait_fn(&mut self, path: (&str, &str, &str), ty: TypeId) -> Res<(FnId, TypeId)> {
+        let def = self.sema.core_method(path)?;
+        let args: Args = Rc::new([Arg::Ty(self.sema.ty_of(ty))]);
         let ret = self.sema.fn_types(def, &args)?.1;
         Ok((self.sema.fn_value(def, &args)?, ret))
     }

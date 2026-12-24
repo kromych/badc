@@ -563,6 +563,7 @@ impl<'a> ModuleIrGen<'a> {
             class: SymbolClass::Glo as i64,
             val,
             defined_here: true,
+            artificial: true,
             data_byte_size: size as i64,
             data_align: 8,
             ..Default::default()

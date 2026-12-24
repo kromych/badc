@@ -118,7 +118,9 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
 `LDBL_MAX` is finite, and `(unsigned long long)(long double)((1ULL<<63)+1)`
 round-trips. On Linux, `<math.h>` binds C99 7.12's `l` functions to libm's
 `l` entry points, which compute in the full format. The classification
-macros read the fields of the format.
+macros read the fields of the format. Under [`--interp`](interpreter.md),
+the `l` functions use software arithmetic and `printf` rounds the exact
+decimal expansion of the target's `long double` for `%Lf`, `%Le`, and `%Lg`.
 
 On `wasm32-wasi` and `wasm64-wasi`, the bundled C library formats the full
 113-bit significand for the `printf` family's `L` conversions. For example,

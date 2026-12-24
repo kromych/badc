@@ -2730,19 +2730,6 @@ fn gnu_and_bsd_names_link_from_the_c_library_or_their_sources() {
                 .output()
                 .expect("badc");
             let (stdout, stderr) = (text(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            // TODO(#2755): the interpreter runs no long double function where
-            // long double is wider than double.
-            if mode == "--interp"
-                && host.starts_with("linux")
-                && matches!(src, "gnu_math_strings.c" | "gnu_names_declared.c")
-            {
-                assert!(
-                    !out.status.success()
-                        && stderr.contains("library call `exp10l` is not implemented"),
-                    "{mode} {src}: {stderr}"
-                );
-                continue;
-            }
             assert!(out.status.success(), "{mode} {src}: {stderr}");
             assert_eq!(stdout, want, "{mode} {src}");
         }

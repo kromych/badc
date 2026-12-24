@@ -107,12 +107,15 @@ code where `f` is not declared dllimport, is the image's import thunk, which
 differs from the DLL's address that `GetProcAddress`, `dlsym`, and a
 dllimport `&f` give.
 
-`<math.h>`'s functions (C17 7.12) are computed by badc's port of the
-`libm` crate 0.2.16 (`src/math`), so a program's values are the same on
-every host; an `l` function is computed where `long double` is `double`.
-`sqrt` and `fma` round in the current direction, as `rint`, `nearbyint`,
-`lrint` and `llrint` do, and a domain error raises invalid, a pole
-divide-by-zero, and an overflow overflow, as `MATH_ERREXCEPT` asks.
+The interpreter computes `<math.h>` functions (C17 7.12) in software on
+every host. Binary32 and binary64 use badc's port of the `libm` crate
+0.2.16 (`src/math`). The `l` variants use the target's `long double`
+format. On x87 and binary128 targets the transcendental functions use
+extra precision internally. Their last bit can differ from the platform
+library's. The `sqrt`, `fma`, `rint`, `nearbyint`, `lrint`, and `llrint`
+families round in the current direction. A domain error raises invalid,
+a pole raises divide-by-zero, and an overflow raises overflow, as
+`MATH_ERREXCEPT` specifies.
 
 The `<string.h>` functions are there: `strlen`, `strnlen`, `strcmp`,
 `strncmp`, `strcoll`, `strxfrm`, `strcpy`, `strncpy`, `stpcpy`, `stpncpy`,
@@ -133,16 +136,20 @@ The numeric conversions `atoi`, `atol`, `atoll`, `atof`, `strtol`,
 as the target's C library does. `long` is 32 bits on Windows, where `atoi`
 clamps to `int`. A decimal or hexadecimal subject rounds correctly to the
 type in the current rounding direction, `strtold` to the target's `long
-double`: x87 extended on linux-x64, binary128 on linux-aarch64, `double`
-elsewhere. Out of range, `errno` is `ERANGE`; for a base outside 0 and 2
-to 36 it is `EINVAL`, and on macOS also when the string holds no number.
+double`: x87 extended on linux-x64, binary128 on linux-aarch64 and
+WebAssembly, and `double` elsewhere. Out of range, `errno` is `ERANGE`.
+A base outside 0 and 2 to 36 sets `EINVAL`, as does a string without a
+number on macOS.
 
 The formatted output functions share one engine: `printf`, `fprintf`,
 `dprintf`, `sprintf`, `snprintf`, `asprintf`, and their `va_list` forms,
-and msvcrt's `_snprintf`, `_vsnprintf`, and `_vscprintf`. It reads a `long
-double` in the target's format and writes `%a` and `%La` as the target's C
-library does: `0xcp-3` for 1.5L on linux-x64, `0x1.8p+0` on the AArch64
-targets, `0x1.8000000000000p+0` on Windows. `%p` writes a null pointer as
+and msvcrt's `_snprintf`, `_vsnprintf`, and `_vscprintf`. The `%Lf`, `%Le`,
+and `%Lg` conversions round the exact decimal expansion of the target's
+`long double` in the current direction. For example, `%.30Lg` prints
+`1.0L / 3` as `0.333333333333333333342368351437` on linux-x64 and
+`0.333333333333333333333333333333` on linux-aarch64 and WebAssembly.
+For `1.5L`, `%La` writes `0xcp-3` on linux-x64, `0x1.8p+0` on the AArch64
+targets, and `0x1.8000000000000p+0` on Windows. `%p` writes a null pointer as
 `(nil)` on Linux, `0x0` on macOS, and `0000000000000000` on Windows.
 
 `sscanf`, `scanf`, `fscanf`, and their `va_list` forms read every C99

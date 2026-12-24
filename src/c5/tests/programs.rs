@@ -6664,12 +6664,14 @@ fn win64_xmm_callee_save_paths() {
 }
 
 #[test]
-#[ignore = "TODO: c5 VM has no shim for strtold / ldexpl; the Linux native fixture tables run the fixture"]
 fn long_double_libc_return_round_trips() {
-    // A `long double` libc return arrives in x87 `st(0)` on System V
-    // x86-64 and in `v0` as binary128 on AAPCS64, not where a `double`
-    // returns.
-    assert_eq!(run_fixture("long_double_libc_return.c"), 0);
+    for target in crate::Target::NATIVE {
+        assert_eq!(
+            run_fixture_for("long_double_libc_return.c", target),
+            0,
+            "{target:?}"
+        );
+    }
 }
 
 #[test]
@@ -10046,9 +10048,9 @@ fn clock_gettime_runs_under_the_interpreter_for_every_target() {
     }
 }
 
-/// C17 7.12p8 under the interpreter on every target: ilogb and ilogbf return
+/// C17 7.12p8 under the interpreter: ilogb, ilogbf, and ilogbl return
 /// the target library's FP_ILOGB0 for a zero and FP_ILOGBNAN for a NaN, as
-/// <math.h> defines them. TODO(#2755): ilogbl of a binary128 or x87 value.
+/// <math.h> defines them.
 #[test]
 fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
     let src = r#"
@@ -10056,8 +10058,10 @@ fn ilogb_returns_the_targets_fp_ilogb_values_under_the_interpreter() {
         int main(void) {
             volatile double z = 0.0, n = NAN;
             volatile float zf = 0.0f, nf = NAN;
+            volatile long double zl = 0.0L, nl = NAN;
             return (ilogb(z) != FP_ILOGB0) | (ilogb(n) != FP_ILOGBNAN) << 1 |
-                   (ilogbf(zf) != FP_ILOGB0) << 2 | (ilogbf(nf) != FP_ILOGBNAN) << 3;
+                   (ilogbf(zf) != FP_ILOGB0) << 2 | (ilogbf(nf) != FP_ILOGBNAN) << 3 |
+                   (ilogbl(zl) != FP_ILOGB0) << 4 | (ilogbl(nl) != FP_ILOGBNAN) << 5;
         }
     "#;
     for target in crate::Target::NATIVE {

@@ -1,6 +1,6 @@
-//! C17 7.12 `<math.h>` under the interpreter. The values are the `libm`
-//! crate's, computed by its port in `crate::math`, so a program computes
-//! the same results on every host. Every target's `math_errhandling` is
+//! C17 7.12 `<math.h>` under the interpreter. Binary32 and binary64 use the
+//! `libm` port in `crate::math`. Wider formats use software arithmetic on
+//! every host. Every target's `math_errhandling` is
 //! `MATH_ERREXCEPT` (7.12.1): a NaN from arguments that are not NaN raises
 //! invalid, and an infinite result from finite arguments raises
 //! divide-by-zero at a pole and overflow otherwise. `sqrt` and `fma` round
@@ -14,8 +14,9 @@ use super::Memory;
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::target::{LongDoubleKind, Target};
 
-/// The functions [`call`] computes. Target-wide `long double` currently
-/// supports only `sqrtl` here.
+mod wide;
+
+/// The functions [`call`] computes.
 pub(super) const NAMES: &[&str] = &[
     "acos",
     "asin",
@@ -37,6 +38,7 @@ pub(super) const NAMES: &[&str] = &[
     "log10",
     "log1p",
     "log2",
+    "logb",
     "cbrt",
     "fabs",
     "erf",
@@ -57,6 +59,7 @@ pub(super) const NAMES: &[&str] = &[
     "fmin",
     "copysign",
     "nextafter",
+    "nexttoward",
     "sqrt",
     "fma",
     "frexp",
@@ -90,6 +93,7 @@ pub(super) const NAMES: &[&str] = &[
     "log10f",
     "log1pf",
     "log2f",
+    "logbf",
     "cbrtf",
     "fabsf",
     "erff",
@@ -110,6 +114,7 @@ pub(super) const NAMES: &[&str] = &[
     "fminf",
     "copysignf",
     "nextafterf",
+    "nexttowardf",
     "sqrtf",
     "fmaf",
     "frexpf",
@@ -142,6 +147,7 @@ pub(super) const NAMES: &[&str] = &[
     "log10l",
     "log1pl",
     "log2l",
+    "logbl",
     "cbrtl",
     "fabsl",
     "erfl",
@@ -162,6 +168,7 @@ pub(super) const NAMES: &[&str] = &[
     "fminl",
     "copysignl",
     "nextafterl",
+    "nexttowardl",
     "sqrtl",
     "fmal",
     "frexpl",
@@ -174,6 +181,10 @@ pub(super) const NAMES: &[&str] = &[
     "lroundl",
     "llroundl",
     "nanl",
+    "nearbyintl",
+    "rintl",
+    "lrintl",
+    "llrintl",
 ];
 
 /// GNU `exp10` as libc/lib/exp10.c computes it.
@@ -318,49 +329,19 @@ pub(super) fn call(name: &str, args: &[i64], mem: &mut Memory) -> Option<Result<
     if !NAMES.contains(&name) {
         return None;
     }
-    let (base, kind) = match name.strip_suffix('f').filter(|b| NAMES.contains(b)) {
-        Some(b) => (b, Width::Single),
-        None => match name.strip_suffix('l').filter(|b| NAMES.contains(b)) {
-            Some(b) => (b, Width::Long),
-            None => (name, Width::Double),
-        },
+    let long = name
+        .strip_suffix('l')
+        .filter(|b| NAMES.contains(b) || matches!(*b, "rint" | "nearbyint" | "lrint" | "llrint"));
+    if let Some(base) = long
+        && mem.target.long_double() != LongDoubleKind::F64
+    {
+        return Some(wide::compute(base, args, mem));
+    }
+    let (base, single) = match name.strip_suffix('f').filter(|b| NAMES.contains(b)) {
+        Some(b) => (b, true),
+        None => (long.unwrap_or(name), false),
     };
-    if kind == Width::Long && mem.target.long_double() != LongDoubleKind::F64 {
-        return (name == "sqrtl").then(|| wide_sqrt(args, mem));
-    }
-    Some(compute(name, base, kind == Width::Single, args, mem))
-}
-
-fn wide_sqrt(args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
-    use crate::badc_codegen::softfloat::F128;
-    // Wasm passes the result address before the operand.
-    let out_ptr = mem.target.is_wasm();
-    let raw = *args
-        .get(usize::from(out_ptr))
-        .ok_or_else(|| C5Error::Runtime("vm_ssa: sqrtl: missing argument".into()))?;
-    let kind = mem.target.long_double();
-    let len = if kind == LongDoubleKind::X87 { 10 } else { 16 };
-    let mut bytes = [0; 16];
-    bytes[..len].copy_from_slice(mem.read_bytes_checked(raw as usize, len)?);
-    let x = F128::from_image(u128::from_le_bytes(bytes), kind.format());
-    let root = x.sqrt(kind.format());
-    if root.is_nan() && !x.is_nan() {
-        mem.fp.flags |= INVALID;
-    }
-    let bits = root.image(kind.format());
-    if out_ptr {
-        mem.write_bytes_checked(args[0] as usize, &bits.to_le_bytes())?;
-        Ok(args[0])
-    } else {
-        super::strtox::long_double_return(mem, kind, bits)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Width {
-    Single,
-    Double,
-    Long,
+    Some(compute(name, base, single, args, mem))
 }
 
 /// C17 7.12p8's FP_ILOGB0 and FP_ILOGBNAN: the target C library's values,
@@ -421,6 +402,17 @@ fn compute(
     }
     let long_bits = mem.target.long_width_bytes() as u32 * 8;
     Ok(match base {
+        "nexttoward" => {
+            use crate::badc_codegen::softfloat::{F128, Format};
+            let x = F128::from_f64(get(0)?);
+            let y = if mem.target.long_double() == LongDoubleKind::F64 {
+                F128::from_f64(f64::from_bits(arg(1)? as u64))
+            } else {
+                super::strtox::long_double_arg(mem, arg(1)?)?
+            };
+            let fmt = if single { Format::F32 } else { Format::F64 };
+            put(wide::next(x, y, fmt, &mut mem.fp).to_f64())
+        }
         "sqrt" => mem.fp.sqrt(arg(0)? as u64, format) as i64,
         "fma" => mem
             .fp
@@ -475,6 +467,17 @@ fn compute(
             mem.write_checked(super::host_index(arg(2)?), &q.to_le_bytes())?;
             report(mem, base, &[x, y], r);
             put(r)
+        }
+        "logb" => {
+            let x = get(0)?;
+            put(if x == 0.0 {
+                mem.fp.flags |= DIVBYZERO;
+                f64::NEG_INFINITY
+            } else if !x.is_finite() {
+                x.abs()
+            } else {
+                f64::from(crate::math::ilogb(x))
+            })
         }
         "ilogb" => {
             let x = get(0)?;

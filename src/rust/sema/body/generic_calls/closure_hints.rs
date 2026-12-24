@@ -707,17 +707,8 @@ impl<'a> BodyChecker<'a> {
         }
         let sig = self.sema.fn_sigs[fid.0 as usize].clone();
         let env_name = format!("__fndef_{}", fid.0);
-        let env_ty = self
-            .sema
-            .types
-            .push(TypeKind::Struct(alloc::rc::Rc::new(StructType {
-                name: env_name.clone(),
-                is_tuple: false,
-                repr: Repr::default(),
-                fields: Vec::new(),
-                size: 0,
-                align: 1,
-            })));
+        let types = &mut self.sema.types;
+        let env_ty = types.add_struct(env_name.clone(), false, Repr::default(), Vec::new());
         let env_ptr_ty = self.sema.types.intern_ref(true, env_ty);
         let cfid = FnId(self.sema.fn_sigs.len() as u32);
         let clink = format!("__rs_fndef_call_{}", cfid.0);

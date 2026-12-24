@@ -44,9 +44,7 @@ impl Sema {
     fn has_ctor(&self, id: AdtId) -> bool {
         match id {
             AdtId::Plain(t) => match self.types.get(t) {
-                crate::rust::types::TypeKind::Struct(s) => {
-                    s.is_tuple || self.unit_struct_tys.contains(&t)
-                }
+                crate::rust::types::TypeKind::Struct(s) => s.is_tuple || self.is_unit_struct(t),
                 _ => false,
             },
             AdtId::Generic(g) => match &self.generic_types[g.0 as usize].kind {
@@ -181,11 +179,7 @@ impl Checker<'_> {
                 Ok(self.fn_value(def, list))
             }
             Some(Item::Ctor(adt, i)) => {
-                let given = match args.ty_args().is_empty() {
-                    true => args.parent_ty_args(),
-                    false => args.ty_args(),
-                };
-                let list = self.adt_args(adt, given)?;
+                let list = self.adt_args(adt, args.adt_args())?;
                 self.ctor(adt, i, list)
             }
             None => {
@@ -256,20 +250,101 @@ impl Checker<'_> {
         (Value::Fn(def, args), ty)
     }
 
+    /// Whether the unit or tuple variant `v` can be named here as a value. The constructor of a
+    /// struct is as private as its fields are.
+    fn is_ctor_visible(&self, info: &AdtInfo, v: &VariantInfo) -> bool {
+        info.kind != AdtKind::Struct
+            || !self.is_open_here(info) && !v.fields.iter().any(|f| self.is_private(info, f))
+    }
+
+    /// The value that a plain name in a pattern refers to. Functions, and constructors that are
+    /// not visible, do not keep the name from being a new variable.
+    pub(super) fn value_of_name(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
+        match self.item_path(&[String::from(name)])? {
+            Some(Item::Value(v, ty)) => Ok(Some((v, ty))),
+            Some(Item::Ctor(adt, index)) => {
+                let info = self.sema.adt_info(adt)?;
+                let v = &info.variants[index as usize];
+                if v.ctor == CtorKind::Named || !self.is_ctor_visible(&info, v) {
+                    return Ok(None);
+                }
+                let args = self.adt_args(adt, &[])?;
+                self.ctor(adt, index, args).map(Some)
+            }
+            Some(Item::Fn(_)) | None => Ok(None),
+        }
+    }
+
     /// The value of the constructor of a unit or tuple variant.
     fn ctor(&mut self, adt: AdtId, index: u32, args: Vec<Arg>) -> Res<(Value, Ty)> {
         let info = self.sema.adt_info(adt)?;
         let Some(v) = info.variants.get(index as usize) else {
             return self.err("the type has no constructor");
         };
-        match v.ctor {
-            CtorKind::Unit => Ok((Value::Unit(adt, index), self.sema.tys.adt(adt, args))),
-            CtorKind::Tuple => {
-                let def = self.sema.def_id(Def::Ctor(adt, index));
-                Ok(self.fn_value(def, args))
-            }
-            CtorKind::Named => self.err("expected a value, found a struct with named fields"),
+        if v.ctor == CtorKind::Named {
+            let found = self.owner_of_fields(&Variant { adt, index }, &info);
+            let what = if info.kind == AdtKind::Enum {
+                "struct "
+            } else {
+                ""
+            };
+            return self.err(alloc::format!("expected value, found {what}{found}"));
         }
+        if !self.is_ctor_visible(&info, v) {
+            let name = self.sema.name_of(Name::Adt(adt));
+            return self.err(alloc::format!(
+                "the constructor of struct `{name}` is private"
+            ));
+        }
+        if v.ctor == CtorKind::Unit {
+            return Ok((Value::Unit(adt, index), self.sema.tys.adt(adt, args)));
+        }
+        let def = self.sema.def_id(Def::Ctor(adt, index));
+        Ok(self.fn_value(def, args))
+    }
+
+    /// What an error calls the item that a value names.
+    pub(super) fn kind_of_value(&mut self, value: &Value) -> Res<&'static str> {
+        let (adt, of_struct, of_enum) = match value {
+            Value::Local(_) => return Ok("local variable"),
+            Value::ConstParam(_) => return Ok("const parameter"),
+            Value::Static(_) => return Ok("static"),
+            Value::Const(..) | Value::TraitConst(..) | Value::ImplConst(..) => {
+                return Ok("constant");
+            }
+            Value::Unit(adt, _) => (*adt, "unit struct", "unit variant"),
+            Value::Fn(def, _) => match self.sema.def(*def) {
+                Def::Ctor(adt, _) => (adt, "tuple struct", "tuple variant"),
+                _ => return Ok("function"),
+            },
+        };
+        Ok(match self.sema.adt_info(adt)?.kind {
+            AdtKind::Enum => of_enum,
+            _ => of_struct,
+        })
+    }
+
+    /// The tuple struct or variant that a pattern or an assignment takes apart. The path names a
+    /// value, so a type parameter of the same name does not hide the constructor.
+    pub(super) fn tuple_path(
+        &mut self,
+        segs: &[String],
+        args: &PathArgs,
+        span: Span,
+    ) -> Res<(Variant, Vec<Arg>)> {
+        let (value, _) = self.value_path(segs, args, span)?;
+        if let Value::Fn(def, args) = &value
+            && let Def::Ctor(adt, index) = self.sema.def(*def)
+        {
+            let args = args.to_vec();
+            let ty = self.sema.tys.adt(adt, args.clone());
+            self.well_formed(ty)?;
+            return Ok((Variant { adt, index }, args));
+        }
+        let (found, path) = (self.kind_of_value(&value)?, segs.join("::"));
+        self.err(alloc::format!(
+            "expected tuple struct or tuple variant, found {found} `{path}`"
+        ))
     }
 
     /// `owner::name`, where `owner` is a type or a trait.

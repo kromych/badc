@@ -406,7 +406,7 @@ impl Check<'_, '_> {
                 None if self.out.bindings.contains_key(&key) => Decon::new(Ctor::Wild, Vec::new()),
                 None => self.named(p, Vec::new())?,
             },
-            PatKind::Path(_) | PatKind::QualifiedPath(_) => self.named(p, Vec::new())?,
+            PatKind::Path(..) | PatKind::QualifiedPath(_) => self.named(p, Vec::new())?,
             PatKind::TupleStruct(t) => {
                 let fields = self.all(&t.elems)?;
                 self.named(p, positions(fields, t.rest_pos))?

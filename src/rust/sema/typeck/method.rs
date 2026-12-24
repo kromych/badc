@@ -10,7 +10,7 @@ use super::defs::*;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
-use crate::rust::types::{FloatKind, IntKind, TypeId};
+use crate::rust::types::{FloatKind, IntKind, TypeId, int_type};
 
 /// An associated item that a name can mean.
 #[derive(Debug, Clone, PartialEq)]
@@ -348,7 +348,7 @@ impl Checker<'_> {
         }
         let value = match kind {
             TyKind::Int(k) => {
-                let id = self.sema.types.int_type(k);
+                let id = int_type(k);
                 Arg::Const(Const::Value(self.sema.types.size_of(id).into()))
             }
             TyKind::Float(FloatKind::F32) => Arg::Ty(self.sema.tys.int(IntKind::U32)),

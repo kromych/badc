@@ -529,6 +529,7 @@ pub mod alloc {
 
 pub mod boxed {
     #[repr(transparent)]
+    #[rustc_layout_scalar_valid_range_start(1)]
     pub struct Box<T: ?Sized> {
         pub __ptr: *mut T,
     }

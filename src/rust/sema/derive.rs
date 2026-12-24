@@ -281,7 +281,7 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
     match &v.kind {
         StructKind::Unit => (
             Pat {
-                kind: PatKind::Path(vec![String::from("Self"), v.name.clone()]),
+                kind: PatKind::path(vec![String::from("Self"), v.name.clone()]),
                 span: D,
             },
             Vec::new(),
@@ -296,11 +296,11 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
             }
             (
                 Pat {
-                    kind: PatKind::TupleStruct(Box::new(TupleStructPat {
-                        path: vec![String::from("Self"), v.name.clone()],
+                    kind: PatKind::tuple_struct(
+                        vec![String::from("Self"), v.name.clone()],
                         elems,
-                        rest_pos: None,
-                    })),
+                        None,
+                    ),
                     span: D,
                 },
                 binds,
@@ -337,15 +337,15 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
 fn variant_wildcard_pat(v: &VariantDecl) -> Pat {
     match &v.kind {
         StructKind::Unit => Pat {
-            kind: PatKind::Path(vec![String::from("Self"), v.name.clone()]),
+            kind: PatKind::path(vec![String::from("Self"), v.name.clone()]),
             span: D,
         },
         StructKind::Tuple(_) => Pat {
-            kind: PatKind::TupleStruct(Box::new(TupleStructPat {
-                path: vec![String::from("Self"), v.name.clone()],
-                elems: Vec::new(),
-                rest_pos: Some(0),
-            })),
+            kind: PatKind::tuple_struct(
+                vec![String::from("Self"), v.name.clone()],
+                Vec::new(),
+                Some(0),
+            ),
             span: D,
         },
         StructKind::Named(_) => Pat {
@@ -829,16 +829,16 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
     };
     let eq_pat = if is_partial {
         Pat {
-            kind: PatKind::TupleStruct(Box::new(TupleStructPat {
-                path: vec![
+            kind: PatKind::tuple_struct(
+                vec![
                     String::new(),
                     String::from("core"),
                     String::from("option"),
                     String::from("Option"),
                     String::from("Some"),
                 ],
-                elems: vec![Pat {
-                    kind: PatKind::Path(vec![
+                vec![Pat {
+                    kind: PatKind::path(vec![
                         String::new(),
                         String::from("core"),
                         String::from("cmp"),
@@ -847,13 +847,13 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
                     ]),
                     span: D,
                 }],
-                rest_pos: None,
-            })),
+                None,
+            ),
             span: D,
         }
     } else {
         Pat {
-            kind: PatKind::Path(vec![
+            kind: PatKind::path(vec![
                 String::new(),
                 String::from("core"),
                 String::from("cmp"),

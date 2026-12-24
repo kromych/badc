@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::path::PathStyle;
 use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
@@ -34,34 +35,11 @@ impl<'a> Parser<'a> {
         let start = self.cur().span;
         // Handle synthetic invisible fragment wrapper from macro expansion.
         if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
-            let mut ty = self.parse_type()?;
-            self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-            while self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Ident(_))
-            {
-                self.bump();
-                let (assoc, mut end) = self.expect_ident()?;
-                let mut args = Vec::new();
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    self.bump();
-                }
-                if self.at_opening_angle() {
-                    args = self.parse_type_generic_args()?;
-                    end = self.tokens[self.pos.saturating_sub(1)].span;
-                }
-                ty = TypeExpr {
-                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                        is_implied: false,
-                        self_ty: Box::new(ty),
-                        trait_path: None,
-                        trait_args: Vec::new(),
-                        assoc,
-                        args,
-                    })),
-                    span: start.merge(end),
-                };
+            let ty = self.parse_type()?;
+            let end = self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+            if self.at(&TokenKind::ColonColon) {
+                let msg = "missing angle brackets in associated item path";
+                return Err(RustError::new(Phase::Parse, start.merge(end), msg));
             }
             return Ok(ty);
         }
@@ -74,70 +52,9 @@ impl<'a> Parser<'a> {
 
         // Qualified associated type: `<Self as Trait>::Assoc` or `<<A as B>::C as D>::E`.
         if self.eat_opening_angle() {
-            let self_ty = self.parse_type()?;
-            let (trait_path, trait_args) = if self.eat_kw(Kw::As) {
-                let wrapped_ty = self.eat(&TokenKind::FragOpen(FragGroup::Ty));
-                let (segs, _) = self.parse_simple_path()?;
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    self.bump();
-                }
-                let targs = if self.at_opening_angle() {
-                    self.parse_type_generic_args()?
-                } else {
-                    Vec::new()
-                };
-                if wrapped_ty {
-                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-                }
-                (Some(segs), targs)
-            } else {
-                (None, Vec::new())
-            };
-            self.expect_closing_angle()?;
-            self.expect(&TokenKind::ColonColon)?;
-            let (assoc, mut end) = self.expect_ident()?;
-            let mut args = Vec::new();
-            if self.at_opening_angle() {
-                args = self.parse_type_generic_args()?;
-                end = self.tokens[self.pos.saturating_sub(1)].span;
-            }
-            let mut ty = TypeExpr {
-                kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                    is_implied: false,
-                    self_ty: Box::new(self_ty),
-                    trait_path,
-                    trait_args,
-                    assoc,
-                    args,
-                })),
-                span: start.merge(end),
-            };
-            while self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Ident(_))
-            {
-                self.bump();
-                let (next_assoc, nend) = self.expect_ident()?;
-                end = nend;
-                let mut next_args = Vec::new();
-                if self.at_opening_angle() {
-                    next_args = self.parse_type_generic_args()?;
-                    end = self.tokens[self.pos.saturating_sub(1)].span;
-                }
-                ty = TypeExpr {
-                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                        is_implied: false,
-                        self_ty: Box::new(ty),
-                        trait_path: None,
-                        trait_args: Vec::new(),
-                        assoc: next_assoc,
-                        args: next_args,
-                    })),
-                    span: start.merge(end),
-                };
-            }
-            return Ok(ty);
+            let (q, span) = self.parse_qualified(start, PathStyle::Type)?;
+            let kind = TypeExprKind::Qualified(Box::new(q));
+            return Ok(TypeExpr { kind, span });
         }
 
         // `!` never type.
@@ -372,7 +289,7 @@ impl<'a> Parser<'a> {
             let bounds = self.parse_bounds(&TypeExpr::ident(OPAQUE_SELF, start));
             let where_bounds = core::mem::replace(&mut self.implied_bounds, outer);
             let bounds = bounds?;
-            let end = self.tokens[self.pos.saturating_sub(1)].span;
+            let end = self.prev_span();
             if let Some(bound) = bounds.fn_bound {
                 return Ok(TypeExpr {
                     kind: TypeExprKind::ImplFn(Box::new(bound)),
@@ -484,26 +401,16 @@ impl<'a> Parser<'a> {
                 ));
             }
             if self.at(&TokenKind::ColonColon)
-                && (self.peek(1).kind == TokenKind::Lt
-                    || (!self.in_cast_type && self.peek(1).kind == TokenKind::Shl))
+                && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
             {
                 self.bump();
             }
-            let (args, assoc_bindings) =
-                if self.at(&TokenKind::Lt) || (!self.in_cast_type && self.at(&TokenKind::Shl)) {
-                    let prev_cast = self.in_cast_type;
-                    self.in_cast_type = false;
-                    let a = self.parse_path_args_with_assoc();
-                    self.in_cast_type = prev_cast;
-                    let a = a?;
-                    let end = self.tokens[self.pos.saturating_sub(1)].span;
-                    span = span.merge(end);
-                    a
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-            if !self.in_cast_type
-                && !self.no_bare_plus_type
+            let (mut args, mut assoc_bindings) = (Vec::new(), Vec::new());
+            if self.at_opening_angle() {
+                (args, assoc_bindings) = self.parse_path_args_with_assoc()?;
+                span = span.merge(self.prev_span());
+            }
+            if !self.no_bare_plus_type
                 && self.at(&TokenKind::Plus)
                 && matches!(
                     self.peek(1).kind,
@@ -532,47 +439,11 @@ impl<'a> Parser<'a> {
                     span,
                 });
             }
-            let mut ty = TypeExpr {
-                kind: TypeExprKind::Path {
-                    segs,
-                    args: args.into(),
-                },
+            let args = args.into();
+            return self.parse_projections(TypeExpr {
+                kind: TypeExprKind::Path { segs, args },
                 span,
-            };
-            while self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Ident(_))
-            {
-                self.bump();
-                let (assoc, aend) = self.expect_ident()?;
-                let mut end = aend;
-                let mut qargs = Vec::new();
-                if self.at(&TokenKind::ColonColon)
-                    && (self.peek(1).kind == TokenKind::Lt
-                        || (!self.in_cast_type && self.peek(1).kind == TokenKind::Shl))
-                {
-                    self.bump();
-                }
-                if self.at(&TokenKind::Lt) || (!self.in_cast_type && self.at(&TokenKind::Shl)) {
-                    let prev_cast = self.in_cast_type;
-                    self.in_cast_type = false;
-                    let res = self.parse_type_generic_args();
-                    self.in_cast_type = prev_cast;
-                    qargs = res?;
-                    end = self.tokens[self.pos.saturating_sub(1)].span;
-                }
-                ty = TypeExpr {
-                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                        is_implied: false,
-                        self_ty: Box::new(ty),
-                        trait_path: None,
-                        trait_args: Vec::new(),
-                        assoc,
-                        args: qargs,
-                    })),
-                    span: start.merge(end),
-                };
-            }
-            return Ok(ty);
+            });
         }
 
         Err(RustError::new(
@@ -654,7 +525,7 @@ impl<'a> Parser<'a> {
                 let mut bounds = Bounds::default();
                 if self.eat(&TokenKind::Colon) {
                     bounds = self.parse_bounds(&TypeExpr::ident(&name, end))?;
-                    end = self.tokens[self.pos.saturating_sub(1)].span;
+                    end = self.prev_span();
                 }
                 let default = if self.eat(&TokenKind::Eq) {
                     let t = self.parse_type()?;
@@ -746,7 +617,7 @@ impl<'a> Parser<'a> {
             trait_args,
             assocs,
         } = bounds?;
-        let end = self.tokens[self.pos.saturating_sub(1)].span;
+        let end = self.prev_span();
         let is_auto = |p: &[String]| {
             let name = p.last().map(String::as_str);
             matches!(name, Some("Send" | "Sync" | "Unpin" | "Sized" | "?Sized"))

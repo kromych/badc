@@ -3,10 +3,9 @@
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::{ConstVal, decode_const_val, encode_enum_tag_or_niche};
+use super::super::{ConstVal, decode_const_val};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::HirReloc;
@@ -45,20 +44,7 @@ impl Sema {
             {
                 let v = &e.variants[v_idx];
                 if v.fields.is_empty() {
-                    if !e.has_payload {
-                        return Ok((ConstVal::Int(v.discriminant), tid));
-                    }
-                    if !self.is_const_layout_known(tid) {
-                        return Err(RustError::new(
-                            Phase::Sema,
-                            expr.span,
-                            "type layout not yet resolved",
-                        ));
-                    }
-                    let mut bytes = vec![0u8; e.size as usize];
-                    let mut relocs = Vec::new();
-                    encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
-                    return Ok((ConstVal::Aggregate { bytes, relocs }, tid));
+                    return self.unit_variant(tid, v_idx, expr.span);
                 }
             }
         }
@@ -76,20 +62,7 @@ impl Sema {
                     .iter()
                     .position(|v| v.name == "None" && v.fields.is_empty())
             {
-                if !e.has_payload {
-                    return Ok((ConstVal::Int(e.variants[v_idx].discriminant), exp));
-                }
-                if !self.is_const_layout_known(exp) {
-                    return Err(RustError::new(
-                        Phase::Sema,
-                        expr.span,
-                        "type layout not yet resolved",
-                    ));
-                }
-                let mut bytes = vec![0u8; e.size as usize];
-                let mut relocs = Vec::new();
-                encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
-                return Ok((ConstVal::Aggregate { bytes, relocs }, exp));
+                return self.unit_variant(exp, v_idx, expr.span);
             }
             if let Some(exp) = expected_ty {
                 return self.coerce_const_unsized(lv, lty, exp, expr.span);
@@ -320,20 +293,7 @@ impl Sema {
                     format!("enum variant `{}::{}` requires fields", e.name, v.name),
                 ));
             }
-            if !e.has_payload {
-                return Ok((ConstVal::Int(v.discriminant), enum_ty));
-            }
-            if !self.is_const_layout_known(enum_ty) {
-                return Err(RustError::new(
-                    Phase::Sema,
-                    expr.span,
-                    "type layout not yet resolved",
-                ));
-            }
-            let mut bytes = vec![0u8; e.size as usize];
-            let mut relocs = Vec::new();
-            encode_enum_tag_or_niche(&self.types, &e, v_idx, 0, &mut bytes, &mut relocs);
-            return Ok((ConstVal::Aggregate { bytes, relocs }, enum_ty));
+            return self.unit_variant(enum_ty, v_idx, expr.span);
         }
         if let Some((gid, gty)) = self.resolve_static_path(segs, mod_id) {
             if let Some(cv) = self.static_vals.get(&gid).cloned() {
@@ -395,27 +355,7 @@ impl Sema {
                             .iter()
                             .position(|v| v.name == *last && v.fields.is_empty())
                     {
-                        if !e.has_payload {
-                            return Ok((ConstVal::Int(e.variants[v_idx].discriminant), exp));
-                        }
-                        if !self.is_const_layout_known(exp) {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "type layout not yet resolved",
-                            ));
-                        }
-                        let mut bytes = vec![0u8; e.size as usize];
-                        let mut relocs = Vec::new();
-                        encode_enum_tag_or_niche(
-                            &self.types,
-                            &e,
-                            v_idx,
-                            0,
-                            &mut bytes,
-                            &mut relocs,
-                        );
-                        return Ok((ConstVal::Aggregate { bytes, relocs }, exp));
+                        return self.unit_variant(exp, v_idx, expr.span);
                     }
                 }
                 TypeKind::Struct(s) if s.fields.is_empty() => {
@@ -447,9 +387,7 @@ impl Sema {
             return Ok((ConstVal::UntypedNone, TY_UNIT));
         }
         if let Some(tid) = self.resolve_type_path(segs, mod_id, self_ty)
-            && ((self.layouts_resolved
-                && matches!(self.types.get(tid), TypeKind::Struct(s) if s.fields.is_empty()))
-                || (!self.layouts_resolved && self.is_pending_unit_struct(tid)))
+            && self.is_unit_struct(tid)
         {
             return Ok((
                 ConstVal::Aggregate {

@@ -1149,7 +1149,7 @@ impl Checker<'_> {
                 let ExprKind::Path { segs, args: given } = &callee.kind else {
                     return self.err("invalid left-hand side of assignment");
                 };
-                let (variant, own) = self.variant_path(segs, given.ty_args(), callee.span)?;
+                let (variant, own) = self.tuple_path(segs, given, callee.span)?;
                 let adt = self.sema.tys.adt(variant.adt, own.clone());
                 self.equate(ty, adt)?;
                 let fields = self.variant_fields(&variant, &own)?;

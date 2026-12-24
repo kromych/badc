@@ -255,6 +255,7 @@ impl<'a> BodyChecker<'a> {
                             path,
                             elems: fields,
                             rest_pos: None,
+                            ..
                         } = __ts.as_ref()
                         && path.last().map(String::as_str) == Some("Some")
                         && fields.len() == 1

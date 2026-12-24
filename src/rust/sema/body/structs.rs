@@ -2481,12 +2481,8 @@ impl<'a> BodyChecker<'a> {
                             span,
                         },
                         BaseSource::None => {
-                            if let Some((def_expr, def_mod)) = self
-                                .sema
-                                .field_defaults
-                                .get(&(ty, 0, fi.name.clone()))
-                                .cloned()
-                            {
+                            let default = self.sema.field_default(ty, 0, &fi.name);
+                            if let Some((def_expr, def_mod)) = default {
                                 let prev_mod = self.mod_id;
                                 self.mod_id = def_mod;
                                 let val_res = self.check_expr(&def_expr, Some(fi.ty));

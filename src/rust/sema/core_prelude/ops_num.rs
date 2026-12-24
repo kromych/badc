@@ -1557,6 +1557,7 @@ pub mod num {
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[repr(transparent)]
+    #[rustc_layout_scalar_valid_range_start(1)]
     pub struct NonZero<T>(T);
     impl<T: ZeroablePrimitive> NonZero<T> {
         #[inline]

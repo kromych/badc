@@ -17,5 +17,6 @@ pub(crate) mod op;
 pub(crate) mod owner;
 mod pat;
 mod path;
+mod recursion;
 pub(crate) mod select;
 pub(crate) mod ty;

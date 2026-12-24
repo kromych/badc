@@ -8,6 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::Parser;
+use super::path::PathStyle;
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::macros;
@@ -366,7 +367,7 @@ impl<'a> Parser<'a> {
         let end = if require_semi {
             self.expect(&TokenKind::Semi)?
         } else {
-            self.tokens[self.pos.saturating_sub(1)].span
+            self.prev_span()
         };
         Ok(Stmt {
             kind: StmtKind::Let(Box::new(LetStmt {
@@ -616,11 +617,7 @@ impl<'a> Parser<'a> {
             // `expr as Type` (precedence 12).
             if self.at_kw(Kw::As) && 12 >= min_prec {
                 self.bump();
-                let prev_cast = self.in_cast_type;
-                self.in_cast_type = true;
-                let ty_res = self.parse_type();
-                self.in_cast_type = prev_cast;
-                let ty = ty_res?;
+                let ty = self.parse_type_no_bare_plus()?;
                 let span = lhs.span.merge(ty.span);
                 lhs = Expr {
                     kind: ExprKind::Cast {
@@ -852,7 +849,7 @@ impl<'a> Parser<'a> {
     ) -> Result<Expr, RustError> {
         loop {
             if self.eat(&TokenKind::Question) {
-                let qspan = self.tokens[self.pos.saturating_sub(1)].span;
+                let qspan = self.prev_span();
                 let span = base.span.merge(qspan);
                 base = Expr {
                     kind: ExprKind::Try(Box::new(base)),
@@ -904,13 +901,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let (name, fspan) = self.expect_ident()?;
-                let ty_args = if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    self.parse_turbofish()?
-                } else {
-                    Vec::new()
-                };
+                let ty_args = self.parse_segment_args(PathStyle::Expr)?;
                 if self.eat(&TokenKind::LParen) {
                     let (args, end) = self.parse_expr_list(&TokenKind::RParen)?;
                     let span = base.span.merge(end);
@@ -1045,11 +1036,6 @@ impl<'a> Parser<'a> {
         Ok(Some(self.parse_expr()?.with_attrs(eattrs)))
     }
 
-    fn parse_turbofish(&mut self) -> Result<Vec<GenericArg>, RustError> {
-        self.expect(&TokenKind::ColonColon)?;
-        self.parse_type_generic_args()
-    }
-
     fn parse_primary_expr(&mut self, allow_struct: bool) -> Result<Expr, RustError> {
         let start = self.cur().span;
 
@@ -1060,122 +1046,8 @@ impl<'a> Parser<'a> {
             return Ok(e);
         }
 
-        // Synthetic invisible fragment wrapper from `macro_rules!` `$t:ty` in expression position
-        // (e.g. `$t::new()`, `$t::Variant { ... }`, `$t { ... }`, or path `$t`).
-        if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
-            let ty = self.parse_type()?;
-            let close_sp = self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-            if self.at(&TokenKind::ColonColon) && matches!(self.peek(1).kind, TokenKind::Ident(_)) {
-                self.bump();
-                let (item, mut end) = self.expect_ident()?;
-                let mut ty_args = Vec::new();
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    ty_args = self.parse_turbofish()?;
-                    end = self.tokens[self.pos.saturating_sub(1)].span;
-                }
-                let mut expr = Expr {
-                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                        self_ty: Box::new(ty),
-                        trait_path: None,
-                        trait_args: Vec::new(),
-                        item,
-                        ty_args,
-                    })),
-                    span: start.merge(end),
-                };
-                while self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Ident(_))
-                {
-                    self.bump();
-                    let (next_item, nend) = self.expect_ident()?;
-                    let mut next_ty_args = Vec::new();
-                    end = nend;
-                    if self.at(&TokenKind::ColonColon)
-                        && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                    {
-                        next_ty_args = self.parse_turbofish()?;
-                        end = self.tokens[self.pos.saturating_sub(1)].span;
-                    }
-                    let prev_span = expr.span;
-                    let prev_as_ty = match expr.kind {
-                        ExprKind::QualifiedPath(__qe) => {
-                            let QualifiedPathExpr {
-                                self_ty,
-                                trait_path,
-                                trait_args,
-                                item: assoc,
-                                ty_args,
-                            } = *__qe;
-                            TypeExpr {
-                                kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                                    is_implied: false,
-                                    self_ty,
-                                    trait_path,
-                                    trait_args,
-                                    assoc,
-                                    args: ty_args,
-                                })),
-                                span: prev_span,
-                            }
-                        }
-                        _ => unreachable!(),
-                    };
-                    expr = Expr {
-                        kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                            self_ty: Box::new(prev_as_ty),
-                            trait_path: None,
-                            trait_args: Vec::new(),
-                            item: next_item,
-                            ty_args: next_ty_args,
-                        })),
-                        span: start.merge(end),
-                    };
-                }
-                if allow_struct
-                    && self.at(&TokenKind::LBrace)
-                    && self.looks_like_struct_lit()
-                    && let ExprKind::QualifiedPath(__qe) = &expr.kind
-                    && let QualifiedPathExpr {
-                        self_ty,
-                        trait_path: None,
-                        item,
-                        ty_args,
-                        ..
-                    } = __qe.as_ref()
-                    && let TypeExprKind::Path { segs, args } = &self_ty.kind
-                    && ty_args.is_empty()
-                {
-                    let mut path = segs.clone();
-                    path.push(item.clone());
-                    let s_ty_args = args.to_vec();
-                    return self.parse_struct_lit_after_path(path, s_ty_args, Vec::new(), start);
-                }
-                return Ok(expr);
-            }
-            if let TypeExprKind::Path { segs, args } = ty.kind {
-                if allow_struct && self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
-                    return self.parse_struct_lit_after_path(
-                        segs,
-                        args.into_vec(),
-                        Vec::new(),
-                        start,
-                    );
-                }
-                return Ok(Expr {
-                    kind: ExprKind::Path {
-                        segs,
-                        args: PathArgs::new(Vec::new(), args.into_vec()),
-                    },
-                    span: start.merge(close_sp),
-                });
-            }
-            return Err(RustError::new(
-                Phase::Parse,
-                start.merge(close_sp),
-                "expected `::` after type fragment in expression position",
-            ));
+        if self.at(&TokenKind::FragOpen(FragGroup::Ty)) {
+            return Err(self.misplaced_type("expression"));
         }
 
         // Optional outer attributes on expressions (e.g. `#[allow(...)] { ... }`).
@@ -1184,97 +1056,11 @@ impl<'a> Parser<'a> {
             return Ok(self.parse_primary_expr(allow_struct)?.with_attrs(attrs));
         }
 
-        // Qualified path expression: `<Self as Trait>::item` or `<<A as B>::C as D>::item`.
-        if self.eat_opening_angle() {
-            let self_ty = self.parse_type()?;
-            let mut trait_args = Vec::new();
-            let trait_path = if self.eat_kw(Kw::As) {
-                let wrapped_ty = self.eat(&TokenKind::FragOpen(FragGroup::Ty));
-                let (segs, _) = self.parse_simple_path()?;
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    self.bump();
-                }
-                if self.at_opening_angle() {
-                    trait_args = self.parse_type_generic_args()?;
-                }
-                if wrapped_ty {
-                    self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
-                }
-                Some(segs)
-            } else {
-                None
-            };
-            self.expect_closing_angle()?;
-            self.expect(&TokenKind::ColonColon)?;
-            let (item, mut end) = self.expect_ident()?;
-            let mut ty_args = Vec::new();
-            if self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-            {
-                ty_args = self.parse_turbofish()?;
-                end = self.tokens[self.pos.saturating_sub(1)].span;
-            }
-            let mut expr = Expr {
-                kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                    self_ty: Box::new(self_ty),
-                    trait_path,
-                    trait_args,
-                    item,
-                    ty_args,
-                })),
-                span: start.merge(end),
-            };
-            while self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Ident(_))
-            {
-                self.bump();
-                let (next_item, nend) = self.expect_ident()?;
-                let mut next_ty_args = Vec::new();
-                end = nend;
-                if self.at(&TokenKind::ColonColon)
-                    && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    next_ty_args = self.parse_turbofish()?;
-                    end = self.tokens[self.pos.saturating_sub(1)].span;
-                }
-                let prev_span = expr.span;
-                let prev_as_ty = match expr.kind {
-                    ExprKind::QualifiedPath(__qe) => {
-                        let QualifiedPathExpr {
-                            self_ty,
-                            trait_path,
-                            trait_args,
-                            item: assoc,
-                            ty_args,
-                        } = *__qe;
-                        TypeExpr {
-                            kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
-                                is_implied: false,
-                                self_ty,
-                                trait_path,
-                                trait_args,
-                                assoc,
-                                args: ty_args,
-                            })),
-                            span: prev_span,
-                        }
-                    }
-                    _ => unreachable!(),
-                };
-                expr = Expr {
-                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                        self_ty: Box::new(prev_as_ty),
-                        trait_path: None,
-                        trait_args: Vec::new(),
-                        item: next_item,
-                        ty_args: next_ty_args,
-                    })),
-                    span: start.merge(end),
-                };
-            }
-            return Ok(expr);
+        if let Some(q) = self.parse_qualified_expr()? {
+            return Ok(Expr {
+                kind: ExprKind::QualifiedPath(q),
+                span: start.merge(self.prev_span()),
+            });
         }
 
         // Contextual `try { ... }` and `try bikeshed <Ty> { ... }` blocks (`#![feature(try_blocks)]`).
@@ -2171,52 +1957,16 @@ impl<'a> Parser<'a> {
             ));
         }
 
-        // Turbofish path segments: `Option::<i32>::Some`, `Pair::<i32>::new::<u8>`, `size_of::<T>`.
-        let mut parent_ty_args: Vec<GenericArg> = Vec::new();
-        let mut ty_args: Vec<GenericArg> = Vec::new();
-        while self.at(&TokenKind::ColonColon)
-            && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-        {
-            let turbo = self.parse_turbofish()?;
-            let end = self.tokens[self.pos.saturating_sub(1)].span;
-            pspan = pspan.merge(end);
-            if self.at(&TokenKind::ColonColon)
-                && !matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                && matches!(
-                    self.peek(1).kind,
-                    TokenKind::Ident(_)
-                        | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate)
-                )
-            {
-                parent_ty_args = turbo;
-                self.bump(); // `::`
-                let (next_seg, nspan) = self.expect_path_seg()?;
-                segs.push(next_seg);
-                pspan = pspan.merge(nspan);
-                while self.at(&TokenKind::ColonColon)
-                    && !matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-                {
-                    self.bump();
-                    let (more, mspan) = self.expect_path_seg()?;
-                    segs.push(more);
-                    pspan = pspan.merge(mspan);
-                }
-            } else {
-                ty_args = turbo;
-                break;
-            }
-        }
+        let args = self.parse_path_args(&mut segs)?;
+        pspan = pspan.merge(self.prev_span());
 
         // Struct / struct-variant literal `Point { x: 1, y, ..base }` or `Pair::<i32> { a: 1, b: 2 }`.
         if allow_struct && self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
-            return self.parse_struct_lit_after_path(segs, parent_ty_args, ty_args, pspan);
+            return self.parse_struct_lit_after_path(segs, args, pspan);
         }
 
         Ok(Expr {
-            kind: ExprKind::Path {
-                segs,
-                args: PathArgs::new(parent_ty_args, ty_args),
-            },
+            kind: ExprKind::Path { segs, args },
             span: pspan,
         })
     }
@@ -2224,8 +1974,7 @@ impl<'a> Parser<'a> {
     fn parse_struct_lit_after_path(
         &mut self,
         segs: Vec<String>,
-        parent_ty_args: Vec<GenericArg>,
-        ty_args: Vec<GenericArg>,
+        args: PathArgs,
         pspan: Span,
     ) -> Result<Expr, RustError> {
         self.bump(); // `{`
@@ -2276,15 +2025,10 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect(&TokenKind::RBrace)?;
-        let lit_ty_args = if !parent_ty_args.is_empty() {
-            parent_ty_args
-        } else {
-            ty_args
-        };
         Ok(Expr {
             kind: ExprKind::StructLit(Box::new(StructLitExpr {
                 path: segs,
-                ty_args: lit_ty_args,
+                ty_args: args.into_adt_args(),
                 fields,
                 base,
                 has_rest,

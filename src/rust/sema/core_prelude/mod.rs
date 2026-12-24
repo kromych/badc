@@ -36,6 +36,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("core/vec_new.rs", include_str!("vec_new.rs")),
     ("core/string_rc.rs", include_str!("string_rc.rs")),
     ("core/arch_x86.rs", include_str!("arch_x86.rs")),
+    ("core/hashing.rs", include_str!("hashing.rs")),
     ("core/misc.rs", include_str!("misc.rs")),
     ("core/arch_aarch64.rs", include_str!("arch_aarch64.rs")),
     ("core/str_prelude.rs", include_str!("str_prelude.rs")),

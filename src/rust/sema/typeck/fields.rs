@@ -163,18 +163,18 @@ impl Checker<'_> {
         }
     }
 
-    fn is_private(&self, info: &AdtInfo, f: &FieldInfo) -> bool {
+    pub(super) fn is_private(&self, info: &AdtInfo, f: &FieldInfo) -> bool {
         let use_mod = self.mod_id();
         !self.sema.is_vis_accessible(&f.vis, info.mod_id, use_mod)
     }
 
     /// Whether the type is `#[non_exhaustive]` and belongs to another crate.
-    fn is_open_here(&self, info: &AdtInfo) -> bool {
+    pub(super) fn is_open_here(&self, info: &AdtInfo) -> bool {
         let root = |m: usize| self.sema.modules[m].crate_root;
         info.is_open && root(info.mod_id) != root(self.mod_id())
     }
 
-    fn owner_of_fields(&self, v: &Variant, info: &AdtInfo) -> String {
+    pub(super) fn owner_of_fields(&self, v: &Variant, info: &AdtInfo) -> String {
         let adt = self.sema.name_of(Name::Adt(v.adt));
         match info.kind {
             AdtKind::Struct => format!("struct `{adt}`"),
@@ -194,7 +194,7 @@ impl Checker<'_> {
 }
 
 /// `a`, `b` and `c`
-fn listed(names: &[String]) -> String {
+pub(super) fn listed(names: &[String]) -> String {
     match names {
         [one] => one.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),

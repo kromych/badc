@@ -941,7 +941,7 @@ impl Sema {
             ("eq_ignore_ascii_case", 1) if rty == TY_U8 => {
                 let (av, aty) = self.eval_const_expr(&args[0], Some(TY_U8), mod_id, self_ty)?;
                 let av = if matches!(self.types.get(aty), TypeKind::Ref { .. }) {
-                    self.deref_const_val(&av, aty)
+                    self.deref_const_val(&av, aty, args[0].span)?
                 } else {
                     av
                 };
@@ -1288,7 +1288,7 @@ impl Sema {
                 PatKind::Wildcard | PatKind::Ident { .. } | PatKind::Ref { .. } | PatKind::Or(_)
             )
         {
-            let dv = self.deref_const_val(val, ty);
+            let dv = self.deref_const_val(val, ty, pat.span)?;
             return self.match_const_pat(pat, &dv, inner, mod_id, self_ty, bindings);
         }
         if matches!(val, ConstVal::UntypedNone) {
@@ -1300,7 +1300,9 @@ impl Sema {
                     is_mut: false,
                     by_ref: false,
                 } if name == "None" => Ok(true),
-                PatKind::Path(segs) if segs.last().map(String::as_str) == Some("None") => Ok(true),
+                PatKind::Path(segs, _) if segs.last().map(String::as_str) == Some("None") => {
+                    Ok(true)
+                }
                 PatKind::Ident {
                     name, subpat: None, ..
                 } => {
@@ -1351,8 +1353,9 @@ impl Sema {
                 LitPat::Bool(b) => Ok(matches!(val, ConstVal::Bool(v) if v == b)),
                 LitPat::Char(c) => Ok(val.as_i128() == Some(i128::from(*c as u32))),
                 LitPat::Byte(b) => Ok(val.as_i128() == Some(i128::from(*b))),
-                LitPat::Float { neg, value, .. } => {
-                    let lf = if *neg { -*value } else { *value };
+                LitPat::Float { neg, lit } => {
+                    let lf = lit.rounded(ty == TY_F32);
+                    let lf = if *neg { -lf } else { lf };
                     Ok(matches!(val, ConstVal::Float(f) if *f == lf))
                 }
                 LitPat::Str(s) => Ok(matches!(val, ConstVal::Str(v) if v == s)),
@@ -1405,7 +1408,7 @@ impl Sema {
                 };
                 Ok(lo_ok && hi_ok)
             }
-            PatKind::Path(segs) => {
+            PatKind::Path(segs, _) => {
                 if let Some((cv, _)) = self.resolve_const_path(segs, mod_id, self_ty) {
                     return Ok(const_vals_equal(&self.types, val, &cv, ty));
                 }
@@ -1418,20 +1421,8 @@ impl Sema {
                 Ok(false)
             }
             PatKind::QualifiedPath(__qp) => {
-                let QualifiedPathPat {
-                    self_ty: qself,
-                    trait_path,
-                    trait_args,
-                    item,
-                } = __qp.as_ref();
                 let qexpr = Expr {
-                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
-                        self_ty: qself.clone(),
-                        trait_path: trait_path.clone(),
-                        trait_args: trait_args.clone(),
-                        item: item.clone(),
-                        ty_args: Vec::new(),
-                    })),
+                    kind: ExprKind::QualifiedPath(__qp.clone()),
                     span: pat.span,
                 };
                 if let Ok((cv, _)) = self.eval_const_expr(&qexpr, Some(ty), mod_id, self_ty) {
@@ -1451,7 +1442,7 @@ impl Sema {
             }
             PatKind::Ref { inner, .. } => {
                 let pointee = self.types.deref_inner(ty).unwrap_or(ty);
-                let dv = self.deref_const_val(val, ty);
+                let dv = self.deref_const_val(val, ty, pat.span)?;
                 self.match_const_pat(inner, &dv, pointee, mod_id, self_ty, bindings)
             }
             PatKind::Tuple { elems, .. } => {
@@ -1589,7 +1580,7 @@ impl Sema {
                     ..
                 } = __sl.as_ref();
                 if let TypeKind::Ref { inner, .. } = self.types.get(ty).clone() {
-                    let dv = self.deref_const_val(val, ty);
+                    let dv = self.deref_const_val(val, ty, pat.span)?;
                     return self.match_const_pat(pat, &dv, inner, mod_id, self_ty, bindings);
                 }
                 let (elem_ty, total_len) = match self.types.get(ty).clone() {

@@ -473,19 +473,14 @@ impl<'a> BodyChecker<'a> {
                 })
             }
             ExprKind::FloatLit(__fl) => {
-                let FloatLitExpr { value, suffix, raw } = __fl.as_ref();
-                let ty = match suffix {
+                let ty = match __fl.suffix {
                     Some(FloatSuffix::F32) => TY_F32,
                     Some(FloatSuffix::F64) => TY_F64,
                     None => expected
                         .filter(|&t| self.sema.types.is_float(t))
                         .unwrap_or(TY_F64),
                 };
-                let fval = if ty == TY_F32 && !raw.is_empty() {
-                    raw.parse::<f32>().map(f64::from).unwrap_or(*value)
-                } else {
-                    *value
-                };
+                let fval = __fl.rounded(ty == TY_F32);
                 Ok(HirExpr {
                     kind: HirExprKind::FloatLit(fval),
                     ty,

@@ -191,6 +191,8 @@ impl Sema {
         if let Some(&cached) = self.bitwise_clone_cache.get(&ty) {
             return cached;
         }
+        // The answer is not final as long as not all fields are known.
+        *hit_cycle |= self.types.is_declared(ty);
         if !visiting.insert(ty) {
             *hit_cycle = true;
             return false;
@@ -250,6 +252,8 @@ impl Sema {
         if let Some(&cached) = self.needs_drop_cache.get(&ty) {
             return cached;
         }
+        // The answer is not final as long as not all fields are known.
+        *hit_cycle |= self.types.is_declared(ty);
         if !visiting.insert(ty) {
             *hit_cycle = true;
             return false;

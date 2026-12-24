@@ -351,7 +351,7 @@ impl Lowerer<'_> {
         // A string literal is a pattern for the pointer to the string.
         let inner = match &p.kind {
             PatKind::Lit(l) if n == 1 && matches!(**l, LitPat::Str(_)) => {
-                pat(literal(l), pointer, span)
+                pat(literal(l, pointer), pointer, span)
             }
             _ => {
                 let inner = Box::new(self.pat_through(p, n - 1, target, mode)?);
@@ -395,11 +395,11 @@ impl Lowerer<'_> {
                 }
                 None => return self.item_pat(key, Vec::new(), ty, span),
             },
-            PatKind::Lit(l) => literal(l),
+            PatKind::Lit(l) => literal(l, ty),
             PatKind::Range { lo, hi, inclusive } => {
                 self.range_pat(lo.as_deref(), hi.as_deref(), *inclusive, ty, span)?
             }
-            PatKind::Path(_) | PatKind::QualifiedPath(_) => {
+            PatKind::Path(..) | PatKind::QualifiedPath(_) => {
                 return self.item_pat(key, Vec::new(), ty, span);
             }
             PatKind::TupleStruct(t) => {
@@ -562,14 +562,15 @@ fn either(mut alts: Vec<HirPat>, ty: TypeId, span: Span) -> HirPat {
     }
 }
 
-fn literal(l: &LitPat) -> HirPatKind {
+fn literal(l: &LitPat, ty: TypeId) -> HirPatKind {
     match l {
         LitPat::Int { neg, value, .. } => {
             let v = *value as i128;
             HirPatKind::IntLit(if *neg { v.wrapping_neg() } else { v })
         }
-        LitPat::Float { neg, value, .. } => {
-            HirPatKind::FloatLit(if *neg { -value } else { *value })
+        LitPat::Float { neg, lit } => {
+            let v = lit.rounded(ty == TY_F32);
+            HirPatKind::FloatLit(if *neg { -v } else { v })
         }
         LitPat::Bool(b) => HirPatKind::BoolLit(*b),
         LitPat::Char(c) => HirPatKind::IntLit(i128::from(u32::from(*c))),

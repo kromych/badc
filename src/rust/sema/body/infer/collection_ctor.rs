@@ -2645,7 +2645,7 @@ impl<'a> BodyChecker<'a> {
                             let sty = this
                                 .quick_infer_expr_ty_ex(scrutinee, default_nums)
                                 .or_else(|| match &pat.kind {
-                                    PatKind::Path(path) => this
+                                    PatKind::Path(path, _) => this
                                         .sema
                                         .resolve_enum_variant_path(path, this.mod_id, this.self_ty)
                                         .map(|(ety, _)| ety),
@@ -2699,7 +2699,7 @@ impl<'a> BodyChecker<'a> {
                         .quick_infer_expr_ty_ex(scrutinee, default_nums)
                         .or_else(|| {
                             arms.iter().find_map(|a| match &a.pat.kind {
-                                PatKind::Path(path) => this
+                                PatKind::Path(path, _) => this
                                     .sema
                                     .resolve_enum_variant_path(path, this.mod_id, this.self_ty)
                                     .map(|(ety, _)| ety),
@@ -3127,7 +3127,7 @@ impl<'a> BodyChecker<'a> {
                     let sty = this
                         .quick_infer_expr_ty_ex(scrutinee, default_nums)
                         .or_else(|| match &pat.kind {
-                            PatKind::Path(path) => this
+                            PatKind::Path(path, _) => this
                                 .sema
                                 .resolve_enum_variant_path(path, this.mod_id, this.self_ty)
                                 .map(|(ety, _)| ety),
@@ -3180,7 +3180,7 @@ impl<'a> BodyChecker<'a> {
                         .quick_infer_expr_ty_ex(scrutinee, default_nums)
                         .or_else(|| {
                             arms.iter().find_map(|a| match &a.pat.kind {
-                                PatKind::Path(path) => this
+                                PatKind::Path(path, _) => this
                                     .sema
                                     .resolve_enum_variant_path(path, this.mod_id, this.self_ty)
                                     .map(|(ety, _)| ety),

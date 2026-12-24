@@ -508,6 +508,13 @@ impl ComptimeHeap {
         slot
     }
 
+    pub fn finish_const(&mut self, slot: u32, value: ComptimeVal) {
+        debug_assert!(
+            self.is_const(slot) && matches!(self.read_slot(slot), Some(ComptimeVal::RuntimeValue))
+        );
+        self.slots[slot as usize].1 = value;
+    }
+
     pub fn is_const(&self, slot: u32) -> bool {
         self.consts.contains_key(&slot)
     }

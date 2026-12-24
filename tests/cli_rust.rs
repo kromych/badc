@@ -1579,6 +1579,159 @@ fn main() {
     }
 }
 
+/// The tokens that a procedural macro gets and gives keep their positions, their spacing, and the
+/// contexts of their names.
+#[test]
+fn rust_procedural_macros_keep_places_and_contexts() {
+    let dir = TempDir::new("badc-cli-rust-pm-places");
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let macros = file(
+        "places.rs",
+        r##"extern crate proc_macro;
+use proc_macro::*;
+
+fn ident(name: &str, span: Span) -> TokenTree { Ident::new(name, span).into() }
+
+/// The line, the column, and the text of the first token, and all of them printed.
+#[proc_macro]
+pub fn place(args: TokenStream) -> TokenStream {
+    let span = args.clone().into_iter().next().unwrap().span();
+    let text = span.source_text().unwrap_or_default();
+    let all = args.to_string();
+    format!("({}, {}, {text:?}, {all:?})", span.line(), span.column()).parse().unwrap()
+}
+
+#[proc_macro]
+pub fn same(args: TokenStream) -> TokenStream { args }
+
+fn with_local(span: Span, args: TokenStream) -> TokenStream {
+    let mut body: TokenStream = "let".parse().unwrap();
+    body.extend([ident("x", span)]);
+    body.extend("= 100;".parse::<TokenStream>().unwrap());
+    body.extend(args);
+    body.extend("+".parse::<TokenStream>().unwrap());
+    body.extend([ident("x", span)]);
+    TokenTree::from(Group::new(Delimiter::Brace, body)).into()
+}
+
+/// `{ let x = 100; args + x }`, where `x` is seen only by the macro, or by everybody.
+#[proc_macro]
+pub fn own_local(args: TokenStream) -> TokenStream { with_local(Span::mixed_site(), args) }
+#[proc_macro]
+pub fn shared_local(args: TokenStream) -> TokenStream { with_local(Span::call_site(), args) }
+
+/// The names of the parameters as they are given, and the literals that the macro makes.
+#[proc_macro]
+pub fn literals(_: TokenStream) -> TokenStream {
+    let all = [
+        Literal::f64_unsuffixed(2.5), Literal::f32_suffixed(1.0), Literal::i64_suffixed(-7), Literal::string("a\"\n\u{e9}"),
+        Literal::character('\''), Literal::byte_string(b"\0\xff'"), "0x1F_u8".parse().unwrap(),
+    ];
+    let mut out = TokenStream::new();
+    for literal in all {
+        out.extend([TokenTree::from(literal), Punct::new(',', Spacing::Alone).into()]);
+    }
+    TokenTree::from(Group::new(Delimiter::Parenthesis, out)).into()
+}
+
+/// Counts what `>>`, a lifetime, and a group are to a macro.
+#[proc_macro]
+pub fn kinds(args: TokenStream) -> TokenStream {
+    let kind = |t: TokenTree| match t {
+        TokenTree::Group(g) => format!("{:?}({})", g.delimiter(), g.stream().into_iter().count()),
+        TokenTree::Ident(i) => format!("i:{i}"),
+        TokenTree::Punct(p) => format!("{p}{}", if p.spacing() == Spacing::Joint { "+" } else { "" }),
+        TokenTree::Literal(l) => format!("l:{l}"),
+    };
+    let text = args.into_iter().map(kind).collect::<Vec<_>>().join(" ");
+    TokenTree::from(Literal::string(&text)).into()
+}
+
+#[proc_macro_derive(Fields, attributes(name))]
+pub fn fields(item: TokenStream) -> TokenStream {
+    let text = item.to_string();
+    let is_joined = text.contains(">>");
+    format!("impl S {{ const JOINED: bool = {is_joined}; }}").parse().unwrap()
+}
+
+/// Has the name of the attribute that belongs to the derive.
+#[proc_macro_attribute]
+pub fn name(_: TokenStream, item: TokenStream) -> TokenStream {
+    let mut out: TokenStream = "#[derive(::places::Fields)] #[name(again)]".parse().unwrap();
+    out.extend(item);
+    out
+}
+"##,
+    );
+    let main = file(
+        "main.rs",
+        r##"use places::*;
+
+macro_rules! through {
+    ($e:expr) => {{ let x = 10; same!($e + x) }};
+}
+macro_rules! nested {
+    ($e:expr) => {{ let x = 10; own_local!($e + x) }};
+}
+macro_rules! path {
+    () => { same!($crate::VALUE) };
+}
+const VALUE: i32 = 5;
+
+#[name(first)]
+struct S(Option<std::ops::Range<Vec<u8>>>);
+
+fn main() {
+    let x = 1;
+    let first = place!(x  +  self::VALUE, 'a' );
+    assert_eq!(first, (19, 24, "x", "x + self::VALUE, 'a'"));
+    assert_eq!(through!(x), 11);
+    assert_eq!(own_local!(x), 101);
+    assert_eq!(shared_local!(x), 200);
+    assert_eq!(nested!(x), 111);
+    assert_eq!(path!(), 5);
+    assert_eq!(literals!(), (2.5, 1f32, -7i64, "a\"\n\u{e9}", '\'', b"\0\xff'", 0x1Fu8));
+    assert_eq!(kinds!(a>>=b 'c { } r#fn _ -1.5), "i:a >+ >+ = i:b '+ i:c Brace(0) i:r#fn i:_ - l:1.5");
+    assert!(S::JOINED);
+    let _ = S(None).0;
+    std::process::exit(42)
+}
+"##,
+    );
+    let error = file(
+        "error.rs",
+        r##"use places::same;
+fn main() {
+    same! {
+        let _a = 1;
+        let _b: u8 = "text";
+    }
+}
+"##,
+    );
+    let run = |root: &std::path::Path, out: &std::path::Path| {
+        let mut command = badc();
+        command.arg("--extern");
+        command.arg(format!("places={}", macros.display()));
+        command.arg("-o").arg(out).arg(root).output().unwrap()
+    };
+    let exe = exe_path(&dir, "places_main");
+    let built = run(&main, &exe);
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{stderr}");
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+
+    // An error in the expansion is at the token of the invocation that has it.
+    let failed = run(&error, &exe);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success());
+    assert!(stderr.contains("error.rs:5:22: error"), "{stderr}");
+}
+
 #[test]
 fn rust_func_proc_macro_and_multiversion_extern_dep() {
     let dir = TempDir::new("badc-cli-rust-pm-mv");

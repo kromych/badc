@@ -1,126 +1,193 @@
-//! The declarations that function bodies belong to, and the types of checked bodies.
+//! The items with bodies, and the types of the bodies.
 
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
-use core::hash::{Hash, Hasher};
 
-use hashbrown::HashMap;
-
+use super::super::Sema;
+use super::super::constant::Queries;
 use super::super::generics::GenericFnId;
-use super::super::{FnId, PendingFn, Sema, TraitId};
-use super::body::{BodyDecl, BodyTypes};
+use super::body::{Body, BodyDecl, BodyTypes};
 use super::defs::*;
+use super::ty::Args;
 use crate::rust::ast::*;
 use crate::rust::diag::RustError;
+use crate::rust::span::Span;
 
-/// The body itself, which all instances of its function share, and not an equal one. The types
-/// of its expressions are found by their addresses, so it must live as long as they do.
-struct BodyKey(Rc<Block>);
+pub(crate) type Bodies = Queries<DefId, Rc<BodyTypes>>;
 
-impl PartialEq for BodyKey {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+fn fn_of_item(item: &Item) -> Option<&FnDecl> {
+    match &item.kind {
+        ItemKind::Fn(f) => Some(f),
+        _ => None,
     }
 }
 
-impl Eq for BodyKey {}
-
-impl Hash for BodyKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.0).hash(state);
+fn value_of_item(item: &Item) -> Option<&Rc<Expr>> {
+    match &item.kind {
+        ItemKind::Const(c) => Some(&c.init),
+        _ => None,
     }
-}
-
-fn body_key(body: &Rc<Block>) -> BodyKey {
-    BodyKey(Rc::clone(body))
-}
-
-#[derive(Default)]
-pub(crate) struct Bodies {
-    owners: HashMap<BodyKey, Def>,
-    /// How many items of each table are in `owners`.
-    free: usize,
-    inherent: usize,
-    impls: usize,
-    traits: usize,
-    types: HashMap<BodyKey, Res<Rc<BodyTypes>>>,
 }
 
 impl Sema {
-    /// The declaration with this body, if it has type parameters or belongs to a trait.
-    fn body_owner(&mut self, body: &Rc<Block>) -> Option<Def> {
-        let mut out = core::mem::take(&mut self.bodies);
-        let mut add = |f: &FnDecl, def: Def| {
-            if let Some(b) = &f.body {
-                out.owners.insert(body_key(b), def);
-            }
+    /// The name and the place of the declaration of `def`.
+    pub(crate) fn item_name(&self, def: Def) -> (String, Span) {
+        if let Some(f) = self.fn_decl(def) {
+            return (f.name.clone(), f.span);
+        }
+        let of_item = |it: &Item| match &it.kind {
+            ItemKind::Const(c) => (c.name.clone(), c.span),
+            ItemKind::TypeAlias(a) => (a.name.clone(), it.span),
+            _ => (String::new(), it.span),
         };
-        for (i, f) in self.generic_fns.iter().enumerate().skip(out.free) {
-            add(&f.decl, Def::Free(GenericFnId(i as u32)));
-        }
-        for (i, imp) in self.generic_impls.iter().enumerate().skip(out.inherent) {
-            for (n, f) in fns_of(&imp.block) {
-                add(f, Def::Inherent(i, n));
+        match def {
+            Def::Alias(gid) => {
+                let decl = &self.generic_types[gid.0 as usize];
+                (decl.name.clone(), decl.span)
             }
-        }
-        for (i, imp) in self.trait_impls.iter().enumerate().skip(out.impls) {
-            for (n, f) in fns_of(&imp.block) {
-                add(f, Def::ImplMethod(i, n));
+            Def::Const(id) => {
+                let decl = &self.constants.item(id).1;
+                (decl.name.clone(), decl.span)
             }
-        }
-        for (i, t) in self.traits.iter().enumerate().skip(out.traits) {
-            for (n, item) in t.decl.items.iter().enumerate() {
-                if let TraitItem::Fn(f) = item {
-                    add(f, Def::Trait(TraitId(i as u32), n as u32));
+            Def::Static(id) => {
+                let decl = &self.constants.static_item(id).1;
+                (decl.name.clone(), decl.span)
+            }
+            Def::Inherent(i, k) => of_item(&self.generic_impls[i].block.items[k as usize]),
+            Def::ImplItem(i, k) => of_item(&self.trait_impls[i].block.items[k as usize]),
+            Def::Trait(t, k) => match &self.traits[t.0 as usize].decl.items[k as usize] {
+                TraitItem::Const { name, span, .. } | TraitItem::Type { name, span, .. } => {
+                    (name.clone(), *span)
                 }
-            }
+                TraitItem::Fn(f) => (f.name.clone(), f.span),
+            },
+            Def::Builtin(class, _) => (alloc::format!("{class:?}"), Span::DUMMY),
+            Def::Ctor(..) => (String::from("constructor"), Span::DUMMY),
+            Def::Extern(_) | Def::Free(_) => (String::new(), Span::DUMMY),
         }
-        out.free = self.generic_fns.len();
-        out.inherent = self.generic_impls.len();
-        out.impls = self.trait_impls.len();
-        out.traits = self.traits.len();
-        let found = out.owners.get(&body_key(body)).copied();
-        self.bodies = out;
-        found
     }
 
-    /// The types of the body of `pf`, in the type parameters of its declaration.
-    pub(crate) fn body_types(&mut self, pf: &PendingFn) -> Res<Rc<BodyTypes>> {
-        let Some(body) = &pf.decl.body else {
-            return Err(self.type_error("the function has no body", self.tys.error));
-        };
-        if let Some(r) = self.bodies.types.get(&body_key(body)) {
-            return r.clone();
-        }
-        let owner = self.body_owner(body);
-        let start = std::time::Instant::now();
-        // Names in the body must not mean the arguments of the instance.
-        self.push_subst(Default::default());
-        let types = self.make_body_types(pf, owner, body).map(Rc::new);
-        self.pop_subst();
-        if std::env::var_os("BADC_RUST_TYPECK").is_some() {
-            let us = start.elapsed().as_micros();
-            let name = &pf.decl.name;
-            match &types {
-                Ok(_) => std::eprintln!("typeck: ok {us} `{name}`"),
-                Err(e) => {
-                    let place = self.sources.place(e.span).unwrap_or_default();
-                    std::eprintln!("typeck: ERR {us} `{name}` {place}: {}", e.message);
-                }
+    /// Whether `def` is a constant and not a function.
+    pub(crate) fn is_constant(&self, def: DefId) -> bool {
+        let is_const = |it: &Item| matches!(it.kind, ItemKind::Const(_));
+        match self.def(def) {
+            Def::Const(_) => true,
+            Def::Inherent(i, k) => is_const(&self.generic_impls[i].block.items[k as usize]),
+            Def::ImplItem(i, k) => is_const(&self.trait_impls[i].block.items[k as usize]),
+            Def::Trait(t, k) => {
+                let items = &self.traits[t.0 as usize].decl.items;
+                matches!(items[k as usize], TraitItem::Const { .. })
             }
+            _ => false,
         }
-        self.bodies.types.insert(body_key(body), types.clone());
-        types
     }
 
-    /// Checks every body that the crate being compiled declares, used or not.
+    /// The declaration of the function `def`.
+    pub(crate) fn fn_decl(&self, def: Def) -> Option<&FnDecl> {
+        match def {
+            Def::Free(g) => Some(&self.generic_fns[g.0 as usize].decl),
+            Def::Extern(id) => Some(&self.extern_decls[id.0 as usize].1),
+            Def::Inherent(i, k) => fn_of_item(&self.generic_impls[i].block.items[k as usize]),
+            Def::ImplItem(i, k) => fn_of_item(&self.trait_impls[i].block.items[k as usize]),
+            Def::Trait(t, k) => match &self.traits[t.0 as usize].decl.items[k as usize] {
+                TraitItem::Fn(f) => Some(f),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The expression that gives the constant or static `def` its value.
+    fn value_of(&self, def: Def) -> Option<&Rc<Expr>> {
+        match def {
+            Def::Const(id) => Some(&self.constants.item(id).1.init),
+            Def::Static(id) => self.constants.static_item(id).1.init.as_ref(),
+            Def::Inherent(i, k) => value_of_item(&self.generic_impls[i].block.items[k as usize]),
+            Def::ImplItem(i, k) => value_of_item(&self.trait_impls[i].block.items[k as usize]),
+            Def::Trait(t, k) => match &self.traits[t.0 as usize].decl.items[k as usize] {
+                TraitItem::Const { default, .. } => default.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The parameters and the body of `def`, if its declaration has a body.
+    pub(crate) fn body_of(&self, def: Def) -> Option<(Rc<[FnParam]>, Body)> {
+        if let Some(f) = self.fn_decl(def) {
+            let body = Body::Block(Rc::clone(f.body.as_ref()?));
+            return Some((Rc::clone(&f.params), body));
+        }
+        let value = Rc::clone(self.value_of(def)?);
+        Some((Rc::new([]), Body::Value(value)))
+    }
+
+    /// The types of the body of `def`, in the type parameters of its declaration.
+    pub(crate) fn body_types(&mut self, def: DefId) -> Res<Rc<BodyTypes>> {
+        let cycle = |s: &Self| s.cycle_of(def, "the types in the body of");
+        self.query(
+            |s| &mut s.bodies,
+            def,
+            cycle,
+            |s| {
+                let start = std::time::Instant::now();
+                let types = s.make_body_types(def);
+                if std::env::var_os("BADC_RUST_TYPECK").is_some() {
+                    let us = start.elapsed().as_micros();
+                    let name = s.item_name(s.def(def)).0;
+                    match &types {
+                        Ok(_) => std::eprintln!("typeck: ok {us} `{name}`"),
+                        Err(e) => {
+                            let place = s.sources.place(e.span).unwrap_or_default();
+                            std::eprintln!("typeck: ERR {us} `{name}` {place}: {}", e.message);
+                        }
+                    }
+                }
+                types.map(Rc::new)
+            },
+        )
+    }
+
+    fn make_body_types(&mut self, def: DefId) -> Res<BodyTypes> {
+        let Some((params, body)) = self.body_of(self.def(def)) else {
+            let (name, span) = self.item_name(self.def(def));
+            let message = alloc::format!("`{name}` has no body");
+            return Err(RustError::new(
+                crate::rust::diag::Phase::Sema,
+                span,
+                message,
+            ));
+        };
+        let info = self.def_info(def)?;
+        self.check_body_types(&BodyDecl {
+            scope: Rc::clone(&info.scope),
+            preds: Rc::clone(&info.preds),
+            def: Some(def),
+            params: &params,
+            sig: info.sig.clone(),
+            opaques: info.opaques.clone(),
+            body: &body,
+        })
+    }
+
+    /// Checks every body that the crate being compiled declares, used or not, and evaluates its
+    /// constants and statics.
     pub(crate) fn check_own_bodies(&mut self) -> Vec<RustError> {
-        let mut errors = Vec::new();
-        for pf in self.all_bodies() {
-            if self.modules[pf.mod_id].crate_root == 0
-                && let Err(e) = self.body_types(&pf)
-            {
-                errors.push(e.or_at(pf.decl.span));
+        let mut errors = self.check_own_aliases();
+        for (def, mod_id) in self.all_bodies() {
+            if self.modules[mod_id].crate_root != 0 {
+                continue;
+            }
+            let id = self.def_id(def);
+            let checked = match def {
+                Def::Const(_) | Def::Static(_) => {
+                    self.const_value(id, &Args::default()).map(|_| ())
+                }
+                _ => self.body_types(id).map(|_| ()),
+            };
+            if let Err(e) = checked {
+                errors.push(e.or_at(self.item_name(def).1));
             }
         }
         errors
@@ -128,80 +195,35 @@ impl Sema {
 
     /// Checks every body that the program and its libraries declare.
     pub(crate) fn check_all_bodies(&mut self) {
-        for pf in self.all_bodies() {
-            let _ = self.body_types(&pf);
+        for (def, _) in self.all_bodies() {
+            let id = self.def_id(def);
+            let _ = self.body_types(id);
         }
         for e in self.check_overlaps() {
             std::eprintln!("typeck: ERR 0 `impl` {}", e.message);
         }
     }
 
-    fn all_bodies(&self) -> Vec<PendingFn> {
-        let mut all = self.pending_fns.clone();
-        let mut add = |mod_id, decl: &FnDecl| {
-            all.push(PendingFn {
-                mod_id,
-                self_ty: None,
-                impl_trait_id: None,
-                fn_id: FnId(0),
-                decl: decl.clone(),
-                subst: None,
-                enclosing_generics: alloc::vec::Vec::new(),
-                instance: None,
-            });
-        };
-        for f in &self.generic_fns {
-            add(f.mod_id, &f.decl);
+    /// The items with bodies, and the modules that they are in.
+    fn all_bodies(&self) -> Vec<(Def, usize)> {
+        let mut all: Vec<(Def, usize)> = self.constants.all().collect();
+        for (i, f) in self.generic_fns.iter().enumerate() {
+            all.push((Def::Free(GenericFnId(i as u32)), f.mod_id));
         }
-        for i in &self.generic_impls {
-            fns_of(&i.block).for_each(|(_, f)| add(i.mod_id, f));
+        for (i, imp) in self.generic_impls.iter().enumerate() {
+            let items = 0..imp.block.items.len() as u32;
+            all.extend(items.map(|k| (Def::Inherent(i, k), imp.mod_id)));
         }
-        for i in &self.trait_impls {
-            fns_of(&i.block).for_each(|(_, f)| add(i.mod_id, f));
+        for (i, imp) in self.trait_impls.iter().enumerate() {
+            let items = 0..imp.block.items.len() as u32;
+            all.extend(items.map(|k| (Def::ImplItem(i, k), imp.mod_id)));
         }
-        for t in &self.traits {
-            for item in &t.decl.items {
-                if let TraitItem::Fn(f) = item {
-                    add(t.mod_id, f);
-                }
-            }
+        for (i, t) in self.traits.iter().enumerate() {
+            let id = super::super::TraitId(i as u32);
+            let items = 0..t.decl.items.len() as u32;
+            all.extend(items.map(|k| (Def::Trait(id, k), t.mod_id)));
         }
-        all.retain(|pf| pf.decl.body.is_some());
+        all.retain(|&(def, _)| self.body_of(def).is_some());
         all
     }
-
-    fn make_body_types(
-        &mut self,
-        pf: &PendingFn,
-        owner: Option<Def>,
-        body: &Rc<Block>,
-    ) -> Res<BodyTypes> {
-        let def = self.def_id(owner.unwrap_or(Def::Fn(pf.fn_id)));
-        let info = self.def_info(def)?;
-        let mut scope = Rc::clone(&info.scope);
-        if owner.is_none() {
-            scope = Rc::new(Scope {
-                mod_id: pf.mod_id,
-                self_ty: pf.self_ty.map(|t| self.ty_of(t)),
-                ..Scope::default()
-            });
-        }
-        self.check_body_types(&BodyDecl {
-            scope,
-            preds: Rc::clone(&info.preds),
-            def: Some(def),
-            params: &pf.decl.params,
-            sig: info.sig.clone(),
-            opaques: info.opaques.clone(),
-            body,
-        })
-    }
-}
-
-fn fns_of(block: &ImplBlock) -> impl Iterator<Item = (u32, &FnDecl)> {
-    let items = block.items.iter().enumerate();
-    items.filter_map(|(n, it)| match &it.kind {
-        ItemKind::Fn(f) => Some((n as u32, &**f)),
-        _ => None,
-    })
 }

@@ -9,7 +9,6 @@ use super::coerce::Join;
 use super::defs::*;
 use super::fields::Rest;
 use super::infer::VarKind;
-use super::method::AssocItem;
 use super::select::{Answer, Callable};
 use super::ty::*;
 use crate::rust::ast::*;
@@ -318,9 +317,7 @@ impl Checker<'_> {
                     let t = self.show(target);
                     return self.err(alloc::format!("no method `write_fmt` for `{t}`"));
                 };
-                let AssocItem::Fn(def) = found.item else {
-                    return self.err("`write_fmt` is not a function");
-                };
+                let def = found.def;
                 self.complete_assoc(def, &found.args, &[])?;
                 let info = self.sema.def_info(def)?;
                 let (_, ret) = self.instantiate_sig(&info.sig, &found.args);
@@ -705,9 +702,7 @@ impl Checker<'_> {
             let msg = alloc::format!("no method named `{}` found for type `{ty}`", m.method);
             return self.err(msg);
         };
-        let AssocItem::Fn(def) = found.item else {
-            return self.err("the item is not a method");
-        };
+        let def = found.def;
         self.complete_assoc(def, &found.args, &m.ty_args)?;
         let info = self.sema.def_info(def)?;
         let (params, ret) = self.instantiate_sig(&info.sig, &found.args);

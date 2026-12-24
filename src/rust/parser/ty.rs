@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::expand::{Invoked, misplaced_macro};
+use super::expand::{CallSite, Invoked, misplaced_macro};
 use super::path::PathStyle;
 use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
@@ -313,7 +313,7 @@ impl<'a> Parser<'a> {
 
         // Named path or macro invocation in type position.
         if self.is_path_start() {
-            let save_start = self.cursor.mark();
+            let (save_start, context) = (self.cursor.mark(), self.cur().context);
             let (segs, mut span) = self.parse_simple_path()?;
             if self.at(&TokenKind::LParen)
                 && segs.last().is_some_and(|s| {
@@ -328,31 +328,25 @@ impl<'a> Parser<'a> {
                 return self.parse_dyn_bounds(start);
             }
             if self.at(&TokenKind::Bang) {
-                self.bump();
-                let (_, args, end) = self.parse_delim_group()?;
-                let span = span.merge(end);
+                let call = self.finish_macro_call(segs, CallSite { span, context })?;
+                let span = call.site.span;
                 if self.skip_macros {
                     let kind = TypeExprKind::Infer;
                     return Ok(TypeExpr { kind, span });
                 }
-                return match self.invoke_macro(&segs, args, span)? {
-                    Invoked::Expansion(sub) => sub.parse_expansion(&segs, Self::parse_type),
+                return match self.invoke_macro(&call)? {
+                    Invoked::Expansion(sub) => sub.parse_expansion(&call.path, Self::parse_type),
                     // `pattern_type!(T is pattern)`
                     // TODO: the values that the pattern excludes are niches.
-                    Invoked::Std("pattern_type", args) => self.sub_parser(args).parse_type(),
-                    Invoked::Std(name, args) => {
-                        self.eval_std_macro(name, args, span)?;
-                        Err(misplaced_macro(&segs, "a type", span))
+                    Invoked::Std("pattern_type") => self.sub_parser(call.args).parse_type(),
+                    Invoked::Std(name) => {
+                        self.eval_std_macro(name, call.args.clone(), span)?;
+                        Err(misplaced_macro(&call, "a type"))
                     }
                 };
             }
-            if self.at(&TokenKind::ColonColon)
-                && matches!(self.peek(1).kind, TokenKind::Lt | TokenKind::Shl)
-            {
-                self.bump();
-            }
             let (mut args, mut assoc_bindings) = (Vec::new(), Vec::new());
-            if self.at_generic_args() {
+            if self.enter_generic_args() {
                 (args, assoc_bindings) = self.parse_path_args_with_assoc()?;
                 span = span.merge(self.prev_span());
             }
@@ -363,7 +357,9 @@ impl<'a> Parser<'a> {
                     TokenKind::Lifetime(_)
                         | TokenKind::Ident(_)
                         | TokenKind::ColonColon
-                        | TokenKind::Kw(Kw::For | Kw::Crate | Kw::Super | Kw::SelfLower)
+                        | TokenKind::Kw(
+                            Kw::For | Kw::Crate | Kw::DollarCrate | Kw::Super | Kw::SelfLower
+                        )
                         | TokenKind::Question
                         | TokenKind::LParen
                 )
@@ -405,6 +401,16 @@ impl<'a> Parser<'a> {
     /// Whether generic arguments follow the name of a type.
     pub(crate) fn at_generic_args(&self) -> bool {
         matches!(self.cur().kind, TokenKind::Lt | TokenKind::Shl)
+    }
+
+    /// Whether generic arguments follow in the path of a type or a trait. Takes the `::` that
+    /// may precede them.
+    fn enter_generic_args(&mut self) -> bool {
+        let next = &self.peek(1).kind;
+        if self.at(&TokenKind::ColonColon) && matches!(next, TokenKind::Lt | TokenKind::Shl) {
+            self.bump();
+        }
+        self.at_generic_args()
     }
 
     pub(crate) fn parse_generic_params(&mut self) -> Result<Vec<GenericParam>, RustError> {
@@ -689,7 +695,7 @@ impl<'a> Parser<'a> {
                     if let Some(bound) = self.parse_fn_bound(&segs)? {
                         out.fn_bound.get_or_insert(bound);
                     } else {
-                        let (args, assocs) = if self.at_generic_args() {
+                        let (args, assocs) = if self.enter_generic_args() {
                             self.parse_trait_args(subject, &segs)?
                         } else {
                             (Vec::new(), Vec::new())
@@ -838,7 +844,9 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident(_)
             | TokenKind::ColonColon
-            | TokenKind::Kw(Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate) => {
+            | TokenKind::Kw(
+                Kw::SelfLower | Kw::SelfUpper | Kw::Super | Kw::Crate | Kw::DollarCrate,
+            ) => {
                 let (segs, end) = self.parse_simple_path()?;
                 Ok(Expr {
                     kind: ExprKind::Path {

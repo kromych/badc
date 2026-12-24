@@ -1,23 +1,19 @@
 //! Lookup of methods and associated items.
 
-use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::super::builtin_methods::BuiltinClass;
-use super::super::{FnId, Sema, TraitId};
+use super::super::{Sema, TraitId};
 use super::body::*;
 use super::defs::*;
 use super::select::Holds;
 use super::ty::*;
 use crate::rust::ast::*;
-use crate::rust::types::{FloatKind, IntKind, TypeId, int_type};
+use crate::rust::types::{FloatKind, IntKind, int_type};
 
 /// An associated item that a name can mean.
 #[derive(Debug, Clone, PartialEq)]
 enum Candidate {
-    /// Of an impl for a type without parameters.
-    Plain(TypeId, FnId),
-    PlainConst(TypeId),
     /// A method that the library declares as a function of a `core` module, or that the
     /// compiler implements.
     Fn(Def),
@@ -30,16 +26,8 @@ enum Candidate {
 /// An item with the arguments of everything that encloses it, and its own.
 #[derive(Debug, Clone)]
 pub(super) struct Assoc {
-    pub item: AssocItem,
+    pub def: DefId,
     pub args: Vec<Arg>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum AssocItem {
-    Fn(DefId),
-    PlainConst(TypeId),
-    ImplConst(usize, u32),
-    TraitConst(TraitId, u32),
 }
 
 /// What the item is looked up for.
@@ -87,7 +75,7 @@ impl Sema {
 
 impl Checker<'_> {
     /// The candidates that belong to `ty` itself.
-    fn inherent(&mut self, ty: Ty, name: &str, mode: Mode, out: &mut Vec<Candidate>) {
+    fn inherent(&mut self, ty: Ty, name: &str, out: &mut Vec<Candidate>) {
         let ty = self.resolve(ty);
         let kind = self.kind(ty);
         let mut add = |c: Candidate| {
@@ -117,25 +105,6 @@ impl Checker<'_> {
                 add(Candidate::Impl(idx, item));
             }
         }
-        let plain = self.sema.inherent_methods_by_name.get(name).cloned();
-        for (of, fid) in plain.unwrap_or_default() {
-            let t = self.sema.ty_of(of);
-            if self.sema.head_of(t) == Some(head)
-                && self.sema.is_inherent_method_visible(fid, use_mod)
-            {
-                add(Candidate::Plain(of, fid));
-            }
-        }
-        if mode == Mode::Path
-            && !self
-                .sema
-                .tys
-                .has(ty, HAS_VAR | HAS_PARAM | HAS_PROJ | HAS_LOCAL | HAS_OPAQUE)
-            && let Ok(id) = self.sema.type_id_of(ty)
-            && self.sema.get_inherent_const(id, name).is_some()
-        {
-            add(Candidate::PlainConst(id));
-        }
         // The compiler's own methods come first: the library declares some of them as well, by
         // calling them.
         if let Some(class) = builtin_class(&kind)
@@ -151,10 +120,7 @@ impl Checker<'_> {
             _ => "",
         };
         if let Some(m) = self.sema.core_module(module) {
-            let scope = &self.sema.modules[m];
-            if let Some(&f) = scope.fns.get(name) {
-                add(Candidate::Fn(Def::Fn(f)));
-            } else if let Some(&f) = scope.generic_fns.get(name) {
+            if let Some(&f) = self.sema.modules[m].generic_fns.get(name) {
                 add(Candidate::Fn(Def::Free(f)));
             }
         }
@@ -179,21 +145,6 @@ impl Checker<'_> {
             _ => sig.params.first().copied(),
         };
         match c {
-            Candidate::Plain(of, fid) => {
-                let def = self.sema.def_id(Def::Fn(*fid));
-                let of = match mode {
-                    Mode::Path => self.sema.ty_of(*of),
-                    Mode::Method => of_params(&self.sema.def_info(def).ok()?.sig)?,
-                };
-                self.unify(of, ty).then(|| Assoc {
-                    item: AssocItem::Fn(def),
-                    args: Vec::new(),
-                })
-            }
-            Candidate::PlainConst(of) => Some(Assoc {
-                item: AssocItem::PlainConst(*of),
-                args: Vec::new(),
-            }),
             Candidate::Fn(d) => {
                 let def = self.sema.def_id(*d);
                 let info = self.sema.def_info(def).ok()?;
@@ -219,31 +170,17 @@ impl Checker<'_> {
                 if let Def::Builtin(class, _) = d {
                     self.bind_class(*class, &args)?;
                 }
-                Some(Assoc {
-                    item: AssocItem::Fn(def),
-                    args,
-                })
+                Some(Assoc { def, args })
             }
             Candidate::Impl(idx, item) => {
                 let imp = self.sema.inherent_impl(*idx)?;
-                let block = Rc::clone(&self.sema.generic_impls[*idx].block);
-                let is_fn = matches!(block.items[*item as usize].kind, ItemKind::Fn(_));
-                let (item, generics, of) = if is_fn {
-                    let def = self.sema.def_id(Def::Inherent(*idx, *item));
-                    let info = self.sema.def_info(def).ok()?;
-                    let of = match mode {
-                        Mode::Path => imp.self_ty,
-                        Mode::Method => of_params(&info.sig)?,
-                    };
-                    (AssocItem::Fn(def), Rc::clone(&info.generics), of)
-                } else {
-                    if mode == Mode::Method {
-                        return None;
-                    }
-                    let generics = Rc::clone(&imp.generics);
-                    (AssocItem::ImplConst(*idx, *item), generics, imp.self_ty)
+                let def = self.sema.def_id(Def::Inherent(*idx, *item));
+                let info = self.sema.def_info(def).ok()?;
+                let of = match mode {
+                    Mode::Path => imp.self_ty,
+                    Mode::Method => of_params(&info.sig)?,
                 };
-                let args = self.fresh_args(&generics);
+                let args = self.fresh_args(&info.generics);
                 let of = self.sema.tys.subst(of, &args);
                 let of = self.normalize(of);
                 if !self.unify(of, ty) || !self.sized_args(&imp.generics, &args) {
@@ -256,7 +193,7 @@ impl Checker<'_> {
                         return None;
                     }
                 }
-                Some(Assoc { item, args })
+                Some(Assoc { def, args })
             }
             Candidate::Bound(tr, item) => {
                 self.trait_candidate(tr.trait_id, *item, Some(tr), ty, mode)
@@ -289,38 +226,22 @@ impl Checker<'_> {
         ty: Ty,
         mode: Mode,
     ) -> Option<Assoc> {
-        let info = self.sema.trait_info(tid).ok()?;
-        let own = info.generics.params.len();
-        let decl = Rc::clone(&self.sema.traits[tid.0 as usize].decl);
-        let is_fn = matches!(decl.items[item as usize], TraitItem::Fn(_));
-        let (kind, args, of) = if is_fn {
-            let def = self.sema.def_id(Def::Trait(tid, item));
-            let info = self.sema.def_info(def).ok()?;
-            let mut args = self.fresh_args(&info.generics);
-            if let Some(b) = bound {
-                args[..own].copy_from_slice(&b.args);
-            }
-            let of = match mode {
-                Mode::Path => args[0].ty()?,
-                Mode::Method => {
-                    if !info.sig.has_self {
-                        return None;
-                    }
-                    let first = self.sema.tys.subst(info.sig.params[0], &args);
-                    self.normalize(first)
+        let own = self.sema.trait_info(tid).ok()?.generics.params.len();
+        let def = self.sema.def_id(Def::Trait(tid, item));
+        let info = self.sema.def_info(def).ok()?;
+        let mut args = self.fresh_args(&info.generics);
+        if let Some(b) = bound {
+            args[..own].copy_from_slice(&b.args);
+        }
+        let of = match mode {
+            Mode::Path => args[0].ty()?,
+            Mode::Method => {
+                if !info.sig.has_self {
+                    return None;
                 }
-            };
-            (AssocItem::Fn(def), args, of)
-        } else {
-            if mode == Mode::Method {
-                return None;
+                let first = self.sema.tys.subst(info.sig.params[0], &args);
+                self.normalize(first)
             }
-            let args = match bound {
-                Some(b) => b.args.to_vec(),
-                None => self.fresh_args(&info.generics),
-            };
-            let of = args[0].ty()?;
-            (AssocItem::TraitConst(tid, item), args, of)
         };
         if !self.unify(of, ty) {
             return None;
@@ -334,7 +255,7 @@ impl Checker<'_> {
                 return None;
             }
         }
-        Some(Assoc { item: kind, args })
+        Some(Assoc { def, args })
     }
 
     /// Binds the parameters of a class of primitive types after `Self`, which is known.
@@ -406,7 +327,7 @@ impl Checker<'_> {
         steps.extend(slice);
         let mut inherent = Vec::new();
         for &t in &steps {
-            self.inherent(t, name, Mode::Method, &mut inherent);
+            self.inherent(t, name, &mut inherent);
         }
         let extension = self.extension(name);
         for (i, &step) in steps.iter().enumerate() {
@@ -449,7 +370,7 @@ impl Checker<'_> {
     pub(super) fn find_assoc(&mut self, ty: Ty, name: &str) -> Res<Option<Assoc>> {
         let ty = self.structural(ty)?;
         let mut inherent = Vec::new();
-        self.inherent(ty, name, Mode::Path, &mut inherent);
+        self.inherent(ty, name, &mut inherent);
         let extension = self.extension(name);
         for list in [&inherent, &extension] {
             if let Some(c) = self.pick(list, ty, Mode::Path)? {

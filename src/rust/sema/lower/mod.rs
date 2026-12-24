@@ -23,11 +23,11 @@ use alloc::vec::Vec;
 
 use hashbrown::HashMap;
 
-use super::typeck::body::{BodyTypes, Key, LocalId as Var, expr_key, pat_key};
+use super::Sema;
+use super::typeck::body::{Body, BodyTypes, Key, LocalId as Var, expr_key, pat_key};
 use super::typeck::capture::{Place as Captured, Step};
-use super::typeck::defs::{Def, Res};
+use super::typeck::defs::{DefId, Res};
 use super::typeck::ty::{Args, Ty};
-use super::{PendingFn, Sema};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
@@ -173,43 +173,53 @@ pub(super) fn binding(local: LocalId, by_ref: bool, ty: TypeId, span: Span) -> H
 
 impl Sema {
     /// Lowers the function `pf` for the arguments of its instance.
-    pub(crate) fn lower_fn(&mut self, pf: PendingFn) -> Res<HirFn> {
-        if pf.instance.is_none() {
-            // Settles the result type of a function that returns `impl Trait`.
-            let def = self.def_id(Def::Fn(pf.fn_id));
-            self.fn_instance(def, &Rc::default())?;
-        }
-        let types = self.body_types(&pf)?;
-        let Some(body) = pf.decl.body.clone() else {
-            let msg = "the function has no body";
-            return Err(RustError::new(Phase::Sema, pf.decl.span, msg));
+    pub(crate) fn lower_fn(&mut self, id: FnId, key: &(DefId, Args)) -> Res<HirFn> {
+        let (def, args) = key;
+        let types = self.body_types(*def)?;
+        let declared = self.def(*def);
+        let Some((decl_params, Body::Block(body))) = self.body_of(declared) else {
+            return Err(self.type_error("the function has no body", self.tys.error));
         };
-        let sig = &self.fn_sigs[pf.fn_id.0 as usize];
+        let span = self.item_name(declared).1;
+        let mod_id = self.def_info(*def)?.scope.mod_id;
+        let sig = &self.fn_sigs[id.0 as usize];
         let (params, ret) = (sig.params.clone(), sig.ret);
-        let decl = &pf.decl;
-        let args = pf.instance.as_ref().map(|(_, args)| Rc::clone(args));
-        let mut l = Lowerer::new(self, pf.mod_id, ret);
+        let mut l = Lowerer::new(self, mod_id, ret);
         l.types = types;
-        l.args = args.unwrap_or_default();
-        let pats: Vec<Option<&Pat>> = decl
-            .params
+        l.args = Rc::clone(args);
+        let pats: Vec<Option<&Pat>> = decl_params
             .iter()
             .map(|p| match p {
                 FnParam::SelfParam { .. } => None,
                 FnParam::Typed { pat, .. } => Some(pat),
             })
             .collect();
-        let (mut ids, stmts) = l.params(&pats, &params, decl.span)?;
+        let (mut ids, stmts) = l.params(&pats, &params, span)?;
         for &ty in &params[ids.len()..] {
-            ids.push(
-                l.frame()
-                    .locals
-                    .param(LocalName::temp("caller"), ty, false, decl.span),
-            );
+            let locals = &mut l.frame().locals;
+            ids.push(locals.param(LocalName::temp("caller"), ty, false, span));
         }
         let body = l.fn_body(&body, ret, stmts)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
-        Ok(self.hir_fn(pf.fn_id, ids, locals.0, body, decl.span))
+        Ok(self.hir_fn(id, ids, locals.0, body, span))
+    }
+
+    /// The variables and the value of a constant with the type `ty` for the concrete arguments
+    /// `args`.
+    pub(crate) fn lower_value(
+        &mut self,
+        mod_id: usize,
+        value: &Expr,
+        types: Rc<BodyTypes>,
+        args: &Args,
+        ty: TypeId,
+    ) -> Res<(Vec<HirLocal>, HirExpr)> {
+        let mut l = Lowerer::new(self, mod_id, ty);
+        l.types = types;
+        l.args = Rc::clone(args);
+        let value = l.expr_to(value, ty)?;
+        let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
+        Ok((locals.0, value))
     }
 }
 
@@ -247,6 +257,8 @@ impl Lowerer<'_> {
         }
         let concrete = self.sema.instance_ty(ty, &self.args)?;
         let id = self.sema.type_id_of(concrete)?;
+        // What follows reads the fields and the offsets.
+        self.sema.demand_layout(id, Span::DUMMY)?;
         self.ids.insert(ty, id);
         Ok(id)
     }
@@ -268,6 +280,12 @@ impl Lowerer<'_> {
 
     fn kind(&self, ty: TypeId) -> TypeKind {
         self.sema.types.get(ty).clone()
+    }
+
+    /// The kind of a type with its layout, on which constants may depend.
+    fn laid_out(&mut self, ty: TypeId, span: Span) -> Res<TypeKind> {
+        self.sema.demand_layout(ty, span)?;
+        Ok(self.kind(ty))
     }
 
     fn reference(&mut self, mutable: bool, ty: TypeId) -> TypeId {

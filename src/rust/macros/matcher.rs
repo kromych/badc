@@ -180,21 +180,8 @@ fn match_fragment(args: &mut Cursor<'_>, frag: FragSpec, probe: FragmentProber<'
         }
         args.reset(start);
     }
-    let is_literal = |kind: &TokenKind| {
-        matches!(
-            kind,
-            TokenKind::IntLit { .. }
-                | TokenKind::FloatLit { .. }
-                | TokenKind::UnknownSuffixedLit(_)
-                | TokenKind::CharLit(_)
-                | TokenKind::ByteLit(_)
-                | TokenKind::StrLit(_)
-                | TokenKind::RawStrLit(_, _)
-                | TokenKind::ByteStrLit(_)
-                | TokenKind::CStrLit(_)
-                | TokenKind::Kw(Kw::True | Kw::False)
-        )
-    };
+    let is_literal =
+        |kind: &TokenKind| kind.is_literal() || matches!(kind, TokenKind::Kw(Kw::True | Kw::False));
     let is_number = |kind: &TokenKind| {
         matches!(
             kind,

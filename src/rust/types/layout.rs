@@ -3,6 +3,7 @@
 //! A type gets its layout after the types that it contains by value. If the fields of one of
 //! them are not known yet, it waits until they are.
 
+use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -282,6 +283,26 @@ impl TypeTable {
         is_known
     }
 
+    /// A type whose fields are not known although the layout of `id` depends on them.
+    pub fn unknown_part(&self, id: TypeId) -> Option<TypeId> {
+        let (mut seen, mut left) = (BTreeSet::new(), vec![id]);
+        while let Some(id) = left.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match *self.get(id) {
+                TypeKind::Array { elem, .. } | TypeKind::Slice(elem) => left.push(elem),
+                TypeKind::Ptr { inner, .. } | TypeKind::Ref { inner, .. } => {
+                    left.extend(self.open_tail(inner));
+                }
+                _ if self.is_declared(id) => return Some(id),
+                _ if self.layout(id).progress == Progress::Done => {}
+                _ => left.extend(self.parts(id)),
+            }
+        }
+        None
+    }
+
     /// Takes the fields of a type that contains itself, so that all types have an end.
     fn clear_fields(&mut self, id: TypeId) {
         self.frames.remove(&id);
@@ -322,12 +343,17 @@ impl TypeTable {
 
     /// Whether it is known if pointers to the type are wide.
     fn knows_tail(&self, id: TypeId) -> bool {
-        let is_open = |ty: TypeId| match self.get(ty) {
-            TypeKind::Struct(s) => self.is_declared(ty) && s.fields.is_empty(),
+        self.open_tail(id).is_none()
+    }
+
+    /// The struct whose last field decides if pointers to the type are wide, but is not known.
+    fn open_tail(&self, id: TypeId) -> Option<TypeId> {
+        let is_open = |ty: &TypeId| match self.get(*ty) {
+            TypeKind::Struct(s) => self.is_declared(*ty) && s.fields.is_empty(),
             _ => false,
         };
         // Types that contain themselves have no end before they are laid out.
-        !self.tails(id).take(self.kinds.len()).any(is_open)
+        self.tails(id).take(self.kinds.len()).find(is_open)
     }
 
     pub fn is_unsized(&self, id: TypeId) -> bool {

@@ -61,7 +61,6 @@ impl Sema {
 
     pub(super) fn intrinsic_name(&self, def: DefId) -> Option<String> {
         let name = match self.def(def) {
-            Def::Fn(id) => return self.intrinsic_fns.get(&id).cloned(),
             Def::Free(g) => &self.generic_fns[g.0 as usize].name,
             Def::Inherent(i, k) => match &self.generic_impls[i].block.items[k as usize].kind {
                 ItemKind::Fn(f) => &f.name,
@@ -124,7 +123,12 @@ impl Lowerer<'_> {
         let recv = self.receiver(&m.receiver, c.adjust)?;
         let mut values = alloc::vec![self.coerce(recv, params[0])?];
         values.extend(self.arguments(&m.args, &params[1..])?);
-        self.call_fn(c.def, &given, values, m.span)
+        // The location of the caller is that of the method's name.
+        let call = self.call_fn(c.def, &given, values, m.span)?;
+        Ok(HirExpr {
+            span: e.span,
+            ..call
+        })
     }
 
     /// Calls `def` for concrete arguments with values of the types of its parameters.
@@ -352,7 +356,7 @@ impl Lowerer<'_> {
         mut fields: Vec<(usize, HirExpr)>,
         span: Span,
     ) -> Res<HirExpr> {
-        let kind = match self.kind(ty) {
+        let kind = match self.laid_out(ty, span)? {
             TypeKind::Struct(_) => HirExprKind::StructInit { fields },
             TypeKind::Enum(e) => HirExprKind::EnumInit(Box::new(HirEnumInit {
                 variant_idx: variant as usize,

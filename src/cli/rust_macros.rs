@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::UNIX_EPOCH;
 
-use badc::rust::{MacroKind, ProcMacro};
+use badc::rust::{MacroKind, Next, ProcMacro};
 
 use super::args::Cli;
 use super::rust::rust_debug_assertions_enabled;
@@ -366,9 +366,7 @@ fn static_libraries(dir: &Path) -> Vec<PathBuf> {
     entries.map(|e| e.path()).filter(is_library).collect()
 }
 
-/// The source of the program that runs `macros`. A request has the lengths of the name of the
-/// function, of the arguments, and of the item, and then these texts; the answer is the length
-/// of the expansion and its text.
+/// The source of the program that runs `macros`.
 fn program_source(krate: &str, macros: &[ProcMacro]) -> String {
     let mut arms = String::new();
     for ProcMacro { function, kind, .. } in macros {
@@ -380,33 +378,10 @@ fn program_source(krate: &str, macros: &[ProcMacro]) -> String {
     }
     format!(
         "\
-fn text(len: usize) -> String {{
-    let mut bytes = vec![0u8; len];
-    std::io::Read::read_exact(&mut std::io::stdin(), &mut bytes).unwrap();
-    String::from_utf8(bytes).unwrap()
-}}
-
-fn tokens(len: usize) -> proc_macro::TokenStream {{
-    proc_macro::TokenStream::from_str_unchecked(&text(len))
-}}
-
 fn main() {{
-    proc_macro::bridge::enter();
-    let mut head = [0u8; 24];
-    while std::io::Read::read_exact(&mut std::io::stdin(), &mut head).is_ok() {{
-        let len = |i: usize| u64::from_le_bytes(head[i..i + 8].try_into().unwrap()) as usize;
-        let name = text(len(0));
-        let args = tokens(len(8));
-        let item = tokens(len(16));
-        let expansion = match name.as_str() {{
-{arms}            _ => panic!(\"no such macro\"),
-        }};
-        let expansion = expansion.to_string();
-        let mut answer = (expansion.len() as u64).to_le_bytes().to_vec();
-        answer.extend_from_slice(expansion.as_bytes());
-        std::io::Write::write_all(&mut std::io::stdout(), &answer).unwrap();
-        std::io::Write::flush(&mut std::io::stdout()).unwrap();
-    }}
+    proc_macro::bridge::serve(|name, args, item| match name {{
+{arms}        _ => panic!(\"no such macro\"),
+    }});
 }}
 "
     )
@@ -471,9 +446,9 @@ impl<'a> Runners<'a> {
     pub(super) fn expand(
         &self,
         mac: &ProcMacro,
-        args: &str,
-        item: Option<&str>,
-    ) -> Result<String, String> {
+        request: &[u8],
+        reply: &mut dyn FnMut(&[u8]) -> Next,
+    ) -> Result<(), String> {
         self.count.set(self.count.get() + 1);
         let mut running = self.running.borrow_mut();
         let mut runner = match running.remove(&mac.krate) {
@@ -481,10 +456,14 @@ impl<'a> Runners<'a> {
             None => Runner::start(&self.macros.program(&mac.krate)?, &self.env)
                 .map_err(|e| format!("cannot start its program: {e}"))?,
         };
-        match runner.request(&mac.function, args, item.unwrap_or_default()) {
-            Ok(expansion) => {
+        match runner.run(request, reply) {
+            Ok(true) => {
                 running.insert(mac.krate.clone(), runner);
-                Ok(expansion)
+                Ok(())
+            }
+            Ok(false) => {
+                let _ = runner.child.kill();
+                Ok(())
             }
             Err(e) => Err(runner.end(&e)),
         }
@@ -523,31 +502,42 @@ impl Runner {
         })
     }
 
-    fn request(&mut self, name: &str, args: &str, item: &str) -> std::io::Result<String> {
-        let input = self
-            .child
-            .stdin
-            .as_mut()
-            .ok_or(std::io::ErrorKind::BrokenPipe)?;
-        let texts = [name, args, item];
-        let mut request: Vec<u8> = Vec::new();
-        for text in texts {
-            request.extend((text.len() as u64).to_le_bytes());
+    /// Sends a request and answers the messages of the program up to the last one. Returns
+    /// whether the program can go on.
+    fn run(
+        &mut self,
+        request: &[u8],
+        reply: &mut dyn FnMut(&[u8]) -> Next,
+    ) -> std::io::Result<bool> {
+        self.send(request)?;
+        loop {
+            match reply(&self.receive()?) {
+                Next::Answer(answer) => self.send(&answer)?,
+                Next::Done => return Ok(true),
+                Next::Stop => return Ok(false),
+            }
         }
-        for text in texts {
-            request.extend(text.as_bytes());
-        }
-        input.write_all(&request)?;
-        input.flush()?;
-        let mut len = [0; 8];
+    }
+
+    fn send(&mut self, message: &[u8]) -> std::io::Result<()> {
+        let input = self.child.stdin.as_mut();
+        let input = input.ok_or(std::io::ErrorKind::BrokenPipe)?;
+        let len = u32::try_from(message.len()).map_err(std::io::Error::other)?;
+        input.write_all(&[&len.to_le_bytes(), message].concat())?;
+        input.flush()
+    }
+
+    fn receive(&mut self) -> std::io::Result<Vec<u8>> {
+        let mut len = [0; 4];
         self.answers.read_exact(&mut len)?;
-        let mut expansion = Vec::new();
-        let len = u64::from_le_bytes(len);
-        (&mut self.answers).take(len).read_to_end(&mut expansion)?;
-        if expansion.len() as u64 != len {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        let len = u32::from_le_bytes(len);
+        let mut message = Vec::new();
+        let answers = &mut self.answers;
+        answers.take(u64::from(len)).read_to_end(&mut message)?;
+        match message.len() == len as usize {
+            true => Ok(message),
+            false => Err(std::io::ErrorKind::UnexpectedEof.into()),
         }
-        String::from_utf8(expansion).map_err(|_| std::io::ErrorKind::InvalidData.into())
     }
 
     /// Why the program ended without an answer.

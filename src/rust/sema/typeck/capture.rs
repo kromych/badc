@@ -120,7 +120,7 @@ pub(super) fn analyze(
     cx: &mut Cx<'_>,
     out: &BodyTypes,
     owner: Option<DefId>,
-    body: &Block,
+    body: &Body,
 ) -> Res<Vec<(Key, FnKind)>> {
     if out.closures.is_empty() {
         return Ok(Vec::new());
@@ -134,7 +134,10 @@ pub(super) fn analyze(
         open: Vec::new(),
         calls: Vec::new(),
     };
-    uses.block(body)?;
+    match body {
+        Body::Block(b) => uses.block(b)?,
+        Body::Value(e) => uses.consume(e)?,
+    }
     Ok(uses.calls)
 }
 

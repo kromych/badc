@@ -139,3 +139,60 @@ fn main() {
 "#;
     run_rust_both(src, 42);
 }
+
+/// The names of items in the body of a `macro` item mean what they mean at its definition.
+#[test]
+fn items_in_macro_items() {
+    let src = r#"
+#![feature(decl_macro)]
+mod m {
+    use std::{cmp::max as larger, str};
+    pub mod part { pub fn one() -> i32 { 1 } }
+    const LIMIT: i32 = 30;
+    pub union Bits { pub i: i32, pub u: u32 }
+    pub unsafe extern "C" fn helper(x: i32) -> i32 { x + 2 }
+    macro inner($($t:tt)*) { $($t)* }
+    pub macro outer($e:expr) {{
+        fn text(s: &str) -> &str { str::from_utf8(s.as_bytes()).unwrap() }
+        let LIMIT_ = $e + text("").len() as i32;
+        inner!(larger(LIMIT, LIMIT_) + part::one() + unsafe { helper(2) + Bits { u: 3 }.i })
+    }}
+}
+use m::outer;
+fn main() {
+    let (one, larger) = (|| 100, 4);
+    let helper = |x: i32| x + 1000;
+    if one() + helper(larger) != 1104 || outer!(larger + 27) != 39 { std::process::exit(1) }
+    std::process::exit(42)
+}
+"#;
+    run_rust_both(src, 42);
+}
+
+/// A `macro` item in a function sees the variables before it, and the ones at the invocation
+/// only if it has no hygiene.
+#[test]
+fn variables_in_macro_items() {
+    let src = r#"
+#![feature(decl_macro, rustc_attrs)]
+fn step() -> i32 { 1000 }
+#[rustc_macro_transparency = "transparent"]
+macro add_to($name:ident) {{ let extra = 5; total += extra + $name; }}
+fn main() {
+    let mut total = 1;
+    let step = |x: i32| x * 2;
+    macro grow($($e:expr),*) { $( total += step($e); )* }
+    {
+        let (total, step) = (50, 7);
+        grow!(total, step);
+        assert_eq!((total, step), (50, 7));
+    }
+    let part = 4;
+    add_to!(part);
+    // 1 + 100 + 14 + 5 + 4, and the variable of the transparent macro stays in its block.
+    if total != 124 || self::step() != 1000 { std::process::exit(1) }
+    std::process::exit(42)
+}
+"#;
+    run_rust_both(src, 42);
+}

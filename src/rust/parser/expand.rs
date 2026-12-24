@@ -5,22 +5,38 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::bridge::Exchange;
 use super::files::ModuleFile;
 use super::scan::scan;
-use super::{Expansion, Parser};
+use super::{Expansion, ParseEnv, Parser, Place};
 use crate::rust::ast::{Attr, AttrArgs, AttrMeta, ExprKind, Item};
 use crate::rust::cursor::Mark;
 use crate::rust::diag::{Phase, RustError};
-use crate::rust::lexer;
-use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro};
+use crate::rust::hygiene::Context;
+use crate::rust::macro_names::{MacroKind, MacroRef, ProcMacro, TextScope};
 use crate::rust::span::Span;
-use crate::rust::token::{Token, TokenKind};
+use crate::rust::token::{Delim, Token, TokenKind};
 
 /// What an invocation stands for.
+/// Where a macro is invoked, and the context of the names there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallSite {
+    pub span: Span,
+    pub context: Context,
+}
+
+/// `path!(args)`
+pub(crate) struct MacroCall {
+    pub path: Vec<String>,
+    pub delim: Delim,
+    pub args: Vec<Token>,
+    pub site: CallSite,
+}
+
 pub(crate) enum Invoked<'a> {
     /// The macro of the standard library with this name, which the parser evaluates on the
     /// arguments.
-    Std(&'static str, Vec<Token>),
+    Std(&'static str),
     /// The parser over the expansion.
     Expansion(Parser<'a>),
 }
@@ -60,34 +76,69 @@ const BUILTIN_ATTRIBUTES: &[&str] = &[
     "warn",
 ];
 
+impl ParseEnv<'_> {
+    /// The macro that `call` invokes in `place`, or at the definition of the `macro` item whose
+    /// body has the invocation.
+    pub(super) fn called_macro(&self, call: &MacroCall, place: &Place) -> Option<MacroRef> {
+        let names = self.names.borrow();
+        let site = self.contexts.borrow().site_of(call.site.context);
+        let (at, text) = match site {
+            Some(site) => (site, &TextScope::default()),
+            None => (place.module, &place.text),
+        };
+        names.resolve(at, text, &call.path, MacroKind::Bang)
+    }
+}
+
 impl<'a> Parser<'a> {
     pub(crate) fn resolve_macro(&self, segs: &[String], kind: MacroKind) -> Option<MacroRef> {
         let names = self.env.names.borrow();
         names.resolve(self.place.module, &self.place.text, segs, kind)
     }
 
-    pub(super) fn find_macro(&self, segs: &[String], span: Span) -> Result<MacroRef, RustError> {
-        let found = self.resolve_macro(segs, MacroKind::Bang);
-        found.ok_or_else(|| unknown_macro(&format!("macro `{}!`", segs.join("::")), span))
+    pub(super) fn find_macro(&self, call: &MacroCall) -> Result<MacroRef, RustError> {
+        let found = self.env.called_macro(call, &self.place);
+        let what = || format!("macro `{}!`", call.path.join("::"));
+        found.ok_or_else(|| unknown_macro(&what(), call.site.span))
+    }
+
+    pub(super) fn parse_macro_call(&mut self) -> Result<MacroCall, RustError> {
+        let context = self.cur().context;
+        let (path, span) = self.parse_simple_path()?;
+        self.finish_macro_call(path, CallSite { span, context })
+    }
+
+    /// The invocation of the macro `path`, which `site` has the place of, from the `!` on.
+    pub(super) fn finish_macro_call(
+        &mut self,
+        path: Vec<String>,
+        mut site: CallSite,
+    ) -> Result<MacroCall, RustError> {
+        self.expect(&TokenKind::Bang)?;
+        let (delim, args, end) = self.parse_delim_group()?;
+        site.span = site.span.merge(end);
+        Ok(MacroCall {
+            path,
+            delim,
+            args,
+            site,
+        })
     }
 
     /// The parser over an expansion in the place of the invocation.
     pub(super) fn expansion(&self, tokens: Vec<Token>) -> Parser<'a> {
         let mut sub = self.sub_parser(tokens);
-        sub.place.depth += 1;
+        sub.place = self.place.inside_macro();
         sub
     }
 
-    pub(crate) fn invoke_macro(
-        &self,
-        segs: &[String],
-        args: Vec<Token>,
-        span: Span,
-    ) -> Result<Invoked<'a>, RustError> {
-        let expansion = match self.find_macro(segs, span)? {
-            MacroRef::Std("cfg_select", _) => self.eval_cfg_select(args, span)?,
-            MacroRef::Std(name, _) => return Ok(Invoked::Std(name, args)),
-            mac => self.expand_macro(&mac, &args, span)?,
+    pub(crate) fn invoke_macro(&self, call: &MacroCall) -> Result<Invoked<'a>, RustError> {
+        let expansion = match self.find_macro(call)? {
+            MacroRef::Std("cfg_select", _) => {
+                self.eval_cfg_select(call.args.clone(), call.site.span)?
+            }
+            MacroRef::Std(name, _) => return Ok(Invoked::Std(name)),
+            mac => self.expand_macro(&mac, &call.args, call.site)?,
         };
         Ok(Invoked::Expansion(self.expansion(expansion)))
     }
@@ -96,19 +147,19 @@ impl<'a> Parser<'a> {
     pub(super) fn expand_items(
         &self,
         mac: &MacroRef,
-        args: Vec<Token>,
-        span: Span,
+        call: &MacroCall,
     ) -> Result<Option<Expansion>, RustError> {
+        let args = call.args.clone();
         let (mut dirs, mut stream) = (None, 0);
         let tokens = match mac {
             MacroRef::Std("include", _) => {
-                let file = self.included_file(args, span)?;
+                let file = self.included_file(args, call.site.span)?;
                 (dirs, stream) = (Some(file.dirs), file.stream);
                 file.tokens
             }
-            MacroRef::Std("cfg_select", _) => self.eval_cfg_select(args, span)?,
+            MacroRef::Std("cfg_select", _) => self.eval_cfg_select(args, call.site.span)?,
             MacroRef::Std(..) => return Ok(None),
-            mac => self.expand_macro(mac, &args, span)?,
+            mac => self.expand_macro(mac, &args, call.site)?,
         };
         if stream == 0 {
             stream = self.env.new_stream();
@@ -151,11 +202,11 @@ impl<'a> Parser<'a> {
         &self,
         mac: &MacroRef,
         args: &[Token],
-        span: Span,
+        site: CallSite,
     ) -> Result<Vec<Token>, RustError> {
         match mac {
-            MacroRef::Rules(def) => self.expand_user_macro(def, args, span),
-            MacroRef::Proc(mac) => self.expand_proc_macro(mac, args, None, span),
+            MacroRef::Rules(def) => self.expand_user_macro(def, args, site),
+            MacroRef::Proc(mac) => self.expand_proc_macro(mac, args, &[], site),
             MacroRef::Std(..) => Ok(Vec::new()),
         }
     }
@@ -165,29 +216,20 @@ impl<'a> Parser<'a> {
         &self,
         mac: &ProcMacro,
         args: &[Token],
-        item: Option<&[Token]>,
-        span: Span,
+        item: &[Token],
+        site: CallSite,
     ) -> Result<Vec<Token>, RustError> {
         let fail = |why: &str| {
             let message = format!("procedural macro `{}`: {why}", mac.function);
-            RustError::new(Phase::Macro, span, message)
+            RustError::new(Phase::Macro, site.span, message)
         };
-        self.check_depth(&mac.function, span)?;
+        self.check_depth(&mac.function, site.span)?;
         let host = self.env.host.ok_or_else(|| fail("not available"))?;
-        let item = item.map(proc_macro_input);
-        let source = host
-            .expand(mac, &proc_macro_input(args), item.as_deref())
-            .map_err(|why| fail(&why))?;
-        let mut tokens = lexer::lex_text(&source)
-            .map_err(|errors| fail(&format!("invalid expansion: {}", first(errors).message)))?;
-        if tokens.last().is_some_and(|t| t.kind == TokenKind::Eof) {
-            tokens.pop();
-        }
-        // TODO: keep the positions of the tokens that the macro got.
-        for token in &mut tokens {
-            token.span = span;
-        }
-        Ok(tokens)
+        let mut exchange = Exchange::new(self, site);
+        let request = exchange.request(&mac.function, args, item);
+        host.expand(mac, &request, &mut |message| exchange.reply(message))
+            .and_then(|()| exchange.finish())
+            .map_err(|why| fail(&why))
     }
 
     fn proc_attribute(&self, attr: &Attr) -> Option<Rc<ProcMacro>> {
@@ -208,65 +250,101 @@ impl<'a> Parser<'a> {
             )
     }
 
+    /// The number of the first attribute that is a procedural macro, and the attributes that
+    /// belong to a derive before it, which are no macros.
+    fn first_attribute_macro(&self, attrs: &[(Attr, Vec<Token>)]) -> Option<(usize, Vec<String>)> {
+        let mut helpers = self.place.helpers.to_vec();
+        let at = attrs.iter().position(|(attr, _)| {
+            if self.is_derive(attr) {
+                let AttrArgs::List(metas) = &attr.args else {
+                    return false;
+                };
+                for meta in metas {
+                    if let AttrMeta::Word(path) = meta
+                        && let Some(MacroRef::Proc(mac)) = self.resolve_derive(path)
+                    {
+                        helpers.extend_from_slice(&mac.helpers);
+                    }
+                }
+                return false;
+            }
+            let is_helper = matches!(&attr.path[..], [name] if helpers.contains(name));
+            !is_helper && self.proc_attribute(attr).is_some()
+        });
+        at.map(|at| (at, helpers))
+    }
+
+    fn resolve_derive(&self, path: &str) -> Option<MacroRef> {
+        let segs: Vec<String> = path.split("::").map(String::from).collect();
+        self.resolve_macro(&segs, MacroKind::Derive)
+    }
+
     /// Applies the first of `attrs`, which start at the token `first`, that is a procedural
-    /// macro to the item after them. The parser over the expansion takes the place of the item.
+    /// macro to the item after them. The parser over what it makes takes the place of the item,
+    /// with the items of the derives before it after that.
     pub(super) fn expand_attribute_macro(
         &mut self,
         attrs: &[Attr],
         first: Mark,
-    ) -> Result<Option<Parser<'a>>, RustError> {
+    ) -> Result<Option<(Parser<'a>, Vec<Token>)>, RustError> {
         if !attrs.iter().any(|a| self.proc_attribute(a).is_some()) {
             return Ok(None);
         }
         let start = self.cursor.mark();
         let mut active = Vec::new();
         self.active_attributes(&self.cursor.since(first), &mut active)?;
+        let Some((at, helpers)) = self.first_attribute_macro(&active) else {
+            return Ok(None);
+        };
         self.skip_item()?;
         let body = &*self.cursor.since(start);
         let item = |attrs: &[(Attr, Vec<Token>)]| {
             let attrs = attrs.iter().flat_map(|(_, tokens)| tokens);
             attrs.chain(body).cloned().collect::<Vec<_>>()
         };
+        // A derive before the attribute sees the item as it is written.
         let (mut derived, mut derives) = (Vec::new(), 0);
-        for i in 0..active.len() {
-            let span = active[i].0.span;
-            if let Some(mac) = self.proc_attribute(&active[i].0) {
-                let (_, attr) = active.remove(i);
-                let open = attr[2..]
-                    .iter()
-                    .position(|t| t.kind.is_open_delim().is_some());
-                let args = open.map_or(&[][..], |open| &attr[open + 3..attr.len() - 2]);
-                let mut out = self.expand_proc_macro(&mac, args, Some(&item(&active)), span)?;
-                out.append(&mut derived);
-                return Ok(Some(self.scanned_items(out)));
-            }
-            // A derive before the attribute sees the item as it is written.
+        for i in 0..at {
             if self.is_derive(&active[i].0) {
                 derives += 1;
-                let (procs, rest) = self.split_derive(&active[i].1, span)?;
+                let (procs, rest) = self.split_derive(&active[i].1)?;
                 let input = self.derive_input(&item(&active), derives)?;
-                for mac in procs {
-                    derived.append(&mut self.expand_proc_macro(&mac, &input, None, span)?);
+                for (mac, site) in procs {
+                    derived.append(&mut self.expand_proc_macro(&mac, &input, &[], site)?);
                 }
                 active[i].1 = rest;
             }
         }
-        Ok(None)
+        let (attr, tokens) = active.remove(at);
+        let Some(mac) = self.proc_attribute(&attr) else {
+            return Ok(None);
+        };
+        let open = tokens[2..]
+            .iter()
+            .position(|t| t.kind.is_open_delim().is_some());
+        let args = open.map_or(&[][..], |open| &tokens[open + 3..tokens.len() - 2]);
+        let site = CallSite {
+            span: attr.span,
+            context: tokens[2].context,
+        };
+        let made = self.expand_proc_macro(&mac, args, &item(&active), site)?;
+        let mut made = self.scanned_items(made);
+        made.place.helpers = helpers.into();
+        Ok(Some((made, derived)))
     }
 
-    /// Expands the procedural derives of `item`, which starts at the token `first`. Those of the
-    /// standard library stay in its attributes.
+    /// Expands the procedural derives of `item`, whose attributes are the tokens from `first` to
+    /// `start`. Those of the standard library stay in its attributes.
     pub(super) fn expand_derives(
         &mut self,
         item: &mut Item,
-        first: Mark,
+        (first, start): (Mark, Mark),
     ) -> Result<Vec<Item>, RustError> {
-        let (mut procs, mut derives) = (Vec::new(), 0);
+        let mut has_procs = false;
         for attr in &mut item.attrs {
             if !self.is_derive(attr) {
                 continue;
             }
-            derives += 1;
             let AttrArgs::List(metas) = &mut attr.args else {
                 continue;
             };
@@ -275,9 +353,8 @@ impl<'a> Parser<'a> {
                 let AttrMeta::Word(path) = &meta else {
                     continue;
                 };
-                let segs: Vec<String> = path.split("::").map(String::from).collect();
-                match self.resolve_macro(&segs, MacroKind::Derive) {
-                    Some(MacroRef::Proc(mac)) => procs.push((mac, attr.span, derives)),
+                match self.resolve_derive(path) {
+                    Some(MacroRef::Proc(_)) => has_procs = true,
                     Some(MacroRef::Std(name, _)) => kept.push(AttrMeta::Word(String::from(name))),
                     Some(MacroRef::Rules(_)) => kept.push(meta),
                     None => {
@@ -288,13 +365,20 @@ impl<'a> Parser<'a> {
             }
             *metas = kept;
         }
-        if procs.is_empty() {
+        if !has_procs {
             return Ok(Vec::new());
         }
-        let mut derived = Vec::new();
-        for (mac, span, derives) in procs {
-            let input = self.derive_input(&self.cursor.since(first), derives)?;
-            derived.append(&mut self.expand_proc_macro(&mac, &input, None, span)?);
+        let (mut active, mut derived, mut derives) = (Vec::new(), Vec::new(), 0);
+        self.active_attributes(&self.cursor.between(first, start), &mut active)?;
+        for (attr, tokens) in &active {
+            if !self.is_derive(attr) {
+                continue;
+            }
+            derives += 1;
+            for (mac, site) in self.split_derive(tokens)?.0 {
+                let input = self.derive_input(&self.cursor.since(first), derives)?;
+                derived.append(&mut self.expand_proc_macro(&mac, &input, &[], site)?);
+            }
         }
         let sub = self.scanned_items(derived);
         self.parse_expanded_items(sub)
@@ -313,17 +397,17 @@ impl<'a> Parser<'a> {
     fn split_derive(
         &self,
         attr: &[Token],
-        span: Span,
-    ) -> Result<(Vec<Rc<ProcMacro>>, Vec<Token>), RustError> {
+    ) -> Result<(Vec<(Rc<ProcMacro>, CallSite)>, Vec<Token>), RustError> {
         let open = attr.iter().position(|t| t.kind == TokenKind::LParen);
         let open = open.unwrap_or(attr.len() - 2);
         let (head, tail) = (&attr[..=open], &attr[attr.len() - 2..]);
         let (mut procs, mut rest) = (Vec::new(), head.to_vec());
         for part in split_at_commas(&attr[open + 1..attr.len() - 2]) {
             let mut sub = self.sub_parser_slice(part);
-            let (segs, _) = sub.parse_simple_path()?;
+            let context = sub.cur().context;
+            let (segs, span) = sub.parse_simple_path()?;
             match self.resolve_macro(&segs, MacroKind::Derive) {
-                Some(MacroRef::Proc(mac)) => procs.push(mac),
+                Some(MacroRef::Proc(mac)) => procs.push((mac, CallSite { span, context })),
                 _ => {
                     rest.extend_from_slice(part);
                     rest.push(Token::new(TokenKind::Comma, span));
@@ -517,9 +601,9 @@ fn unknown_macro(what: &str, span: Span) -> RustError {
     RustError::new(Phase::Macro, span, format!("unknown {what}"))
 }
 
-pub(super) fn misplaced_macro(segs: &[String], place: &str, span: Span) -> RustError {
-    let message = format!("`{}!` does not expand to {place}", segs.join("::"));
-    RustError::new(Phase::Macro, span, message)
+pub(super) fn misplaced_macro(call: &MacroCall, place: &str) -> RustError {
+    let message = format!("`{}!` does not expand to {place}", call.path.join("::"));
+    RustError::new(Phase::Macro, call.site.span, message)
 }
 
 /// The nonempty parts of `tokens` between the commas that are outside of groups.
@@ -534,37 +618,4 @@ fn split_at_commas(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
         depth == 0 && t.kind == TokenKind::Comma
     });
     parts.filter(|part| !part.is_empty())
-}
-
-/// The source text of macro arguments. Adjacent punctuation stays joined, and the characters
-/// 2 and 3 enclose the invisible groups.
-fn proc_macro_input(args: &[Token]) -> String {
-    let is_punct = |s: &str| {
-        let punct = |b: u8| b.is_ascii_punctuation() && !b"\"'()[]{}_\\`".contains(&b);
-        !s.is_empty() && s.bytes().all(punct)
-    };
-    let mut out = String::new();
-    // Whether the previous token is punctuation that the next one can follow without a space.
-    let mut is_joint = false;
-    for token in args {
-        let text = match &token.kind {
-            TokenKind::Eof => continue,
-            TokenKind::FragOpen(_) | TokenKind::FragClose(_) => {
-                let is_open = matches!(token.kind, TokenKind::FragOpen(_));
-                out.push(if is_open { '\x02' } else { '\x03' });
-                is_joint = false;
-                continue;
-            }
-            _ => token.to_source_string(),
-        };
-        let punct = is_punct(&text);
-        // Two tokens must not make up the start of a comment.
-        let is_comment = out.ends_with('/') && text.starts_with(['/', '*']);
-        if !out.is_empty() && !(is_joint && punct && !is_comment) {
-            out.push(' ');
-        }
-        out.push_str(&text);
-        is_joint = punct && token.is_joint;
-    }
-    out
 }

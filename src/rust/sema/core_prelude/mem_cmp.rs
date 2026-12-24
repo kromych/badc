@@ -1,22 +1,44 @@
 pub mod marker {
+    #[diagnostic::on_unimplemented(message = "values of type `{Self}` may or may not have a size")]
     pub trait PointeeSized {}
     impl<T: ?Sized> PointeeSized for T {}
+    #[diagnostic::on_unimplemented(message = "the size for values of type `{Self}` cannot be known")]
     pub trait MetaSized: PointeeSized {}
     impl<T: ?Sized> MetaSized for T {}
+    #[diagnostic::on_unimplemented(message = "the size for values of type `{Self}` cannot be known at compilation time")]
     pub trait Sized: MetaSized {}
     /// Holds for the types that a pointer to `Self` can be made to point to by adding metadata.
     /// The compiler decides it.
     pub trait Unsize<T: ?Sized> {}
     pub trait Copy: crate::clone::Clone {}
+    /// Implemented with `derive(PartialEq)`: the constants of the type can be patterns.
+    #[diagnostic::on_unimplemented(message = "the type `{Self}` does not `#[derive(PartialEq)]`")]
+    pub trait StructuralPartialEq {}
+    /// The type of the discriminants of `Self`. The compiler implements it for every type.
+    #[cfg(badc_next)]
+    pub trait DiscriminantKind {
+        type Discriminant: crate::clone::Clone
+            + Copy
+            + crate::fmt::Debug
+            + crate::cmp::Eq
+            + crate::cmp::PartialEq
+            + crate::hash::Hash
+            + Send
+            + Sync
+            + Unpin;
+    }
+    #[diagnostic::on_unimplemented(message = "`{Self}` cannot be sent between threads safely")]
     pub unsafe auto trait Send {}
+    #[diagnostic::on_unimplemented(message = "`{Self}` cannot be shared between threads safely")]
     pub unsafe auto trait Sync {}
+    #[diagnostic::on_unimplemented(message = "`{Self}` cannot be unpinned")]
     pub auto trait Unpin {}
     pub struct PhantomData<T: ?Sized>;
     impl<T: ?Sized> crate::marker::Copy for PhantomData<T> {}
     impl<T: ?Sized> crate::clone::Clone for PhantomData<T> {
         fn clone(&self) -> PhantomData<T> { PhantomData }
     }
-    impl<T: ?Sized> crate::default::Default for PhantomData<T> {
+    const impl<T: ?Sized> crate::default::Default for PhantomData<T> {
         fn default() -> PhantomData<T> { PhantomData }
     }
     impl<T: ?Sized> crate::cmp::PartialEq for PhantomData<T> {
@@ -124,6 +146,7 @@ pub mod cmp {
         }
     }
 
+    #[diagnostic::on_unimplemented(message = "can't compare `{Self}` with `{Rhs}`")]
     pub trait PartialEq<Rhs = Self> {
         fn eq(&self, other: &Rhs) -> bool;
         fn ne(&self, other: &Rhs) -> bool {
@@ -133,6 +156,7 @@ pub mod cmp {
 
     pub trait Eq: PartialEq<Self> {}
 
+    #[diagnostic::on_unimplemented(message = "can't compare `{Self}` with `{Rhs}`")]
     pub trait PartialOrd<Rhs = Self>: PartialEq<Rhs> {
         fn partial_cmp(&self, other: &Rhs) -> Option<Ordering>;
         fn lt(&self, other: &Rhs) -> bool {
@@ -192,7 +216,7 @@ pub mod cmp {
 
     macro_rules! __primitive_eq {
         ($($t:ty)*) => { $(
-            impl PartialEq for $t {
+            const impl PartialEq for $t {
                 #[inline]
                 fn eq(&self, other: &$t) -> bool { *self == *other }
                 #[inline]
@@ -204,7 +228,7 @@ pub mod cmp {
 
     macro_rules! __primitive_partial_ord {
         ($($t:ty)* => |$a:ident, $b:ident| $cmp:expr) => { $(
-            impl PartialOrd for $t {
+            const impl PartialOrd for $t {
                 #[inline]
                 fn partial_cmp(&self, other: &$t) -> Option<Ordering> {
                     let ($a, $b) = (self, other);
@@ -230,9 +254,9 @@ pub mod cmp {
 
     macro_rules! __primitive_ord {
         ($($t:ty)*) => { $(
-            impl Eq for $t {}
+            const impl Eq for $t {}
             __primitive_partial_ord!($t => |a, b| Option::Some(Ord::cmp(a, b)));
-            impl Ord for $t {
+            const impl Ord for $t {
                 #[inline]
                 fn cmp(&self, other: &$t) -> Ordering {
                     if *self < *other {
@@ -248,17 +272,17 @@ pub mod cmp {
     }
     __primitive_ord!(bool char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
 
-    impl PartialEq for () { fn eq(&self, _other: &()) -> bool { true } }
+    const impl PartialEq for () { fn eq(&self, _other: &()) -> bool { true } }
     impl Eq for () {}
-    impl PartialOrd for () {
+    const impl PartialOrd for () {
         fn partial_cmp(&self, _other: &()) -> Option<Ordering> { Option::Some(Ordering::Equal) }
     }
-    impl Ord for () { fn cmp(&self, _other: &()) -> Ordering { Ordering::Equal } }
+    const impl Ord for () { fn cmp(&self, _other: &()) -> Ordering { Ordering::Equal } }
 
-    impl PartialEq for ! { fn eq(&self, _other: &!) -> bool { match *self {} } }
-    impl Eq for ! {}
-    impl PartialOrd for ! { fn partial_cmp(&self, _other: &!) -> Option<Ordering> { match *self {} } }
-    impl Ord for ! { fn cmp(&self, _other: &!) -> Ordering { match *self {} } }
+    const impl PartialEq for ! { fn eq(&self, _other: &!) -> bool { match *self {} } }
+    const impl Eq for ! {}
+    const impl PartialOrd for ! { fn partial_cmp(&self, _other: &!) -> Option<Ordering> { match *self {} } }
+    const impl Ord for ! { fn cmp(&self, _other: &!) -> Ordering { match *self {} } }
 
     /// Forwards the comparison of `$a` with `$b` to `A: $trait<B>`.
     macro_rules! __reference_cmp {
@@ -297,11 +321,11 @@ pub mod cmp {
 
     macro_rules! __tuple_cmp {
         ($($T:ident $i:tt)+) => {
-            impl<$($T: PartialEq),+> PartialEq for ($($T,)+) {
+            const impl<$($T: PartialEq),+> PartialEq for ($($T,)+) {
                 fn eq(&self, other: &($($T,)+)) -> bool { $(self.$i == other.$i)&&+ }
             }
-            impl<$($T: Eq),+> Eq for ($($T,)+) {}
-            impl<$($T: PartialOrd),+> PartialOrd for ($($T,)+) {
+            const impl<$($T: Eq),+> Eq for ($($T,)+) {}
+            const impl<$($T: PartialOrd),+> PartialOrd for ($($T,)+) {
                 fn partial_cmp(&self, other: &($($T,)+)) -> Option<Ordering> {
                     $(
                         match PartialOrd::partial_cmp(&self.$i, &other.$i) {
@@ -312,7 +336,7 @@ pub mod cmp {
                     Option::Some(Ordering::Equal)
                 }
             }
-            impl<$($T: Ord),+> Ord for ($($T,)+) {
+            const impl<$($T: Ord),+> Ord for ($($T,)+) {
                 fn cmp(&self, other: &($($T,)+)) -> Ordering {
                     $(
                         match Ord::cmp(&self.$i, &other.$i) {
@@ -351,7 +375,7 @@ pub mod cmp {
         fn cmp(&self, other: &crate::boxed::Box<T>) -> Ordering { Ord::cmp(&**self, &**other) }
     }
 
-    impl<T: PartialEq<U>, U> PartialEq<[U]> for [T] {
+    const impl<T: PartialEq<U>, U> PartialEq<[U]> for [T] {
         fn eq(&self, other: &[U]) -> bool {
             if self.len() != other.len() {
                 return false;
@@ -366,8 +390,8 @@ pub mod cmp {
             true
         }
     }
-    impl<T: Eq> Eq for [T] {}
-    impl<T: PartialOrd> PartialOrd for [T] {
+    const impl<T: Eq> Eq for [T] {}
+    const impl<T: PartialOrd> PartialOrd for [T] {
         fn partial_cmp(&self, other: &[T]) -> Option<Ordering> {
             let common = min(self.len(), other.len());
             let mut i: usize = 0;
@@ -382,7 +406,7 @@ pub mod cmp {
             Option::Some(Ord::cmp(&self.len(), &other.len()))
         }
     }
-    impl<T: Ord> Ord for [T] {
+    const impl<T: Ord> Ord for [T] {
         fn cmp(&self, other: &[T]) -> Ordering {
             let common = min(self.len(), other.len());
             let mut i: usize = 0;
@@ -448,16 +472,16 @@ pub mod cmp {
     }
     __sequence_ord! { [const N: usize] [T; N]; [] Vec<T>; }
 
-    impl PartialEq for str {
+    const impl PartialEq for str {
         #[inline]
         fn eq(&self, other: &str) -> bool { self.as_bytes() == other.as_bytes() }
     }
-    impl Eq for str {}
-    impl PartialOrd for str {
+    const impl Eq for str {}
+    const impl PartialOrd for str {
         #[inline]
         fn partial_cmp(&self, other: &str) -> Option<Ordering> { Option::Some(Ord::cmp(self, other)) }
     }
-    impl Ord for str {
+    const impl Ord for str {
         #[inline]
         fn cmp(&self, other: &str) -> Ordering { Ord::cmp(self.as_bytes(), other.as_bytes()) }
     }
@@ -493,12 +517,12 @@ pub mod cmp {
     #[repr(transparent)]
     pub struct Reverse<T>(pub T);
 
-    impl<T: PartialOrd> PartialOrd for Reverse<T> {
+    const impl<T: PartialOrd> PartialOrd for Reverse<T> {
         fn partial_cmp(&self, other: &Reverse<T>) -> Option<Ordering> {
             PartialOrd::partial_cmp(&other.0, &self.0)
         }
     }
-    impl<T: Ord> Ord for Reverse<T> {
+    const impl<T: Ord> Ord for Reverse<T> {
         fn cmp(&self, other: &Reverse<T>) -> Ordering {
             Ord::cmp(&other.0, &self.0)
         }
@@ -587,9 +611,135 @@ pub mod mem {
         unsafe { crate::ptr::read_unaligned(src as *const T as *const U) }
     }
 
+    #[cfg(badc_next)]
+    pub struct Discriminant<T>(<T as crate::marker::DiscriminantKind>::Discriminant);
+
+    #[cfg(badc_next)]
+    impl<T> Copy for Discriminant<T> {}
+    #[cfg(badc_next)]
+    impl<T> Clone for Discriminant<T> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+    #[cfg(badc_next)]
+    impl<T> PartialEq for Discriminant<T> {
+        fn eq(&self, rhs: &Self) -> bool {
+            self.0 == rhs.0
+        }
+    }
+    #[cfg(badc_next)]
+    impl<T> Eq for Discriminant<T> {}
+    #[cfg(badc_next)]
+    impl<T> crate::hash::Hash for Discriminant<T> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+    #[cfg(badc_next)]
+    impl<T> crate::fmt::Debug for Discriminant<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_tuple("Discriminant").field(&self.0).finish()
+        }
+    }
+
+    #[cfg(badc_next)]
+    pub const fn discriminant<T>(v: &T) -> Discriminant<T> {
+        Discriminant(crate::intrinsics::discriminant_value(v))
+    }
+
+    /// An alignment, which is a power of two.
+    #[cfg(badc_next)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[repr(transparent)]
+    pub struct Alignment(crate::num::NonZero<usize>);
+
+    #[cfg(badc_next)]
+    impl Alignment {
+        pub const MIN: Self = Alignment(crate::num::NonZero::<usize>::MIN);
+
+        pub const fn of<T>() -> Self {
+            unsafe { Self::new_unchecked(align_of::<T>()) }
+        }
+        pub const fn of_val<T: ?Sized>(val: &T) -> Self {
+            unsafe { Self::new_unchecked(align_of_val(val)) }
+        }
+        /// The metadata of `val` must be valid.
+        pub const unsafe fn of_val_raw<T: ?Sized>(val: *const T) -> Self {
+            unsafe { Self::new_unchecked(align_of_val_raw(val)) }
+        }
+        pub const fn new(align: usize) -> Option<Self> {
+            match align.is_power_of_two() {
+                true => Some(unsafe { Self::new_unchecked(align) }),
+                false => None,
+            }
+        }
+        /// `align` must be a power of two.
+        pub const unsafe fn new_unchecked(align: usize) -> Self {
+            debug_assert!(align.is_power_of_two());
+            Alignment(unsafe { crate::num::NonZero::new_unchecked(align) })
+        }
+        pub const fn as_usize(self) -> usize {
+            self.0.get()
+        }
+        pub const fn as_nonzero_usize(self) -> crate::num::NonZero<usize> {
+            self.0
+        }
+        pub const fn as_nonzero(self) -> crate::num::NonZero<usize> {
+            self.0
+        }
+        pub const fn log2(self) -> u32 {
+            self.0.get().trailing_zeros()
+        }
+        pub const fn mask(self) -> usize {
+            !(self.0.get() - 1)
+        }
+    }
+    #[cfg(badc_next)]
+    impl crate::fmt::Debug for Alignment {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            write!(f, "{:?} (1 << {:?})", self.0, self.log2())
+        }
+    }
+    #[cfg(badc_next)]
+    const impl TryFrom<usize> for Alignment {
+        type Error = crate::num::TryFromIntError;
+        fn try_from(align: usize) -> Result<Alignment, Self::Error> {
+            let kind = crate::num::IntErrorKind::NotAPowerOfTwo;
+            Self::new(align).ok_or(crate::num::TryFromIntError(kind))
+        }
+    }
+    #[cfg(badc_next)]
+    const impl TryFrom<crate::num::NonZero<usize>> for Alignment {
+        type Error = crate::num::TryFromIntError;
+        fn try_from(align: crate::num::NonZero<usize>) -> Result<Alignment, Self::Error> {
+            align.get().try_into()
+        }
+    }
+    #[cfg(badc_next)]
+    const impl From<Alignment> for crate::num::NonZero<usize> {
+        fn from(align: Alignment) -> Self {
+            align.0
+        }
+    }
+    #[cfg(badc_next)]
+    const impl From<Alignment> for usize {
+        fn from(align: Alignment) -> usize {
+            align.0.get()
+        }
+    }
+    #[cfg(badc_next)]
+    const impl Default for Alignment {
+        fn default() -> Alignment {
+            Alignment::MIN
+        }
+    }
+
+    #[cfg(not(badc_next))]
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
     pub struct Discriminant<T>(pub u64, pub crate::marker::PhantomData<T>);
 
+    #[cfg(not(badc_next))]
     pub const fn discriminant<T>(v: &T) -> Discriminant<T> {
         Discriminant(crate::intrinsics::discriminant_value(v) as u64, crate::marker::PhantomData)
     }
@@ -620,14 +770,14 @@ pub mod mem {
         }
     }
     unsafe impl<T: ?Sized> crate::ops::DerefPure for ManuallyDrop<T> {}
-    impl<T: ?Sized> crate::ops::Deref for ManuallyDrop<T> {
+    const impl<T: ?Sized> crate::ops::Deref for ManuallyDrop<T> {
         type Target = T;
         #[inline(always)]
         fn deref(&self) -> &T {
             &self.__md_value
         }
     }
-    impl<T: ?Sized> crate::ops::DerefMut for ManuallyDrop<T> {
+    const impl<T: ?Sized> crate::ops::DerefMut for ManuallyDrop<T> {
         #[inline(always)]
         fn deref_mut(&mut self) -> &mut T {
             &mut self.__md_value
@@ -739,20 +889,20 @@ pub mod mem {
             }
         }
     }
-    impl<T, F: crate::ops::FnOnce(T)> crate::ops::Deref for DropGuard<T, F> {
+    const impl<T, F: crate::ops::FnOnce(T)> crate::ops::Deref for DropGuard<T, F> {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T {
             &*self.inner
         }
     }
-    impl<T, F: crate::ops::FnOnce(T)> crate::ops::DerefMut for DropGuard<T, F> {
+    const impl<T, F: crate::ops::FnOnce(T)> crate::ops::DerefMut for DropGuard<T, F> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T {
             &mut *self.inner
         }
     }
-    impl<T, F: crate::ops::FnOnce(T)> crate::ops::Drop for DropGuard<T, F> {
+    const impl<T, F: crate::ops::FnOnce(T)> crate::ops::Drop for DropGuard<T, F> {
         #[inline]
         fn drop(&mut self) {
             let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
@@ -763,6 +913,8 @@ pub mod mem {
 }
 
 pub mod ptr {
+    #[cfg(badc_next)]
+    pub use crate::mem::Alignment;
     use crate::option::Option;
 
     pub const fn null<T>() -> *const T {
@@ -986,7 +1138,7 @@ pub mod ptr {
             state.write_usize(self.pointer as *const u8 as usize);
         }
     }
-    impl<T: ?Sized> crate::convert::From<&mut T> for NonNull<T> {
+    const impl<T: ?Sized> crate::convert::From<&mut T> for NonNull<T> {
         fn from(reference: &mut T) -> NonNull<T> {
             NonNull {
                 pointer: reference as *const T,
@@ -994,7 +1146,7 @@ pub mod ptr {
         }
     }
 
-    impl<T: ?Sized> crate::convert::From<&T> for NonNull<T> {
+    const impl<T: ?Sized> crate::convert::From<&T> for NonNull<T> {
         fn from(reference: &T) -> NonNull<T> {
             NonNull {
                 pointer: reference as *const T,
@@ -1109,7 +1261,7 @@ pub mod ptr {
             unsafe { &*self.pointer }
         }
         #[inline]
-        pub unsafe fn as_mut(&mut self) -> &mut T {
+        pub const unsafe fn as_mut(&mut self) -> &mut T {
             unsafe { &mut *(self.pointer as *mut T) }
         }
         #[inline]
@@ -1216,14 +1368,14 @@ pub mod cell {
         }
     }
 
-    impl<T> crate::convert::From<T> for UnsafeCell<T> {
+    const impl<T> crate::convert::From<T> for UnsafeCell<T> {
         #[inline]
         fn from(t: T) -> UnsafeCell<T> {
             UnsafeCell::new(t)
         }
     }
 
-    impl<T: crate::default::Default> crate::default::Default for UnsafeCell<T> {
+    const impl<T: crate::default::Default> crate::default::Default for UnsafeCell<T> {
         fn default() -> UnsafeCell<T> {
             UnsafeCell::new(T::default())
         }
@@ -1335,13 +1487,13 @@ pub mod cell {
             Cell::new(self.get())
         }
     }
-    impl<T> crate::convert::From<T> for Cell<T> {
+    const impl<T> crate::convert::From<T> for Cell<T> {
         #[inline]
         fn from(t: T) -> Cell<T> {
             Cell::new(t)
         }
     }
-    impl<T: crate::default::Default> crate::default::Default for Cell<T> {
+    const impl<T: crate::default::Default> crate::default::Default for Cell<T> {
         fn default() -> Cell<T> {
             Cell::new(T::default())
         }
@@ -1370,13 +1522,13 @@ pub mod cell {
             crate::option::Option::Some(BorrowRef { borrow })
         }
     }
-    impl crate::ops::Drop for BorrowRef<'_> {
+    const impl crate::ops::Drop for BorrowRef<'_> {
         #[inline]
         fn drop(&mut self) {
             self.borrow.set(self.borrow.get() - 1);
         }
     }
-    impl crate::clone::Clone for BorrowRef<'_> {
+    const impl crate::clone::Clone for BorrowRef<'_> {
         #[inline]
         fn clone(&self) -> Self {
             let borrow = self.borrow.get();
@@ -1406,7 +1558,7 @@ pub mod cell {
             BorrowRefMut { borrow: self.borrow }
         }
     }
-    impl crate::ops::Drop for BorrowRefMut<'_> {
+    const impl crate::ops::Drop for BorrowRefMut<'_> {
         #[inline]
         fn drop(&mut self) {
             self.borrow.set(self.borrow.get() + 1);
@@ -1452,7 +1604,7 @@ pub mod cell {
         }
     }
     unsafe impl<T: ?Sized> crate::ops::DerefPure for Ref<'_, T> {}
-    impl<T: ?Sized> crate::ops::Deref for Ref<'_, T> {
+    const impl<T: ?Sized> crate::ops::Deref for Ref<'_, T> {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T { unsafe { &*self.value } }
@@ -1506,12 +1658,12 @@ pub mod cell {
         }
     }
     unsafe impl<T: ?Sized> crate::ops::DerefPure for RefMut<'_, T> {}
-    impl<T: ?Sized> crate::ops::Deref for RefMut<'_, T> {
+    const impl<T: ?Sized> crate::ops::Deref for RefMut<'_, T> {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T { unsafe { &*self.value } }
     }
-    impl<T: ?Sized> crate::ops::DerefMut for RefMut<'_, T> {
+    const impl<T: ?Sized> crate::ops::DerefMut for RefMut<'_, T> {
         #[inline]
         fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.value } }
     }
@@ -1655,13 +1807,13 @@ pub mod cell {
             RefCell::new(crate::clone::Clone::clone(&*self.borrow()))
         }
     }
-    impl<T> crate::convert::From<T> for RefCell<T> {
+    const impl<T> crate::convert::From<T> for RefCell<T> {
         #[inline]
         fn from(t: T) -> RefCell<T> {
             RefCell::new(t)
         }
     }
-    impl<T: crate::default::Default> crate::default::Default for RefCell<T> {
+    const impl<T: crate::default::Default> crate::default::Default for RefCell<T> {
         fn default() -> RefCell<T> {
             RefCell::new(T::default())
         }
@@ -1749,12 +1901,12 @@ pub mod cell {
         }
     }
 
-    impl<T> crate::default::Default for OnceCell<T> {
+    const impl<T> crate::default::Default for OnceCell<T> {
         fn default() -> OnceCell<T> {
             OnceCell::new()
         }
     }
-    impl<T> crate::convert::From<T> for OnceCell<T> {
+    const impl<T> crate::convert::From<T> for OnceCell<T> {
         fn from(value: T) -> OnceCell<T> {
             OnceCell {
                 inner: UnsafeCell::new(crate::option::Option::Some(value)),
@@ -1875,7 +2027,7 @@ pub mod cell {
             LazyCell::force_mut(self)
         }
     }
-    impl<T: crate::default::Default> crate::default::Default for LazyCell<T> {
+    const impl<T: crate::default::Default> crate::default::Default for LazyCell<T> {
         fn default() -> LazyCell<T> {
             LazyCell::new(T::default)
         }
@@ -1999,7 +2151,7 @@ pub mod pin {
     }
 
     unsafe impl<Ptr: crate::ops::DerefPure> crate::ops::DerefPure for Pin<Ptr> {}
-    impl<Ptr: Deref> Deref for Pin<Ptr> {
+    const impl<Ptr: Deref> Deref for Pin<Ptr> {
         type Target = Ptr::Target;
         #[inline]
         fn deref(&self) -> &Ptr::Target {
@@ -2007,7 +2159,7 @@ pub mod pin {
         }
     }
 
-    impl<Ptr: DerefMut<Target: crate::marker::Unpin>> DerefMut for Pin<Ptr> {
+    const impl<Ptr: DerefMut<Target: crate::marker::Unpin>> DerefMut for Pin<Ptr> {
         #[inline]
         fn deref_mut(&mut self) -> &mut Ptr::Target {
             &mut *self.pointer
@@ -2172,6 +2324,14 @@ pub mod intrinsics {
     pub const fn wrapping_mul<T: crate::ops::Mul<Output = T>>(x: T, y: T) -> T { x * y }
     #[inline]
     #[rustc_intrinsic]
+    #[cfg(not(badc_next))]
     pub const fn discriminant_value<T>(_v: &T) -> isize { 0 }
+    #[rustc_intrinsic]
+    #[cfg(badc_next)]
+    pub const fn discriminant_value<T>(
+        _v: &T,
+    ) -> <T as crate::marker::DiscriminantKind>::Discriminant {
+        panic!("discriminant_value intrinsic")
+    }
 }
 

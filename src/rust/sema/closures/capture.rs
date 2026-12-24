@@ -337,6 +337,8 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
                 self.scan_block_captures(block, bound, out, indices, field_modes);
             }
+            // The parser writes it as a `?` here.
+            ExprKind::Yeet(_) => {}
             ExprKind::TryBlock(__tb) => {
                 let TryBlockExpr { body: block, .. } = __tb.as_ref();
                 self.scan_block_captures(block, bound, out, indices, field_modes);

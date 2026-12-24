@@ -1,0 +1,36 @@
+== derives and attributes that macro_rules declares
+#![feature(macro_derive, macro_attr)]
+trait All: Copy + 'static { const ALL: &[Self]; }
+macro_rules! AllDerive {
+    derive() ($(#[$m:meta])* $vis:vis enum $T:ident { $($(#[$vm:meta])* $V:ident $(= $d:literal)?),* $(,)? }) => { impl All for $T { const ALL: &[$T] = &[$($T::$V),*]; } };
+}
+macro_rules! both {
+    ($e:expr) => { $e + 1 };
+    derive() ($(#[$m:meta])* struct $T:ident $body:tt) => { impl $T { fn name() -> &'static str { stringify!($T) } } };
+}
+macro_rules! repeated { attr($n:literal) ($(#[$m:meta])* fn $f:ident() -> $r:ty $b:block) => { fn $f() -> [$r; $n] { [$b; $n] } }; attr() ($i:item) => { $i }; }
+#[derive(Clone, Copy, Debug, AllDerive)] enum Kind { A, /** doc */ B = 5, C }
+#[derive(both, Debug)] struct S { a: u8 }
+#[repeated(3)] fn three() -> u8 { 7 }
+#[repeated()] fn once() -> u8 { 8 }
+fn main() { println!("{:?} {} {} {:?} {} {:?}", Kind::ALL, S::name(), both!(1), three(), once(), S { a: 1 }); }
+-- prints
+[A, B, C] S 2 [7, 7, 7] 8 S { a: 1 }
+== a derive that has only function-like rules
+macro_rules! m { () => {} }
+#[derive(m)] struct S;
+fn main() {}
+-- error
+2:10 cannot find derive macro `m` in this scope
+== a macro item reaches what is private at its definition
+#![feature(decl_macro)]
+mod outer { mod hidden { pub struct Guard(pub u8); impl Guard { pub fn new(n: u8) -> Guard { Guard(n) } } pub fn twice(n: u8) -> u8 { n * 2 } pub macro plain($e:expr) { twice($e) } } pub use hidden::plain;
+  pub macro guarded($e:expr) { { let g = $crate::outer::hidden::Guard::new($e); $crate::outer::hidden::twice(g.0) } } }
+fn main() { println!("{} {}", outer::guarded!(4), outer::plain!(5)); }
+-- prints
+8 10
+== a macro that a macro declares
+macro_rules! make { ($name:ident, $v:expr) => { macro_rules! $name { () => { $crate::part::value() + $v }; } }; }
+mod part { pub fn value() -> i32 { 7 } } make!(seven, 1); fn main() { println!("{}", seven!()); }
+-- prints
+8

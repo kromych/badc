@@ -19,6 +19,11 @@ pub fn item(written: &str) -> String {
     format!("{written}{MARK}")
 }
 
+/// Whether `item` made the name.
+pub fn is_item(name: &str) -> bool {
+    name.len() > 1 && name.ends_with(MARK)
+}
+
 /// The name in the source text of the result of `unique` or `item`.
 pub fn written(name: &str) -> &str {
     match name.rsplit_once(MARK) {

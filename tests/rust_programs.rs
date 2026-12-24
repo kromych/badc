@@ -1,7 +1,8 @@
 //! Rust programs with the output or the error that they have to give, by topics in `tests/rust`.
 //!
 //! A case is `== name`, the program, and `-- prints` with the output, or `-- error` with the
-//! line, the column, and the start of the message of the first error. With
+//! line, the column, and the start of the message of the first error. Other crates can come
+//! before the program: `-- crate name` and the text of each, and then `-- program`. With
 //! `BADC_RUST_REFERENCE=<rustc>` the reference compiler is checked instead of badc.
 
 use std::io::Read;
@@ -22,23 +23,38 @@ enum Expected {
 
 struct Case {
     name: String,
+    /// The names and the texts of the other crates. Each can use those before it.
+    crates: Vec<(String, String)>,
     program: String,
     expected: Expected,
 }
 
 fn case(text: &str) -> Case {
     let (name, rest) = text.split_once('\n').expect("a name");
-    let (program, expected) = rest.split_once("\n-- ").expect("an expectation");
-    let (kind, text) = expected.split_once('\n').unwrap_or((expected, ""));
-    let text = text.trim_end().to_string();
+    let (first, rest) = match rest.strip_prefix("-- ") {
+        Some(rest) => (None, rest),
+        None => {
+            let (program, rest) = rest.split_once("\n-- ").expect("an expectation");
+            (Some(program), rest)
+        }
+    };
+    let (mut crates, mut program) = (Vec::new(), first.map(|text| format!("{text}\n")));
+    let mut expected = None;
+    for part in rest.split("\n-- ") {
+        let (kind, text) = part.split_once('\n').unwrap_or((part, ""));
+        match kind.split_once(' ').unwrap_or((kind, "")) {
+            ("crate", name) => crates.push((name.to_string(), format!("{text}\n"))),
+            ("program", _) => program = Some(format!("{text}\n")),
+            ("prints", _) => expected = Some(Expected::Prints(text.trim_end().to_string())),
+            ("error", _) => expected = Some(Expected::Error(text.trim_end().to_string())),
+            _ => panic!("{name}: unknown part `{kind}`"),
+        }
+    }
     Case {
         name: name.to_string(),
-        program: format!("{program}\n"),
-        expected: match kind {
-            "prints" => Expected::Prints(text),
-            "error" => Expected::Error(text),
-            _ => panic!("{name}: unknown expectation `{kind}`"),
-        },
+        crates,
+        program: program.expect("a program"),
+        expected: expected.expect("an expectation"),
     }
 }
 
@@ -69,11 +85,17 @@ fn run(command: &mut Command) -> (bool, String, String) {
     (status.success(), out.join().unwrap(), err.join().unwrap())
 }
 
+/// The reference compiler, if it is the one to check, with the features that are not stable.
+fn reference() -> Option<Command> {
+    let mut rustc = Command::new(std::env::var_os("BADC_RUST_REFERENCE")?);
+    rustc.args(["--edition", "2024", "-A", "warnings"]);
+    rustc.env("RUSTC_BOOTSTRAP", "1");
+    Some(rustc)
+}
+
 /// The compilers to check: badc without and with optimization, or the reference compiler.
 fn compilers() -> Vec<Command> {
-    if let Some(reference) = std::env::var_os("BADC_RUST_REFERENCE") {
-        let mut rustc = Command::new(reference);
-        rustc.args(["--edition", "2024", "-A", "warnings"]);
+    if let Some(rustc) = reference() {
         return vec![rustc];
     }
     let badc = |flags: &[&str]| {
@@ -100,13 +122,42 @@ fn first_error(messages: &str, source: &Path) -> Option<String> {
     Some(format!("{} {message}", place.strip_prefix(&source)?))
 }
 
+/// Writes the other crates of a case and returns the arguments that name them. The reference
+/// compiler takes them compiled.
+fn other_crates(case: &Case, dir: &Path) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    if reference().is_some() {
+        args.push(format!("-L{}", dir.display()));
+    }
+    for (name, text) in &case.crates {
+        let source = dir.join(format!("{name}.rs"));
+        std::fs::write(&source, text).unwrap();
+        let mut file = source.clone();
+        if let Some(mut rustc) = reference() {
+            file = dir.join(format!("lib{name}.rlib"));
+            rustc.args(["--crate-type", "rlib", "--crate-name", name, "-o"]);
+            let (ok, _, messages) = run(rustc.arg(&file).arg(&source).args(&args));
+            if !ok {
+                return Err(messages);
+            }
+        }
+        args.push("--extern".to_string());
+        args.push(format!("{name}={}", file.display()));
+    }
+    Ok(args)
+}
+
 /// What is wrong with the case, if anything is.
 fn check(case: &Case, dir: &Path, number: usize) -> Result<(), String> {
-    let source = dir.join(format!("case{number}.rs"));
-    let program = dir.join(format!("case{number}{}", std::env::consts::EXE_SUFFIX));
+    let dir = dir.join(format!("case{number}"));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("program.rs");
+    let program = dir.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source, &case.program).unwrap();
+    let crates = other_crates(case, &dir)?;
     for mut compiler in compilers() {
-        let (ok, _, messages) = run(compiler.arg("-o").arg(&program).arg(&source));
+        compiler.args(&crates).arg("-o").arg(&program).arg(&source);
+        let (ok, _, messages) = run(&mut compiler);
         match &case.expected {
             Expected::Error(want) => {
                 let found = first_error(&messages, &source);
@@ -171,4 +222,4 @@ macro_rules! topics {
     )*};
 }
 
-topics!(bounds constants declarations opaque_types);
+topics!(auto_traits bounds constants crates declarations expressions inference macros names opaque_types patterns trait_objects);

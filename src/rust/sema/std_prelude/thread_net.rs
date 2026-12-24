@@ -545,6 +545,11 @@ pub mod thread {
         detach_fn: Option<fn(u64, *mut u8)>,
         thread: Thread,
     }
+    impl<T> crate::fmt::Debug for JoinHandle<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("JoinHandle").finish_non_exhaustive()
+        }
+    }
     impl<T> JoinHandle<T> {
         pub fn join(mut self) -> Result<T> {
             let _ = self.detach_fn.take();
@@ -820,11 +825,11 @@ pub mod panic {
     #[repr(transparent)]
     pub struct AssertUnwindSafe<T>(pub T);
 
-    impl<T> crate::ops::Deref for AssertUnwindSafe<T> {
+    const impl<T> crate::ops::Deref for AssertUnwindSafe<T> {
         type Target = T;
         fn deref(&self) -> &T { &self.0 }
     }
-    impl<T> crate::ops::DerefMut for AssertUnwindSafe<T> {
+    const impl<T> crate::ops::DerefMut for AssertUnwindSafe<T> {
         fn deref_mut(&mut self) -> &mut T { &mut self.0 }
     }
     impl<F: crate::future::Future> crate::future::Future for AssertUnwindSafe<F> {
@@ -1176,13 +1181,13 @@ pub mod net {
             write!(f, "{}.{}.{}.{}", self.octets[0], self.octets[1], self.octets[2], self.octets[3])
         }
     }
-    impl crate::convert::From<[u8; 4]> for Ipv4Addr {
+    const impl crate::convert::From<[u8; 4]> for Ipv4Addr {
         fn from(octets: [u8; 4]) -> Ipv4Addr { Ipv4Addr { octets } }
     }
-    impl crate::convert::From<u32> for Ipv4Addr {
+    const impl crate::convert::From<u32> for Ipv4Addr {
         fn from(ip: u32) -> Ipv4Addr { Ipv4Addr { octets: ip.to_be_bytes() } }
     }
-    impl crate::convert::From<Ipv4Addr> for u32 {
+    const impl crate::convert::From<Ipv4Addr> for u32 {
         fn from(ip: Ipv4Addr) -> u32 { ip.to_bits() }
     }
 
@@ -1311,13 +1316,13 @@ pub mod net {
             crate::result::Result::Ok(Ipv6Addr::new(segs[0], segs[1], segs[2], segs[3], segs[4], segs[5], segs[6], segs[7]))
         }
     }
-    impl crate::convert::From<[u8; 16]> for Ipv6Addr {
+    const impl crate::convert::From<[u8; 16]> for Ipv6Addr {
         fn from(octets: [u8; 16]) -> Ipv6Addr { Ipv6Addr { octets } }
     }
-    impl crate::convert::From<[u16; 8]> for Ipv6Addr {
+    const impl crate::convert::From<[u16; 8]> for Ipv6Addr {
         fn from(segments: [u16; 8]) -> Ipv6Addr { Ipv6Addr::from_segments(segments) }
     }
-    impl crate::convert::From<u128> for Ipv6Addr {
+    const impl crate::convert::From<u128> for Ipv6Addr {
         fn from(ip: u128) -> Ipv6Addr { Ipv6Addr { octets: ip.to_be_bytes() } }
     }
     impl Ipv6Addr {
@@ -1388,22 +1393,22 @@ pub mod net {
             }
         }
     }
-    impl crate::convert::From<Ipv4Addr> for IpAddr {
+    const impl crate::convert::From<Ipv4Addr> for IpAddr {
         fn from(v4: Ipv4Addr) -> IpAddr { IpAddr::V4(v4) }
     }
-    impl crate::convert::From<Ipv6Addr> for IpAddr {
+    const impl crate::convert::From<Ipv6Addr> for IpAddr {
         fn from(v6: Ipv6Addr) -> IpAddr { IpAddr::V6(v6) }
     }
-    impl crate::convert::From<[u8; 4]> for IpAddr {
+    const impl crate::convert::From<[u8; 4]> for IpAddr {
         fn from(octets: [u8; 4]) -> IpAddr { IpAddr::V4(Ipv4Addr::from(octets)) }
     }
-    impl crate::convert::From<[u8; 16]> for IpAddr {
+    const impl crate::convert::From<[u8; 16]> for IpAddr {
         fn from(octets: [u8; 16]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(octets)) }
     }
-    impl crate::convert::From<[u16; 8]> for IpAddr {
+    const impl crate::convert::From<[u16; 8]> for IpAddr {
         fn from(segments: [u16; 8]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(segments)) }
     }
-    impl crate::convert::From<Ipv6Addr> for u128 {
+    const impl crate::convert::From<Ipv6Addr> for u128 {
         fn from(ip: Ipv6Addr) -> u128 { ip.to_bits() }
     }
 
@@ -1531,10 +1536,10 @@ pub mod net {
             }
         }
     }
-    impl crate::convert::From<SocketAddrV4> for SocketAddr {
+    const impl crate::convert::From<SocketAddrV4> for SocketAddr {
         fn from(v4: SocketAddrV4) -> SocketAddr { SocketAddr::V4(v4) }
     }
-    impl crate::convert::From<SocketAddrV6> for SocketAddr {
+    const impl crate::convert::From<SocketAddrV6> for SocketAddr {
         fn from(v6: SocketAddrV6) -> SocketAddr { SocketAddr::V6(v6) }
     }
     impl crate::convert::From<([u8; 4], u16)> for SocketAddr {

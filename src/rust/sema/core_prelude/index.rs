@@ -18,7 +18,7 @@ mod __index {
         fn index_mut(self, slice: &mut T) -> &mut Self::Output;
     }
 
-    impl<T> SliceIndex<[T]> for usize {
+    const impl<T> SliceIndex<[T]> for usize {
         type Output = T;
         #[inline]
         fn get(self, slice: &[T]) -> Option<&T> {
@@ -290,7 +290,7 @@ mod __index {
         crate::string::String, str;
     }
 
-    impl<T, I, const N: usize> ops::Index<I> for [T; N]
+    const impl<T, I, const N: usize> ops::Index<I> for [T; N]
     where
         [T]: ops::Index<I>,
     {
@@ -301,7 +301,7 @@ mod __index {
             ops::Index::index(self as &[T], index)
         }
     }
-    impl<T, I, const N: usize> ops::IndexMut<I> for [T; N]
+    const impl<T, I, const N: usize> ops::IndexMut<I> for [T; N]
     where
         [T]: ops::IndexMut<I>,
     {

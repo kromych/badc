@@ -23,6 +23,7 @@ mod interpret;
 mod lower;
 mod promote;
 mod resolve;
+pub(crate) mod scope;
 pub(crate) mod std_prelude;
 mod track_caller;
 mod typeck;
@@ -119,15 +120,26 @@ pub(crate) struct ExternFnSig {
     pub link_kind: Option<String>,
 }
 
+/// What concerns a crate as a whole.
+#[derive(Debug)]
+pub(crate) struct CrateInfo {
+    /// The root modules of the crate itself, of the library, of the crates that it names, and of
+    /// those that they name.
+    pub dependencies: BTreeSet<usize>,
+    /// The unstable features that it turns on.
+    pub features: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ModuleScope {
     pub path_prefix: String,
     pub crate_root: usize,
     pub parent: Option<usize>,
+    /// The other tables are those of the old type checker.
+    pub names: scope::Names,
     pub is_transparent_scope: bool,
     pub submodules: HashMap<String, usize>,
     pub types: HashMap<String, TypeId>,
-    pub const_items: HashMap<String, constant::ConstId>,
     pub consts: HashMap<String, (ConstVal, TypeId)>,
     pub statics: HashMap<String, (GlobalId, TypeId)>,
     pub fns: HashMap<String, FnId>,
@@ -158,7 +170,6 @@ impl ModuleScope {
             + self.fns.len()
             + self.extern_fns.len()
             + self.consts.len()
-            + self.const_items.len()
             + self.statics.len()
             + self.enum_variants.len()
             + self.generic_types.len()
@@ -432,6 +443,8 @@ pub(crate) struct Sema {
     builtin_method_decls: Option<Rc<Vec<Rc<TraitDecl>>>>,
     pub(crate) prelude_mod_id: Option<usize>,
     pub(crate) core_ids: CoreIds,
+    /// By the root modules.
+    crates: HashMap<usize, Rc<CrateInfo>>,
     pub(crate) extern_crates: HashMap<String, usize>,
     pub(crate) crate_root_deps: HashMap<usize, HashMap<String, usize>>,
     pub(crate) has_extern_std: bool,
@@ -563,6 +576,7 @@ pub(crate) struct Sema {
     traits_item_index_len: usize,
     mod_in_scope_traits_cache: HashMap<usize, (usize, usize, alloc::rc::Rc<HashSet<TraitId>>)>,
     pending_uses: Vec<PendingUse>,
+    imports: Vec<scope::Import>,
     pending_global_asms: Vec<PendingGlobalAsm>,
     pub(crate) panic_handler: Option<FnId>,
     /// The functions of the library that report the failures of operators.
@@ -624,6 +638,7 @@ impl Sema {
             builtin_method_decls: None,
             prelude_mod_id: None,
             core_ids: CoreIds::default(),
+            crates: HashMap::new(),
             extern_crates: HashMap::new(),
             crate_root_deps: HashMap::new(),
             has_extern_std: false,
@@ -741,6 +756,7 @@ impl Sema {
             traits_item_index_len: 0,
             mod_in_scope_traits_cache: HashMap::new(),
             pending_uses: Vec::new(),
+            imports: Vec::new(),
             pending_global_asms: Vec::new(),
             panic_handler: None,
             checks: BTreeMap::new(),
@@ -1293,6 +1309,36 @@ impl Sema {
         }
     }
 
+    /// Finds the features and the dependencies of the crates, which their root modules name.
+    fn declare_crates(&mut self, crates: &[(usize, Crate)]) {
+        let library = self.core_mod_id;
+        let mut named: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (root, krate) in crates {
+            let names = krate.path_roots.iter();
+            let found = names.filter_map(|n| self.resolve_extern_crate(*root, n));
+            named.insert(*root, found.chain(library).collect());
+        }
+        for (root, krate) in crates {
+            let mut reached = BTreeSet::from([*root]);
+            let mut open = Vec::from([*root]);
+            while let Some(next) = open.pop() {
+                let deps = named.get(&next).into_iter().flatten();
+                open.extend(deps.filter(|&&d| reached.insert(d)));
+            }
+            let info = CrateInfo {
+                dependencies: reached,
+                features: resolve::features_of(&krate.attrs),
+            };
+            self.crates.insert(*root, Rc::new(info));
+        }
+    }
+
+    /// The crate that the module `mod_id` is in; `None` for the library.
+    pub(crate) fn crate_of(&self, mod_id: usize) -> Option<Rc<CrateInfo>> {
+        let root = self.modules[mod_id].crate_root;
+        self.crates.get(&root).cloned()
+    }
+
     /// Collects the items of every crate and resolves everything except function bodies.
     fn declare_items(&mut self, graph: CrateGraph) -> Result<(), Vec<RustError>> {
         let CrateGraph {
@@ -1302,12 +1348,12 @@ impl Sema {
             ..
         } = graph;
         let mut errors = Vec::new();
-        let mut crates: Vec<Vec<Item>> = crates.into_iter().map(|c| c.items).collect();
-        for items in &mut crates {
+        let mut crates = crates;
+        for krate in &mut crates {
             // Drop doc comments, lints, and other non-semantic attributes once so
             // sema never clones or drops them during monomorphization and trait resolution.
-            strip_informational_attrs(items);
-            duplicates::check(items, &mut errors);
+            strip_informational_attrs(&mut krate.items);
+            duplicates::check(&krate.items, &mut errors);
         }
         if !errors.is_empty() {
             return Err(errors);
@@ -1373,14 +1419,15 @@ impl Sema {
         }
 
         // The primary crate comes last.
-        let mut crates: Vec<(usize, Vec<Item>)> = roots
+        let mut crates: Vec<(usize, Crate)> = roots
             .into_iter()
             .zip(crates)
-            .filter_map(|(root, items)| Some((root?, items)))
+            .filter_map(|(root, krate)| Some((root?, krate)))
             .collect();
+        self.declare_crates(&crates);
         crates.rotate_left(1);
-        for (root, items) in crates {
-            self.collect_module_items(root, &items);
+        for (root, krate) in crates {
+            self.collect_module_items(root, &krate.items);
         }
         self.log_phase("collect");
         if super::next() {
@@ -2453,6 +2500,12 @@ impl Sema {
             return;
         };
         let lookup_trait = |submod: &str, name: &str| -> Option<TraitId> {
+            if super::next() {
+                return match self.library_name(submod, name)? {
+                    scope::TypeName::Trait(id) => Some(id),
+                    _ => None,
+                };
+            }
             let &sm = self.modules[cm].submodules.get(submod)?;
             self.modules[sm].traits.get(name).copied()
         };
@@ -2560,6 +2613,7 @@ impl Sema {
         self.bitwise_clone_cache = HashMap::new();
         self.drop_glue_cache = HashMap::new();
         self.drop_glue_fn_ids = HashSet::new();
+        self.crates = HashMap::new();
         self.extern_crates = HashMap::new();
         self.crate_root_deps = HashMap::new();
         self.glob_sync_lens = HashMap::new();

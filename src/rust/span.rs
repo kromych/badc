@@ -257,6 +257,43 @@ impl SourceMap {
         self.find(span.start).map_or(Origin::Own, |(_, s)| s.origin)
     }
 
+    /// The place of the segment `index` of the path at `span`, or `span` if the path is not
+    /// written there as a whole.
+    // TODO: keep the places of segments in the syntax tree.
+    pub fn segment(&self, span: Span, index: usize) -> Span {
+        let Some((_, source)) = self.find(span.start) else {
+            return span;
+        };
+        let at = |pos: u32| (pos - source.start) as usize;
+        let Some(text) = source.text.get(at(span.start)..at(span.end)) else {
+            return span;
+        };
+        let (mut depth, mut seen, mut start) = (0u32, 0, 0);
+        let bytes = text.as_bytes();
+        for i in 0..bytes.len() {
+            match bytes[i] {
+                b'<' | b'(' => depth += 1,
+                b'>' if i > 0 && bytes[i - 1] != b'-' => depth = depth.saturating_sub(1),
+                b')' => depth = depth.saturating_sub(1),
+                b':' if depth == 0 && i > start && bytes[i - 1] == b':' && seen < index => {
+                    (seen, start) = (seen + 1, i + 1);
+                }
+                _ => {}
+            }
+        }
+        let segment = text[start..].trim_start();
+        let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '#');
+        let len = segment.find(|c| !is_part(c)).unwrap_or(segment.len());
+        if seen < index || len == 0 {
+            return span;
+        }
+        let start = span.end - segment.len() as u32;
+        Span {
+            start,
+            end: start + len as u32,
+        }
+    }
+
     /// The text of `span`, and the line and column that `core::panic::Location` reports.
     pub fn location(&self, span: Span) -> Option<(Rc<Source>, u32, u32)> {
         let (_, source) = self.find(span.start)?;

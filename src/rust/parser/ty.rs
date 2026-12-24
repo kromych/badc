@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::expand::{CallSite, Invoked, misplaced_macro};
-use super::old_bounds::{self, OldBounds};
+use super::old_checker::{self, OldBounds};
 use super::path::PathStyle;
 use super::{GenericArgList, Parser};
 use crate::rust::ast::*;
@@ -19,7 +19,7 @@ use crate::rust::token::{FragGroup, Kw, TokenKind};
 fn dyn_type(bounds: Vec<Bound>, span: Span) -> TypeExpr {
     let kind = match crate::rust::next() {
         true => TypeExprKind::Dyn(bounds),
-        false => old_bounds::dyn_type(&bounds, span),
+        false => old_checker::dyn_type(&bounds, span),
     };
     TypeExpr { kind, span }
 }
@@ -282,7 +282,7 @@ impl<'a> Parser<'a> {
             }
             let kind = match crate::rust::next() {
                 true => TypeExprKind::Impl(bounds),
-                false => old_bounds::impl_type(&bounds, span),
+                false => old_checker::impl_type(&bounds, span),
             };
             return Ok(TypeExpr { kind, span });
         }
@@ -510,7 +510,7 @@ impl<'a> Parser<'a> {
         generics: &mut [GenericParam],
     ) -> WhereBounds {
         let implied = core::mem::take(&mut self.implied_bounds);
-        old_bounds::where_bounds(list, generics, implied)
+        old_checker::where_bounds(list, generics, implied)
     }
 
     /// Parses the bounds of a trait object.
@@ -596,6 +596,7 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         loop {
             self.skip_binder()?;
+            self.skip_constness();
             if matches!(self.cur().kind, TokenKind::Lifetime(_)) {
                 self.bump();
             } else if self.eat_kw(Kw::Use) {
@@ -626,6 +627,25 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Takes `const`, `[const]`, or `~const` before a trait.
+    // TODO: check in const contexts that the impl is `const`.
+    fn skip_constness(&mut self) {
+        let kinds = [0, 1, 2].map(|i| self.peek(i).kind.clone());
+        let count = match kinds {
+            [TokenKind::Kw(Kw::Const), ..] => 1,
+            [TokenKind::Tilde, TokenKind::Kw(Kw::Const), _] => 2,
+            [
+                TokenKind::LBracket,
+                TokenKind::Kw(Kw::Const),
+                TokenKind::RBracket,
+            ] => 3,
+            _ => 0,
+        };
+        for _ in 0..count {
+            self.bump();
+        }
     }
 
     /// Parses one trait with its arguments.

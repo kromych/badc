@@ -16,7 +16,7 @@ use super::diag::{Phase, RustError};
 use super::hygiene::{Context, Contexts, Hygiene, MacroId};
 use super::lexer;
 use super::span::{Source, Span};
-use super::token::{Delim, FragGroup, Token, TokenKind};
+use super::token::{Delim, FragGroup, Kw, Token, TokenKind};
 use matcher::match_args;
 use transcribe::transcribe;
 
@@ -128,8 +128,30 @@ pub enum TemplateItem {
     },
 }
 
+/// The invocations that a rule is for.
+#[derive(Debug, Clone)]
+pub enum RuleKind {
+    /// `name!(..)`
+    Bang,
+    /// `#[derive(name)]`, declared as `derive() (..) => {..}`.
+    Derive,
+    /// `#[name(..)]`, declared as `attr(..) (..) => {..}`, with the matcher of the arguments.
+    Attr(Vec<MatcherItem>),
+}
+
+/// What an invocation gives to the macro.
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    Bang(&'a [Token]),
+    /// The item.
+    Derive(&'a [Token]),
+    /// The arguments and the item.
+    Attr(&'a [Token], &'a [Token]),
+}
+
 #[derive(Debug, Clone)]
 pub struct MacroRule {
+    pub kind: RuleKind,
     pub matcher: Vec<MatcherItem>,
     pub template: Vec<TemplateItem>,
 }
@@ -139,7 +161,6 @@ pub struct MacroDef {
     pub id: MacroId,
     pub name: String,
     pub origin_crate: Option<String>,
-    pub is_macro_derive: bool,
     pub hygiene: Hygiene,
     pub rules: Rc<Vec<MacroRule>>,
     pub span: Span,
@@ -154,11 +175,21 @@ impl MacroDef {
         }
     }
 
-    /// The expansion of an invocation with the arguments `args`.
-    pub fn expand(&self, args: &[Token], site: &Site<'_>) -> Result<Vec<Token>, RustError> {
+    /// The expansion of an invocation.
+    pub fn expand(&self, input: Input<'_>, site: &Site<'_>) -> Result<Vec<Token>, RustError> {
         for rule in self.rules.iter() {
             let mut bindings = Bindings::new();
-            if match_args(&rule.matcher, args, &mut bindings, site.probe) {
+            let body = match (&rule.kind, input) {
+                (RuleKind::Bang, Input::Bang(args)) => args,
+                (RuleKind::Derive, Input::Derive(item)) => item,
+                (RuleKind::Attr(matcher), Input::Attr(args, item))
+                    if match_args(matcher, args, &mut bindings, site.probe) =>
+                {
+                    item
+                }
+                _ => continue,
+            };
+            if match_args(&rule.matcher, body, &mut bindings, site.probe) {
                 return transcribe(self, &rule.template, &bindings, site);
             }
         }
@@ -203,11 +234,8 @@ fn qualify_macros(template: &mut Vec<TemplateItem>) {
             && let TemplateItem::Token(name) = &template[i]
         {
             let span = name.span;
-            let krate = TokenKind::Ident(String::from("crate"));
-            let root = [
-                TemplateItem::MetaVar(String::from("crate"), krate, span),
-                TemplateItem::Token(Token::new(TokenKind::ColonColon, span)),
-            ];
+            let root = [TokenKind::Kw(Kw::DollarCrate), TokenKind::ColonColon];
+            let root = root.map(|kind| TemplateItem::Token(Token::new(kind, span)));
             template.splice(i..i, root);
             i += 2;
         }
@@ -231,19 +259,20 @@ pub fn parse_macro_rules_body(
     span: Span,
 ) -> Result<MacroDef, RustError> {
     let mut rules = Vec::new();
-    let mut is_macro_derive = false;
     let mut i = 0;
     while i < tokens.len() {
+        let mut kind = RuleKind::Bang;
         // `#![feature(macro_derive)]` / `#![feature(macro_attr)]`: optional
         // `derive(...)` or `attr(...)` rule header before the matcher delimiters.
         if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "derive" || s == "attr")
             && i + 1 < tokens.len()
             && let Some(hdr_delim) = tokens[i + 1].kind.is_open_delim()
         {
-            if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "derive") {
-                is_macro_derive = true;
-            }
-            let (_, after_hdr) = slice_balanced(tokens, i + 1, hdr_delim)?;
+            let (args, after_hdr) = slice_balanced(tokens, i + 1, hdr_delim)?;
+            kind = match &tokens[i].kind {
+                TokenKind::Ident(s) if s == "derive" => RuleKind::Derive,
+                _ => RuleKind::Attr(parse_matcher(args)?),
+            };
             i = after_hdr;
             if i >= tokens.len() {
                 break;
@@ -291,7 +320,11 @@ pub fn parse_macro_rules_body(
         let template = parse_template(t_slice)?;
         i = next_i;
 
-        rules.push(MacroRule { matcher, template });
+        rules.push(MacroRule {
+            kind,
+            matcher,
+            template,
+        });
 
         if i < tokens.len() {
             if tokens[i].kind == TokenKind::Semi || tokens[i].kind == TokenKind::Comma {
@@ -309,7 +342,6 @@ pub fn parse_macro_rules_body(
         id: MacroId::fresh(),
         name,
         origin_crate: None,
-        is_macro_derive,
         hygiene: Hygiene::Mixed,
         rules: Rc::new(rules),
         span,
@@ -350,9 +382,12 @@ pub fn parse_decl_macro_single_arm(
         id: MacroId::fresh(),
         name,
         origin_crate: None,
-        is_macro_derive: false,
         hygiene: Hygiene::Mixed,
-        rules: Rc::new(alloc::vec![MacroRule { matcher, template }]),
+        rules: Rc::new(alloc::vec![MacroRule {
+            kind: RuleKind::Bang,
+            matcher,
+            template,
+        }]),
         span,
     })
 }
@@ -588,6 +623,13 @@ fn parse_template(tokens: &[Token]) -> Result<Vec<TemplateItem>, RustError> {
             }
             let (name, raw_kind) = match &tokens[i].kind {
                 TokenKind::Ident(s) => (s.clone(), tokens[i].kind.clone()),
+                TokenKind::Kw(Kw::Crate) => {
+                    let kind = TokenKind::Kw(Kw::DollarCrate);
+                    let krate = tokens[i].clone();
+                    items.push(TemplateItem::Token(Token { kind, ..krate }));
+                    i += 1;
+                    continue;
+                }
                 TokenKind::Kw(k) => (String::from(k.as_str()), tokens[i].kind.clone()),
                 _ => {
                     return Err(RustError::new(

@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::expand::{Invoked, MacroCall, misplaced_macro};
-use super::old_bounds::{self, OldBounds};
+use super::old_checker::{self, OldBounds};
 use super::scan::scan;
 use super::{Parser, Place, is_segment};
 use crate::rust::ast::*;
@@ -26,13 +26,13 @@ use crate::rust::token::{Delim, Kw, TokenKind};
 
 impl<'a> Parser<'a> {
     /// Parses a file: the inner attributes and the items of a module.
-    pub(super) fn parse_file(&mut self) -> Result<Crate, RustError> {
+    pub(super) fn parse_file(&mut self) -> Result<(Vec<Attr>, Vec<Item>), RustError> {
         let attrs = self.parse_inner_attrs()?;
         let mut items = Vec::new();
         while self.env.cfg.attrs_enabled(&attrs) && !self.at_eof() {
             items.append(&mut self.parse_items_or_macro()?);
         }
-        Ok(Crate { attrs, items })
+        Ok((attrs, items))
     }
 
     /// Parses one item, or a macro invocation, which stands for any number of items.
@@ -375,6 +375,11 @@ impl<'a> Parser<'a> {
         let item = self.in_item(|p| p.parse_item_kind(start));
         let blocks = self.blocks.borrow_mut().split_off(outer);
         let (mut kind, span) = item?;
+        match &mut kind {
+            ItemKind::Fn(decl) => old_checker::legacy_consts(decl, &attrs),
+            ItemKind::Trait(decl) => decl.message = unimplemented_message(&attrs),
+            _ => {}
+        }
         if let ItemKind::Impl(decl) = &mut kind {
             decl.is_default |= is_default;
         }
@@ -798,7 +803,7 @@ impl<'a> Parser<'a> {
             });
             let kind = match crate::rust::next() {
                 true => TypeExprKind::Impl(vec![bound]),
-                false => old_bounds::impl_type(&[bound], span),
+                false => old_checker::impl_type(&[bound], span),
             };
             let fut_ret = Some(TypeExpr { kind, span });
             let wrapped_body = body.map(|blk| {
@@ -1119,7 +1124,7 @@ impl<'a> Parser<'a> {
                 generics: Vec::new(),
                 where_clause: Vec::new(),
                 where_bounds: WhereBounds::default(),
-                kind: StructKind::Unit,
+                kind: StructKind::Named(Vec::new()),
                 span,
             };
             (ItemKind::Struct(Box::new(decl)), span)
@@ -1150,7 +1155,7 @@ impl<'a> Parser<'a> {
         }
         let where_clause = self.parse_where_clause()?;
         let mut where_bounds = self.old_where_bounds(&where_clause, &mut generics);
-        let supers = old_bounds::supertraits(&bounds, start, &mut where_bounds);
+        let supers = old_checker::supertraits(&bounds, start, &mut where_bounds);
         let mut items = Vec::new();
         let end = if is_alias {
             self.expect(&TokenKind::Semi)?
@@ -1176,6 +1181,7 @@ impl<'a> Parser<'a> {
             items,
             item_attrs,
             is_alias,
+            message: None,
             is_auto: false,
             span: start.merge(end),
         })
@@ -1250,7 +1256,7 @@ impl<'a> Parser<'a> {
     ) -> TypeExpr {
         if !crate::rust::next() {
             let implied = &mut self.implied_bounds;
-            return old_bounds::desugar_arg_impl_trait(ty, generics, counter, implied);
+            return old_checker::desugar_arg_impl_trait(ty, generics, counter, implied);
         }
         ty.for_each_type(&mut |t| {
             let TypeExprKind::Impl(bounds) = &mut t.kind else {
@@ -1392,16 +1398,16 @@ impl<'a> Parser<'a> {
                 items.append(&mut self.parse_items_or_macro()?);
             }
             span = span.merge(self.expect(&TokenKind::RBrace)?);
-            contents = Crate { attrs, items };
+            contents = (attrs, items);
             after = core::mem::replace(&mut self.place, outer).text;
         }
-        if !self.env.cfg.attrs_enabled(&contents.attrs) {
+        let (inner, items) = contents;
+        if !self.env.cfg.attrs_enabled(&inner) {
             return Ok(Vec::new());
         }
-        if has_attr(&attrs, "macro_use") || has_attr(&contents.attrs, "macro_use") {
+        if has_attr(&attrs, "macro_use") || has_attr(&inner, "macro_use") {
             self.place.text = after;
         }
-        let items = contents.items;
         Ok(vec![Item {
             attrs,
             vis,
@@ -1418,7 +1424,7 @@ impl<'a> Parser<'a> {
         name: &str,
         path: Option<&str>,
         span: Span,
-    ) -> Result<(Crate, TextScope), Vec<RustError>> {
+    ) -> Result<((Vec<Attr>, Vec<Item>), TextScope), Vec<RustError>> {
         let module = self.env.names.borrow_mut().child(self.place.module, name);
         let mut place = Place {
             module,

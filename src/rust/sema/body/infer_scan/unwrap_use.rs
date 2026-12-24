@@ -664,6 +664,7 @@ impl<'a> BodyChecker<'a> {
                     } =>
             {
                 Some(self.sema.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id: fut_tid.0 as usize,
                     name: String::from("Future"),
                     type_args: Vec::new(),
@@ -697,6 +698,7 @@ impl<'a> BodyChecker<'a> {
                     && let Some(fut_tid) = self.sema.core_future_trait_id() =>
             {
                 Some(self.sema.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id: fut_tid.0 as usize,
                     name: String::from("Future"),
                     type_args: Vec::new(),

@@ -38,7 +38,7 @@ pub mod alloc {
             self.kind.clone()
         }
     }
-    impl crate::convert::From<TryReserveErrorKind> for TryReserveError {
+    const impl crate::convert::From<TryReserveErrorKind> for TryReserveError {
         fn from(kind: TryReserveErrorKind) -> TryReserveError {
             TryReserveError { kind }
         }
@@ -130,13 +130,13 @@ pub mod alloc {
                 align_: crate::mem::align_of::<T>(),
             }
         }
-        pub fn for_value<T: ?Sized>(t: &T) -> Layout {
+        pub const fn for_value<T: ?Sized>(t: &T) -> Layout {
             Layout {
                 size_: crate::mem::size_of_val(t),
                 align_: crate::mem::align_of_val(t),
             }
         }
-        pub unsafe fn for_value_raw<T: ?Sized>(t: *const T) -> Layout {
+        pub const unsafe fn for_value_raw<T: ?Sized>(t: *const T) -> Layout {
             Layout {
                 size_: unsafe { crate::mem::size_of_val_raw(t) },
                 align_: unsafe { crate::mem::align_of_val_raw(t) },
@@ -426,7 +426,7 @@ pub mod alloc {
         }
     }
 
-    unsafe impl<A: Allocator + ?Sized> Allocator for &A {
+    const unsafe impl<A: Allocator + ?Sized> Allocator for &A {
         fn allocate(
             &self,
             layout: Layout,
@@ -471,7 +471,7 @@ pub mod alloc {
     #[derive(Copy, Clone, Default, Debug)]
     pub struct Global;
 
-    unsafe impl Allocator for Global {
+    const unsafe impl Allocator for Global {
         #[inline]
         fn allocate(
             &self,
@@ -947,6 +947,40 @@ pub mod boxed {
     }
     impl crate::error::Error for __StringError {}
 
+    /// The conversions to the objects of `Error`, whose types differ in their auto traits.
+    #[cfg(badc_next)]
+    macro_rules! __error_objects {
+        ($($object:ty, ($($auto:tt)*);)*) => { $(
+            impl<'a, E: crate::error::Error $($auto)* + 'a> From<E> for Box<$object> {
+                fn from(err: E) -> Box<$object> {
+                    Box::new(err)
+                }
+            }
+            impl<'a> From<crate::string::String> for Box<$object> {
+                fn from(err: crate::string::String) -> Box<$object> {
+                    Box::new(__StringError(err))
+                }
+            }
+            impl<'a> From<&str> for Box<$object> {
+                fn from(err: &str) -> Box<$object> {
+                    From::from(crate::string::String::from(err))
+                }
+            }
+            impl<'a, 'b> From<crate::borrow::Cow<'b, str>> for Box<$object> {
+                fn from(err: crate::borrow::Cow<'b, str>) -> Box<$object> {
+                    From::from(err.into_owned())
+                }
+            }
+        )* };
+    }
+
+    #[cfg(badc_next)]
+    __error_objects! {
+        dyn crate::error::Error + 'a, ();
+        dyn crate::error::Error + Send + Sync + 'a, (+ Send + Sync);
+    }
+
+    #[cfg(not(badc_next))]
     impl<E: crate::error::Error> crate::convert::From<E> for Box<dyn crate::error::Error> {
         fn from(err: E) -> Box<dyn crate::error::Error> {
             let b: Box<E> = Box::new(err);
@@ -954,6 +988,7 @@ pub mod boxed {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl crate::convert::From<crate::string::String> for Box<dyn crate::error::Error> {
         fn from(s: crate::string::String) -> Box<dyn crate::error::Error> {
             let b: Box<__StringError> = Box::new(__StringError(s));
@@ -961,6 +996,7 @@ pub mod boxed {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl crate::convert::From<&str> for Box<dyn crate::error::Error> {
         fn from(s: &str) -> Box<dyn crate::error::Error> {
             let b: Box<__StringError> = Box::new(__StringError(crate::string::String::from(s)));
@@ -968,6 +1004,7 @@ pub mod boxed {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl Box<dyn crate::error::Error> {
         pub fn downcast<T: crate::error::Error>(
             self,
@@ -983,6 +1020,7 @@ pub mod boxed {
         }
     }
 
+    #[cfg(not(badc_next))]
     impl Box<dyn crate::any::Any> {
         pub fn downcast<T>(
             self,
@@ -2134,7 +2172,7 @@ pub mod vec {
         }
     }
 
-    impl<T> crate::default::Default for Vec<T> {
+    const impl<T> crate::default::Default for Vec<T> {
         #[inline]
         fn default() -> Vec<T> {
             Vec::new()

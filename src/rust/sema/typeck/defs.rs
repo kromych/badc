@@ -338,6 +338,7 @@ impl Sema {
                 let assocs = assocs.map(|(n, t)| (self.tys.symbol(n), self.ty_of(*t)));
                 TyKind::Dyn(Rc::new(DynTy {
                     assocs: assocs.collect(),
+                    autos: d.autos.iter().map(|(t, _)| TraitId(*t as u32)).collect(),
                     principal,
                 }))
             }
@@ -432,8 +433,11 @@ impl Sema {
                             Some(sig),
                         )
                     }
-                    Principal::None => return not_concrete(self),
+                    Principal::None => (usize::MAX, String::new(), Vec::new(), None),
                 };
+                let name_of = |t: &TraitId| self.traits[t.0 as usize].decl.name.clone();
+                let autos = d.autos.iter().map(|t| (t.0 as usize, name_of(t)));
+                let autos = autos.collect();
                 let mut assoc_bindings = Vec::with_capacity(d.assocs.len());
                 for (n, t) in &d.assocs {
                     let t = self.type_id_of(*t)?;
@@ -445,6 +449,7 @@ impl Sema {
                     type_args,
                     assoc_bindings,
                     fn_sig,
+                    autos,
                 })
             }
             _ => return not_concrete(self),
@@ -909,10 +914,16 @@ impl Sema {
         block: &ImplBlock,
         tid: Option<TraitId>,
     ) -> Res<Rc<ImplInfo>> {
-        if let (None, Some((path, _))) = (tid, &block.trait_path) {
-            let message = alloc::format!("cannot find trait `{}` in this scope", path.join("::"));
-            return Err(RustError::new(Phase::Sema, block.trait_span, message));
-        }
+        let tid = match (tid, &block.trait_path) {
+            (None, Some((path, _))) => {
+                let scope = Scope {
+                    mod_id,
+                    ..Scope::default()
+                };
+                Some(Lower::new(self, &Rc::new(scope)).trait_id(path, block.trait_span)?)
+            }
+            _ => tid,
+        };
         let bounds = BoundDecls {
             mod_id,
             generics: block.generics.clone(),
@@ -1061,10 +1072,13 @@ impl Sema {
             self.defs.by_trait_len += 1;
             let is_closure = |t: &TypeId| self.closures.contains_key(t);
             let tpl = &self.trait_impls[idx];
-            let (Some(tid), false) = (
-                tpl.trait_id,
-                tpl.block.is_negative || tpl.resolved_target.as_ref().is_some_and(is_closure),
-            ) else {
+            // A negative impl counts for an auto trait, which holds without an impl.
+            let is_left_out = |tid: TraitId| {
+                let is_auto = self.traits[tid.0 as usize].decl.is_auto;
+                tpl.block.is_negative && !is_auto
+                    || tpl.resolved_target.as_ref().is_some_and(is_closure)
+            };
+            let Some(tid) = tpl.trait_id.filter(|&t| !is_left_out(t)) else {
                 continue;
             };
             let Ok(info) = self.trait_impl(idx) else {

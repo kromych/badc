@@ -5,8 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::constant::ConstId;
-use super::super::generics::GenericTypeKind;
-use super::super::{GlobalId, Sema};
+use super::super::scope::{Space, TypeName, ValueName};
 use super::body::*;
 use super::defs::*;
 use super::method::Assoc;
@@ -14,130 +13,6 @@ use super::ty::*;
 use crate::rust::ast::*;
 use crate::rust::names;
 use crate::rust::span::Span;
-
-/// A name in the value namespace of a module.
-pub(super) enum Item {
-    Const(ConstId),
-    Static(GlobalId),
-    Fn(Def),
-    Ctor(AdtId, u32),
-}
-
-impl Sema {
-    /// Whether the items of the module `m` itself declare the value `name`.
-    pub(super) fn declares_value(&self, m: usize, name: &str) -> bool {
-        let s = &self.modules[m];
-        s.const_items.contains_key(name)
-            || s.statics.contains_key(name)
-            || s.generic_fns.contains_key(name)
-            || s.extern_fns.contains_key(name)
-            || s.enum_variants.contains_key(name)
-            || s.generic_enum_variants.contains_key(name)
-            || s.types
-                .get(name)
-                .is_some_and(|t| self.has_ctor(AdtId::Plain(*t)))
-            || s.generic_types
-                .get(name)
-                .is_some_and(|g| self.has_ctor(AdtId::Generic(*g)))
-    }
-
-    /// Whether the name of the struct is also a value.
-    fn has_ctor(&self, id: AdtId) -> bool {
-        match id {
-            AdtId::Plain(t) => match self.types.get(t) {
-                crate::rust::types::TypeKind::Struct(s) => s.is_tuple || self.is_unit_struct(t),
-                _ => false,
-            },
-            AdtId::Generic(g) => match &self.generic_types[g.0 as usize].kind {
-                GenericTypeKind::Struct(d) => !matches!(d.kind, StructKind::Named(_)),
-                _ => false,
-            },
-        }
-    }
-
-    pub(super) fn module_value(&mut self, m: usize, name: &str) -> Option<Item> {
-        let s = &self.modules[m];
-        if let Some(&id) = s.const_items.get(name) {
-            return Some(Item::Const(id));
-        }
-        if let Some(&(id, _)) = s.statics.get(name) {
-            return Some(Item::Static(id));
-        }
-        if let Some(&f) = s.generic_fns.get(name) {
-            return Some(Item::Fn(Def::Free(f)));
-        }
-        if let Some(&f) = s.extern_fns.get(name) {
-            return Some(Item::Fn(Def::Extern(f)));
-        }
-        if let Some(&(t, i)) = s.enum_variants.get(name) {
-            return Some(match self.ty_of_adt(t) {
-                Some(id) => Item::Ctor(id, i as u32),
-                None => Item::Ctor(AdtId::Plain(t), i as u32),
-            });
-        }
-        if let Some(&(g, i)) = s.generic_enum_variants.get(name) {
-            return Some(Item::Ctor(AdtId::Generic(g), i as u32));
-        }
-        if let Some(&t) = s.types.get(name)
-            && self.has_ctor(AdtId::Plain(t))
-        {
-            return Some(Item::Ctor(AdtId::Plain(t), 0));
-        }
-        if let Some(&g) = s.generic_types.get(name)
-            && self.has_ctor(AdtId::Generic(g))
-        {
-            return Some(Item::Ctor(AdtId::Generic(g), 0));
-        }
-        None
-    }
-
-    fn ty_of_adt(&mut self, t: crate::rust::types::TypeId) -> Option<AdtId> {
-        let ty = self.ty_of(t);
-        match self.tys.kind(ty) {
-            TyKind::Adt(id, _) => Some(*id),
-            _ => None,
-        }
-    }
-
-    /// The variant that `name` means in the type namespace of the module `m`. An error is a type
-    /// of that name.
-    fn module_variant(&mut self, m: usize, name: &str) -> Option<Result<(AdtId, u32), ()>> {
-        let s = &self.modules[m];
-        let is_type = s.types.contains_key(name) || s.generic_types.contains_key(name);
-        let plain = s.enum_variants.get(name).copied();
-        let generic = s.generic_enum_variants.get(name).copied();
-        let is_variant = plain.is_some() || generic.is_some();
-        let wins = is_variant && s.glob_types.contains(name) && !s.glob_variants.contains(name);
-        if is_type && !wins {
-            return Some(Err(()));
-        }
-        if let Some((t, i)) = plain {
-            let id = self.ty_of_adt(t).unwrap_or(AdtId::Plain(t));
-            return Some(Ok((id, i as u32)));
-        }
-        generic.map(|(g, i)| Ok((AdtId::Generic(g), i as u32)))
-    }
-
-    /// The first result of `f` among the scopes in which a plain name in the module `m` is
-    /// looked up: the blocks around it, the module, and the prelude.
-    fn lexical<T>(
-        &mut self,
-        mut m: usize,
-        mut f: impl FnMut(&mut Self, usize) -> Option<T>,
-    ) -> Option<T> {
-        loop {
-            if let Some(found) = f(self, m) {
-                return Some(found);
-            }
-            if !self.modules[m].is_transparent_scope {
-                break;
-            }
-            m = self.modules[m].parent?;
-        }
-        let prelude = self.prelude_mod_id?;
-        f(self, prelude)
-    }
-}
 
 impl Checker<'_> {
     /// The value that an expression path names, and its type.
@@ -164,16 +39,16 @@ impl Checker<'_> {
             }
         }
         match self.item_path(segs)? {
-            Some(Item::Const(id)) => self.const_item(id),
-            Some(Item::Static(id)) => Ok((Value::Static(id), self.sema.static_ty(id)?)),
-            Some(Item::Fn(def)) => {
+            Some(ValueName::Const(id)) => self.const_item(id),
+            Some(ValueName::Static(id)) => Ok((Value::Static(id), self.sema.static_ty(id)?)),
+            Some(ValueName::Fn(def)) => {
                 let def = self.sema.def_id(def);
                 let info = self.sema.def_info(def)?;
                 let list = self.fresh_args(&info.generics);
                 self.complete_args(def, &list, args.ty_args())?;
                 Ok(self.fn_value(def, list))
             }
-            Some(Item::Ctor(adt, i)) => {
+            Some(ValueName::Ctor(adt, i)) => {
                 let list = self.adt_args(adt, args.adt_args())?;
                 self.ctor(adt, i, list)
             }
@@ -182,11 +57,22 @@ impl Checker<'_> {
                     return self.err("an empty path");
                 };
                 if owner.is_empty() {
-                    let name = names::written(name);
-                    return self.err(alloc::format!("cannot find value `{name}` in this scope"));
+                    let (what, name) = (self.sought(name), names::written(name));
+                    return self.err(alloc::format!("cannot find {what} `{name}` in this scope"));
                 }
                 self.assoc_path(owner, args.parent_ty_args(), name, args.ty_args(), span)
             }
+        }
+    }
+
+    /// What messages call the item that the path of an expression should name.
+    fn sought(&self, name: &str) -> &'static str {
+        match self.calls {
+            true if name.starts_with(char::is_uppercase) => {
+                "function, tuple struct or tuple variant"
+            }
+            true => "function",
+            false => "value",
         }
     }
 
@@ -205,22 +91,11 @@ impl Checker<'_> {
     }
 
     /// The item that a path names without the help of a type.
-    pub(super) fn item_path(&mut self, segs: &[String]) -> Res<Option<Item>> {
-        let mod_id = self.mod_id();
-        let Some((name, owner)) = segs.split_last() else {
-            return Ok(None);
-        };
-        if owner.is_empty() {
-            let name = names::written(name);
-            return Ok(self.sema.lexical(mod_id, |s, m| s.module_value(m, name)));
-        }
-        if owner.len() == 1 && self.names_type(&owner[0]) {
+    pub(super) fn item_path(&mut self, segs: &[String]) -> Res<Option<ValueName>> {
+        if segs.len() > 1 && self.names_type(&segs[0]) {
             return Ok(None);
         }
-        Ok(self
-            .sema
-            .resolve_module_path(owner, mod_id)
-            .and_then(|m| self.sema.module_value(m, name)))
+        self.sema.meaning(segs, self.mod_id(), self.span)
     }
 
     /// Whether the name is `Self` or a type parameter.
@@ -264,12 +139,12 @@ impl Checker<'_> {
     /// not visible, do not keep the name from being a new variable.
     pub(super) fn value_of_name(&mut self, name: &str) -> Res<Option<(Value, Ty)>> {
         match self.item_path(&[String::from(name)])? {
-            Some(Item::Const(id)) => self.const_item(id).map(Some),
-            Some(Item::Static(id)) => {
+            Some(ValueName::Const(id)) => self.const_item(id).map(Some),
+            Some(ValueName::Static(id)) => {
                 let ty = self.sema.static_ty(id)?;
                 Ok(Some((Value::Static(id), ty)))
             }
-            Some(Item::Ctor(adt, index)) => {
+            Some(ValueName::Ctor(adt, index)) => {
                 let info = self.sema.adt_info(adt)?;
                 let v = &info.variants[index as usize];
                 if v.ctor == CtorKind::Named || !self.is_ctor_visible(&info, v) {
@@ -278,7 +153,7 @@ impl Checker<'_> {
                 let args = self.adt_args(adt, &[])?;
                 self.ctor(adt, index, args).map(Some)
             }
-            Some(Item::Fn(_)) | None => Ok(None),
+            Some(ValueName::Fn(_)) | None => Ok(None),
         }
     }
 
@@ -307,6 +182,8 @@ impl Checker<'_> {
             return Ok((Value::Unit(adt, index), self.sema.tys.adt(adt, args)));
         }
         let def = self.sema.def_id(Def::Ctor(adt, index));
+        let preds = self.sema.adt_preds(adt)?;
+        self.require_all(&preds, &args);
         Ok(self.fn_value(def, args))
     }
 
@@ -362,13 +239,22 @@ impl Checker<'_> {
         span: Span,
     ) -> Res<(Value, Ty)> {
         let mod_id = self.mod_id();
-        let is_type = owner.len() == 1 && self.names_type(&owner[0]);
-        let types = &self.sema;
-        if !is_type
-            && types.resolve_type_path(owner, mod_id, None).is_none()
-            && types.resolve_generic_type_path(owner, mod_id).is_none()
-            && let Some(trait_id) = types.resolve_trait_path(owner, mod_id)
-            && types.trait_item(trait_id, name).is_some()
+        let found = match owner.len() == 1 && self.names_type(&owner[0]) {
+            true => None,
+            false => self.sema.meaning::<TypeName>(owner, mod_id, span)?,
+        };
+        if let Some(TypeName::Module(_)) = found
+            && (owner.len() > 1 || TypeName::primitive(&owner[0]).is_none())
+        {
+            let what = self.sought(name);
+            self.span = self.sema.sources.segment(span, owner.len());
+            let owner = owner.last().map_or("", String::as_str);
+            return self.err(alloc::format!(
+                "cannot find {what} `{name}` in module `{owner}`"
+            ));
+        }
+        if let Some(TypeName::Trait(trait_id)) = found
+            && self.sema.trait_item(trait_id, name).is_some()
         {
             let self_ty = self.fresh();
             let args = self.lower_with(|l| {
@@ -556,27 +442,20 @@ impl Checker<'_> {
         given: &[GenericArg],
         span: Span,
     ) -> Res<(Variant, Vec<Arg>)> {
-        let mod_id = self.mod_id();
         let (name, owner) = segs.split_last().unwrap_or((&segs[0], &[]));
-        let is_type = self.names_type(&segs[0]);
-        let found = match owner {
-            [] if !is_type => self.sema.lexical(mod_id, |s, m| s.module_variant(m, name)),
-            [] => None,
-            [_] if is_type => None,
-            _ => {
-                let owner = self.sema.resolve_module_path(owner, mod_id);
-                owner.and_then(|m| self.sema.module_variant(m, name))
-            }
+        let found = match self.names_type(&segs[0]) {
+            true => None,
+            false => self.sema.meaning::<TypeName>(segs, self.mod_id(), span)?,
         };
-        if let Some(Ok((adt, index))) = found {
+        if let Some(TypeName::Variant(adt, index)) = found {
             let args = self.adt_args(adt, given)?;
             return Ok((Variant { adt, index }, args));
         }
-        if owner.is_empty() || matches!(found, Some(Err(()))) {
+        if owner.is_empty() || found.is_some() {
             let ty = self.type_path(segs, given, span)?;
             return self.only_variant(ty);
         }
-        // `Enum::Variant`, `Alias::Variant`, or `Self::Variant`; or the type `Self::Assoc`.
+        // `Alias::Variant` or `Self::Variant`; or the type `Self::Assoc`.
         if let Ok(ty) = self.type_path(owner, given, span)
             && let Some((adt, index, args)) = self.variant_of(ty, name)?
         {

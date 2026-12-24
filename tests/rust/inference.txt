@@ -1,0 +1,59 @@
+== an else block of let whose type is still open
+#[inline(never)] fn outline<F: FnOnce() -> R, R>(f: F) -> R { f() }
+fn pick(x: Option<u8>) -> u8 { let Some(v) = x else { outline(|| panic!("nothing")) }; v }
+fn leave(x: Option<u8>) -> u8 { let Some(v) = x else { return 9 }; loop { let Some(_) = None::<u8> else { break v }; } }
+fn main() { println!("{} {} {}", pick(Some(3)), leave(Some(4)), leave(None)); }
+-- prints
+3 4 9
+== an else block of let that goes on
+fn main() { let Some(v) = Some(1) else { println!("none") }; }
+-- error
+1:40 `else` clause of `let...else` does not diverge
+== const parameters with defaults in expression paths
+#[derive(Debug)] struct G<T, const B: bool = false, const N: usize = 2> { v: Vec<T> }
+impl<T, const B: bool, const N: usize> G<T, B, N> { fn new(v: Vec<T>) -> Self { G { v } } fn n(&self) -> (bool, usize) { (B, N) } }
+fn a() -> G<u8, true, 3> { G::new(vec![1]) } fn b() -> G<u8> { G::new(vec![2]) }
+fn main() { println!("{:?} {:?} {}", a().n(), b().n(), a().v[0] + b().v[0]); }
+-- prints
+(true, 3) (false, 2) 3
+== try blocks whose type follows from their operands
+#![feature(try_blocks)]
+use std::num::ParseIntError;
+fn sum(a: &str, b: &str) -> Option<i32> { let r = try { a.parse::<i32>()? + b.parse::<i32>()? }; match r { Ok(v) => Some(v), Err(e) => { println!("{e}"); None } } }
+fn first(v: &[Option<u8>]) -> bool { let r = try { let x = v.first()?; (*x)?; }; r.is_some() }
+fn inner(s: &str) -> Result<i32, String> { let r: Result<i32, ParseIntError> = try { s.parse::<i32>()? }; r.map_err(|e| e.to_string()) }
+fn main() { println!("{:?} {:?} {} {} {:?}", sum("1", "2"), sum("1", "x"), first(&[Some(1)]), first(&[]), inner("y")); }
+-- prints
+invalid digit found in string
+Some(3) None true false Err("invalid digit found in string")
+== a closure whose parameter the bounds of a struct tell
+struct Diag { m: String } impl Diag { fn message(&mut self, m: &str) -> &mut Self { self.m.push_str(m); self } }
+struct Decorator<F: FnOnce(&mut Diag)>(F);
+trait Decorate { fn run(self) -> String; }
+impl<F: FnOnce(&mut Diag)> Decorate for Decorator<F> { fn run(self) -> String { let mut d = Diag { m: String::new() }; (self.0)(&mut d); d.m } }
+fn emit(n: u8, d: impl Decorate) -> String { format!("{n}: {}", d.run()) }
+fn main() { let s = String::from("x"); println!("{}", emit(1, Decorator(|d| { d.message("a").message(&s); }))); }
+-- prints
+1: ax
+== a method whose result type does not exist for the receiver
+use std::ops::Deref;
+struct List<T> { v: Vec<T> } impl<T> Deref for List<T> { type Target = [T]; fn deref(&self) -> &[T] { &self.v } }
+impl<'a, T: Copy> IntoIterator for &'a List<T> { type Item = T; type IntoIter = std::iter::Copied<std::slice::Iter<'a, T>>; fn into_iter(self) -> Self::IntoIter { self.v.iter().copied() } }
+impl<T> List<T> { fn iter(&self) -> <&'_ List<T> as IntoIterator>::IntoIter where T: Copy { self.into_iter() } }
+fn show<T: std::fmt::Debug>(l: &List<T>) -> String { l.iter().map(|x| format!("{x:?}")).collect() }
+fn main() { let l = List { v: vec![1, 2] }; let s: i32 = l.iter().sum(); println!("{s} {}", show(&List { v: vec![String::from("a")] })); }
+-- prints
+3 "a"
+== the number of variants in the type of a field
+#![feature(variant_count)]
+struct Items { items: [Option<u8>; std::mem::variant_count::<Item>()] }
+#[derive(Clone, Copy)] enum Item { A, B, C }
+impl Items { fn new() -> Self { Items { items: [None; std::mem::variant_count::<Item>()] } } }
+fn main() { let mut i = Items::new(); i.items[Item::C as usize] = Some(1); println!("{} {:?} {}", i.items.len(), i.items, Item::A as u8 + Item::B as u8); }
+-- prints
+3 [None, None, Some(1)] 1
+== the declared result of a closure tells the type of its parameters
+fn width(s: &str) -> usize { s.chars().rfold((0, true), |(sum, _), c| -> (usize, bool) { (sum.wrapping_add_signed(isize::from(c as u8 as i8)), false) }).0 }
+fn main() { println!("{}", width("ab")); }
+-- prints
+195

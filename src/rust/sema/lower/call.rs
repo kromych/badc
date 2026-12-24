@@ -1,5 +1,7 @@
 //! Calls: of functions, of methods through objects, and of callable values.
 
+use core::borrow::Borrow;
+
 use super::super::typeck::body::Value;
 use super::super::typeck::defs::*;
 use super::super::typeck::instance::Resolved;
@@ -79,9 +81,13 @@ impl Lowerer<'_> {
     }
 
     /// The arguments of a call, coerced to the parameters. A variadic function takes more.
-    pub(super) fn arguments(&mut self, es: &[Expr], params: &[TypeId]) -> Res<Vec<HirExpr>> {
+    pub(super) fn arguments(
+        &mut self,
+        es: &[impl Borrow<Expr>],
+        params: &[TypeId],
+    ) -> Res<Vec<HirExpr>> {
         let mut values = Vec::with_capacity(es.len());
-        for (i, e) in es.iter().enumerate() {
+        for (i, e) in es.iter().map(Borrow::borrow).enumerate() {
             values.push(match params.get(i) {
                 Some(&p) => self.expr_to(e, p)?,
                 None => self.expr(e)?,
@@ -95,7 +101,7 @@ impl Lowerer<'_> {
         if let Some(Value::Fn(def, given)) = types.values.get(&expr_key(callee)) {
             let given = self.concrete(given)?;
             let (params, _) = self.sema.fn_types(*def, &given)?;
-            let values = self.arguments(args, &params)?;
+            let values = self.arguments(&types.values_of(callee, args), &params)?;
             return self.call_fn(*def, &given, values, e.span);
         }
         let Some(&(derefs, kind)) = types.calls.get(&expr_key(callee)) else {

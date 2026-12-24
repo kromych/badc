@@ -670,10 +670,12 @@ pub mod fmt {
         __make_formatter_alt(w, false)
     }
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` doesn't implement `{this}`")]
     pub trait Display {
         fn fmt(&self, f: &mut Formatter) -> Result;
     }
 
+    #[diagnostic::on_unimplemented(message = "`{Self}` doesn't implement `{this}`")]
     pub trait Debug {
         fn fmt(&self, f: &mut Formatter) -> Result;
     }
@@ -2021,7 +2023,7 @@ pub mod fmt {
     }
 
     impl<'a> Arguments<'a> {
-        pub fn as_str(&self) -> crate::option::Option<&'static str> {
+        pub const fn as_str(&self) -> crate::option::Option<&'static str> {
             self.__lit
         }
         pub fn __from_string(fmt: crate::string::String) -> Arguments<'a> {

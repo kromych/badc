@@ -8,6 +8,7 @@ use core::ops::{Deref, DerefMut};
 use hashbrown::HashMap;
 
 use super::super::GlobalId;
+use super::super::scope::ValueName;
 use super::super::{Sema, TraitId};
 use super::coerce::Join;
 use super::defs::*;
@@ -115,6 +116,8 @@ pub(crate) struct BodyTypes {
     /// How called values that are not functions are called: after this many dereferences, by
     /// this trait.
     pub calls: HashMap<Key, (u32, FnKind)>,
+    /// The positions of those arguments of a call, by its callee, that are const arguments.
+    pub const_args: HashMap<Key, Vec<usize>>,
     /// The type of the values that each outermost pattern takes apart.
     pub pats: HashMap<Key, Ty>,
     /// The references and smart pointers that a pattern looks through, the outermost first.
@@ -139,6 +142,14 @@ pub(crate) struct BodyTypes {
 }
 
 impl BodyTypes {
+    /// The values that a call passes.
+    pub fn values_of<'a>(&self, callee: &Expr, args: &'a [Expr]) -> Vec<&'a Expr> {
+        let consts = self.const_args.get(&expr_key(callee));
+        let is_value = |i: usize| consts.is_none_or(|c| !c.contains(&i));
+        let values = args.iter().enumerate().filter(|(i, _)| is_value(*i));
+        values.map(|(_, e)| e).collect()
+    }
+
     /// Whether `e` is a place and not a value.
     pub fn is_place(&self, e: &Expr) -> bool {
         match &e.kind {
@@ -173,12 +184,19 @@ pub(super) struct Exit {
     pub is_used: bool,
 }
 
+/// A `try` block. Without a type of its own, its type follows from the residuals of `?` in it.
+#[derive(Clone)]
+pub(super) struct TryBlock {
+    pub target: Ty,
+    pub has_type: bool,
+}
+
 /// The body of a function, a closure, an `async` block, or a `const` block.
 pub(super) struct Frame {
     pub ret: Join,
     pub exits: Vec<Exit>,
     /// The targets of `?` that `try` blocks make.
-    pub tries: Vec<Join>,
+    pub tries: Vec<TryBlock>,
     /// The closure or coroutine, and the first of its variables.
     pub closure: Option<u32>,
     pub first_local: u32,
@@ -204,6 +222,8 @@ pub(crate) struct Checker<'a> {
     pub(super) names: Vec<InScope>,
     pub(super) frames: Vec<Frame>,
     pub(super) diverges: bool,
+    /// Whether the expression is what a call calls.
+    pub(super) calls: bool,
     pub(super) casts: Vec<Cast>,
     pub(super) out: BodyTypes,
 }
@@ -242,13 +262,16 @@ pub(crate) enum Body {
 
 impl Sema {
     pub(crate) fn check_body_types(&mut self, decl: &BodyDecl<'_>) -> Res<BodyTypes> {
-        let cx = Cx::new(self, &decl.preds);
+        let krate = self.crate_of(decl.scope.mod_id);
+        let mut cx = Cx::new(self, &decl.preds);
+        cx.krate = krate;
         let c = Checker {
             cx,
             scope: Rc::clone(&decl.scope),
             names: Vec::new(),
             frames: Vec::new(),
             diverges: false,
+            calls: false,
             casts: Vec::new(),
             out: BodyTypes::default(),
         };
@@ -294,8 +317,10 @@ impl Checker<'_> {
     pub(super) fn probe<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let s = self.cx.infer.snapshot();
         let pending = core::mem::take(&mut self.cx.pending);
+        let waiting = self.cx.waiting.len();
         let r = f(self);
         self.cx.pending = pending;
+        self.cx.waiting.truncate(waiting);
         self.cx.infer.rollback(s);
         r
     }
@@ -357,6 +382,9 @@ impl Checker<'_> {
             *p = self.normalize(*p);
         }
         self.require_defined()?;
+        if let Some(Def::Static(id)) = decl.def.map(|d| self.sema.def(d)) {
+            self.require_shared(id, ret);
+        }
         for (p, &ty) in decl.params.iter().zip(&params) {
             match p {
                 FnParam::SelfParam { span, .. } => {
@@ -382,6 +410,20 @@ impl Checker<'_> {
         };
         self.returns(ty)?;
         self.finish(decl, vars)
+    }
+
+    /// The threads of the program share the static `id`, unless each has its own.
+    fn require_shared(&mut self, id: GlobalId, ty: Ty) {
+        let decl = Rc::clone(&self.sema.constants.static_item(id).1);
+        if decl.is_mut || self.sema.globals[id.0 as usize].is_thread_local {
+            return;
+        }
+        if let Some(sync) = self.lang.sync {
+            let goal = self.trait_goal(sync, alloc::vec![ty]);
+            let span = core::mem::replace(&mut self.cx.span, decl.ty.span);
+            self.require(goal, 0);
+            self.cx.span = span;
+        }
     }
 
     /// Joins the type of the value of a body or of `return` with the result type.
@@ -465,6 +507,8 @@ impl Checker<'_> {
                 c.1 = kind;
             }
         }
+        self.cx.pending = core::mem::take(&mut self.cx.waiting);
+        self.solve()?;
         Ok(out)
     }
 
@@ -497,7 +541,7 @@ impl Checker<'_> {
                     }
                     return Some(id);
                 }
-                InScope::Items(m) if self.cx.sema.declares_value(*m, name) => return None,
+                InScope::Items(m) if self.cx.sema.has_name::<ValueName>(*m, name) => return None,
                 InScope::Barrier => return None,
                 _ => {}
             }

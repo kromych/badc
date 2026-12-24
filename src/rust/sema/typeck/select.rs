@@ -6,15 +6,16 @@ use alloc::vec::Vec;
 
 use hashbrown::HashMap;
 
-use super::super::generics::GenericTypeId;
-use super::super::{Sema, TraitId};
+use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::super::{CrateInfo, Sema, TraitId};
 use super::defs::*;
 use super::infer::{Infer, VarKind, all_parts, is_instance};
 use super::opaque::Defining;
 use super::ty::*;
-use crate::rust::ast::FnKind;
+use crate::rust::ast::{FnKind, GenericParam};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
+use crate::rust::types::IntKind;
 
 /// The nesting of impl bounds beyond which a goal is taken to be undecided.
 const MAX_DEPTH: u32 = 48;
@@ -36,6 +37,10 @@ pub(crate) struct Lang {
     pub unsize: Option<TraitId>,
     pub coerce_unsized: Option<TraitId>,
     pub fn_ptr: Option<TraitId>,
+    unpin: Option<TraitId>,
+    pub sync: Option<TraitId>,
+    phantom_data: Option<AdtId>,
+    pub discriminant_kind: Option<TraitId>,
     /// `Fn`, `FnMut`, and `FnOnce`.
     callable: [(FnKind, Option<TraitId>); 3],
     /// The traits that hold for every type.
@@ -96,7 +101,12 @@ pub(crate) struct Cx<'a> {
     /// The bounds in scope, with those that they imply.
     pub env: Rc<[Pred]>,
     pub pending: Vec<Obligation>,
+    /// Obligations that depend on what a closure of the body captures.
+    pub waiting: Vec<Obligation>,
     pub lang: Rc<Lang>,
+    /// The crate whose code is checked. Only the impls of its dependencies count there; for a
+    /// type of an instance, all do.
+    pub krate: Option<Rc<CrateInfo>>,
     /// Whether `impl Trait` types are replaced by what they stand for.
     pub reveals: bool,
     pub defining: Vec<Defining>,
@@ -126,6 +136,10 @@ impl Lang {
             unsize: get("marker", "Unsize"),
             coerce_unsized: get("ops", "CoerceUnsized"),
             fn_ptr: get("ops", "FnPtr"),
+            unpin: get("marker", "Unpin"),
+            sync: get("marker", "Sync"),
+            phantom_data: sema.core_adt("marker", "PhantomData"),
+            discriminant_kind: get("marker", "DiscriminantKind"),
             callable: FnKind::ALL.map(|k| (k, get("ops", k.trait_name()))),
             always: always.into_iter().flatten().collect(),
             boxed: sema.core_box_gid(),
@@ -141,7 +155,9 @@ impl<'a> Cx<'a> {
             infer: Infer::default(),
             env: Rc::new([]),
             pending: Vec::new(),
+            waiting: Vec::new(),
             lang,
+            krate: None,
             reveals: false,
             defining: Vec::new(),
             closures: HashMap::new(),
@@ -271,8 +287,10 @@ impl<'a> Cx<'a> {
     pub fn probe<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let s = self.infer.snapshot();
         let pending = core::mem::take(&mut self.pending);
+        let waiting = self.waiting.len();
         let r = f(self);
         self.pending = pending;
+        self.waiting.truncate(waiting);
         self.infer.rollback(s);
         r
     }
@@ -381,6 +399,12 @@ impl<'a> Cx<'a> {
             ),
             Principal::None => {}
         }
+        out.extend(d.autos.iter().map(|&trait_id| {
+            Pred::Trait(TraitRef {
+                trait_id,
+                args: Rc::new([Arg::Ty(ty)]),
+            })
+        }));
         out
     }
 
@@ -403,10 +427,7 @@ impl<'a> Cx<'a> {
     /// Finds what makes `tr` hold. The variables of `tr` are not bound yet.
     pub fn select(&mut self, tr: &TraitRef, depth: u32) -> Answer<Selection> {
         let self_ty = self.shallow(tr.self_ty());
-        // TODO: an auto trait does not hold for a type with a part for which it does not hold.
-        let holds = self.sema.traits[tr.trait_id.0 as usize].decl.is_auto
-            || self.lang.always.contains(&tr.trait_id);
-        if holds || self.is_error(self_ty) {
+        if self.lang.always.contains(&tr.trait_id) || self.is_error(self_ty) {
             return Answer::Yes(Selection::Builtin(Vec::new()));
         }
         if self.is_var(self_ty) {
@@ -442,10 +463,16 @@ impl<'a> Cx<'a> {
                 None => Answer::No,
             };
         }
+        if self.is_auto(tr) {
+            return self.auto_impl(tr, self_ty);
+        }
         let head = self.sema.head_of(self_ty);
         let literal = self.infer.var_kind(&self.sema.tys, self_ty).is_some();
         let mut candidates = self.sema.impls_for(tr.trait_id, head, literal);
-        candidates.retain(|&idx| self.probe(|s| s.match_impl(idx, tr).is_some()));
+        candidates.retain(|&idx| {
+            self.is_dependency(self.sema.trait_impls[idx].mod_id)
+                && self.probe(|s| s.match_impl(idx, tr).is_some())
+        });
         if candidates.len() > 1 {
             candidates.retain(|&idx| self.probe(|s| s.impl_holds(idx, tr, depth + 1)) != Holds::No);
         }
@@ -456,20 +483,135 @@ impl<'a> Cx<'a> {
             }
         }
         match candidates[..] {
-            [] => match self.structural_impl(tr, self_ty) {
-                Some(n) => Answer::Yes(Selection::Builtin(n)),
-                None => Answer::No,
-            },
+            [] => self.structural_impl(tr, self_ty),
             [idx] => Answer::Yes(Selection::Impl(idx)),
             _ if literal || self.args_open(&tr.args) => Answer::Maybe,
             [idx, ..] => Answer::Yes(Selection::Impl(idx)),
         }
     }
 
+    fn is_auto(&self, tr: &TraitRef) -> bool {
+        self.sema.traits[tr.trait_id.0 as usize].decl.is_auto
+    }
+
+    /// An auto trait holds as the impls for the type say, and without any if it holds for every
+    /// part of the type.
+    fn auto_impl(&mut self, tr: &TraitRef, ty: Ty) -> Answer<Selection> {
+        let head = self.sema.head_of(ty);
+        let mut impls = self.sema.impls_for(tr.trait_id, head, false);
+        impls.retain(|&idx| self.is_dependency(self.sema.trait_impls[idx].mod_id));
+        if !impls.is_empty() {
+            impls.retain(|&idx| self.probe(|s| s.match_impl(idx, tr).is_some()));
+            return match impls[..] {
+                [idx] if !self.sema.trait_impls[idx].block.is_negative => {
+                    Answer::Yes(Selection::Impl(idx))
+                }
+                [_, _, ..] if self.args_open(&tr.args) => Answer::Maybe,
+                _ => Answer::No,
+            };
+        }
+        let parts = match self.kind(ty) {
+            TyKind::Param(..) | TyKind::Proj(..) | TyKind::Dyn(_) => return Answer::No,
+            TyKind::Ref(_, t) | TyKind::Ptr(_, t) | TyKind::Array(t, _) | TyKind::Slice(t) => {
+                alloc::vec![t]
+            }
+            TyKind::Tuple(ts) => ts.to_vec(),
+            TyKind::Adt(id, args) if Some(id) == self.lang.phantom_data => {
+                args.iter().filter_map(Arg::ty).collect()
+            }
+            TyKind::Adt(id, args) => match self.sema.adt_info(id) {
+                Ok(info) => {
+                    let fields = info.variants.iter().flat_map(|v| &v.fields);
+                    let types: Vec<Ty> = fields.map(|f| f.ty).collect();
+                    let types = types.into_iter().map(|t| {
+                        let t = self.sema.tys.subst(t, &args);
+                        self.normalize(t)
+                    });
+                    types.collect()
+                }
+                Err(_) => Vec::new(),
+            },
+            // TODO: a coroutine also has the values that live across a point where it waits.
+            TyKind::Closure(id, args) | TyKind::Coroutine(id, args) => {
+                if self.closures.contains_key(&id) {
+                    return Answer::Maybe;
+                }
+                self.captured(id, &args)
+            }
+            TyKind::Opaque(def, i, args) => match self.sema.opaque_ty(def, i, &args) {
+                Ok(t) => alloc::vec![self.normalize(t)],
+                // The declaration of the function depends on the answer.
+                Err(_) => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        Answer::Yes(Selection::Builtin(self.each(tr.trait_id, &parts)))
+    }
+
+    /// Whether the crate that is checked reaches the one with the module `mod_id`.
+    fn is_dependency(&self, mod_id: usize) -> bool {
+        let root = self.sema.modules[mod_id].crate_root;
+        let krate = self.krate.as_ref();
+        krate.is_none_or(|k| k.dependencies.contains(&root))
+    }
+
     pub(super) fn unsatisfied(&mut self, tr: &TraitRef) -> RustError {
-        let goal = self.show_pred(&Pred::Trait(tr.clone()));
-        let msg = alloc::format!("the bound `{goal}` is not satisfied");
+        let msg = self.unmet(&Pred::Trait(tr.clone()));
         RustError::new(Phase::Sema, self.span, msg)
+    }
+
+    /// The message for a bound that does not hold.
+    fn unmet(&mut self, p: &Pred) -> String {
+        let p = self.infer.resolve_pred(&mut self.sema.tys, p);
+        let tr = match &p {
+            Pred::Trait(tr) => self.unmet_part(tr.clone()),
+            Pred::Proj(..) => {
+                return alloc::format!("type mismatch resolving `{}`", self.show_pred(&p));
+            }
+            Pred::Fn(f) => {
+                let params: Vec<String> = f.params.iter().map(|&p| self.sema.show_ty(p)).collect();
+                let (params, of) = (params.join(", "), self.sema.show_ty(f.callee));
+                let kind = f.kind.trait_name();
+                return alloc::format!("expected a `{kind}({params})` closure, found `{of}`");
+            }
+        };
+        let decl = Rc::clone(&self.sema.traits[tr.trait_id.0 as usize].decl);
+        let Some(message) = &decl.message else {
+            let goal = self.show_pred(&Pred::Trait(tr));
+            return alloc::format!("the trait bound `{goal}` is not satisfied");
+        };
+        let mut text = message
+            .replace("{this}", &decl.name)
+            .replace("{this:resolved}", &self.sema.show_trait(&tr))
+            .replace("{Self}", &self.sema.show_ty(tr.self_ty()));
+        for (param, arg) in decl.generics.iter().zip(&tr.args[1..]) {
+            if let (GenericParam::Type(p), Some(t)) = (param, arg.ty()) {
+                let name = alloc::format!("{{{}}}", p.name);
+                text = text.replace(&name, &self.sema.show_ty(t));
+            }
+        }
+        text
+    }
+
+    /// The innermost part of the type of `tr` for which the auto trait does not hold.
+    fn unmet_part(&mut self, mut tr: TraitRef) -> TraitRef {
+        for _ in 0..MAX_DEPTH {
+            if !self.is_auto(&tr) {
+                break;
+            }
+            let Answer::Yes(Selection::Builtin(parts)) = self.select(&tr, 0) else {
+                break;
+            };
+            let unmet = parts.into_iter().find_map(|p| match p {
+                Pred::Trait(t) if self.trait_holds(&t, 0) == Holds::No => Some(t),
+                _ => None,
+            });
+            let Some(part) = unmet else {
+                break;
+            };
+            tr = part;
+        }
+        tr
     }
 
     pub fn is_error(&self, ty: Ty) -> bool {
@@ -616,6 +758,7 @@ impl<'a> Cx<'a> {
             self.reached = self.reached.min(at);
             return match is_open {
                 true => Holds::Maybe,
+                false if self.open[at..].iter().all(|g| self.is_auto(g)) => Holds::Yes,
                 false => Holds::No,
             };
         }
@@ -885,6 +1028,12 @@ impl<'a> Cx<'a> {
         if id == self.lang.sized {
             return Some((!self.is_unsized(ty)).then(Vec::new));
         }
+        if id == self.lang.discriminant_kind {
+            return Some(Some(Vec::new()));
+        }
+        if id == self.lang.unpin && matches!(self.kind(ty), TyKind::Coroutine(..)) {
+            return Some(None);
+        }
         if id == self.lang.fn_ptr {
             return match self.kind(ty) {
                 TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => None,
@@ -905,6 +1054,8 @@ impl<'a> Cx<'a> {
                 TyKind::Str | TyKind::Slice(_) | TyKind::Dyn(_) | TyKind::Coroutine(..) => {
                     holds(false)
                 }
+                // See `structural_impl`.
+                TyKind::Closure(id, _) if self.closures.contains_key(&id) => None,
                 TyKind::Closure(id, args) => {
                     let captured = self.captured(id, &args);
                     Some(Some(self.each(tr.trait_id, &captured)))
@@ -928,30 +1079,40 @@ impl<'a> Cx<'a> {
     }
 
     /// The impls for types that no impl can name.
-    fn structural_impl(&mut self, tr: &TraitRef, ty: Ty) -> Option<Vec<Pred>> {
+    fn structural_impl(&mut self, tr: &TraitRef, ty: Ty) -> Answer<Selection> {
         let id = Some(tr.trait_id);
-        match self.kind(ty) {
+        let nested = match self.kind(ty) {
+            // The end of the body tells what the closure captures.
+            TyKind::Closure(i, _)
+                if (id == self.lang.clone || id == self.lang.copy)
+                    && self.closures.contains_key(&i) =>
+            {
+                return Answer::Maybe;
+            }
             TyKind::Closure(i, args) if id == self.lang.clone => {
                 let captured = self.captured(i, &args);
-                Some(self.each(tr.trait_id, &captured))
+                self.each(tr.trait_id, &captured)
             }
             TyKind::FnDef(..) | TyKind::FnPtr(_) | TyKind::Never if id == self.lang.clone => {
-                Some(Vec::new())
+                Vec::new()
             }
-            TyKind::Tuple(ts) if id == self.lang.clone => Some(self.each(tr.trait_id, &ts)),
-            TyKind::Coroutine(..) if id == self.lang.future => Some(Vec::new()),
+            TyKind::Tuple(ts) if id == self.lang.clone => self.each(tr.trait_id, &ts),
+            TyKind::Coroutine(..) if id == self.lang.future => Vec::new(),
             // A function item has the impls of its pointer type.
             TyKind::FnDef(..) => {
-                let ptr = self.fn_ptr_of(ty)?;
+                let Some(ptr) = self.fn_ptr_of(ty) else {
+                    return Answer::No;
+                };
                 let mut args = tr.args.to_vec();
                 args[0] = Arg::Ty(ptr);
-                Some(alloc::vec![Pred::Trait(TraitRef {
+                alloc::vec![Pred::Trait(TraitRef {
                     trait_id: tr.trait_id,
                     args: args.into(),
-                })])
+                })]
             }
-            _ => None,
-        }
+            _ => return Answer::No,
+        };
+        Answer::Yes(Selection::Builtin(nested))
     }
 
     /// The function pointer type of a function item.
@@ -1032,6 +1193,9 @@ impl<'a> Cx<'a> {
                 let ty = self.sema.tys.subst(ty, &impl_args);
                 Projected::Ty(self.normalize_at(ty, depth + 1))
             }
+            Answer::Yes(Selection::Builtin(_)) if Some(trait_id) == self.lang.discriminant_kind => {
+                self.discriminant_ty(self_ty)
+            }
             Answer::Yes(Selection::Builtin(_)) => match self.kind(self_ty) {
                 TyKind::Coroutine(id, args) if Some(trait_id) == self.lang.future => {
                     match self.closure_sig(id, &args) {
@@ -1054,6 +1218,22 @@ impl<'a> Cx<'a> {
             Answer::Maybe => Projected::Maybe,
             Answer::No => Projected::No,
         }
+    }
+
+    /// The type of the discriminants of `ty`.
+    fn discriminant_ty(&mut self, ty: Ty) -> Projected {
+        let kind = match self.kind(ty) {
+            TyKind::Param(..) | TyKind::Proj(..) | TyKind::Opaque(..) => return Projected::Rigid,
+            TyKind::Adt(id, _) => match self.sema.adt_decl(id) {
+                Ok(decl) if matches!(decl.kind, GenericTypeKind::Enum(_)) => {
+                    decl.repr.int_tag.unwrap_or(IntKind::Isize)
+                }
+                _ => IntKind::U8,
+            },
+            TyKind::Coroutine(..) => IntKind::U32,
+            _ => IntKind::U8,
+        };
+        Projected::Ty(self.sema.tys.int(kind))
     }
 
     pub fn normalize(&mut self, ty: Ty) -> Ty {
@@ -1110,6 +1290,19 @@ impl<'a> Cx<'a> {
         };
         self.infer.set_projected(key, to);
         to
+    }
+
+    /// Whether the normalized type has a projection that no impl and no bound gives a type.
+    pub(super) fn lacks_type(&mut self, ty: Ty) -> bool {
+        if !self.sema.tys.has(ty, HAS_PROJ) {
+            return false;
+        }
+        let kind = self.kind(ty);
+        if matches!(kind, TyKind::Proj(..)) && matches!(self.project(ty, 0), Projected::No) {
+            return true;
+        }
+        let parts = Replace::parts_of(&kind).types;
+        parts.iter().any(|(t, _)| self.lacks_type(*t))
     }
 
     fn normalize_parts(&mut self, ty: Ty, depth: u32) -> Ty {
@@ -1179,9 +1372,15 @@ impl<'a> Cx<'a> {
                     continue;
                 }
                 let before = self.pending.len();
-                let answer = match o.depth > MAX_DEPTH {
-                    true => Answer::No,
-                    false => self.advance(&o.pred, o.depth),
+                let answer = match &o.pred {
+                    _ if o.depth > MAX_DEPTH => Answer::No,
+                    // The parts of a type can contain the type again.
+                    Pred::Trait(tr) if self.is_auto(tr) => match self.trait_holds(tr, 0) {
+                        Holds::Yes => Answer::Yes(Vec::new()),
+                        Holds::Maybe => Answer::Maybe,
+                        Holds::No => Answer::No,
+                    },
+                    _ => self.advance(&o.pred, o.depth),
                 };
                 match answer {
                     Answer::Yes(nested) => {
@@ -1200,12 +1399,15 @@ impl<'a> Cx<'a> {
                     }
                     Answer::Maybe => {
                         self.pending.truncate(before);
-                        let stalled = self.stalled_on(&o.pred);
-                        self.pending.push(Obligation { stalled, ..o });
+                        let pred = self.infer.resolve_pred(&mut self.sema.tys, &o.pred);
+                        let stalled = self.stalled_on(&pred);
+                        match pred.has(&self.sema.tys, HAS_VAR) {
+                            true => self.pending.push(Obligation { stalled, ..o }),
+                            false => self.waiting.push(o),
+                        }
                     }
                     Answer::No => {
-                        let goal = self.show_pred(&o.pred);
-                        let msg = alloc::format!("the bound `{goal}` is not satisfied");
+                        let msg = self.unmet(&o.pred);
                         return Err(RustError::new(Phase::Sema, o.span, msg));
                     }
                 }
@@ -1218,12 +1420,11 @@ impl<'a> Cx<'a> {
         Err(RustError::new(Phase::Sema, self.span, msg))
     }
 
-    fn stalled_on(&mut self, p: &Pred) -> Vec<u32> {
-        let p = self.infer.resolve_pred(&mut self.sema.tys, p);
+    fn stalled_on(&self, p: &Pred) -> Vec<u32> {
         let mut out = Vec::new();
         let tys = &self.sema.tys;
         let mut add = |t: Ty| self.infer.open_vars(tys, t, &mut out);
-        match &p {
+        match p {
             Pred::Trait(t) => t.args.iter().filter_map(Arg::ty).for_each(&mut add),
             Pred::Proj(p, _) => add(*p),
             Pred::Fn(f) => add(f.callee),

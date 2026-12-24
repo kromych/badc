@@ -170,6 +170,7 @@ impl Sema {
         if has_attr(&item.attrs, "non_exhaustive") {
             self.non_exhaustive.insert(id);
         }
+        self.declare_adt_name(mod_id, name, id, item.vis);
         let target = match id {
             AdtId::Plain(ty) => Some(ty),
             AdtId::Generic(_) => None,

@@ -618,10 +618,10 @@ pub mod io {
             self.ptr = unsafe { self.ptr.add(n) };
             self.len -= n as u32;
         }
-        pub fn as_slice(&self) -> &[u8] {
+        pub const fn as_slice(&self) -> &[u8] {
             unsafe { crate::slice::from_raw_parts(self.ptr, self.len as usize) }
         }
-        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        pub const fn as_mut_slice(&mut self) -> &mut [u8] {
             unsafe { crate::slice::from_raw_parts_mut(self.ptr, self.len as usize) }
         }
         pub fn advance_slices(bufs: &mut &mut [IoSliceMut<'a>], n: usize) {

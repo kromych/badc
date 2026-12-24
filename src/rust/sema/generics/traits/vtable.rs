@@ -648,6 +648,7 @@ impl Sema {
                     .find_map(|(t, a)| (*t == stid && !a.is_empty()).then(|| a.clone()))
                     .unwrap_or_default();
                 let super_dyn_ty = self.types.intern_dyn_trait(DynTraitType {
+                    autos: Vec::new(),
                     trait_id: stid.0 as usize,
                     name: sname,
                     type_args: st_args,

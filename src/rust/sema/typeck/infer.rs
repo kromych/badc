@@ -395,6 +395,7 @@ impl Infer {
                 };
                 let pairs = d.assocs.iter().zip(&e.assocs);
                 principal
+                    && d.autos == e.autos
                     && d.assocs.len() == e.assocs.len()
                     && pairs.fold(true, |ok, ((n, t), (m, u))| {
                         ok && n == m && self.unify(tys, *t, *u)

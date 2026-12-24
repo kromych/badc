@@ -274,6 +274,7 @@ impl<'a> BodyChecker<'a> {
                         None => TY_UNIT,
                     };
                     return Ok(self.sema.types.intern_dyn_trait(DynTraitType {
+                        autos: Vec::new(),
                         trait_id: usize::MAX,
                         name: path.join("::"),
                         type_args: Vec::new(),
@@ -332,6 +333,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 if all_assoc_ok {
                     return Ok(self.sema.types.intern_dyn_trait(DynTraitType {
+                        autos: Vec::new(),
                         trait_id,
                         name: path.join("::"),
                         type_args,

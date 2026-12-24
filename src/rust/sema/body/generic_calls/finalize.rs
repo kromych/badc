@@ -1167,6 +1167,7 @@ impl<'a> BodyChecker<'a> {
                             self.sema
                                 .types
                                 .intern_dyn_trait(crate::rust::types::DynTraitType {
+                                    autos: Vec::new(),
                                     trait_id: usize::MAX,
                                     name: String::from("Fn"),
                                     type_args: Vec::new(),

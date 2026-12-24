@@ -2615,7 +2615,7 @@ pub mod slice {
         fn index_mut(self, slice: &mut T) -> &mut Self::Output;
     }
 
-    impl<T> SliceIndex<[T]> for usize {
+    const impl<T> SliceIndex<[T]> for usize {
         type Output = T;
         fn get(self, slice: &[T]) -> Option<&T> {
             if self < slice.len() { Option::Some(&slice[self]) } else { Option::None }

@@ -32,17 +32,17 @@ pub mod clone {
     pub unsafe trait TrivialClone: Clone {}
     macro_rules! __copy_clone {
         ($($t:ty)*) => { $(
-            unsafe impl TrivialClone for $t {}
-            impl Clone for $t {
+            const unsafe impl TrivialClone for $t {}
+            const impl Clone for $t {
                 #[inline]
                 fn clone(&self) -> $t { *self }
             }
         )* };
     }
     __copy_clone!(() ! bool char i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64);
-    unsafe impl<T: ?Sized> TrivialClone for &T {}
-    unsafe impl<T: ?Sized> TrivialClone for *const T {}
-    unsafe impl<T: ?Sized> TrivialClone for *mut T {}
+    const unsafe impl<T: ?Sized> TrivialClone for &T {}
+    const unsafe impl<T: ?Sized> TrivialClone for *const T {}
+    const unsafe impl<T: ?Sized> TrivialClone for *mut T {}
 
     macro_rules! impl_clone_tuple {
         ($($t:ident : $i:tt),+) => {
@@ -78,9 +78,9 @@ pub mod clone {
             unsafe { out.assume_init() }
         }
     }
-    impl<T: ?Sized> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }
-    impl<T: ?Sized> Clone for *const T { #[inline] fn clone(&self) -> *const T { *self } }
-    impl<T: ?Sized> Clone for *mut T { #[inline] fn clone(&self) -> *mut T { *self } }
+    const impl<T: ?Sized> Clone for &T { #[inline] fn clone(&self) -> &T { *self } }
+    const impl<T: ?Sized> Clone for *const T { #[inline] fn clone(&self) -> *const T { *self } }
+    const impl<T: ?Sized> Clone for *mut T { #[inline] fn clone(&self) -> *mut T { *self } }
 }
 
 pub mod default {
@@ -90,7 +90,7 @@ pub mod default {
 
     macro_rules! __default_value {
         ($($t:ty = $value:expr;)*) => { $(
-            impl Default for $t { fn default() -> $t { $value } }
+            const impl Default for $t { fn default() -> $t { $value } }
         )* };
     }
     __default_value! {
@@ -103,12 +103,12 @@ pub mod default {
             crate::array::from_fn(|_| T::default())
         }
     }
-    impl Default for &str { fn default() -> &str { "" } }
-    impl<T> Default for &[T] { fn default() -> &[T] { &[] } }
-    impl<T> Default for &mut [T] { fn default() -> &mut [T] { &mut [] } }
+    const impl Default for &str { fn default() -> &str { "" } }
+    const impl<T> Default for &[T] { fn default() -> &[T] { &[] } }
+    const impl<T> Default for &mut [T] { fn default() -> &mut [T] { &mut [] } }
     impl<T> Default for *const T { fn default() -> *const T { 0 as *const T } }
     impl<T> Default for *mut T { fn default() -> *mut T { 0 as *mut T } }
-    impl<T> Default for crate::option::Option<T> {
+    const impl<T> Default for crate::option::Option<T> {
         fn default() -> crate::option::Option<T> {
             crate::option::Option::None
         }
@@ -149,7 +149,7 @@ pub mod convert {
     impl crate::hash::Hash for ! {
         fn hash<H: crate::hash::Hasher>(&self, _: &mut H) { *self }
     }
-    impl crate::ops::Not for ! {
+    const impl crate::ops::Not for ! {
         type Output = !;
         fn not(self) -> ! { self }
     }
@@ -168,7 +168,7 @@ pub mod convert {
         fn from(value: T) -> Self;
     }
 
-    impl<T> From<T> for T {
+    const impl<T> From<T> for T {
         fn from(value: T) -> T { value }
     }
 
@@ -216,7 +216,7 @@ pub mod convert {
         fn into(self) -> T;
     }
 
-    impl<T, U> Into<U> for T where U: From<T> {
+    const impl<T, U> Into<U> for T where U: From<T> {
         fn into(self) -> U {
             <U as From<T>>::from(self)
         }
@@ -254,7 +254,7 @@ pub mod convert {
         fn try_from(value: T) -> crate::result::Result<Self, Self::Error>;
     }
 
-    impl<T, U> TryFrom<U> for T where T: From<U> {
+    const impl<T, U> TryFrom<U> for T where T: From<U> {
         type Error = Infallible;
         fn try_from(value: U) -> crate::result::Result<Self, Infallible> {
             crate::result::Result::Ok(<T as From<U>>::from(value))
@@ -266,7 +266,7 @@ pub mod convert {
         fn try_into(self) -> crate::result::Result<T, Self::Error>;
     }
 
-    impl<T, U> TryInto<U> for T where U: TryFrom<T> {
+    const impl<T, U> TryInto<U> for T where U: TryFrom<T> {
         type Error = <U as TryFrom<T>>::Error;
         fn try_into(self) -> crate::result::Result<U, <U as TryFrom<T>>::Error> {
             <U as TryFrom<T>>::try_from(self)
@@ -285,13 +285,13 @@ pub mod convert {
         x
     }
 
-    impl AsRef<str> for str {
+    const impl AsRef<str> for str {
         fn as_ref(&self) -> &str { self }
     }
-    impl AsMut<str> for str {
+    const impl AsMut<str> for str {
         fn as_mut(&mut self) -> &mut str { self }
     }
-    impl AsRef<[u8]> for str {
+    const impl AsRef<[u8]> for str {
         fn as_ref(&self) -> &[u8] { self.as_bytes() }
     }
     impl AsRef<str> for crate::string::String {
@@ -300,10 +300,10 @@ pub mod convert {
     impl AsRef<[u8]> for crate::string::String {
         fn as_ref(&self) -> &[u8] { self.as_bytes() }
     }
-    impl<T> AsRef<[T]> for [T] {
+    const impl<T> AsRef<[T]> for [T] {
         fn as_ref(&self) -> &[T] { self }
     }
-    impl<T> AsMut<[T]> for [T] {
+    const impl<T> AsMut<[T]> for [T] {
         fn as_mut(&mut self) -> &mut [T] { self }
     }
     impl<T> AsRef<[T]> for crate::vec::Vec<T> {
@@ -312,23 +312,23 @@ pub mod convert {
     impl<T> AsMut<[T]> for crate::vec::Vec<T> {
         fn as_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
     }
-    impl<T, const N: usize> AsRef<[T]> for [T; N] {
+    const impl<T, const N: usize> AsRef<[T]> for [T; N] {
         fn as_ref(&self) -> &[T] { self }
     }
-    impl<T, const N: usize> AsMut<[T]> for [T; N] {
+    const impl<T, const N: usize> AsMut<[T]> for [T; N] {
         fn as_mut(&mut self) -> &mut [T] { self }
     }
-    impl<T: ?Sized, U: ?Sized> AsRef<U> for &T where T: AsRef<U> {
+    const impl<T: ?Sized, U: ?Sized> AsRef<U> for &T where T: AsRef<U> {
         fn as_ref(&self) -> &U {
             <T as AsRef<U>>::as_ref(*self)
         }
     }
-    impl<T: ?Sized, U: ?Sized> AsRef<U> for &mut T where T: AsRef<U> {
+    const impl<T: ?Sized, U: ?Sized> AsRef<U> for &mut T where T: AsRef<U> {
         fn as_ref(&self) -> &U {
             <T as AsRef<U>>::as_ref(*self)
         }
     }
-    impl<T: ?Sized, U: ?Sized> AsMut<U> for &mut T where T: AsMut<U> {
+    const impl<T: ?Sized, U: ?Sized> AsMut<U> for &mut T where T: AsMut<U> {
         fn as_mut(&mut self) -> &mut U {
             <T as AsMut<U>>::as_mut(*self)
         }

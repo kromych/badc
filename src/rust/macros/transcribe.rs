@@ -10,6 +10,7 @@ use super::{
 };
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hygiene::{Context, Contexts, Expansion, Hygiene};
+use crate::rust::names;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, Token, TokenKind};
 
@@ -30,6 +31,7 @@ pub(super) fn transcribe(
         site,
         expansion: Expansion::new(&mut contexts, def.id, krate, module),
         is_transparent: def.hygiene == Hygiene::Transparent,
+        is_definition: module.is_some(),
         repetitions: Vec::new(),
         in_macro: false,
         out: Vec::new(),
@@ -43,6 +45,8 @@ struct Transcriber<'a> {
     site: &'a Site<'a>,
     expansion: Expansion<'a>,
     is_transparent: bool,
+    /// Whether all names in the body are looked up at its definition.
+    is_definition: bool,
     /// The index and the count of each repetition around the current item.
     repetitions: Vec<(usize, usize)>,
     /// Whether the item belongs to the definition of another macro, whose metavariables stay.
@@ -77,6 +81,13 @@ impl<'a> Transcriber<'a> {
             match item {
                 TemplateItem::Token(token) => match self.item_path(items, i, token) {
                     Some(path) => self.path(&path),
+                    None if self.follows_crate(items, i) => {
+                        let mut token = token.clone();
+                        if let TokenKind::Ident(name) = &mut token.kind {
+                            *name = names::item(name);
+                        }
+                        self.token(&token);
+                    }
                     None => self.token(token),
                 },
                 TemplateItem::Group(delim, joint, group) => {
@@ -89,9 +100,6 @@ impl<'a> Transcriber<'a> {
                     self.push(close);
                     self.end_joint(joint.1);
                     self.in_macro = outer;
-                }
-                TemplateItem::MetaVar(name, _, _) if name == "crate" => {
-                    self.push(TokenKind::Kw(Kw::DollarCrate));
                 }
                 TemplateItem::MetaVar(name, token, span) => match self.bindings.get(name) {
                     Some(binding) => self.fragment(binding, name, *span)?,
@@ -333,6 +341,27 @@ impl<'a> Transcriber<'a> {
         (!is_declared && !is_other).then_some(path)
     }
 
+    /// Whether the token `i` of the body of a `macro` item is the first name of a path of items
+    /// that starts with `$crate`. The mark of that name lets the path go through what is private
+    /// at the invocation.
+    fn follows_crate(&self, items: &[TemplateItem], i: usize) -> bool {
+        let kind = |i: usize| match items.get(i) {
+            Some(TemplateItem::Token(token)) => Some(&token.kind),
+            _ => None,
+        };
+        let is_first = self.is_definition
+            && i >= 2
+            && kind(i - 2) == Some(&TokenKind::Kw(Kw::DollarCrate))
+            && matches!(kind(i), Some(TokenKind::Ident(_)));
+        let mut end = i + 1;
+        while kind(end) == Some(&TokenKind::ColonColon) {
+            end += 2;
+        }
+        is_first && crate::rust::next() && kind(end) != Some(&TokenKind::Bang)
+    }
+
+    /// Writes the path of an item of the definition site, whose last name is marked: the item
+    /// can be private there.
     fn path(&mut self, path: &[String]) {
         for (i, segment) in path.iter().enumerate() {
             if i > 0 {
@@ -341,6 +370,7 @@ impl<'a> Transcriber<'a> {
             match (i, segment.as_str()) {
                 (0, "") => {}
                 (0, "crate") => self.push(TokenKind::Kw(Kw::DollarCrate)),
+                _ if i + 1 == path.len() => self.push(TokenKind::Ident(names::item(segment))),
                 _ => self.push(TokenKind::Ident(segment.clone())),
             }
         }

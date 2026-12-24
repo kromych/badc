@@ -685,7 +685,7 @@ mod __hash_map {
         }
     }
 
-    impl<K, V, S: Default> Default for HashMap<K, V, S> {
+    const impl<K, V, S: Default> Default for HashMap<K, V, S> {
         #[inline]
         fn default() -> Self {
             Self::with_hasher(Default::default())
@@ -1359,7 +1359,7 @@ mod __hash_set {
         }
     }
 
-    impl<T, S: Default> Default for HashSet<T, S> {
+    const impl<T, S: Default> Default for HashSet<T, S> {
         #[inline]
         fn default() -> Self {
             Self::with_hasher(Default::default())

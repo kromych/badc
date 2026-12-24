@@ -1,40 +1,50 @@
 pub mod ops {
+    #[diagnostic::on_unimplemented(message = "cannot add `{Rhs}` to `{Self}`")]
     pub trait Add<Rhs = Self> {
         type Output;
         fn add(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "cannot subtract `{Rhs}` from `{Self}`")]
     pub trait Sub<Rhs = Self> {
         type Output;
         fn sub(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "cannot multiply `{Self}` by `{Rhs}`")]
     pub trait Mul<Rhs = Self> {
         type Output;
         fn mul(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "cannot divide `{Self}` by `{Rhs}`")]
     pub trait Div<Rhs = Self> {
         type Output;
         fn div(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "cannot calculate the remainder of `{Self}` divided by `{Rhs}`")]
     pub trait Rem<Rhs = Self> {
         type Output;
         fn rem(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} & {Rhs}`")]
     pub trait BitAnd<Rhs = Self> {
         type Output;
         fn bitand(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} | {Rhs}`")]
     pub trait BitOr<Rhs = Self> {
         type Output;
         fn bitor(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} ^ {Rhs}`")]
     pub trait BitXor<Rhs = Self> {
         type Output;
         fn bitxor(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} << {Rhs}`")]
     pub trait Shl<Rhs = Self> {
         type Output;
         fn shl(self, rhs: Rhs) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} >> {Rhs}`")]
     pub trait Shr<Rhs = Self> {
         type Output;
         fn shr(self, rhs: Rhs) -> Self::Output;
@@ -47,33 +57,43 @@ pub mod ops {
         type Output;
         fn neg(self) -> Self::Output;
     }
+    #[diagnostic::on_unimplemented(message = "cannot add-assign `{Rhs}` to `{Self}`")]
     pub trait AddAssign<Rhs = Self> {
         fn add_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "cannot subtract-assign `{Rhs}` from `{Self}`")]
     pub trait SubAssign<Rhs = Self> {
         fn sub_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "cannot multiply-assign `{Self}` by `{Rhs}`")]
     pub trait MulAssign<Rhs = Self> {
         fn mul_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "cannot divide-assign `{Self}` by `{Rhs}`")]
     pub trait DivAssign<Rhs = Self> {
         fn div_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "cannot calculate and assign the remainder of `{Self}` divided by `{Rhs}`")]
     pub trait RemAssign<Rhs = Self> {
         fn rem_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} &= {Rhs}`")]
     pub trait BitAndAssign<Rhs = Self> {
         fn bitand_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} |= {Rhs}`")]
     pub trait BitOrAssign<Rhs = Self> {
         fn bitor_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} ^= {Rhs}`")]
     pub trait BitXorAssign<Rhs = Self> {
         fn bitxor_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} <<= {Rhs}`")]
     pub trait ShlAssign<Rhs = Self> {
         fn shl_assign(&mut self, rhs: Rhs);
     }
+    #[diagnostic::on_unimplemented(message = "no implementation for `{Self} >>= {Rhs}`")]
     pub trait ShrAssign<Rhs = Self> {
         fn shr_assign(&mut self, rhs: Rhs);
     }
@@ -243,11 +263,13 @@ pub mod ops {
     unsafe impl<T: ?Sized> DerefPure for &T {}
     unsafe impl<T: ?Sized> DerefPure for &mut T {}
 
+    #[diagnostic::on_unimplemented(message = "the type `{Self}` cannot be indexed by `{Idx}`")]
     pub trait Index<Idx: ?Sized> {
         type Output: ?Sized;
         fn index(&self, index: Idx) -> &Self::Output;
     }
 
+    #[diagnostic::on_unimplemented(message = "the type `{Self}` cannot be mutably indexed by `{Idx}`")]
     pub trait IndexMut<Idx: ?Sized>: Index<Idx> {
         fn index_mut(&mut self, index: Idx) -> &mut Self::Output;
     }
@@ -515,6 +537,20 @@ pub mod ops {
 
     pub struct Yeet<T>(pub T);
 
+    const impl<T> FromResidual<Yeet<()>> for crate::option::Option<T> {
+        fn from_residual(_: Yeet<()>) -> Self {
+            crate::option::Option::None
+        }
+    }
+
+    const impl<T, E, F: crate::convert::From<E>> FromResidual<Yeet<E>>
+        for crate::result::Result<T, F>
+    {
+        fn from_residual(residual: Yeet<E>) -> Self {
+            crate::result::Result::Err(crate::convert::From::from(residual.0))
+        }
+    }
+
     pub trait FromResidual<R = <Self as Try>::Residual> {
         fn from_residual(residual: R) -> Self;
     }
@@ -526,17 +562,20 @@ pub mod ops {
     /// Calls that take ownership of the callee. The compiler implements the three traits for
     /// functions, closures, and pointers to them.
     #[cfg(badc_next)]
+    #[diagnostic::on_unimplemented(message = "expected `{this:resolved}` signature, found `{Self}`")]
     pub trait FnOnce<Args> {
         type Output;
         extern "rust-call" fn call_once(self, args: Args) -> Self::Output;
     }
 
     #[cfg(badc_next)]
+    #[diagnostic::on_unimplemented(message = "expected `{this:resolved}` signature, found `{Self}`")]
     pub trait FnMut<Args>: FnOnce<Args> {
         extern "rust-call" fn call_mut(&mut self, args: Args) -> Self::Output;
     }
 
     #[cfg(badc_next)]
+    #[diagnostic::on_unimplemented(message = "expected `{this:resolved}` signature, found `{Self}`")]
     pub trait Fn<Args>: FnMut<Args> {
         extern "rust-call" fn call(&self, args: Args) -> Self::Output;
     }
@@ -563,7 +602,7 @@ pub mod ops {
         }
     }
 
-    impl<T> Try for crate::option::Option<T> {
+    const impl<T> Try for crate::option::Option<T> {
         type Output = T;
         type Residual = crate::option::Option<crate::convert::Infallible>;
         fn from_output(output: T) -> crate::option::Option<T> {
@@ -587,7 +626,7 @@ pub mod ops {
         }
     }
 
-    impl<T, E> Try for crate::result::Result<T, E> {
+    const impl<T, E> Try for crate::result::Result<T, E> {
         type Output = T;
         type Residual = crate::result::Result<crate::convert::Infallible, E>;
         fn from_output(output: T) -> crate::result::Result<T, E> {
@@ -611,7 +650,7 @@ pub mod ops {
         }
     }
 
-    impl<B, C> Try for ControlFlow<B, C> {
+    const impl<B, C> Try for ControlFlow<B, C> {
         type Output = C;
         type Residual = ControlFlow<B, crate::convert::Infallible>;
         #[inline]
@@ -852,17 +891,17 @@ pub mod ops {
     #[cfg(not(badc_next))]
     impl_exact_size_ranges!(RangeInclusive: u8 u16 i8 i16);
 
-    impl<T: ?Sized> Deref for &T {
+    const impl<T: ?Sized> Deref for &T {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T { *self }
     }
-    impl<T: ?Sized> Deref for &mut T {
+    const impl<T: ?Sized> Deref for &mut T {
         type Target = T;
         #[inline]
         fn deref(&self) -> &T { *self }
     }
-    impl<T: ?Sized> DerefMut for &mut T {
+    const impl<T: ?Sized> DerefMut for &mut T {
         #[inline]
         fn deref_mut(&mut self) -> &mut T { *self }
     }
@@ -947,67 +986,67 @@ pub mod ops {
         }
     }
     #[cfg(not(badc_next))]
-    impl<T> RangeBounds<T> for Range<T> {
+    const impl<T> RangeBounds<T> for Range<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T> RangeBounds<T> for RangeFrom<T> {
+    const impl<T> RangeBounds<T> for RangeFrom<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
     #[cfg(not(badc_next))]
-    impl<T> RangeBounds<T> for RangeTo<T> {
+    const impl<T> RangeBounds<T> for RangeTo<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T> RangeBounds<T> for RangeInclusive<T> {
+    const impl<T> RangeBounds<T> for RangeInclusive<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T> RangeBounds<T> for RangeToInclusive<T> {
+    const impl<T> RangeBounds<T> for RangeToInclusive<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for RangeFull {
+    const impl<T: ?Sized> RangeBounds<T> for RangeFull {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for (Bound<&T>, Bound<&T>) {
+    const impl<T: ?Sized> RangeBounds<T> for (Bound<&T>, Bound<&T>) {
         fn start_bound(&self) -> Bound<&T> { self.0 }
         fn end_bound(&self) -> Bound<&T> { self.1 }
     }
     #[cfg(not(badc_next))]
-    impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
+    const impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
         fn start_bound(&self) -> Bound<&T> { self.0.as_ref() }
         fn end_bound(&self) -> Bound<&T> { self.1.as_ref() }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for Range<&T> {
+    const impl<T: ?Sized> RangeBounds<T> for Range<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for RangeFrom<&T> {
+    const impl<T: ?Sized> RangeBounds<T> for RangeFrom<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for RangeTo<&T> {
+    const impl<T: ?Sized> RangeBounds<T> for RangeTo<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for RangeInclusive<&T> {
+    const impl<T: ?Sized> RangeBounds<T> for RangeInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
     }
     #[cfg(not(badc_next))]
-    impl<T: ?Sized> RangeBounds<T> for RangeToInclusive<&T> {
+    const impl<T: ?Sized> RangeBounds<T> for RangeToInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
     }
@@ -1380,7 +1419,7 @@ pub mod num {
             __impl_wrapping_binop!($t, Mul, mul, wrapping_mul);
             __impl_wrapping_binop!($t, Div, div, wrapping_div);
             __impl_wrapping_binop!($t, Rem, rem, wrapping_rem);
-            impl crate::ops::Neg for Wrapping<$t> {
+            const impl crate::ops::Neg for Wrapping<$t> {
                 type Output = Wrapping<$t>;
                 fn neg(self) -> Wrapping<$t> { Wrapping(self.0.wrapping_neg()) }
             }
@@ -1388,7 +1427,7 @@ pub mod num {
                 type Output = Wrapping<$t>;
                 fn neg(self) -> Wrapping<$t> { Wrapping(self.0.wrapping_neg()) }
             }
-            impl crate::ops::Not for Wrapping<$t> {
+            const impl crate::ops::Not for Wrapping<$t> {
                 type Output = Wrapping<$t>;
                 fn not(self) -> Wrapping<$t> { Wrapping(!self.0) }
             }
@@ -1413,7 +1452,7 @@ pub mod num {
             impl<'a> crate::ops::AddAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn add_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_add(rhs.0); }
             }
-            impl crate::ops::AddAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::AddAssign<$t> for Wrapping<$t> {
                 fn add_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_add(rhs); }
             }
             impl crate::ops::SubAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1422,7 +1461,7 @@ pub mod num {
             impl<'a> crate::ops::SubAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn sub_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_sub(rhs.0); }
             }
-            impl crate::ops::SubAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::SubAssign<$t> for Wrapping<$t> {
                 fn sub_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_sub(rhs); }
             }
             impl crate::ops::MulAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1431,7 +1470,7 @@ pub mod num {
             impl<'a> crate::ops::MulAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn mul_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_mul(rhs.0); }
             }
-            impl crate::ops::MulAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::MulAssign<$t> for Wrapping<$t> {
                 fn mul_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_mul(rhs); }
             }
             impl crate::ops::DivAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1440,7 +1479,7 @@ pub mod num {
             impl<'a> crate::ops::DivAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn div_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_div(rhs.0); }
             }
-            impl crate::ops::DivAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::DivAssign<$t> for Wrapping<$t> {
                 fn div_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_div(rhs); }
             }
             impl crate::ops::RemAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1449,7 +1488,7 @@ pub mod num {
             impl<'a> crate::ops::RemAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn rem_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 = self.0.wrapping_rem(rhs.0); }
             }
-            impl crate::ops::RemAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::RemAssign<$t> for Wrapping<$t> {
                 fn rem_assign(&mut self, rhs: $t) { self.0 = self.0.wrapping_rem(rhs); }
             }
             impl crate::ops::BitAndAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1458,7 +1497,7 @@ pub mod num {
             impl<'a> crate::ops::BitAndAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn bitand_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 &= rhs.0; }
             }
-            impl crate::ops::BitAndAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::BitAndAssign<$t> for Wrapping<$t> {
                 fn bitand_assign(&mut self, rhs: $t) { self.0 &= rhs; }
             }
             impl crate::ops::BitOrAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1467,7 +1506,7 @@ pub mod num {
             impl<'a> crate::ops::BitOrAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn bitor_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 |= rhs.0; }
             }
-            impl crate::ops::BitOrAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::BitOrAssign<$t> for Wrapping<$t> {
                 fn bitor_assign(&mut self, rhs: $t) { self.0 |= rhs; }
             }
             impl crate::ops::BitXorAssign<Wrapping<$t>> for Wrapping<$t> {
@@ -1476,7 +1515,7 @@ pub mod num {
             impl<'a> crate::ops::BitXorAssign<&'a Wrapping<$t>> for Wrapping<$t> {
                 fn bitxor_assign(&mut self, rhs: &'a Wrapping<$t>) { self.0 ^= rhs.0; }
             }
-            impl crate::ops::BitXorAssign<$t> for Wrapping<$t> {
+            const impl crate::ops::BitXorAssign<$t> for Wrapping<$t> {
                 fn bitxor_assign(&mut self, rhs: $t) { self.0 ^= rhs; }
             }
             impl crate::ops::ShlAssign<usize> for Wrapping<$t> {
@@ -2179,10 +2218,10 @@ impl char {
     }
 }
 impl f32 {
-    pub fn to_radians(self) -> f32 {
+    pub const fn to_radians(self) -> f32 {
         self * (3.14159265358979323846264338327950288f32 / 180.0f32)
     }
-    pub fn to_degrees(self) -> f32 {
+    pub const fn to_degrees(self) -> f32 {
         self * (180.0f32 / 3.14159265358979323846264338327950288f32)
     }
     pub const fn is_normal(self) -> bool {
@@ -2193,13 +2232,13 @@ impl f32 {
         let bits = self.to_bits();
         (bits & 0x7f80_0000u32) == 0 && (bits & 0x007f_ffffu32) != 0
     }
-    pub fn copysign(self, sign: f32) -> f32 {
+    pub const fn copysign(self, sign: f32) -> f32 {
         f32::from_bits((self.to_bits() & 0x7fff_ffffu32) | (sign.to_bits() & 0x8000_0000u32))
     }
     pub fn partial_cmp(&self, other: &f32) -> crate::option::Option<crate::cmp::Ordering> {
         if *self < *other { crate::option::Option::Some(crate::cmp::Ordering::Less) } else if *self > *other { crate::option::Option::Some(crate::cmp::Ordering::Greater) } else if *self == *other { crate::option::Option::Some(crate::cmp::Ordering::Equal) } else { crate::option::Option::None }
     }
-    pub fn total_cmp(&self, other: &f32) -> crate::cmp::Ordering {
+    pub const fn total_cmp(&self, other: &f32) -> crate::cmp::Ordering {
         let mut left = self.to_bits() as i32;
         let mut right = other.to_bits() as i32;
         left ^= (((left >> 31) as u32) >> 1) as i32;
@@ -2212,12 +2251,12 @@ impl f32 {
             crate::cmp::Ordering::Equal
         }
     }
-    pub fn to_le_bytes(self) -> [u8; 4] { self.to_bits().to_le_bytes() }
-    pub fn to_be_bytes(self) -> [u8; 4] { self.to_bits().to_be_bytes() }
-    pub fn to_ne_bytes(self) -> [u8; 4] { self.to_bits().to_ne_bytes() }
-    pub fn from_le_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_le_bytes(bytes)) }
-    pub fn from_be_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_be_bytes(bytes)) }
-    pub fn from_ne_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_ne_bytes(bytes)) }
+    pub const fn to_le_bytes(self) -> [u8; 4] { self.to_bits().to_le_bytes() }
+    pub const fn to_be_bytes(self) -> [u8; 4] { self.to_bits().to_be_bytes() }
+    pub const fn to_ne_bytes(self) -> [u8; 4] { self.to_bits().to_ne_bytes() }
+    pub const fn from_le_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_le_bytes(bytes)) }
+    pub const fn from_be_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_be_bytes(bytes)) }
+    pub const fn from_ne_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_ne_bytes(bytes)) }
     pub const fn next_up(self) -> f32 {
         let bits = self.to_bits();
         let abs = bits & 0x7fff_ffffu32;
@@ -2279,10 +2318,10 @@ macro_rules! impl_float_ops {
 impl_float_ops!(f32 f64);
 
 impl f64 {
-    pub fn to_radians(self) -> f64 {
+    pub const fn to_radians(self) -> f64 {
         self * (3.14159265358979323846264338327950288f64 / 180.0f64)
     }
-    pub fn to_degrees(self) -> f64 {
+    pub const fn to_degrees(self) -> f64 {
         self * (180.0f64 / 3.14159265358979323846264338327950288f64)
     }
     pub const fn is_normal(self) -> bool {
@@ -2293,13 +2332,13 @@ impl f64 {
         let bits = self.to_bits();
         (bits & 0x7ff0_0000_0000_0000u64) == 0 && (bits & 0x000f_ffff_ffff_ffffu64) != 0
     }
-    pub fn copysign(self, sign: f64) -> f64 {
+    pub const fn copysign(self, sign: f64) -> f64 {
         f64::from_bits((self.to_bits() & 0x7fff_ffff_ffff_ffffu64) | (sign.to_bits() & 0x8000_0000_0000_0000u64))
     }
     pub fn partial_cmp(&self, other: &f64) -> crate::option::Option<crate::cmp::Ordering> {
         if *self < *other { crate::option::Option::Some(crate::cmp::Ordering::Less) } else if *self > *other { crate::option::Option::Some(crate::cmp::Ordering::Greater) } else if *self == *other { crate::option::Option::Some(crate::cmp::Ordering::Equal) } else { crate::option::Option::None }
     }
-    pub fn total_cmp(&self, other: &f64) -> crate::cmp::Ordering {
+    pub const fn total_cmp(&self, other: &f64) -> crate::cmp::Ordering {
         let mut left = self.to_bits() as i64;
         let mut right = other.to_bits() as i64;
         left ^= (((left >> 63) as u64) >> 1) as i64;
@@ -2312,12 +2351,12 @@ impl f64 {
             crate::cmp::Ordering::Equal
         }
     }
-    pub fn to_le_bytes(self) -> [u8; 8] { self.to_bits().to_le_bytes() }
-    pub fn to_be_bytes(self) -> [u8; 8] { self.to_bits().to_be_bytes() }
-    pub fn to_ne_bytes(self) -> [u8; 8] { self.to_bits().to_ne_bytes() }
-    pub fn from_le_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_le_bytes(bytes)) }
-    pub fn from_be_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_be_bytes(bytes)) }
-    pub fn from_ne_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_ne_bytes(bytes)) }
+    pub const fn to_le_bytes(self) -> [u8; 8] { self.to_bits().to_le_bytes() }
+    pub const fn to_be_bytes(self) -> [u8; 8] { self.to_bits().to_be_bytes() }
+    pub const fn to_ne_bytes(self) -> [u8; 8] { self.to_bits().to_ne_bytes() }
+    pub const fn from_le_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_le_bytes(bytes)) }
+    pub const fn from_be_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_be_bytes(bytes)) }
+    pub const fn from_ne_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_ne_bytes(bytes)) }
     pub const fn next_up(self) -> f64 {
         let bits = self.to_bits();
         let abs = bits & 0x7fff_ffff_ffff_ffffu64;

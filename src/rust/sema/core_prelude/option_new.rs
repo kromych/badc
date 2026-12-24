@@ -110,7 +110,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn is_none_or(self, f: impl FnOnce(T) -> bool) -> bool {
+        pub const fn is_none_or(self, f: impl FnOnce(T) -> bool) -> bool {
             match self {
                 Some(value) => f(value),
                 None => true,
@@ -188,7 +188,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn unwrap_or(self, default: T) -> T {
+        pub const fn unwrap_or(self, default: T) -> T {
             match self {
                 Some(value) => value,
                 None => default,
@@ -197,7 +197,7 @@ pub mod option {
 
         #[inline]
         #[track_caller]
-        pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {
+        pub const fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T {
             match self {
                 Some(value) => value,
                 None => f(),
@@ -205,7 +205,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn unwrap_or_default(self) -> T
+        pub const fn unwrap_or_default(self) -> T
         where
             T: Default,
         {
@@ -225,7 +225,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {
+        pub const fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> {
             match self {
                 Some(value) => Some(f(value)),
                 None => None,
@@ -233,7 +233,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Self {
+        pub const fn inspect<F: FnOnce(&T)>(self, f: F) -> Self {
             if let Some(ref value) = self {
                 f(value);
             }
@@ -241,7 +241,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
+        pub const fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U {
             match self {
                 Some(value) => f(value),
                 None => default,
@@ -249,7 +249,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
+        pub const fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U {
             match self {
                 Some(value) => f(value),
                 None => default(),
@@ -257,7 +257,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn map_or_default<U: Default, F: FnOnce(T) -> U>(self, f: F) -> U {
+        pub const fn map_or_default<U: Default, F: FnOnce(T) -> U>(self, f: F) -> U {
             match self {
                 Some(value) => f(value),
                 None => U::default(),
@@ -265,7 +265,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn ok_or<E>(self, err: E) -> Result<T, E> {
+        pub const fn ok_or<E>(self, err: E) -> Result<T, E> {
             match self {
                 Some(value) => Ok(value),
                 None => Err(err),
@@ -273,7 +273,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn ok_or_else<E, F: FnOnce() -> E>(self, err: F) -> Result<T, E> {
+        pub const fn ok_or_else<E, F: FnOnce() -> E>(self, err: F) -> Result<T, E> {
             match self {
                 Some(value) => Ok(value),
                 None => Err(err()),
@@ -281,7 +281,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn as_deref(&self) -> Option<&T::Target>
+        pub const fn as_deref(&self) -> Option<&T::Target>
         where
             T: Deref,
         {
@@ -289,7 +289,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn as_deref_mut(&mut self) -> Option<&mut T::Target>
+        pub const fn as_deref_mut(&mut self) -> Option<&mut T::Target>
         where
             T: DerefMut,
         {
@@ -312,7 +312,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn and<U>(self, optb: Option<U>) -> Option<U> {
+        pub const fn and<U>(self, optb: Option<U>) -> Option<U> {
             match self {
                 Some(_) => optb,
                 None => None,
@@ -320,7 +320,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
+        pub const fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
             match self {
                 Some(value) => f(value),
                 None => None,
@@ -328,7 +328,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Self {
+        pub const fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Self {
             match self {
                 Some(value) if predicate(&value) => Some(value),
                 _ => None,
@@ -336,7 +336,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn or(self, optb: Option<T>) -> Option<T> {
+        pub const fn or(self, optb: Option<T>) -> Option<T> {
             match self {
                 Some(value) => Some(value),
                 None => optb,
@@ -344,7 +344,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> {
+        pub const fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> {
             match self {
                 Some(value) => Some(value),
                 None => f(),
@@ -352,7 +352,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn xor(self, optb: Option<T>) -> Option<T> {
+        pub const fn xor(self, optb: Option<T>) -> Option<T> {
             match (self, optb) {
                 (Some(value), None) | (None, Some(value)) => Some(value),
                 _ => None,
@@ -360,18 +360,18 @@ pub mod option {
         }
 
         #[inline]
-        pub fn insert(&mut self, value: T) -> &mut T {
+        pub const fn insert(&mut self, value: T) -> &mut T {
             *self = Some(value);
             self.filled()
         }
 
         #[inline]
-        pub fn get_or_insert(&mut self, value: T) -> &mut T {
+        pub const fn get_or_insert(&mut self, value: T) -> &mut T {
             self.get_or_insert_with(|| value)
         }
 
         #[inline]
-        pub fn get_or_insert_default(&mut self) -> &mut T
+        pub const fn get_or_insert_default(&mut self) -> &mut T
         where
             T: Default,
         {
@@ -379,7 +379,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
+        pub const fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
             if self.is_none() {
                 *self = Some(f());
             }
@@ -413,7 +413,7 @@ pub mod option {
         }
 
         #[inline]
-        pub fn take_if<P: FnOnce(&mut T) -> bool>(&mut self, predicate: P) -> Option<T> {
+        pub const fn take_if<P: FnOnce(&mut T) -> bool>(&mut self, predicate: P) -> Option<T> {
             if self.as_mut().is_some_and(predicate) { self.take() } else { None }
         }
 
@@ -423,12 +423,12 @@ pub mod option {
         }
 
         #[inline]
-        pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
+        pub const fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
             self.zip_with(other, |a, b| (a, b))
         }
 
         #[inline]
-        pub fn zip_with<U, F: FnOnce(T, U) -> R, R>(self, other: Option<U>, f: F) -> Option<R> {
+        pub const fn zip_with<U, F: FnOnce(T, U) -> R, R>(self, other: Option<U>, f: F) -> Option<R> {
             match (self, other) {
                 (Some(a), Some(b)) => Some(f(a, b)),
                 _ => None,
@@ -544,7 +544,7 @@ pub mod option {
         }
     }
 
-    impl<T: Clone> Clone for Option<T> {
+    const impl<T: Clone> Clone for Option<T> {
         #[inline]
         fn clone(&self) -> Self {
             match self {
@@ -561,19 +561,19 @@ pub mod option {
         }
     }
 
-    impl<T> From<T> for Option<T> {
+    const impl<T> From<T> for Option<T> {
         #[inline]
         fn from(value: T) -> Option<T> {
             Some(value)
         }
     }
-    impl<'a, T> From<&'a Option<T>> for Option<&'a T> {
+    const impl<'a, T> From<&'a Option<T>> for Option<&'a T> {
         #[inline]
         fn from(o: &'a Option<T>) -> Option<&'a T> {
             o.as_ref()
         }
     }
-    impl<'a, T> From<&'a mut Option<T>> for Option<&'a mut T> {
+    const impl<'a, T> From<&'a mut Option<T>> for Option<&'a mut T> {
         #[inline]
         fn from(o: &'a mut Option<T>) -> Option<&'a mut T> {
             o.as_mut()

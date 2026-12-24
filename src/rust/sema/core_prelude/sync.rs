@@ -1,6 +1,7 @@
-/// Defines the pointer `$Rc` to a shared value and its `Weak`. `$Count` is the counter type.
+/// Defines the pointer `$Rc` to a shared value and its `Weak`. `$Count` is the counter type, and
+/// `$Any` the type of the objects of `Any` that a pointer can be made of.
 macro_rules! __shared_pointer {
-    ($Rc:ident, $Inner:ident, $ptr:ident, $Count:ident) => {
+    ($Rc:ident, $Inner:ident, $ptr:ident, $Count:ident, $Any:ty) => {
         use crate::alloc::Layout;
         use crate::borrow::{Borrow, Cow, ToOwned};
         use crate::boxed::Box;
@@ -242,8 +243,8 @@ macro_rules! __shared_pointer {
             }
         }
 
-        impl $Rc<dyn crate::any::Any> {
-            pub fn downcast<T: crate::any::Any>(self) -> Result<$Rc<T>, $Rc<dyn crate::any::Any>> {
+        impl $Rc<$Any> {
+            pub fn downcast<T: crate::any::Any>(self) -> Result<$Rc<T>, $Rc<$Any>> {
                 if (*self).is::<T>() {
                     unsafe { Ok($Rc::from_raw($Rc::into_raw(self) as *const T)) }
                 } else {
@@ -1262,7 +1263,7 @@ pub mod sync {
                 crate::fmt::Debug::fmt(&(self.load(Ordering::Relaxed) as usize), f)
             }
         }
-        impl<T> crate::convert::From<*mut T> for AtomicPtr<T> {
+        const impl<T> crate::convert::From<*mut T> for AtomicPtr<T> {
             #[inline]
             fn from(p: *mut T) -> AtomicPtr<T> {
                 AtomicPtr::new(p)
@@ -1275,7 +1276,7 @@ pub mod sync {
                 AtomicBool::new(false)
             }
         }
-        impl crate::convert::From<bool> for AtomicBool {
+        const impl crate::convert::From<bool> for AtomicBool {
             #[inline]
             fn from(b: bool) -> AtomicBool {
                 AtomicBool::new(b)
@@ -1423,7 +1424,7 @@ pub mod sync {
         }
     }
 
-    __shared_pointer!(Arc, ArcInner, __arc_ptr, __ArcCount);
+    __shared_pointer!(Arc, ArcInner, __arc_ptr, __ArcCount, dyn crate::any::Any + Send + Sync);
 
     impl<T: ?Sized + crate::error::Error> crate::error::Error for Arc<T> {
         fn source(&self) -> crate::option::Option<&dyn crate::error::Error> { (**self).source() }
@@ -1962,7 +1963,7 @@ pub mod sync {
             self.val.get_mut().take()
         }
     }
-    impl<T> crate::default::Default for OnceLock<T> {
+    const impl<T> crate::default::Default for OnceLock<T> {
         fn default() -> OnceLock<T> {
             OnceLock::new()
         }
@@ -2124,6 +2125,11 @@ pub mod sync {
     }
     impl crate::default::Default for Condvar {
         fn default() -> Condvar { Condvar::new() }
+    }
+    impl crate::fmt::Debug for Condvar {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Condvar").finish_non_exhaustive()
+        }
     }
     impl Condvar {
         pub const fn new() -> Condvar {

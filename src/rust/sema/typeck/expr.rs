@@ -3,6 +3,7 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use super::body::*;
 use super::coerce::Join;
@@ -281,13 +282,29 @@ impl Checker<'_> {
                 inclusive,
             } => self.range(start.as_deref(), end.as_deref(), *inclusive, exp),
             ExprKind::Try(x) => self.try_expr(x),
+            ExprKind::Yeet(value) => {
+                let ty = match value {
+                    Some(v) => {
+                        let ty = self.expr(v, Expect::None)?;
+                        self.value_ty(ty)
+                    }
+                    None => self.sema.tys.unit,
+                };
+                let yeet = self.core_adt("ops", "Yeet")?;
+                let residual = self.sema.tys.adt(yeet, alloc::vec![Arg::Ty(ty)]);
+                let to = self.failure_target()?;
+                self.span = value.as_ref().map_or(self.span, |v| v.span);
+                self.require_from_residual(to.target, residual)?;
+                Ok(self.sema.tys.never)
+            }
             ExprKind::TryBlock(t) => {
                 let target = match &t.ty {
                     Some(te) => self.lower_ty(te)?,
                     None => self.target_of(exp),
                 };
                 let last = self.frames.len() - 1;
-                self.frames[last].tries.push(Join::new(target));
+                let has_type = t.ty.is_some();
+                self.frames[last].tries.push(TryBlock { target, has_type });
                 let trait_id = self.core_trait("ops", "Try")?;
                 let output = self.assoc_type(trait_id, "Output", alloc::vec![target]);
                 let ty = self.block(&t.body, Expect::Has(output))?;
@@ -498,8 +515,10 @@ impl Checker<'_> {
         if let Some(b) = &l.else_blk {
             let diverges = self.diverges;
             let t = self.block(b, Expect::None)?;
-            if t != self.sema.tys.never {
-                return self.err("the `else` block of a `let` statement must diverge");
+            let never = self.sema.tys.never;
+            if !self.unify(t, never) {
+                self.span = b.span;
+                return self.err("`else` clause of `let...else` does not diverge");
             }
             self.diverges = diverges;
         }
@@ -673,7 +692,9 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, callee: &Expr, args: &[Expr], exp: Expect) -> Res<Ty> {
+        self.calls = matches!(callee.kind, ExprKind::Path { .. });
         let ty = self.expr(callee, Expect::None)?;
+        self.calls = false;
         let ty = self.known(ty)?;
         for (n, t) in self.derefs(ty).into_iter().enumerate() {
             let is_variadic = match self.kind(t) {
@@ -684,7 +705,9 @@ impl Checker<'_> {
             match self.callable(t, None, 0) {
                 Answer::Yes(c) => {
                     self.out.calls.insert(expr_key(callee), (n as u32, c.kind));
-                    self.args(&c.params, c.ret, args, is_variadic, exp)?;
+                    self.const_args(callee, t, args)?;
+                    let values = self.out.values_of(callee, args);
+                    self.args(&c.params, c.ret, &values, is_variadic, exp)?;
                     return Ok(c.ret);
                 }
                 Answer::Maybe => return self.err("type annotations needed for the callee"),
@@ -693,6 +716,27 @@ impl Checker<'_> {
         }
         let ty = self.show(ty);
         self.err(alloc::format!("expected function, found `{ty}`"))
+    }
+
+    /// `rustc_legacy_const_generics`: a call can give the const arguments of the function `ty`
+    /// among the others, at the positions that the attribute states.
+    fn const_args(&mut self, callee: &Expr, ty: Ty, args: &[Expr]) -> Res<()> {
+        let ExprKind::Path { args: given, .. } = &callee.kind else {
+            return Ok(());
+        };
+        let TyKind::FnDef(def, list) = self.kind(ty) else {
+            return Ok(());
+        };
+        let attrs = self.sema.attrs_of(self.sema.def(def));
+        let positions = legacy_const_positions(attrs);
+        if positions.is_empty() || !given.ty_args().is_empty() {
+            return Ok(());
+        }
+        let consts = positions.iter().filter_map(|&i| args.get(i));
+        let consts: Vec<GenericArg> = consts.cloned().map(GenericArg::Const).collect();
+        self.complete_args(def, &list, &consts)?;
+        self.out.const_args.insert(expr_key(callee), positions);
+        Ok(())
     }
 
     fn method_call(&mut self, key: Key, m: &MethodCallExpr, exp: Expect) -> Res<Ty> {
@@ -716,7 +760,7 @@ impl Checker<'_> {
         &mut self,
         formal: &[Ty],
         ret: Ty,
-        args: &[Expr],
+        args: &[impl Borrow<Expr>],
         is_variadic: bool,
         exp: Expect,
     ) -> Res<()> {
@@ -738,12 +782,12 @@ impl Checker<'_> {
         let is_closure = |e: &Expr| matches!(e.kind, ExprKind::Closure { .. });
         for closures in [false, true] {
             if closures {
-                if !args.iter().any(is_closure) {
+                if !args.iter().any(|a| is_closure(a.borrow())) {
                     break;
                 }
                 self.solve()?;
             }
-            for (i, a) in args.iter().enumerate() {
+            for (i, a) in args.iter().map(Borrow::borrow).enumerate() {
                 if is_closure(a) != closures {
                     continue;
                 }
@@ -875,14 +919,35 @@ impl Checker<'_> {
         self.require(goal, 0);
         let output = self.assoc_type(trait_id, "Output", alloc::vec![ty]);
         let residual = self.assoc_type(trait_id, "Residual", alloc::vec![ty]);
+        let to = self.failure_target()?;
+        if to.has_type {
+            self.require_from_residual(to.target, residual)?;
+        } else {
+            let of = self.core_trait("ops", "Residual")?;
+            let args = alloc::vec![residual, self.fresh()];
+            let ty = self.assoc_type(of, "TryType", args);
+            self.equate(to.target, ty)?;
+        }
+        Ok(output)
+    }
+
+    /// What `?` and `do yeet` leave: the innermost `try` block or the function.
+    fn failure_target(&self) -> Res<TryBlock> {
         let Some(frame) = self.frames.last() else {
             return self.err("`?` outside of a function");
         };
-        let target = frame.tries.last().unwrap_or(&frame.ret).target;
+        let outer = TryBlock {
+            target: frame.ret.target,
+            has_type: true,
+        };
+        Ok(frame.tries.last().unwrap_or(&outer).clone())
+    }
+
+    fn require_from_residual(&mut self, target: Ty, residual: Ty) -> Res<()> {
         let from = self.core_trait("ops", "FromResidual")?;
         let goal = self.trait_goal(from, alloc::vec![target, residual]);
         self.require(goal, 0);
-        Ok(output)
+        Ok(())
     }
 
     /// Checks a body inside the current one, with the result type `ret`.
@@ -946,7 +1011,13 @@ impl Checker<'_> {
             });
         }
         let ret = match (ret, &expected) {
-            (Some(te), _) => self.lower_ty(te)?,
+            (Some(te), Some(c)) => {
+                let ret = self.lower_ty(te)?;
+                // If they differ, the bound that has the expected type reports it.
+                self.unify(c.ret, ret);
+                ret
+            }
+            (Some(te), None) => self.lower_ty(te)?,
             (None, Some(c)) => c.ret,
             (None, None) => self.fresh(),
         };

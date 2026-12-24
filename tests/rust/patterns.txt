@@ -1,0 +1,14 @@
+== patterns for empty types in memory that may not hold a value
+#![feature(exhaustive_patterns, never_type)]
+enum Void {} enum Kind<'a, T> { One(&'a u8), Two(T) }
+fn f(k: &Kind<'_, Void>) -> u8 { match k { Kind::One(n) => **n } }
+fn g(r: &Result<u8, !>) -> u8 { let Ok(n) = r; *n }
+fn main() { println!("{} {}", f(&Kind::One(&5)), g(&Ok(6))); }
+-- prints
+5 6
+== without the feature the patterns for empty types behind references are needed
+enum Void {} enum Kind<'a, T> { One(&'a u8), Two(T) }
+fn f(k: &Kind<'_, Void>) -> u8 { match k { Kind::One(n) => **n } }
+fn main() { println!("{}", f(&Kind::One(&5))); }
+-- error
+2:40 non-exhaustive patterns: `&Kind::Two(_)` not covered

@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::super::scope::{Space, TypeName};
 use super::super::{Sema, TraitId};
 use super::defs::*;
 use super::infer::Infer;
@@ -165,18 +166,16 @@ impl<'a> Lower<'a> {
         Ok(ty)
     }
 
-    /// The type of trait objects with these bounds. Auto traits are not a part of it, unless
-    /// there is no other trait.
-    // TODO: `dyn A` and `dyn A + Send` are different types.
+    /// The type of trait objects with these bounds.
     fn dyn_ty(&mut self, bounds: &[Bound], span: Span) -> Res<TyKind> {
-        let (mut principal, mut auto) = (None, None);
+        let (mut principal, mut autos) = (None, Vec::new());
         for bound in bounds {
             let at = match bound {
                 Bound::Fn(f) => f.span,
                 Bound::Trait(t) => {
                     let id = self.trait_id(&t.path, t.span)?;
                     if self.sema.traits[id.0 as usize].decl.is_auto {
-                        auto.get_or_insert(bound);
+                        autos.push(id);
                         continue;
                     }
                     t.span
@@ -191,7 +190,7 @@ impl<'a> Lower<'a> {
                 return self.err(at, String::from(msg));
             }
         }
-        let (principal, mut assocs) = match principal.or(auto) {
+        let (principal, mut assocs) = match principal {
             Some(Bound::Fn(fb)) => {
                 let params = self.list(&fb.params)?;
                 let ret = self.ret(fb.ret.as_deref())?;
@@ -202,7 +201,13 @@ impl<'a> Lower<'a> {
         };
         let tys = &self.sema.tys;
         assocs.sort_by(|a, b| tys.name(a.0).cmp(tys.name(b.0)));
-        Ok(TyKind::Dyn(Rc::new(DynTy { principal, assocs })))
+        autos.sort_unstable_by_key(|t| t.0);
+        autos.dedup();
+        Ok(TyKind::Dyn(Rc::new(DynTy {
+            principal,
+            assocs,
+            autos,
+        })))
     }
 
     /// The principal trait of a trait object, and the associated types that it fixes.
@@ -235,11 +240,19 @@ impl<'a> Lower<'a> {
     }
 
     pub fn trait_id(&self, path: &[String], span: Span) -> Res<TraitId> {
-        match self.sema.resolve_trait_path(path, self.scope.mod_id) {
-            Some(t) => Ok(t),
+        let shown = || path.join("::");
+        match self.sema.meaning(path, self.scope.mod_id, span)? {
+            Some(TypeName::Trait(t)) => Ok(t),
+            Some(other) => {
+                let kind = other.kind(self.sema);
+                self.err(
+                    span,
+                    alloc::format!("expected trait, found {kind} `{}`", shown()),
+                )
+            }
             None => self.err(
                 span,
-                alloc::format!("cannot find trait `{}` in this scope", path.join("::")),
+                alloc::format!("cannot find trait `{}` in this scope", shown()),
             ),
         }
     }
@@ -267,6 +280,7 @@ impl<'a> Lower<'a> {
         for (i, gp) in params.iter().enumerate() {
             let arg = match (gp, given.get(i)) {
                 (GenericParam::Type(_), None) if all_open => Arg::Ty(self.hole()?),
+                (GenericParam::Const(_), None) if all_open => Arg::Const(self.const_hole()?),
                 (GenericParam::Type(_), Some(GenericArg::Type(te))) => Arg::Ty(self.ty(te)?),
                 (GenericParam::Const(p), Some(ga)) => {
                     let ty = self.const_param_ty(p, &scope)?;
@@ -284,10 +298,7 @@ impl<'a> Lower<'a> {
                     self.sema.tys.subst_args(&[Arg::Const(c)], &args)[0]
                 }
                 (GenericParam::Type(_), _) => Arg::Ty(self.hole()?),
-                (GenericParam::Const(_), None) => match &mut self.holes {
-                    Some(infer) => Arg::Const(infer.fresh_const()),
-                    None => return self.missing_generics(),
-                },
+                (GenericParam::Const(_), None) => Arg::Const(self.const_hole()?),
             };
             args.push(arg);
         }
@@ -297,6 +308,13 @@ impl<'a> Lower<'a> {
     fn hole(&mut self) -> Res<Ty> {
         match &mut self.holes {
             Some(infer) => Ok(infer.fresh(&mut self.sema.tys)),
+            None => self.missing_generics(),
+        }
+    }
+
+    fn const_hole(&mut self) -> Res<Const> {
+        match &mut self.holes {
+            Some(infer) => Ok(infer.fresh_const()),
             None => self.missing_generics(),
         }
     }
@@ -392,28 +410,44 @@ impl<'a> Lower<'a> {
         {
             return self.assoc_ty(&TypeExpr::ident(&owner[0], span), last, args, span);
         }
-        if args.is_empty()
-            && let Some(id) = self.sema.resolve_type_path(segs, mod_id, None)
-        {
-            return Ok(self.sema.ty_of(id));
-        }
-        if let Some(gid) = self.sema.resolve_generic_type_path(segs, mod_id) {
-            return self.nominal(gid, args);
-        }
-        if self.sema.resolve_trait_path(segs, mod_id).is_some() {
-            let bound = Bound::Trait(TraitBound {
-                path: segs.to_vec(),
-                args: args.to_vec(),
-                assocs: Vec::new(),
-                span,
-            });
-            let kind = self.dyn_ty(&[bound], span)?;
-            return Ok(self.sema.tys.mk(kind));
-        }
-        self.err(
-            span,
-            alloc::format!("cannot find type `{}` in this scope", segs.join("::")),
-        )
+        let found = self.sema.meaning::<TypeName>(segs, mod_id, span)?;
+        // A module can have the name of a primitive type.
+        let primitive = match (found, segs) {
+            (Some(TypeName::Module(_)), [name]) => TypeName::primitive(name),
+            _ => None,
+        };
+        let what = match primitive.or(found) {
+            Some(TypeName::Adt(AdtId::Generic(gid)) | TypeName::Alias(gid)) => {
+                return self.nominal(gid, args);
+            }
+            Some(TypeName::Adt(AdtId::Plain(id)) | TypeName::Primitive(id)) => {
+                if !args.is_empty() {
+                    let msg = "the type takes 0 generic arguments but some were supplied";
+                    return self.err(span, String::from(msg));
+                }
+                return Ok(self.sema.ty_of(id));
+            }
+            Some(TypeName::Trait(_)) => {
+                let bound = Bound::Trait(TraitBound {
+                    path: segs.to_vec(),
+                    args: args.to_vec(),
+                    assocs: Vec::new(),
+                    span,
+                });
+                let kind = self.dyn_ty(&[bound], span)?;
+                return Ok(self.sema.tys.mk(kind));
+            }
+            Some(TypeName::Module(_)) => "expected type, found module",
+            Some(TypeName::Variant(..)) => "expected type, found variant",
+            None => {
+                let path = segs.join("::");
+                return self.err(
+                    span,
+                    alloc::format!("cannot find type `{path}` in this scope"),
+                );
+            }
+        };
+        self.err(span, alloc::format!("{what} `{}`", segs.join("::")))
     }
 
     /// The generic struct, enum, union, or alias `gid` with the arguments `given`.

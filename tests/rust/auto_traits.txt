@@ -1,0 +1,88 @@
+== the auto traits of a type are those of its parts
+use std::{cell::Cell, marker::PhantomData, panic::{RefUnwindSafe, UnwindSafe}, rc::Rc, sync::{Arc, Mutex}};
+struct P<T: ?Sized>(PhantomData<T>); trait No { const SEND: u8 = 0; const SYNC: u8 = 0; const UNPIN: u8 = 0; const UNWIND: u8 = 0; } impl<T: ?Sized> No for P<T> {}
+impl<T: ?Sized + Send> P<T> { const SEND: u8 = 1; } impl<T: ?Sized + Sync> P<T> { const SYNC: u8 = 1; } impl<T: ?Sized + Unpin> P<T> { const UNPIN: u8 = 1; } impl<T: ?Sized + UnwindSafe + RefUnwindSafe> P<T> { const UNWIND: u8 = 1; }
+macro_rules! t { ($($t:ty),* $(,)?) => { $( println!("{}{}{}{} {}", <P<$t>>::SEND, <P<$t>>::SYNC, <P<$t>>::UNPIN, <P<$t>>::UNWIND, stringify!($t)); )* }; }
+struct Raw(*const u8); struct Own(*const u8, u8); unsafe impl Send for Own {} struct List { next: Option<Box<List>>, v: Vec<List>, c: Cell<u8> } enum E<T> { A(T), B(PhantomData<fn() -> T>) } union U { a: u8, b: *mut u8 } struct Pinned(std::marker::PhantomPinned);
+fn main() { t!(u8, str, &'static u8, &'static Cell<u8>, &'static mut Cell<u8>, *const u8, Rc<u8>, Arc<u8>, Arc<Cell<u8>>, Arc<Mutex<Cell<u8>>>, (u8, Rc<u8>), [Cell<u8>; 2], Raw, Own, List, E<u8>, E<Rc<u8>>, U, Pinned, Box<Pinned>, Vec<Pinned>, Box<dyn Fn()>, Box<dyn Fn() + Send>, dyn Send + Sync, fn(Rc<u8>)); }
+-- prints
+1111 u8
+1111 str
+1111 &'static u8
+0010 &'static Cell<u8>
+1010 &'static mut Cell<u8>
+0011 *const u8
+0011 Rc<u8>
+1111 Arc<u8>
+0010 Arc<Cell<u8>>
+1111 Arc<Mutex<Cell<u8>>>
+0011 (u8, Rc<u8>)
+1010 [Cell<u8>; 2]
+0011 Raw
+1011 Own
+1010 List
+1111 E<u8>
+0011 E<Rc<u8>>
+0011 U
+1101 Pinned
+1111 Box<Pinned>
+1101 Vec<Pinned>
+0010 Box<dyn Fn()>
+1010 Box<dyn Fn() + Send>
+1100 dyn Send + Sync
+1111 fn(Rc<u8>)
+== the auto traits of a closure follow from its captures, which the end of the body tells
+use std::{cell::Cell, marker::PhantomData, rc::Rc}; trait No { fn send(&self) -> bool { false } } struct W<'a, T>(&'a T); impl<T> No for W<'_, T> {} impl<T: Send> W<'_, T> { fn send(&self) -> bool { true } }
+fn plain(n: u8) -> impl Fn() -> u8 { move || n } fn shared(n: Rc<u8>) -> impl Fn() -> u8 { move || *n } async fn later(n: u8) -> u8 { n } struct Q<T>(PhantomData<T>);
+fn main() {
+    let (n, r, c, mut m) = (1u8, Rc::new(2u8), Cell::new(3u8), 4u8);
+    let (a, b, d, e) = (|| n, || *r, || c.get(), || { m += 1; }); println!("{} {} {} {}", W(&a).send(), W(&b).send(), W(&d).send(), W(&e).send());
+    println!("{} {} {} {} {}", W(&plain(1)).send(), W(&shared(Rc::new(1))).send(), W(&later(1)).send(), W(&Q(PhantomData::<*const u8>)).send(), W(&main).send());
+}
+-- error
+5:111 `Rc<u8>` cannot be shared between threads safely
+== auto traits of the program and negative impls
+#![feature(auto_traits, negative_impls)]
+auto trait Plain {} impl !Plain for String {} impl<T: Plain> Plain for Vec<T> {} struct S { a: u8, b: Option<String> } impl Plain for S {}
+trait No { const V: bool = false; } struct P<T: ?Sized>(std::marker::PhantomData<T>); impl<T: ?Sized> No for P<T> {} impl<T: ?Sized + Plain> P<T> { const V: bool = true; }
+fn main() { println!("{} {} {} {} {} {}", <P<u8>>::V, <P<(u8, String)>>::V, <P<Vec<u8>>>::V, <P<Vec<String>>>::V, <P<S>>::V, <P<Box<dyn Fn()>>>::V); }
+-- prints
+true false true false true false
+== a value that a thread cannot take
+use std::rc::Rc;
+fn main() { let r = Rc::new(1); std::thread::spawn(move || println!("{r}")).join().unwrap(); }
+-- error
+2:52 `Rc<i32>` cannot be sent between threads safely
+== a raw pointer inside a value that a thread takes
+struct S { p: *mut u8, n: u8 } fn f<T: Send>(_: T) {}
+fn main() { f(vec![S { p: std::ptr::null_mut(), n: 1 }]); }
+-- error
+2:15 `*mut u8` cannot be sent between threads safely
+== a static that threads cannot share
+use std::cell::Cell;
+static A: Cell<u8> = Cell::new(1);
+fn main() { A.set(2); }
+-- error
+2:11 `Cell<u8>` cannot be shared between threads safely
+== a closure is copied if its captures are
+fn twice<F: Fn() -> usize + Copy>(f: F) -> usize { let g = f; f() + g() }
+fn main() { let (n, s) = (3usize, String::from("abc")); let f = || s.len() + n; println!("{} {}", twice(f), twice(move || n)); }
+-- prints
+12 6
+== a closure that owns a string is not copied
+fn twice<F: Fn() -> usize + Copy>(f: F) -> usize { f() }
+fn main() { let s = String::from("abc"); println!("{}", twice(move || s.len())); }
+-- error
+2:63 the trait bound `String: Copy` is not satisfied in `{closure@/private/tmp/claude-501/s/036072799180/scratchpad/ce/t/gen.rs:2:63: 2:70}`
+== the message of a trait
+#[diagnostic::on_unimplemented(message = "`{Self}` has no shape for `{T}`", label = "x")]
+trait Shape<T> {} fn f<X: Shape<u8>>(_: X) {}
+fn main() { f(vec![1i32]); }
+-- error
+3:15 `Vec<i32>` has no shape for `u8`
+== the auto traits of opaque types are those of the types that they hide
+use std::{marker::PhantomData, rc::Rc}; trait No { fn send(&self) -> bool { false } } struct W<'a, T>(&'a T); impl<T> No for W<'_, T> {} impl<T: Send> W<'_, T> { fn send(&self) -> bool { true } }
+fn plain(n: u8) -> impl Fn() -> u8 { move || n } fn shared(n: Rc<u8>) -> impl Fn() -> u8 { move || *n } async fn later(n: u8) -> u8 { n } async fn hidden(n: Rc<u8>) -> u8 { *n } struct Q<T>(PhantomData<T>);
+fn main() { println!("{} {} {} {} {} {}", W(&plain(1)).send(), W(&shared(Rc::new(1))).send(), W(&later(1)).send(), W(&hidden(Rc::new(1))).send(), W(&Q(PhantomData::<*const u8>)).send(), W(&main).send()); }
+-- prints
+true false true false false true

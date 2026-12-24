@@ -1,10 +1,7 @@
 //! Monomorphized generics, const generics, closures, RPIT, and cross-target
 //! generic codegen tests.
 
-use crate::rust::{CompileOptions, compile_source_with_options};
-use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
-
-use super::{expect_compile_err, format_errors, run_rust_both, with_large_stack};
+use super::*;
 
 #[test]
 fn generic_functions_inference_turbofish_and_fn_ptrs() {
@@ -30,7 +27,8 @@ fn countdown<T>(n: i32, acc: i32, tag: T) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let a = identity(10);
     let b = identity::<i64>(20) as i32;
     let (s1, s2) = swap_pair::<_, i64>(3i32, 4);
@@ -107,7 +105,8 @@ impl Acc {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let p1 = Pair::new(10i32, 20i64);
     let p2 = Pair::<i32, i64>::from_swapped(5, 7);
     let p3 = Pair { first: 100, ..p1 };
@@ -203,7 +202,8 @@ fn eval_msg<T>(m: Msg<T>, f: impl Fn(T, T) -> i32) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let a = unwrap_or(Some(15), 0);
     let b = unwrap_or(Option::<i32>::None, 7);
     let o_ref = Some(6);
@@ -231,7 +231,8 @@ fn bad(o: Option<i32>) -> i32 {
         Option::Some(v) => v,
     }
 }
-fn main() -> i32 { bad(Option::Some(1)) }
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 { bad(Option::Some(1)) }
 "#,
         "Option<i32>::None",
     );
@@ -283,7 +284,8 @@ struct Pad<const N: usize = 6> {
     buf: [u8; N],
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let mut v: FixedVec<i32, 4> = FixedVec::new(0);
     v.push(10);
     v.push(20);
@@ -311,7 +313,8 @@ struct Handler {
     cb: fn(i32) -> i32,
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let inline_res = (|x: i32| x + 1)(41);
     let zero_arg = || 7i32;
     let fp: fn(i32) -> i32 = |x| x * 3;
@@ -351,7 +354,8 @@ fn call_by_mut<F: FnMut(i32)>(f: &mut F, x: i32) {
     f(x);
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Immutable by-ref capture.
     let offset = 10;
     let add_off = |x: i32| x + offset;
@@ -440,7 +444,8 @@ fn for_each<T>(xs: &[T], mut f: impl FnMut(T)) {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let offset = 3;
     let a = Option::Some(10)
         .map(|v| v * 2 + offset)
@@ -493,7 +498,8 @@ impl Scale {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let direct = make_adder(5)(37);
     let add10 = make_adder(10);
     let stored = add10(2);
@@ -579,7 +585,8 @@ fn call_rpit_from_generic<T>(x: i32, _tag: T) -> i32 {
     f(x)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Non-capturing ZST closure via RPIT and generic parameter.
     let z = apply_generic(4, make_zst_closure()) + call_rpit_from_generic(5, true);
 
@@ -649,31 +656,19 @@ pub extern "C" fn compute(n: i32) -> i32 {
     Option::Some(n).map(|v| v + bias).unwrap_or(0)
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     compute(18)
 }
 "#;
-    with_large_stack(move || {
-        for target in [
+    compile_for(
+        &[
             Target::LinuxX64,
             Target::LinuxAarch64,
             Target::MacOSAarch64,
             Target::WindowsX64,
             Target::WindowsAarch64,
-        ] {
-            let opts = CompileOptions::default().with_target(target);
-            let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
-                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
-            });
-            let mut nopts = NativeOptions::new().with_optimize();
-            nopts.output_kind = OutputKind::Relocatable;
-            nopts.verify_ssa = true;
-            let obj = emit_native_with_options(&prog, target, nopts)
-                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
-            assert!(
-                obj.starts_with(b"\x7fELF"),
-                "expected ELF relocatable object for {target:?}"
-            );
-        }
-    });
+        ],
+        src,
+    );
 }

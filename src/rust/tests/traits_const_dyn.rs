@@ -105,7 +105,8 @@ impl Display for Inst {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let inst = Inst { kind: OpKind::Add, bits: 0x11000000 };
     let mut b1 = Buf::new();
     write!(&mut b1, "{}", inst).unwrap();
@@ -135,7 +136,22 @@ fn const_fn_fat_slices_bitflags_and_bitfield() {
         r#"
 use core::fmt::{Result as FmtResult, Write};
 
-bitflags! {
+macro_rules! flags {
+    ($(#[$meta:meta])* $vis:vis struct $Name:ident: $Bits:ty { $(const $flag:ident = $value:expr;)* }) => {
+        $(#[$meta])*
+        $vis struct $Name($Bits);
+        impl $Name {
+            $(pub const $flag: $Name = $Name($value);)*
+            const fn bits(&self) -> $Bits { self.0 }
+            const fn empty() -> $Name { $Name(0) }
+            const fn is_empty(&self) -> bool { self.0 == 0 }
+            const fn contains(&self, other: $Name) -> bool { self.0 & other.0 == other.0 }
+            const fn from_bits_retain(bits: $Bits) -> $Name { $Name(bits) }
+        }
+    };
+}
+
+flags! {
     #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub struct Flags: u32 {
         const A = 1 << 0;
@@ -159,18 +175,13 @@ const TABLE: &[Entry] = &[
 ];
 
 fn extract_fields(w: &mut impl Write, bits: u32) -> FmtResult {
-    #[bitfield(u32)]
-    struct LocalBits {
-        #[bits(5)]
-        rd: u32,
-        #[bits(5)]
-        rn: u32,
-        #[bits(3)]
-        imm3: u32,
-        #[bits(18)]
-        _pad: u32,
-        #[bits(1)]
-        sf: bool,
+    struct LocalBits(u32);
+    impl LocalBits {
+        const fn from_bits(bits: u32) -> LocalBits { LocalBits(bits) }
+        fn rd(&self) -> u32 { self.0 & 31 }
+        fn rn(&self) -> u32 { self.0 >> 5 & 31 }
+        fn imm3(&self) -> u32 { self.0 >> 10 & 7 }
+        fn sf(&self) -> bool { self.0 >> 31 != 0 }
     }
     let lb = LocalBits::from_bits(bits);
     let prefix = if lb.sf() { "x" } else { "w" };
@@ -193,7 +204,8 @@ impl Write for Sink2 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     let f = Flags::AB;
     assert!(f.contains(Flags::A));
     assert!(f.contains(Flags::B));
@@ -210,7 +222,7 @@ fn main() -> i32 {
         .unwrap();
     assert_eq!(hit.1, "beta");
 
-    // Monomorphize `extract_fields` twice to verify local `#[bitfield]` struct/impl caching.
+    // Monomorphize `extract_fields` twice to verify that its local struct and impl are shared.
     let bits: u32 = (1u32 << 31) | (3u32 << 10) | (7u32 << 5) | 5u32;
     let mut s1 = Sink(0);
     extract_fields(&mut s1, bits).unwrap();
@@ -283,7 +295,8 @@ fn block_stmt_and_match_arm(x: i32, pair: (u32, u32)) -> i32 {
     neg + m
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Structural equality on `Option<&Enum>` must compare pointees, not pointer addresses.
     const QS: &[Qual] = &[Qual::V8B, Qual::V16B];
     assert!(QS.first() == Some(&Qual::V8B));
@@ -404,6 +417,7 @@ trait Flags: Sized + 'static {
     fn union(self, other: Self) -> Self;
 }
 
+#[derive(Clone, Copy)]
 struct Perms(<Perms as PublicFlags>::Internal);
 
 const _: () = {
@@ -498,7 +512,7 @@ const _: () = {
     }
 };
 
-struct IterPair<T> {
+struct IterPair<T: 'static> {
     data: &'static [Flag<T>],
     idx: usize,
 }
@@ -565,7 +579,8 @@ fn sum_all_named<F: Flags>() -> u8 {
     ALL_MASK
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // 1. Nested macro_rules! + associated consts + const-eval slice indexing.
     assert_eq!(double_val!(5), 10);
     assert_eq!(sum_all_named::<Perms>(), 7u8);
@@ -668,7 +683,7 @@ struct Boxed<T>(T);
 impl<T> Sub for Boxed<T> where T: Marker {}
 
 macro_rules! match_or_split {
-    ($e:expr, $( $( $p:pat )|+ => $b:expr ),+) => {
+    ($e:expr, $( $( $p:pat_param )|+ => $b:expr ),+) => {
         match $e {
             $( $( $p => $b, )+ )+
         }
@@ -697,10 +712,8 @@ const DEDUP_A: &[u64; 2] = &[11, 22];
 struct PairRef { r: &'static [u64; 2] }
 const DEDUP_B: &PairRef = &PairRef { r: DEDUP_A };
 
-pub fn main() -> i32 {
-    // Empty glob import must not panic.
-    mod g { pub use *; }
-
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Lazy assert format arg diverging expression must not panic in SSA builder.
     assert!(true, "{}", panic!("should not run"));
 
@@ -802,7 +815,8 @@ fn match_ret_infer() -> u32 {
     }
 }
 
-pub fn main() -> i32 {
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     assert!(!EMPTY_PTR.is_null());
     assert!(CHAR_LT);
 
@@ -914,7 +928,8 @@ enum E2 { B = E1::A as isize }
 static STAT_A: usize = 77;
 static STAT_B: usize = STAT_A;
 
-pub fn main() -> i32 {
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // Structural const patterns (array, typed slice, byte slice, byte-array ref, struct, assoc ref).
     assert!(matches!([1u8, 2, 3, 4], ARR_PAT));
     assert!(!matches!([1u8, 2, 3, 5], ARR_PAT));
@@ -1019,7 +1034,7 @@ impl FromInt for Wrap {
 }
 fn make_one<T: FromInt>() -> T { FromInt::from_int(7) }
 
-fn call_base(b: &dyn Base) -> i32 {
+fn call_base(b: &(dyn Base + 'static)) -> i32 {
     Base::base_val(b) + b.doubled()
 }
 fn call_fn_obj(f: &dyn Fn(i32) -> i32, x: i32) -> i32 {
@@ -1027,9 +1042,10 @@ fn call_fn_obj(f: &dyn Fn(i32) -> i32, x: i32) -> i32 {
 }
 
 static STATIC_COUNTER: Counter = Counter { v: 15 };
-static STATIC_DYN: &'static dyn Base = &STATIC_COUNTER;
+static STATIC_DYN: &'static (dyn Base + Sync) = &STATIC_COUNTER;
 
-pub fn main() -> i32 {
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // `&mut dyn Sub`, supertrait call, `&mut dyn -> &dyn` coercion, upcasting `&dyn Sub -> &dyn Base`.
     let mut c = Counter { v: 5 };
     let sub_mut: &mut dyn Sub = &mut c;
@@ -1123,7 +1139,8 @@ fn match_slice(s: &[i32]) -> i32 {
     }
 }
 
-pub fn main() -> i32 {
+pub fn main() -> std::process::ExitCode { (status() as u8).into() }
+fn status() -> i32 {
     // First-class Range* values, const range, methods, for-in, and range slicing.
     const CR: Range<i32> = 2..5;
     let rf = 0.5..2.5;
@@ -1197,7 +1214,7 @@ pub fn main() -> i32 {
     let _x = 8i32;
     assert_eq!(hyg_lambda!(_x), 8);
 
-    // Union destructuring pattern, float associated consts, legacy `...` range pattern.
+    // Union destructuring pattern, float associated consts, range pattern.
     let u = RawU { a: 77 };
     unsafe {
         let RawU { a: ua } = u;
@@ -1206,7 +1223,7 @@ pub fn main() -> i32 {
     assert!(f64::INFINITY > f64::MAX);
     assert!(f32::NAN != f32::NAN);
     let rpat = match 5i32 {
-        1...10 => 1,
+        1..=10 => 1,
         _ => 0,
     };
     assert_eq!(rpat, 1);

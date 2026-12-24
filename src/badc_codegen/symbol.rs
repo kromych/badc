@@ -1,13 +1,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// The part of a declaration's type that the `i64` type tag does not
-/// carry: the typedef it was spelled through, and the `const` /
-/// `restrict` qualifiers. DWARF describes each with its own DIE
+/// The typedef and explicit `const` / `restrict` qualifiers as written
+/// in the declaration, before resolving the typedef and its qualifiers.
+/// DWARF describes each with its own DIE
 /// (DWARF 4 5.2, 5.3), so the debug-info writers read this to name a
 /// type the way the source did instead of naming the type it resolves
 /// to, as the Zig translation of a header does. `volatile` is absent
-/// because the tag already records it (`types::VOL_LVL_MASK`).
+/// because the tag already records it at each derivation level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeclSpelling {
     /// Index in the unit's symbol table of the typedef the base type

@@ -70,11 +70,10 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
     }
 }
 use crate::badc_codegen::types::{
-    CONST_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty, integer_promote,
-    is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty, long_double_ty,
-    narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty, remove_ptr_level,
-    segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth, unqualified_version_ty,
+    CONST_BIT, add_ptr_level, fp_result_ty, integer_promote, is_bool_ty, is_float_ty,
+    is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty,
+    is_vector_ty, is_void_ptr_ty, is_void_ty, long_double_ty, narrow_const_int,
+    object_segment_bits, remove_ptr_level, segment_of_ty, struct_id_of, struct_ptr_depth,
     unsigned_ty, void_ty,
 };
 
@@ -934,7 +933,7 @@ impl Compiler {
     ) -> Result<(), C5Error> {
         // C99 6.5.4p5: a cast to a qualified type is one to its
         // unqualified version.
-        let t = strip_object_const(type_name.ty);
+        let t = self.quals.strip_object_const(type_name.ty);
         let at = self.site();
         self.expr_or_void(Token::Inc as i64)?;
         let from_ty = self.ty;
@@ -1072,7 +1071,7 @@ impl Compiler {
             self.retag_expr_fn_depth(|_| 0);
         } else {
             if is_pointer_ty(self.ty) {
-                self.ty = pointee_ty(self.ty);
+                self.ty = self.quals.pointee_ty(self.ty);
             } else {
                 return Err(self.compile_err(Code::INVALID_OPERANDS, "bad dereference"));
             }
@@ -1319,7 +1318,7 @@ impl Compiler {
         to: i64,
         from: i64,
     ) -> Option<crate::badc_codegen::types::StructField> {
-        let unqualified = crate::badc_codegen::types::unqualified_object_ty;
+        let unqualified = |t| self.quals.unqualified_object_ty(t);
         let u = self.structs.get(struct_id_of(to)).filter(|u| u.is_union)?;
         let plain =
             |f: &&crate::badc_codegen::types::StructField| f.array_size == 0 && f.bit_width == 0;
@@ -1337,11 +1336,8 @@ impl Compiler {
     /// and a cast between a vector and a vector or an integer (not `_Bool`)
     /// of the same size, and no other.
     pub(super) fn check_cast(&self, to: i64, from: i64) -> Result<(), C5Error> {
-        let bare = |ty: i64| {
-            crate::badc_codegen::types::sign_blind(
-                crate::badc_codegen::types::unqualified_object_ty(ty),
-            )
-        };
+        let bare =
+            |ty: i64| crate::badc_codegen::types::sign_blind(self.quals.unqualified_object_ty(ty));
         let vector = |ty: i64| is_vector_ty(&self.structs, ty);
         let lane_bits = |ty: i64| {
             vector(ty)
@@ -1364,8 +1360,8 @@ impl Compiler {
         if fits {
             return Ok(());
         }
-        let from = format_type(from, &self.structs);
-        let to = format_type(to, &self.structs);
+        let from = self.quals.format_type(from, &self.structs);
+        let to = self.quals.format_type(to, &self.structs);
         Err(self.compile_err(
             Code::INVALID_OPERANDS,
             format!("invalid cast from `{from}` to `{to}`"),

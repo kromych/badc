@@ -119,7 +119,7 @@ impl<'a> Walker<'a> {
             }
         }
         let seg = self.access_seg(id, ty)?;
-        let vol = is_volatile_object_ty(ty);
+        let vol = self.quals.is_volatile_object_ty(ty);
         if class == Token::Loc as i64 {
             // A frame slot has no named address space; the parser
             // rejects such declarations.

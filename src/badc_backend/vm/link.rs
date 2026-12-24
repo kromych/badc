@@ -897,6 +897,7 @@ pub(super) fn link_with_debug(units: Vec<VmUnit>, collect_debug: bool) -> Result
             }
             dbg.units.push(super::debug::DebugUnit {
                 structs: core::mem::take(&mut u.program.structs),
+                quals: core::mem::take(&mut u.program.quals),
                 enums: core::mem::take(&mut u.program.enums),
                 typedefs,
             });

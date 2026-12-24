@@ -524,6 +524,7 @@ pub struct Program {
     /// The DWARF emitter walks member offsets and bitfield layouts
     /// to produce `DW_TAG_structure_type` and `DW_TAG_union_type` DIEs.
     pub structs: Vec<crate::badc_codegen::types::StructDef>,
+    pub(crate) quals: crate::badc_codegen::types::QualifierTable,
     /// The file-scope typedef names and the layouts of the types they name.
     pub typedefs: Vec<TypedefLayout>,
     /// Each file-scope function, extern object, and named record's member
@@ -1099,6 +1100,7 @@ impl DataOffsets for Program {
             debug_names: _,
             variables: _, // frame-relative slots
             structs: _,
+            quals: _,
             typedefs: _,
             prototypes: _,
             zig_translation: _,
@@ -1332,6 +1334,7 @@ mod data_offset_tests {
             debug_names: BTreeMap::new(),
             variables: Vec::new(),
             structs: Vec::new(),
+            quals: Default::default(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
             zig_translation: String::new(),

@@ -10,7 +10,7 @@ use crate::badc_codegen::symbol::FnParams;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
 use crate::badc_codegen::types::{
-    is_struct_value_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
+    is_struct_value_ty, long_double_ty, plain_char_ty, unsigned_ty, void_ty,
 };
 
 impl Compiler {
@@ -155,7 +155,7 @@ impl Compiler {
                         None => self.prototype_base(&base),
                     };
                     ty = Some(if pointee_const {
-                        pointer_to_const(t)
+                        self.quals.pointer_to_const(t)
                     } else {
                         self.ptr_level(t)
                     });

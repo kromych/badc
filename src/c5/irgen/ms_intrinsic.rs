@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use super::access::{load_kind_for, load_kind_for_width, store_kind_for};
 use super::*;
 use crate::badc_codegen::ir::{AsmBlock, AsmConstraint, AsmOperand, BitCountOp};
-use crate::badc_codegen::types::pointee_ty;
+use crate::badc_codegen::types::remove_ptr_level;
 use crate::c5::ms_intrinsic::{BitModify, Op};
 
 fn asm_operand(constraint: AsmConstraint, is_output: bool, width: u8) -> AsmOperand {
@@ -247,7 +247,7 @@ impl<'a> Walker<'a> {
             Op::Shift128 { left } => shift128(b, v[0], v[1], v[2], left),
             Op::VolatileLoad => b.load_vol(v[0], load_kind_for(ty, target), true),
             Op::VolatileStore => {
-                let kind = store_kind_for(pointee_ty(arg_tys[0]), target);
+                let kind = store_kind_for(remove_ptr_level(arg_tys[0]), target);
                 b.store_vol(v[0], v[1], kind, true);
                 b.imm(0)
             }

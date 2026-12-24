@@ -3,10 +3,9 @@
 use alloc::format;
 
 use super::{
-    C5Error, CONST_BIT, Category, Code, Compiler, Token, apply_qual_bits, format_type, is_bool_ty,
-    is_const_object_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty,
-    is_vector_ty, object_segment_bits, pointee_ty, remove_ptr_level, segment_of_ty, struct_id_of,
-    struct_ptr_depth,
+    C5Error, CONST_BIT, Category, Code, Compiler, Token, is_bool_ty, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_vector_ty, object_segment_bits, remove_ptr_level,
+    segment_of_ty, struct_id_of, struct_ptr_depth,
 };
 
 /// What a subscript's index parse hands back: the pointer and index
@@ -128,7 +127,7 @@ impl Compiler {
         // C99 6.5.2.1p1: one operand is a pointer to an object type. A
         // function designator decays to a pointer to a function.
         if !is_pointer_ty(lhs_ty) {
-            let ty = format_type(lhs_ty, &self.structs);
+            let ty = self.quals.format_type(lhs_ty, &self.structs);
             return Err(self.subscripted_value_err(ty, "not a pointer or an array"));
         }
         if let Some((f, _)) = array_ast
@@ -144,7 +143,7 @@ impl Compiler {
             } else {
                 "a pointer to an incomplete type"
             };
-            let ty = format_type(lhs_ty, &self.structs);
+            let ty = self.quals.format_type(lhs_ty, &self.structs);
             return Err(self.subscripted_value_err(ty, what));
         }
         self.require_category(
@@ -204,7 +203,7 @@ impl Compiler {
                 idx_ast
             };
             self.ast_binop(crate::badc_codegen::ir::BinOp::Add);
-            self.ty = pointee_ty(lhs_ty);
+            self.ty = self.quals.pointee_ty(lhs_ty);
             // A struct element is its address: no load.
             let elem_is_struct_value = is_struct_value_ty(self.ty);
             if !elem_is_struct_value {
@@ -231,7 +230,7 @@ impl Compiler {
             }
         }
         if let (Some(r), Some(subscript), Some(index)) = (object_ref, self.ast_acc, idx_ast) {
-            let elem_ty = pointee_ty(lhs_ty);
+            let elem_ty = self.quals.pointee_ty(lhs_ty);
             self.sanitize_subscript(r, (subscript, index), (idx_ty, elem_ty), stride, begin);
         }
         // `a[i]` is `*(a + i)`: it designates an element of the object
@@ -375,10 +374,14 @@ impl Compiler {
         // A named address space is likewise a property of the object, so
         // a member of a segment-qualified struct is reached through the
         // same segment.
-        let obj_ty = if is_dot { lhs_ty } else { pointee_ty(lhs_ty) };
+        let obj_ty = if is_dot {
+            lhs_ty
+        } else {
+            self.quals.pointee_ty(lhs_ty)
+        };
         // C11 6.5.2.3p5: a member of an atomic structure or union is not
         // accessed atomically, which is undefined; refused.
-        if crate::badc_codegen::types::is_atomic_object_ty(obj_ty) {
+        if self.quals.is_atomic_object_ty(obj_ty) {
             return Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 "accessing a member of an atomic structure or union",
@@ -391,12 +394,14 @@ impl Compiler {
                 "segment-qualified member of a segment-qualified object",
             ));
         }
-        let obj_const = if is_const_object_ty(obj_ty) {
+        let obj_const = if self.quals.is_const_object_ty(obj_ty) {
             CONST_BIT
         } else {
             0
         };
-        let field_ty = apply_qual_bits(field.ty, obj_seg_bits | obj_const);
+        let field_ty = self
+            .quals
+            .apply_qual_bits(field.ty, obj_seg_bits | obj_const);
         self.ty = field_ty;
 
         if field.bit_width > 0 {

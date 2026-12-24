@@ -276,6 +276,7 @@ impl FunctionBodies for CBodies {
                 f,
                 &program.symbols,
                 &program.structs,
+                &program.quals,
                 target,
                 optimize,
                 jump_tables,

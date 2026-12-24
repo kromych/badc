@@ -874,6 +874,7 @@ impl RelocInfoUnit<'_> {
         let (program, build) = (self.program, self.build);
         let mut catalog = TypeCatalog::new(
             &program.structs,
+            &program.quals,
             &program.symbols,
             self.target,
             self.addr_width.bytes() as u8,
@@ -1399,11 +1400,14 @@ impl Spelled {
     /// `volatile` rides the type tag rather than [`DeclSpelling`], and its
     /// level at the object's depth answers the same base-vs-object
     /// question the two `const` carriers do (C99 6.7.5.1p1).
-    fn of(tag: i64, spelling: DeclSpelling, typedef: Option<u32>) -> Self {
-        use crate::badc_codegen::types::{
-            dwarf_segment_address_space, is_volatile_object_ty, is_volatile_ty,
-        };
-        let volatile_object = is_volatile_object_ty(tag);
+    fn of(
+        quals: &crate::badc_codegen::types::QualifierTable,
+        tag: i64,
+        spelling: DeclSpelling,
+        typedef: Option<u32>,
+    ) -> Self {
+        use crate::badc_codegen::types::{dwarf_segment_address_space, is_volatile_ty};
+        let volatile_object = quals.is_volatile_object_ty(tag);
         let volatile_base = is_volatile_ty(tag) && !volatile_object;
         let addr_space = if spelling.addr_space != 0 {
             Some((spelling.addr_space, spelling.addr_space_level))
@@ -1460,6 +1464,7 @@ impl DieBuf {
 /// Interned type DIEs for one compilation unit.
 struct TypeCatalog<'a> {
     structs: &'a [StructDef],
+    quals: &'a crate::badc_codegen::types::QualifierTable,
     symbols: &'a [crate::badc_codegen::symbol::Symbol],
     target: super::Target,
     addr_bytes: u8,
@@ -1473,12 +1478,14 @@ struct TypeCatalog<'a> {
 impl<'a> TypeCatalog<'a> {
     fn new(
         structs: &'a [StructDef],
+        quals: &'a crate::badc_codegen::types::QualifierTable,
         symbols: &'a [crate::badc_codegen::symbol::Symbol],
         target: super::Target,
         addr_bytes: u8,
     ) -> Self {
         TypeCatalog {
             structs,
+            quals,
             symbols,
             target,
             addr_bytes,
@@ -1650,7 +1657,12 @@ impl<'a> TypeCatalog<'a> {
             };
         }
         let key = decompose_pointer_chain(sym.type_)?;
-        let sp = Spelled::of(sym.type_, spelling, self.typedef_index(spelling));
+        let sp = Spelled::of(
+            self.quals,
+            sym.type_,
+            spelling,
+            self.typedef_index(spelling),
+        );
         self.spelled(key, sp)
     }
 
@@ -1683,7 +1695,7 @@ impl<'a> TypeCatalog<'a> {
         let Some(key) = decompose_pointer_chain(tag) else {
             return self.unspecified();
         };
-        let sp = Spelled::of(tag, spelling, self.typedef_index(spelling));
+        let sp = Spelled::of(self.quals, tag, spelling, self.typedef_index(spelling));
         self.of_key_spelled(key, sp)
     }
 
@@ -1867,7 +1879,7 @@ impl<'a> TypeCatalog<'a> {
         };
         let outer = Quals {
             constant: spelling.outer_const,
-            volatile: crate::badc_codegen::types::is_volatile_object_ty(tag),
+            volatile: self.quals.is_volatile_object_ty(tag),
             restrict: spelling.outer_restrict,
         };
         self.qualify(cur, outer)
@@ -2313,7 +2325,8 @@ mod address_width {
         let structs: [StructDef; 0] = [];
         let symbols: [crate::badc_codegen::symbol::Symbol; 0] = [];
         let addr_bytes = class.addr_size() as u8;
-        let mut catalog = TypeCatalog::new(&structs, &symbols, target, addr_bytes);
+        let quals = Default::default();
+        let mut catalog = TypeCatalog::new(&structs, &quals, &symbols, target, addr_bytes);
         let int_ptr = catalog.of_key_spelled(
             TypeKey::Scalar {
                 leaf: Ty::Int as i64,

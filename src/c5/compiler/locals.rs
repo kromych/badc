@@ -22,8 +22,8 @@ use super::initializer::{DataStore, DesignatorRule, InitTarget};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    apply_qual_bits, is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty,
-    is_struct_value_ty, is_vector_ty, remove_ptr_level, struct_id_of,
+    is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty, is_struct_value_ty,
+    is_vector_ty, remove_ptr_level, struct_id_of,
 };
 
 /// Alignment facts a block-scope declarator carries into its storage
@@ -458,8 +458,8 @@ impl Compiler {
             is_extern = true;
         }
         self.check_atomic_base(qual_bits, base)?;
-        let lbt = apply_qual_bits(base, qual_bits);
-        self.check_atomic_type(lbt)?;
+        let lbt = self.quals.apply_qual_bits(base, qual_bits);
+        self.record_atomic_type(lbt);
         self.adopt_base_addr_space(lbt);
         let base_spelling = self.take_base_spelling();
         let base_enum_tag = self.pending.base_enum_tag.take();
@@ -518,7 +518,7 @@ impl Compiler {
             let (mut ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;
             array_size = array_size_vla;
             if is_constexpr {
-                ty = crate::badc_codegen::types::add_object_const(ty);
+                ty = self.quals.add_object_const(ty);
             }
             if implicit_int {
                 let what = super::decl_base::ImplicitInt::Declarator(loc_idx);

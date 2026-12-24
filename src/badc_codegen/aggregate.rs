@@ -250,7 +250,7 @@ pub(crate) fn homogeneous_aggregate(
 /// Whether `ty` is an `_Atomic` type the macOS AArch64 classification takes
 /// as no homogeneous base.
 fn atomic_opaque(target: Target, ty: i64) -> bool {
-    target == Target::MacOSAarch64 && crate::badc_codegen::types::is_atomic_object_ty(ty)
+    target == Target::MacOSAarch64 && crate::badc_codegen::types::is_atomic_base_ty(ty)
 }
 
 /// The base type as its leaf kind and width, `None` before the first

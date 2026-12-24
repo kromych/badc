@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::{
     BuiltinCall, C5Error, Code, Compiler, FnType, LoadKind, Site, Token, Ty, is_float_ty,
-    is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty, pointee_ty,
+    is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
 };
 
 /// The declaration of a direct call's callee, read once before the
@@ -434,7 +434,7 @@ impl Compiler {
         }
         // TODO: an SVE value past the prototype, which AAPCS64 passes as
         // the address of a copy.
-        let t = crate::badc_codegen::types::format_type(self.ty, &self.structs);
+        let t = self.quals.format_type(self.ty, &self.structs);
         Err(self.compile_err(
             Code::INVALID_ARGUMENTS,
             format!(
@@ -474,7 +474,7 @@ impl Compiler {
         let untyped = self.last_emit_was_indirect_call();
         // A GNU `transparent_union` parameter accepts an argument compatible
         // with any member and takes it as that member.
-        let tu_member = Self::transparent_union_member(&self.structs, want, self.ty, zero);
+        let tu_member = self.transparent_union_member(want, self.ty, zero);
         // A `Token::Sys` prototype may spell `char *` for `void *` or another
         // pointee signedness, so only its qualifiers are compared (C17
         // 6.5.16.1p1).
@@ -493,15 +493,9 @@ impl Compiler {
         };
         if tu_member.is_none()
             && !fn_checked
-            && let Some(m) = Self::type_warning_with_flags(
-                &self.structs,
-                want,
-                self.ty,
-                zero,
-                untyped,
-                self.lax_vectors,
-            )
-            .filter(|m| !(callee.is_sys_call && sys_exempt.contains(&m.code)))
+            && let Some(m) = self
+                .type_warning_with_flags(want, self.ty, zero, untyped, self.lax_vectors)
+                .filter(|m| !(callee.is_sys_call && sys_exempt.contains(&m.code)))
         {
             let got = self.ty;
             let want_s = self.typed_text(want, &want_fn);
@@ -577,7 +571,7 @@ impl Compiler {
         let result_ty = if is_var_call {
             let vt = self.symbols[id_idx].type_;
             if self.symbols[id_idx].fn_ptr_indirection > 0 && is_pointer_ty(vt) {
-                pointee_ty(vt)
+                self.quals.pointee_ty(vt)
             } else {
                 Ty::Int as i64
             }
@@ -642,7 +636,7 @@ impl Compiler {
         // (`int (*)()` is `int`); a non-pointer callee calls as `int`.
         let callee_fp_ty = self.ty;
         let indirect_ret_ty = if is_pointer_ty(callee_fp_ty) {
-            pointee_ty(callee_fp_ty)
+            self.quals.pointee_ty(callee_fp_ty)
         } else {
             Ty::Int as i64
         };

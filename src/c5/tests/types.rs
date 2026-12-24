@@ -7329,3 +7329,93 @@ fn aarch64_targets_predefine_the_acle_macros() {
         "#ifdef __ARM_ARCH\n#error ARM\n#endif",
     );
 }
+
+/// C17 6.7.3 and 6.5.16.1: restrict qualifies the pointer it follows.
+/// Only the outermost qualification is lost on value conversion.
+#[test]
+fn pointer_qualifiers_preserve_nested_restrict() {
+    use super::Vm;
+    use crate::diag::Code;
+    let program = compile_str(
+        r#"
+        typedef int *P;
+        void f(int **pp) { (void)pp; }
+        void g(int *restrict *q) { f(q); }
+        void h(int p[restrict]) {
+            _Static_assert(_Generic(&p, int *restrict *: 1, default: 0), "array adjustment");
+        }
+        int main(void) {
+            int *restrict *pp = 0;
+            int **plain = 0;
+            _Static_assert(!__builtin_types_compatible_p(int **, int *restrict *), "nested");
+            _Static_assert(__builtin_types_compatible_p(int *restrict, int *), "outer");
+            _Static_assert(__builtin_types_compatible_p(restrict P *, int *restrict *), "typedef");
+            _Static_assert(_Generic((int *restrict)0, int *: 1, default: 0), "cast");
+            _Static_assert(_Generic(1 ? pp : plain, int *restrict *: 1, default: 0), "conditional");
+            return _Generic(pp, int **: 1, int *restrict *: 2, default: 3);
+        }
+        "#,
+    );
+    assert!(program.warnings.iter().any(|w| {
+        w.code == Code::DISCARDED_QUALIFIERS
+            && w.text.contains("restrict")
+            && w.text.contains("argument 1")
+    }));
+    assert_eq!(Vm::new(program).run().unwrap(), 2);
+}
+
+#[test]
+fn pointer_qualifiers_on_deep_objects_and_pointees() {
+    use super::Vm;
+    use crate::diag::Code;
+    use crate::{Compiler, Target};
+    for src in [
+        "void f(void) { int ******** const p = 0; p = 0; }",
+        "void g(int ******** const *q) { *q = 0; }",
+    ] {
+        let msg = Compiler::with_target(src.to_string(), Target::LinuxX64)
+            .compile()
+            .expect_err("assignment to a const-qualified pointer")
+            .to_string();
+        assert!(
+            msg.contains("[B3033]") && msg.contains("int******** const"),
+            "{msg}"
+        );
+    }
+    let program = compile_str(
+        r#"
+        void h(int ******** volatile *r) { int ******** *x = r; (void)x; }
+        int **** _Atomic a;
+        int ******** _Atomic b;
+        int main(void) {
+            b = 0;
+            _Static_assert(_Generic(&b, int ******** _Atomic *: 1, default: 0), "atomic");
+            _Static_assert(!__builtin_types_compatible_p(int ********_Atomic *, int *********), "pointee");
+            return b != 0;
+        }
+        "#,
+    );
+    assert!(program.warnings.iter().any(|w| {
+        w.code == Code::DISCARDED_QUALIFIERS && w.text.contains("int******** volatile *")
+    }));
+    assert_eq!(Vm::new(program).run().unwrap(), 0);
+}
+
+/// The maximum derivation count is independent of how many levels carry
+/// qualifiers. The same levels reached through a typedef compare equal.
+#[test]
+fn pointer_qualifiers_at_every_derivation() {
+    let prefix = "*const volatile restrict ".repeat(47);
+    compile_str(&format!(
+        r#"
+        typedef int {prefix} *const volatile restrict P;
+        int main(void) {{
+            P *p = 0;
+            _Static_assert(_Generic(p, int {prefix} *const volatile restrict *: 1, default: 0), "all");
+            _Static_assert(!__builtin_types_compatible_p(P *, int {prefix} *const volatile *), "last");
+            _Static_assert(_Generic(*p, int {prefix} *: 1, default: 0), "outer removed");
+            return 0;
+        }}
+        "#,
+    ));
+}

@@ -17,8 +17,7 @@ use crate::badc_codegen::softfloat::{F128, Format};
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
     add_ptr_level, is_floating_scalar, is_long_double_ty, is_pointer_ty, is_struct_ty,
-    long_double_ty, plain_char_ty, pointer_to_const, strip_unsigned, unsigned_ty, void_ptr_ty,
-    void_ty,
+    long_double_ty, plain_char_ty, strip_unsigned, unsigned_ty, void_ptr_ty, void_ty,
 };
 
 #[derive(Clone, Copy)]
@@ -270,7 +269,7 @@ impl Compiler {
     fn value_builtin_params(&self, kind: ValueBuiltin) -> (Vec<Param>, usize) {
         use Param::*;
         let int = Ty::Int as i64;
-        let address = pointer_to_const(void_ty());
+        let address = self.quals.pointer_to_const(void_ty());
         let size = self.size_t_ty();
         match kind {
             ValueBuiltin::Expect => (alloc::vec![Value(Ty::Long as i64); 2], 2),
@@ -385,7 +384,7 @@ impl Compiler {
             return None;
         };
         let start = data_off as usize;
-        if self.size_of_type(crate::badc_codegen::types::pointee_ty(str_ty)) != 1 {
+        if self.size_of_type(self.quals.pointee_ty(str_ty)) != 1 {
             return None;
         }
         let len = self.data[start..].iter().position(|&b| b == 0)?;
@@ -590,7 +589,9 @@ impl Compiler {
                 Ok(Arg::Constant)
             }
             Param::Payload(..) => {
-                let string = pointer_to_const(plain_char_ty(self.lex.char_signed));
+                let string = self
+                    .quals
+                    .pointer_to_const(plain_char_ty(self.lex.char_signed));
                 self.parse_builtin_value(name, pos, string).map(Arg::Value)
             }
         }
@@ -622,9 +623,7 @@ impl Compiler {
         let zero = self.value_is_null_pointer_constant();
         let untyped = self.last_emit_was_indirect_call();
         let lax = self.lax_vectors;
-        if let Some(m) =
-            Self::type_warning_with_flags(&self.structs, want, self.ty, zero, untyped, lax)
-        {
+        if let Some(m) = self.type_warning_with_flags(want, self.ty, zero, untyped, lax) {
             let text = format!(
                 "{} in argument {} of `{name}` (param={}, arg={})",
                 m.reason,

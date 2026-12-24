@@ -1207,6 +1207,9 @@ pub(in crate::c5::compiler) struct Pending {
     /// `declarator_outer_const` for `restrict` (`T *restrict p`).
     /// Debug info only.
     pub declarator_outer_restrict: bool,
+    /// Qualifiers in a parameter's outer array bounds, applied to the
+    /// pointer when the parameter is adjusted (C17 6.7.6.3p7).
+    pub param_array_quals: i64,
     /// `(N, level)` from a pointer-level `__attribute__((address_space(N)))`
     /// in the declarator. Debug info only.
     pub declarator_addr_space: (u32, u8),
@@ -1739,6 +1742,7 @@ impl Default for Pending {
             base_array_taken: false,
             declarator_outer_const: false,
             declarator_outer_restrict: false,
+            param_array_quals: 0,
             declarator_addr_space: (0, 0),
             vla_allowed: false,
             vla_dim_expr: None,
@@ -2289,6 +2293,9 @@ pub struct Compiler {
     /// Tag types and synthesized aggregates, indexed by struct id.
     @[keep Keyed]
     pub(super) structs: Vec<StructDef>,
+    /// Interned qualifications, shared by every parse of the unit.
+    @[keep Keyed]
+    pub(super) quals: crate::badc_codegen::types::QualifierTable,
     /// The tag definitions read so far, by the offset of their `{`: the
     /// entry and the lexer past the `}`. A parse that reaches such a `{`
     /// again after a rewind -- a type probe, a pre-scan -- reads the entry

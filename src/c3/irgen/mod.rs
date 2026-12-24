@@ -2076,6 +2076,7 @@ impl<'a> ModuleIrGen<'a> {
             source_path,
             variables: self.variables,
             structs: self.dwarf.structs,
+            quals: Default::default(),
             typedefs: self.dwarf.typedefs,
             prototypes: Vec::new(),
             zig_translation: String::new(),

@@ -22,7 +22,7 @@ use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
     bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level, sign_blind,
-    signed_ty, strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
+    signed_ty, strip_unsigned, struct_ptr_depth, void_ptr_ty,
 };
 
 /// A target-vs-source type mismatch reported by
@@ -119,45 +119,46 @@ fn binary_operands_fit(op: &str, compound: bool, l: Operand, r: Operand) -> bool
     }
 }
 
-/// Whether the pointer keys `a` and `b` (`types::pointer_conversion_key`)
-/// point to compatible types (C99 6.2.7): equal ones, an enumerated type
-/// and its integer type (6.7.2.2p4), or arrays of compatible elements whose
-/// bounds agree where both are known (6.7.5.2p6). An array's qualifiers are
-/// its elements' (6.7.3p8), so one directly pointed to compares without them.
-fn pointees_compatible(structs: &[crate::badc_codegen::types::StructDef], a: i64, b: i64) -> bool {
-    use crate::badc_codegen::types::{
-        array_shape, enum_compatible, markers_of, struct_id_of, unqualified_version_ty,
-        without_volatile_bit,
-    };
-    if enum_compatible(without_volatile_bit(a), without_volatile_bit(b)) {
-        return true;
-    }
-    let array = |t: i64| {
-        (is_struct_ty(t) && struct_ptr_depth(t) > 0)
-            .then(|| struct_id_of(t))
-            .filter(|&id| structs.get(id).is_some_and(|s| s.is_array))
-    };
-    let (Some(x), Some(y)) = (array(a), array(b)) else {
-        return false;
-    };
-    let depth = struct_ptr_depth(a);
-    if depth != struct_ptr_depth(b) || markers_of(a) != markers_of(b) {
-        return false;
-    }
-    let ((ex, dx), (ey, dy)) = (array_shape(structs, x), array_shape(structs, y));
-    let elem = |t: i64| {
-        let t = if depth == 1 {
-            unqualified_version_ty(t)
-        } else {
-            t
+impl Compiler {
+    /// Whether the pointer keys `a` and `b` (`QualifierTable::pointer_conversion_key`)
+    /// point to compatible types (C99 6.2.7): equal ones, an enumerated type
+    /// and its integer type (6.7.2.2p4), or arrays of compatible elements whose
+    /// bounds agree where both are known (6.7.5.2p6). An array's qualifiers are
+    /// its elements' (6.7.3p8), so one directly pointed to compares without them.
+    fn pointees_compatible(&self, a: i64, b: i64) -> bool {
+        let structs = &self.structs;
+        use crate::badc_codegen::types::{
+            array_shape, enum_compatible, markers_of, struct_id_of, without_volatile_bit,
         };
-        without_volatile_bit(t)
-    };
-    enum_compatible(elem(ex), elem(ey))
-        && dx.len() == dy.len()
-        && dx.iter().zip(&dy).all(|(m, n)| *m < 0 || *n < 0 || m == n)
+        if enum_compatible(without_volatile_bit(a), without_volatile_bit(b)) {
+            return true;
+        }
+        let array = |t: i64| {
+            (is_struct_ty(t) && struct_ptr_depth(t) > 0)
+                .then(|| struct_id_of(t))
+                .filter(|&id| structs.get(id).is_some_and(|s| s.is_array))
+        };
+        let (Some(x), Some(y)) = (array(a), array(b)) else {
+            return false;
+        };
+        let depth = struct_ptr_depth(a);
+        if depth != struct_ptr_depth(b) || markers_of(a) != markers_of(b) {
+            return false;
+        }
+        let ((ex, dx), (ey, dy)) = (array_shape(structs, x), array_shape(structs, y));
+        let elem = |t: i64| {
+            let t = if depth == 1 {
+                self.quals.unqualified_version_ty(t)
+            } else {
+                t
+            };
+            without_volatile_bit(t)
+        };
+        enum_compatible(elem(ex), elem(ey))
+            && dx.len() == dy.len()
+            && dx.iter().zip(&dy).all(|(m, n)| *m < 0 || *n < 0 || m == n)
+    }
 }
-
 /// Whether the pointer keys `a` and `b` point directly to integer types,
 /// neither enumerated nor `_Bool`, that differ only in signedness, plain
 /// `char` being a type of its own (C99 6.2.5p15).
@@ -536,7 +537,7 @@ impl Compiler {
     fn same_object(&self, a: ExprId, b: ExprId) -> bool {
         match (self.ast.expr(a), self.ast.expr(b)) {
             (Expr::Ident { sym: x, ty, .. }, Expr::Ident { sym: y, .. }) => {
-                x == y && !crate::badc_codegen::types::is_volatile_object_ty(*ty)
+                x == y && !self.quals.is_volatile_object_ty(*ty)
             }
             _ => false,
         }
@@ -1054,7 +1055,7 @@ impl Compiler {
         }
         if self.sve_type_of(ty).is_some() {
             // TODO: SVE values of the other operators.
-            let t = crate::badc_codegen::types::format_type(ty, &self.structs);
+            let t = self.quals.format_type(ty, &self.structs);
             return Err(self.compile_err(
                 Code::INVALID_OPERANDS,
                 alloc::format!("a value of SVE type `{t}`, which badc does not compile yet"),
@@ -1103,7 +1104,7 @@ impl Compiler {
         if category.admits(self.operand(ty)) {
             return Ok(());
         }
-        let got = crate::badc_codegen::types::format_type(ty, &self.structs);
+        let got = self.quals.format_type(ty, &self.structs);
         let want = match category {
             Category::Scalar => "a scalar",
             Category::Arithmetic => "an arithmetic",
@@ -1121,8 +1122,8 @@ impl Compiler {
     /// nor a structure or union with a const member at any depth
     /// (6.3.2.1p1). `what` names the operation.
     pub(super) fn require_modifiable(&self, ty: i64, what: &str) -> Result<(), C5Error> {
-        let t = crate::badc_codegen::types::format_type(ty, &self.structs);
-        let text = if crate::badc_codegen::types::is_const_object_ty(ty) {
+        let t = self.quals.format_type(ty, &self.structs);
+        let text = if self.quals.is_const_object_ty(ty) {
             alloc::format!("{what} of a read-only object of type `{t}`")
         } else if let Some(member) = self.const_member_of(ty) {
             alloc::format!("{what} of a `{t}` object, whose member `{member}` is read-only")
@@ -1145,7 +1146,7 @@ impl Compiler {
             return None;
         }
         def.fields.iter().find_map(|f| {
-            if crate::badc_codegen::types::is_const_object_ty(f.ty) {
+            if self.quals.is_const_object_ty(f.ty) {
                 Some(f.name.clone())
             } else {
                 let inner = self.const_member_of(f.ty)?;
@@ -1169,8 +1170,8 @@ impl Compiler {
         if binary_operands_fit(op, compound, self.operand(lhs_ty), self.operand(rhs_ty)) {
             return Ok(());
         }
-        let l = crate::badc_codegen::types::format_type(lhs_ty, &self.structs);
-        let r = crate::badc_codegen::types::format_type(rhs_ty, &self.structs);
+        let l = self.quals.format_type(lhs_ty, &self.structs);
+        let r = self.quals.format_type(rhs_ty, &self.structs);
         let name = if compound {
             alloc::format!("`{op}=`")
         } else {
@@ -1183,20 +1184,13 @@ impl Compiler {
     }
 
     pub(super) fn type_warning(
-        structs: &[crate::badc_codegen::types::StructDef],
+        &self,
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
         lax: super::LaxVectors,
     ) -> Option<TypeMismatch> {
-        Self::type_warning_with_flags(
-            structs,
-            declared,
-            actual,
-            actual_is_zero_literal,
-            false,
-            lax,
-        )
+        self.type_warning_with_flags(declared, actual, actual_is_zero_literal, false, lax)
     }
 
     /// Like [`Self::type_warning`] but with an extra `actual_is_untyped_call`
@@ -1206,7 +1200,7 @@ impl Compiler {
     /// register value is preserved bit-for-bit at the assignment
     /// store regardless of the tag.
     pub(super) fn type_warning_with_flags(
-        structs: &[crate::badc_codegen::types::StructDef],
+        &self,
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
@@ -1214,44 +1208,52 @@ impl Compiler {
         lax: super::LaxVectors,
     ) -> Option<TypeMismatch> {
         let zero = actual_is_zero_literal;
-        Self::type_mismatch(structs, declared, actual, zero, actual_is_untyped_call, lax)
-            .or_else(|| Self::discarded_qualifiers(structs, declared, actual))
+        self.type_mismatch(declared, actual, zero, actual_is_untyped_call, lax)
+            .or_else(|| self.discarded_qualifiers(declared, actual))
     }
 
     /// C99 6.5.16.1p1: the type a converted pointer points to keeps the
     /// qualifiers of the type the original points to.
-    pub(super) fn discarded_qualifiers(
-        structs: &[crate::badc_codegen::types::StructDef],
-        declared: i64,
-        actual: i64,
-    ) -> Option<TypeMismatch> {
-        let reason =
-            match crate::badc_codegen::types::discarded_pointee_quals(declared, actual, structs) {
-                (true, true) => "discards `const volatile` qualifiers from pointer target type",
-                (true, false) => "discards `const` qualifier from pointer target type",
-                (false, true) => "discards `volatile` qualifier from pointer target type",
-                (false, false) => return None,
-            };
+    pub(super) fn discarded_qualifiers(&self, declared: i64, actual: i64) -> Option<TypeMismatch> {
+        let structs = &self.structs;
+        let reason = match self
+            .quals
+            .discarded_pointee_quals(declared, actual, structs)
+        {
+            (true, true, true) => {
+                "discards `const volatile restrict` qualifiers from pointer target type"
+            }
+            (true, true, false) => "discards `const volatile` qualifiers from pointer target type",
+            (true, false, true) => "discards `const restrict` qualifiers from pointer target type",
+            (false, true, true) => {
+                "discards `volatile restrict` qualifiers from pointer target type"
+            }
+            (true, false, false) => "discards `const` qualifier from pointer target type",
+            (false, true, false) => "discards `volatile` qualifier from pointer target type",
+            (false, false, true) => "discards `restrict` qualifier from pointer target type",
+            (false, false, false) => return None,
+        };
         TypeMismatch::warn(Code::DISCARDED_QUALIFIERS, reason)
     }
 
     /// The mismatch [`Self::type_warning_with_flags`] reports other than a
     /// discarded qualifier of the pointed-to type.
     fn type_mismatch(
-        structs: &[crate::badc_codegen::types::StructDef],
+        &self,
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
         actual_is_untyped_call: bool,
         lax: super::LaxVectors,
     ) -> Option<TypeMismatch> {
+        let structs = &self.structs;
         if is_pointer_ty(declared) && is_pointer_ty(actual) {
-            return Self::pointer_mismatch(structs, declared, actual);
+            return self.pointer_mismatch(declared, actual);
         }
         // C99 6.5.16.1p1: the target may add qualifiers, and a
         // qualifier on either object is not part of the comparison.
-        let declared = unqualified_object_ty(declared);
-        let actual = unqualified_object_ty(actual);
+        let declared = self.quals.unqualified_object_ty(declared);
+        let actual = self.quals.unqualified_object_ty(actual);
         if declared == actual {
             return None;
         }
@@ -1389,27 +1391,24 @@ impl Compiler {
     /// warning; any other pair is an incompatible conversion, an error by
     /// default. The pointed-to types' own qualifiers are
     /// [`Self::discarded_qualifiers`]' to check.
-    fn pointer_mismatch(
-        structs: &[crate::badc_codegen::types::StructDef],
-        declared: i64,
-        actual: i64,
-    ) -> Option<TypeMismatch> {
-        use crate::badc_codegen::types::{is_void_ptr_ty, pointer_conversion_key};
+    fn pointer_mismatch(&self, declared: i64, actual: i64) -> Option<TypeMismatch> {
+        let structs = &self.structs;
+        use crate::badc_codegen::types::is_void_ptr_ty;
         if is_void_ptr_ty(declared) || is_void_ptr_ty(actual) {
             return None;
         }
         let (d, a) = (
-            pointer_conversion_key(declared),
-            pointer_conversion_key(actual),
+            self.quals.pointer_conversion_key(declared),
+            self.quals.pointer_conversion_key(actual),
         );
-        if pointees_compatible(structs, d, a) {
+        if self.pointees_compatible(d, a) {
             return None;
         }
         // The key drops the qualifiers of the pointer and of what it points
         // to; ones further down are part of the pointed-to type's identity
         // (C99 6.7.3p9), and a difference there alone warns.
-        let nested = crate::badc_codegen::types::without_level_qual_bits;
-        if pointees_compatible(structs, nested(d), nested(a)) {
+        let nested = |t| self.quals.without_level_qual_bits(t);
+        if self.pointees_compatible(nested(d), nested(a)) {
             return TypeMismatch::warn(
                 Code::NESTED_QUALIFIERS,
                 "pointer targets differ in nested qualifiers",
@@ -1463,11 +1462,8 @@ impl Compiler {
         (zero, untyped): (bool, bool),
         at: Site,
     ) -> Result<(), C5Error> {
-        let structs = &self.structs;
         let lax = self.lax_vectors;
-        let Some(m) =
-            Self::type_warning_with_flags(structs, declared.0, actual.0, zero, untyped, lax)
-        else {
+        let Some(m) = self.type_warning_with_flags(declared.0, actual.0, zero, untyped, lax) else {
             return Ok(());
         };
         let want = self.typed_text(declared.0, declared.1);
@@ -1737,9 +1733,10 @@ impl Compiler {
         } else {
             low
         };
-        let from_s = crate::badc_codegen::types::format_type(from, &self.structs);
-        let to_s =
-            crate::badc_codegen::types::format_type(unqualified_object_ty(to), &self.structs);
+        let from_s = self.quals.format_type(from, &self.structs);
+        let to_s = self
+            .quals
+            .format_type(self.quals.unqualified_object_ty(to), &self.structs);
         let target = if bits > 0 {
             alloc::format!("a {bits}-bit `{to_s}` bit-field")
         } else {
@@ -1762,13 +1759,14 @@ impl Compiler {
     /// `None` when the parameter is no transparent union, the argument
     /// is the union itself, or nothing matches.
     pub(super) fn transparent_union_member(
-        structs: &[crate::badc_codegen::types::StructDef],
+        &self,
         declared: i64,
         actual: i64,
         actual_is_zero_literal: bool,
     ) -> Option<i64> {
-        let declared = unqualified_object_ty(declared);
-        if !is_struct_value_ty(declared) || declared == unqualified_object_ty(actual) {
+        let structs = &self.structs;
+        let declared = self.quals.unqualified_object_ty(declared);
+        if !is_struct_value_ty(declared) || declared == self.quals.unqualified_object_ty(actual) {
             return None;
         }
         let def = structs.get(crate::badc_codegen::types::struct_id_of(declared))?;
@@ -1780,15 +1778,15 @@ impl Compiler {
             .find(|f| {
                 f.array_size == 0
                     && f.bit_width == 0
-                    && Self::type_mismatch(
-                        structs,
-                        f.ty,
-                        actual,
-                        actual_is_zero_literal,
-                        false,
-                        super::LaxVectors::None,
-                    )
-                    .is_none()
+                    && self
+                        .type_mismatch(
+                            f.ty,
+                            actual,
+                            actual_is_zero_literal,
+                            false,
+                            super::LaxVectors::None,
+                        )
+                        .is_none()
             })
             .map(|f| f.ty)
     }

@@ -274,8 +274,8 @@ impl<'a> Walker<'a> {
                         StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
                     )
                     && !is_struct_value_ty(ty)
-                    && !is_volatile_object_ty(ty)
-                    && !is_atomic_object_ty(ty)
+                    && !self.quals.is_volatile_object_ty(ty)
+                    && !self.quals.is_atomic_object_ty(ty)
                     && !self.fun.array_slots.contains(&slot)
                     && !self
                         .fun
@@ -331,7 +331,7 @@ impl<'a> Walker<'a> {
                 // A direct `StoreLocal` keeps the slot mem2reg-promotable.
                 // The `F32` s-view store is narrowed by the per-arch emit
                 // when the value is still double.
-                b.store_local_vol(slot, v, kind, is_volatile_object_ty(ty));
+                b.store_local_vol(slot, v, kind, self.quals.is_volatile_object_ty(ty));
                 Ok(())
             }
             LocalInit::Aggregate {

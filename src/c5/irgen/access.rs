@@ -166,7 +166,7 @@ impl<'a> Walker<'a> {
     /// which over-approximates the level the qualifier sits at.
     pub(super) fn rmw_is_volatile(&self, place: &RmwPlace, ty: i64, lvalue: ExprId) -> bool {
         match place {
-            RmwPlace::Slot(_) => is_volatile_object_ty(ty),
+            RmwPlace::Slot(_) => self.quals.is_volatile_object_ty(ty),
             _ => is_volatile_ty(ty) || self.expr_is_volatile(lvalue),
         }
     }

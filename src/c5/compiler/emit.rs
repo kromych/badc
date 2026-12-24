@@ -1620,7 +1620,7 @@ impl Compiler {
         let init = match init {
             super::super::ast::LocalInit::None
                 if elems > 0
-                    && crate::badc_codegen::types::is_atomic_object_ty(ty)
+                    && self.quals.is_atomic_object_ty(ty)
                     && matches!(
                         self.atomic_layout_of(ty).access,
                         crate::badc_codegen::types::AtomicAccess::LockWord(_)

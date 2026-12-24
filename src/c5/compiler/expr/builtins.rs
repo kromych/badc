@@ -6,10 +6,9 @@ use alloc::vec::Vec;
 
 use super::{
     BuiltinCall, C5Error, Code, Compiler, FnType, MAX_MEM_TRANSFER_ALIGN, MemOrder, Token, Ty,
-    add_ptr_level, format_type, is_floating_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, mem_transfer_fits,
-    mem_transfer_lib_name, pointee_ty, struct_id_of, struct_ptr_depth, unqualified_version_ty,
-    unsigned_ty, void_ty,
+    add_ptr_level, is_floating_scalar, is_pointer_ty, is_struct_ty, is_struct_value_ty,
+    is_unsigned_ty, is_vector_ty, is_void_ty, mem_transfer_fits, mem_transfer_lib_name,
+    struct_id_of, struct_ptr_depth, unsigned_ty, void_ty,
 };
 
 /// What the intrinsic-operand parse hands the node build: the operands,
@@ -142,7 +141,7 @@ impl Compiler {
                 format!("`{name}` third argument must be a result pointer"),
             ));
         }
-        let elem_ty = pointee_ty(dst_ty);
+        let elem_ty = self.quals.pointee_ty(dst_ty);
         // A type-specific form names the operand and result type, so the
         // pointee must be that type rather than any integer type.
         if let Some((_, unsigned, rank)) = typed {
@@ -387,7 +386,7 @@ impl Compiler {
             } else if is_void_ty(t) {
                 deferred = shape != SveShape::Load;
             } else if shape.on_predicates() {
-                let t = crate::badc_codegen::types::format_type(t, &self.structs);
+                let t = self.quals.format_type(t, &self.structs);
                 return Err(self.compile_err(
                     Code::INVALID_ARGUMENTS,
                     format!("`{name}` has no form over `{t}`"),
@@ -568,7 +567,7 @@ impl Compiler {
         };
         let Some(op) = row else {
             let t = vty
-                .map(|t| crate::badc_codegen::types::format_type(t, &self.structs))
+                .map(|t| self.quals.format_type(t, &self.structs))
                 .unwrap_or_default();
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -739,7 +738,7 @@ impl Compiler {
         name: &str,
     ) -> Result<(u8, crate::badc_codegen::simd::SveElem), C5Error> {
         use crate::badc_codegen::simd::SveElem;
-        let elem = pointee_ty(self.ty);
+        let elem = self.quals.pointee_ty(self.ty);
         let size = self.size_of_type(elem);
         let kind = if crate::badc_codegen::types::is_float_ty(elem)
             || crate::badc_codegen::types::is_double_ty(elem)
@@ -855,7 +854,7 @@ impl Compiler {
         let ((a, aty), (b, bty)) = (ops[0], ops[1]);
         let lanes_of = |c: &Self, ty: i64| {
             let f = &c.structs[struct_id_of(ty)].fields[0];
-            (unqualified_version_ty(f.ty), f.array_size.max(1))
+            (self.quals.unqualified_version_ty(f.ty), f.array_size.max(1))
         };
         let (elem, lanes) = lanes_of(self, aty);
         if lanes_of(self, bty) != (elem, lanes) {
@@ -938,7 +937,7 @@ impl Compiler {
                 // untyped endpoint yields 1.
                 if args.len() < 2 && !(string_op == StringOp::Set && args.len() == 1) {
                     let a = if is_pointer_ty(self.ty) {
-                        self.align_of_type(pointee_ty(self.ty)) as u32
+                        self.align_of_type(self.quals.pointee_ty(self.ty)) as u32
                     } else {
                         1
                     };
@@ -1250,7 +1249,7 @@ impl Compiler {
                 format!("`{name}` first argument must be a pointer to the atomic object"),
             ));
         }
-        let elem_ty = pointee_ty(first_ty);
+        let elem_ty = self.quals.pointee_ty(first_ty);
         // The generic forms on an object no instruction covers call the
         // runtime's generic functions, which Windows has none of.
         if matches!(name, "__atomic_load" | "__atomic_store")
@@ -1282,7 +1281,7 @@ impl Compiler {
             .and_then(|a| crate::c5::ast::expr_ty(self.ast.expr(*a)));
         if let (Some(i), Some(ty)) = (out_arg, out_ty)
             && is_pointer_ty(ty)
-            && crate::badc_codegen::types::is_const_object_ty(pointee_ty(ty))
+            && self.quals.is_const_object_ty(self.quals.pointee_ty(ty))
         {
             let text = format!(
                 "discards `const` qualifier from pointer target type in argument {} of `{name}`",
@@ -1603,8 +1602,8 @@ impl Compiler {
             != crate::badc_codegen::types::strip_unsigned(ty)
         {
             let (l, r) = (
-                format_type(ty, &self.structs),
-                format_type(self.ty, &self.structs),
+                self.quals.format_type(ty, &self.structs),
+                self.quals.format_type(self.ty, &self.structs),
             );
             return Err(self.compile_err(
                 Code::INCOMPATIBLE_TYPES,
@@ -1953,7 +1952,7 @@ impl Compiler {
             self.expr(Token::Assign as i64)?;
             // An array `va_list` (System V x86-64) decays to its element's address.
             let va_ty = if is_struct_ty(self.ty) && struct_ptr_depth(self.ty) > 0 {
-                pointee_ty(self.ty)
+                self.quals.pointee_ty(self.ty)
             } else {
                 self.ty
             };
@@ -2063,11 +2062,9 @@ impl Compiler {
         // builtin's parameter type.
         let zero = self.value_is_null_pointer_constant();
         let lax = self.lax_vectors;
-        if let Some(m) =
-            Self::type_warning_with_flags(&self.structs, to_ty, self.ty, zero, false, lax)
-        {
-            let want = crate::badc_codegen::types::format_type(to_ty, &self.structs);
-            let got = crate::badc_codegen::types::format_type(self.ty, &self.structs);
+        if let Some(m) = self.type_warning_with_flags(to_ty, self.ty, zero, false, lax) {
+            let want = self.quals.format_type(to_ty, &self.structs);
+            let got = self.quals.format_type(self.ty, &self.structs);
             let (reason, n) = (m.reason, index + 1);
             let text = format!("{reason} in argument {n} of `{fn_name}` (param={want}, arg={got})");
             if m.no_conversion {
@@ -2225,7 +2222,7 @@ impl Compiler {
                 if register {
                     format!("`va_start` on `{name}`, declared `register`, is undefined")
                 } else if crate::badc_codegen::types::argument_promotion(ty).is_some() {
-                    let t = crate::badc_codegen::types::format_type(ty, &self.structs);
+                    let t = self.quals.format_type(ty, &self.structs);
                     format!(
                         "`va_start` on `{name}` of type `{t}`, which the default argument \
                          promotions change, is undefined"
@@ -2275,8 +2272,8 @@ impl Compiler {
         if let Some(promoted) =
             crate::badc_codegen::types::argument_promotion(arg_ty).filter(|_| !is_pointer)
         {
-            let t = crate::badc_codegen::types::format_type(arg_ty, &self.structs);
-            let p = crate::badc_codegen::types::format_type(promoted, &self.structs);
+            let t = self.quals.format_type(arg_ty, &self.structs);
+            let p = self.quals.format_type(promoted, &self.structs);
             let text = format!(
                 "`va_arg` of type `{t}` is undefined: the argument arrives promoted to `{p}`"
             );

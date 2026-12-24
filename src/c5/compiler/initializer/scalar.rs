@@ -5,7 +5,7 @@ use alloc::format;
 use super::{
     C5Error, Code, Compiler, ConstAddress, ConstVal, InitElemReloc, InitLeaf, InitTarget,
     ParseMark, Token, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty,
-    note_init_bookkeeping, pointee_ty, struct_id_of, struct_ptr_depth,
+    note_init_bookkeeping, struct_id_of, struct_ptr_depth,
 };
 
 impl Compiler {
@@ -85,7 +85,7 @@ impl Compiler {
                             if is_pointer_ty(cast_ty)
                                 || (is_struct_ty(cast_ty) && struct_ptr_depth(cast_ty) > 0)
                             {
-                                (self.size_of_type(pointee_ty(cast_ty)) as i64).max(1)
+                                (self.size_of_type(self.quals.pointee_ty(cast_ty)) as i64).max(1)
                             } else {
                                 1
                             },

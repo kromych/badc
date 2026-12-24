@@ -5,8 +5,8 @@ use alloc::format;
 use super::{
     C5Error, Category, Code, Compiler, ConstAddr, ConstDesig, ConstRoot, ConstTypeName, ConstVal,
     F128, Token, Ty, add_ptr_level, float_format, is_floating_scalar, is_long_double_ty,
-    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, narrow_const_int, pointee_ty,
-    strip_unsigned, struct_id_of, struct_ptr_depth, unqualified_version_ty,
+    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, narrow_const_int,
+    strip_unsigned, struct_id_of, struct_ptr_depth,
 };
 
 impl Compiler {
@@ -45,11 +45,11 @@ impl Compiler {
         let (Some(sym), Some(ty)) = (lit, a.pointee) else {
             return Err(self.nonconst_read());
         };
-        let ty = unqualified_version_ty(ty);
+        let ty = self.quals.unqualified_version_ty(ty);
         let size = (self.size_of_type(ty) as i64).max(1);
         let at = a.value.wrapping_add(n.wrapping_mul(size));
         let s = &self.symbols[sym];
-        if ty != unqualified_version_ty(s.type_)
+        if ty != self.quals.unqualified_version_ty(s.type_)
             || at < s.val
             || at + size > s.val + s.data_byte_size
         {
@@ -131,7 +131,7 @@ impl Compiler {
                         "`->` in a constant expression requires a pointer value",
                     ));
                 }
-                let struct_ty = pointee_ty(d.ty);
+                let struct_ty = self.quals.pointee_ty(d.ty);
                 let (off, fty) = self.const_struct_field(struct_ty, line)?;
                 d = ConstDesig {
                     value: d.value + off,
@@ -193,7 +193,7 @@ impl Compiler {
                 } else {
                     // Pointer index `p[N]` == `*(p+N)`: an lvalue at
                     // `p + N*sizeof(pointee)`.
-                    let pointee = pointee_ty(d.ty);
+                    let pointee = self.quals.pointee_ty(d.ty);
                     d = ConstDesig {
                         value: d.value + n * self.size_of_type(pointee) as i64,
                         ty: pointee,
@@ -363,10 +363,8 @@ impl Compiler {
         let base_is_fn = core::mem::take(&mut self.pending.base_is_function_type);
         let absorbed = base_is_fn && ptr_levels > 0;
         let ty = if absorbed {
-            crate::badc_codegen::types::absorb_function_level(
-                ptr.ty,
-                crate::badc_codegen::types::ptr_depth_of(ty),
-            )
+            self.quals
+                .absorb_function_level(ptr.ty, crate::badc_codegen::types::ptr_depth_of(ty))
         } else {
             ptr.ty
         };
@@ -386,7 +384,7 @@ impl Compiler {
             dims,
             object_is_const: outer_const
                 || (base_is_const && ptr_levels == 0)
-                || crate::badc_codegen::types::is_const_object_ty(ty),
+                || self.quals.is_const_object_ty(ty),
             fn_ty,
             is_function,
         })
@@ -455,7 +453,7 @@ impl Compiler {
             }
             return Ok(ConstDesig {
                 value: inner.value,
-                ty: pointee_ty(inner.ty),
+                ty: self.quals.pointee_ty(inner.ty),
                 is_lvalue: true,
                 root: inner.root,
                 function: inner.function,
@@ -583,7 +581,7 @@ impl Compiler {
         if self.is_func_name_ident() {
             let (off, sym, bytes) = self.intern_func_name_object();
             self.next()?;
-            let elem_ty = crate::badc_codegen::types::pointee_ty(self.func_name_ptr_ty());
+            let elem_ty = self.quals.pointee_ty(self.func_name_ptr_ty());
             return Ok(ConstDesig {
                 value: off,
                 ty: self.array_desig_ty(elem_ty, &[], bytes),
@@ -775,7 +773,7 @@ impl Compiler {
         ty: i64,
         function: bool,
     ) -> ConstVal {
-        let pointee = (!function).then(|| pointee_ty(ty));
+        let pointee = (!function).then(|| self.quals.pointee_ty(ty));
         let value =
             if self.target.ptr_width_bytes() == 4 && !crate::badc_codegen::types::is_ptr32_ty(ty) {
                 u64::from(v as u32) as i64
@@ -966,7 +964,7 @@ impl Compiler {
         if !tls && self.data_range_relocated(at, size) {
             let mut a = self.relocated_address_at(at, size, ty)?;
             if is_pointer_ty(ty) && !function {
-                let p = pointee_ty(ty);
+                let p = self.quals.pointee_ty(ty);
                 a.elem_size = (self.size_of_type(p) as i64).max(1);
                 a.pointee = Some(p);
             }

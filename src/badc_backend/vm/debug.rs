@@ -43,6 +43,7 @@ pub(super) struct VmDebugInfo {
 #[derive(Debug, Clone)]
 pub(super) struct DebugUnit {
     pub(super) structs: Vec<StructDef>,
+    pub(super) quals: crate::badc_codegen::types::QualifierTable,
     pub(super) enums: Vec<EnumDef>,
     /// The name and type of each typedef the unit's objects spell, by
     /// symbol index.
@@ -1373,9 +1374,11 @@ impl<H: Host> VmDebugger<H> {
             return;
         }
         let structs = self.unit_structs(unit_idx);
-        let plain = types::format_type(ty, structs);
+        let plain = self.debug.units[unit_idx].quals.format_type(ty, structs);
         if let (Some(spelled), Some(rest)) = (
-            types::format_type_over(ty, name, *base_ty),
+            self.debug.units[unit_idx]
+                .quals
+                .format_type_over(ty, name, *base_ty),
             var.type_name.strip_prefix(plain.as_str()),
         ) {
             var.type_name = format!("{spelled}{rest}");
@@ -1429,7 +1432,7 @@ impl<H: Host> VmDebugger<H> {
         }
         let base = host_index_u64(raw_ptr);
         if local.vla_high {
-            let elem = types::pointee_ty(local.type_tag);
+            let elem = self.debug.units[unit_idx].quals.pointee_ty(local.type_tag);
             let count = bytes.saturating_add(1).min(u64::from(u32::MAX)) as i64;
             return self.decode_array(
                 &local.name,
@@ -1444,7 +1447,9 @@ impl<H: Host> VmDebugger<H> {
             );
         }
         if let Some(sve) = sve {
-            let type_name = types::format_type(local.type_tag, self.unit_structs(unit_idx));
+            let type_name = self.debug.units[unit_idx]
+                .quals
+                .format_type(local.type_tag, self.unit_structs(unit_idx));
             return decode_sve(&local.name, type_name, sve, base, bytes, mem);
         }
         let elem_size = self.type_byte_size(unit_idx, local.type_tag);
@@ -1565,14 +1570,16 @@ impl<H: Host> VmDebugger<H> {
             let mut ret_ty = ty;
             for _ in 0..fn_ptr_indirection {
                 if types::is_pointer_ty(ret_ty) {
-                    ret_ty = types::pointee_ty(ret_ty);
+                    ret_ty = self.debug.units[unit_idx].quals.pointee_ty(ret_ty);
                 }
             }
-            let ret = types::format_type(ret_ty, structs);
+            let ret = self.debug.units[unit_idx]
+                .quals
+                .format_type(ret_ty, structs);
             let stars = "*".repeat(fn_ptr_indirection.min(16) as usize);
             return format!("{ret} ({stars}{arr_suffix})(...)");
         }
-        let base = types::format_type(ty, structs);
+        let base = self.debug.units[unit_idx].quals.format_type(ty, structs);
         if !arr_suffix.is_empty() {
             return format!("{base}{arr_suffix}");
         }
@@ -1696,7 +1703,7 @@ impl<H: Host> VmDebugger<H> {
                 if mem.peek_bytes(target_addr, pw).is_some() {
                     expand = Some(ExpandRef {
                         unit_idx,
-                        type_tag: types::pointee_ty(ty),
+                        type_tag: self.debug.units[unit_idx].quals.pointee_ty(ty),
                         addr: target_addr,
                         array_dims: Vec::new(),
                         fn_ptr_indirection: indirection - 1,
@@ -1763,7 +1770,7 @@ impl<H: Host> VmDebugger<H> {
             return DebugVar::leaf(name, type_name, value, Some(addr));
         }
         let target_addr = host_index_u64(raw);
-        let pointee_ty = types::pointee_ty(ty);
+        let pointee_ty = self.debug.units[unit_idx].quals.pointee_ty(ty);
         let is_void_ptr = types::is_void_ty(pointee_ty);
 
         // `char *` / `const char *` C-string preview.

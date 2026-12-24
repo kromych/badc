@@ -367,6 +367,7 @@ impl Compiler {
             param_nonnull: Vec::new(),
             switch_defaults: Vec::new(),
             structs: Vec::new(),
+            quals: Default::default(),
             va_list_record: None,
             tag_bodies: crate::hash::HashMap::default(),
             tag_scopes: type_layout::TagScopes::file_scope(),
@@ -698,7 +699,8 @@ impl Compiler {
         let mut out = Vec::new();
         for s in functions {
             let mut text =
-                types::fn_type_spelling(self.ptr_level(s.type_), &s.fn_type, 1, &structs);
+                self.quals
+                    .fn_type_spelling(self.ptr_level(s.type_), &s.fn_type, 1, &structs);
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
@@ -717,7 +719,7 @@ impl Compiler {
                 && s.fn_type.ret.is_none()
         });
         for s in objects {
-            let elem = types::format_type(s.type_, &structs);
+            let elem = self.quals.format_type(s.type_, &structs);
             let mut text = match (s.array_size, s.array_dims.len()) {
                 (0, _) => alloc::format!("{elem}*"),
                 (n, _) if n < 0 => alloc::format!("{elem} (*)[]"),
@@ -741,16 +743,17 @@ impl Compiler {
                 || (types::enum_id_of(ty).is_some() && types::ptr_depth_of(ty) == 0);
             let mut text = match (self.symbol_fn(idx), s.array_size) {
                 (Some((f, _)), 0) if s.is_function_type => {
-                    types::fn_type_spelling(ty, &f, 1, &structs)
+                    self.quals.fn_type_spelling(ty, &f, 1, &structs)
                 }
                 (Some((f, depth)), 0) => {
-                    types::fn_type_spelling(self.ptr_level(ty), &f, depth + 1, &structs)
+                    self.quals
+                        .fn_type_spelling(self.ptr_level(ty), &f, depth + 1, &structs)
                 }
                 (Some(_), _) => continue,
                 (None, 0) if tagged => continue,
-                (None, 0) => alloc::format!("{}*", types::format_type(ty, &structs)),
+                (None, 0) => alloc::format!("{}*", self.quals.format_type(ty, &structs)),
                 (None, n) if n < 0 => continue,
-                (None, n) => alloc::format!("{} (*)[{n}]", types::format_type(ty, &structs)),
+                (None, n) => alloc::format!("{} (*)[{n}]", self.quals.format_type(ty, &structs)),
             };
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
@@ -775,14 +778,17 @@ impl Compiler {
                 if f.bit_width > 0 || f.name.is_empty() || f.array_dims.len() > 1 {
                     continue;
                 }
-                let elem = types::format_type(f.ty, &structs);
+                let elem = self.quals.format_type(f.ty, &structs);
                 let mut text = match (f.fn_ptr_indirection, f.array_size) {
                     (0, 0) => alloc::format!("{elem}*"),
                     (0, n) if n < 0 => alloc::format!("{elem} (*)[]"),
                     (0, n) => alloc::format!("{elem} (*)[{n}]"),
-                    (k, 0) => {
-                        types::fn_type_spelling(self.ptr_level(f.ty), &f.fn_type, k + 1, &structs)
-                    }
+                    (k, 0) => self.quals.fn_type_spelling(
+                        self.ptr_level(f.ty),
+                        &f.fn_type,
+                        k + 1,
+                        &structs,
+                    ),
                     _ => continue,
                 };
                 for (spelled, name) in &names {
@@ -1035,7 +1041,11 @@ impl Compiler {
         // comes. The preprocessor's error already carries its own.
         #[cfg(feature = "codegen_test")]
         let parse_start = std::time::Instant::now();
-        self.run_compile().map_err(|e| self.failed(e))?;
+        let parsed = self.run_compile();
+        if let Some(msg) = self.quals.limit_error() {
+            return Err(self.compile_err(Code::LIMIT, msg));
+        }
+        parsed.map_err(|e| self.failed(e))?;
         self.declare_atomic_libcalls();
         self.declare_long_double_libcalls();
         self.declare_ubsan_handlers();
@@ -1277,6 +1287,9 @@ impl Compiler {
         let zig_translation = self.zig_translation();
         #[cfg(not(feature = "zig"))]
         let zig_translation = String::new();
+        if let Some(msg) = self.quals.limit_error() {
+            return Err(self.compile_err(Code::LIMIT, msg));
+        }
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_TIME_PASSES").is_ok() {
             eprintln!(
@@ -1365,6 +1378,7 @@ impl Compiler {
             prototypes,
             zig_translation,
             structs: self.structs,
+            quals: self.quals,
             enums: self.enums,
             // Resolved entry name. Includes the value from a
             // source-level `#pragma entrypoint(<name>)` plus the

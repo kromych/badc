@@ -14,8 +14,8 @@ use crate::badc_codegen::diag::{Code, Diagnostic};
 use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    add_ptr_level, argument_promotion, is_pointer_ty, is_struct_ty, is_vector_ty,
-    unqualified_version_ty, unsigned_ty, void_ptr_ty,
+    add_ptr_level, argument_promotion, is_pointer_ty, is_struct_ty, is_vector_ty, unsigned_ty,
+    void_ptr_ty,
 };
 
 /// An item's kind, the high nibble of its descriptor byte.
@@ -483,7 +483,7 @@ impl Compiler {
                 |c| (c.ty, c.ast_acc.and_then(|id| c.expr_fn(id)).is_some()),
             )?;
             self.reject_void_value(ty)?;
-            let ty = unqualified_version_ty(ty);
+            let ty = self.quals.unqualified_version_ty(ty);
             let ty = if function {
                 void_ptr_ty()
             } else {

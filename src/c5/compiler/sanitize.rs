@@ -502,7 +502,7 @@ impl Compiler {
         at: (u32, u32),
         (null, aligned, short): (bool, bool, bool),
     ) -> Option<ValueCheck> {
-        if crate::badc_codegen::types::is_volatile_object_ty(ty) {
+        if self.quals.is_volatile_object_ty(ty) {
             return None;
         }
         let null = null && self.sanitize.runs(Check::Null);
@@ -698,26 +698,27 @@ impl Compiler {
     /// type's compatibility class, so types compatible across translation
     /// units hash alike (C17 6.2.7p1, 6.7.6.3p15).
     pub(super) fn function_type_hash(&self, ret: i64, f: &FnType) -> Option<u32> {
-        use crate::badc_codegen::types::{
-            TypeText, fn_type_text_as, type_text, unqualified_version_ty,
-        };
+        use crate::badc_codegen::types::TypeText;
         if !f.params.prototyped {
             return None;
         }
         let open = core::cell::RefCell::new(alloc::vec::Vec::new());
         let how = TypeText::Class(&open);
         let class = |t: i64, leads: Option<(&FnType, i64)>| match leads {
-            Some((g, depth)) => fn_type_text_as(t, g, depth, &self.structs, how),
-            None => type_text(t, &self.structs, how),
+            Some((g, depth)) => self.quals.fn_type_text_as(t, g, depth, &self.structs, how),
+            None => self.quals.type_text(t, &self.structs, how),
         };
         let mut text = class(
-            unqualified_version_ty(ret),
+            self.quals.unqualified_version_ty(ret),
             f.ret.as_ref().map(|(g, d)| (&**g, *d)),
         );
         text.push('(');
         for (i, &t) in f.params.types.iter().enumerate() {
             text.push_str(if i == 0 { "" } else { "," });
-            text.push_str(&class(unqualified_version_ty(t), f.params.fn_type(i)));
+            text.push_str(&class(
+                self.quals.unqualified_version_ty(t),
+                f.params.fn_type(i),
+            ));
         }
         text.push_str(if f.params.variadic { ",...)" } else { ")" });
         let fnv = |h: u32, &c: &u8| (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
@@ -1134,10 +1135,11 @@ impl Compiler {
     /// The `TypeDescriptor` of an array of `len` elements of `elem_ty`,
     /// named as C spells the type: `'int[10]'`, `'int[3][5]'`.
     fn ubsan_array_type(&mut self, elem_ty: i64, len: u64) -> i64 {
-        let elem = clang_spelling(&crate::badc_codegen::types::format_type(
-            crate::badc_codegen::types::unqualified_version_ty(elem_ty),
-            &self.structs,
-        ));
+        let elem = clang_spelling(
+            &self
+                .quals
+                .format_type(self.quals.unqualified_version_ty(elem_ty), &self.structs),
+        );
         let name = match elem.find('[') {
             Some(i) => alloc::format!("'{}[{len}]{}'", elem[..i].trim_end(), &elem[i..]),
             None => alloc::format!("'{elem}[{len}]'"),
@@ -1148,13 +1150,10 @@ impl Compiler {
     /// The `TypeDescriptor` of a value of type `ty`, named as C spells the
     /// type, unqualified and an enumeration's by its compatible integer type.
     fn ubsan_type(&mut self, ty: i64) -> i64 {
-        let bare = crate::badc_codegen::types::unqualified_version_ty(
-            crate::badc_codegen::types::without_enum(ty),
-        );
-        let name = clang_spelling(&crate::badc_codegen::types::format_type(
-            bare,
-            &self.structs,
-        ));
+        let bare = self
+            .quals
+            .unqualified_version_ty(crate::badc_codegen::types::without_enum(ty));
+        let name = clang_spelling(&self.quals.format_type(bare, &self.structs));
         let name = alloc::format!("'{name}'");
         let (kind, info) = self.descriptor_kind(ty);
         self.type_descriptor((name, kind, info))
@@ -1166,7 +1165,7 @@ impl Compiler {
     fn ubsan_object_type(&mut self, ty: i64, node: Option<ExprId>) -> i64 {
         let spelled = match node.and_then(|id| self.expr_fn(id)) {
             Some((f, depth)) if depth >= 1 => self.fn_type_text(ty, &f, depth),
-            _ => crate::badc_codegen::types::format_type(ty, &self.structs),
+            _ => self.quals.format_type(ty, &self.structs),
         };
         let name = clang_spelling(&spelled);
         let name = alloc::format!("'{name}'");

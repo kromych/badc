@@ -13,10 +13,7 @@ use crate::badc_codegen::error::C5Error;
 use crate::badc_codegen::symbol::FnType;
 use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::types::Ty;
-use crate::badc_codegen::types::{
-    fn_type_spelling, format_signature, format_type, is_void_ty, rebase_enum_placeholder,
-    strip_object_const, strip_unsigned, unqualified_version_ty, volatile_levels, without_volatile,
-};
+use crate::badc_codegen::types::{is_void_ty, rebase_enum_placeholder, strip_unsigned};
 
 /// A type as a declaration spelled it: the tag, and the enum tag it named
 /// while that enum was incomplete. Such a use took `int`; the tag and its
@@ -463,7 +460,7 @@ impl Compiler {
     ) -> Verdict {
         // C17 6.7.6.3p5: a function returns the unqualified version of its
         // declared type, applied in every language mode.
-        let ret = |s: Spelled| unqualified_version_ty(self.spelled_ty(s));
+        let ret = |s: Spelled| self.quals.unqualified_version_ty(self.spelled_ty(s));
         if !self.tags_agree(ret(ra), ret(rb), false) {
             return Verdict::Conflict;
         }
@@ -473,7 +470,7 @@ impl Compiler {
     /// C99 6.7.5.3p15.
     fn params_verdict(&self, prior: &Params, new: &Params) -> Verdict {
         use Params::{IdentifierList, Prototype, Unspecified};
-        let value = |s: &Spelled| strip_object_const(self.spelled_ty(*s));
+        let value = |s: &Spelled| self.quals.strip_object_const(self.spelled_ty(*s));
         let agree = |a: &Spelled, b: &Spelled| self.tags_agree(value(a), value(b), false);
         let verdict = |ok: bool| {
             if ok {
@@ -543,7 +540,7 @@ impl Compiler {
     /// out, the calling convention included; with no prototype on either
     /// side the parameters are not compared.
     fn fn_types_agree(&self, a: &FnType, b: &FnType) -> bool {
-        let value = |t: i64| strip_object_const(t);
+        let value = |t: i64| self.quals.strip_object_const(t);
         let (pa, pb) = (&a.params, &b.params);
         let params = !pa.prototyped
             || !pb.prototyped
@@ -566,21 +563,20 @@ impl Compiler {
         let (a, b) = if own {
             (a, b)
         } else {
-            (unqualified_version_ty(a), unqualified_version_ty(b))
+            (
+                self.quals.unqualified_version_ty(a),
+                self.quals.unqualified_version_ty(b),
+            )
         };
-        if volatile_levels(a) != volatile_levels(b) {
-            return false;
-        }
-        let (a, b) = (without_volatile(a), without_volatile(b));
         a == b || self.tags_compatible(a, b)
     }
 
     fn describe(&self, ty: &DeclaredType) -> String {
-        let name = |s: &Spelled| format_type(self.spelled_ty(*s), &self.structs);
+        let name = |s: &Spelled| self.quals.format_type(self.spelled_ty(*s), &self.structs);
         match ty {
-            DeclaredType::Object(t, bounds, Some((f, depth))) if bounds.is_empty() => {
-                fn_type_spelling(self.spelled_ty(*t), f, *depth, &self.structs)
-            }
+            DeclaredType::Object(t, bounds, Some((f, depth))) if bounds.is_empty() => self
+                .quals
+                .fn_type_spelling(self.spelled_ty(*t), f, *depth, &self.structs),
             DeclaredType::Object(t, bounds, _) if bounds.is_empty() => name(t),
             DeclaredType::Object(t, bounds, _) => {
                 let dim = |&b: &i64| {
@@ -603,7 +599,8 @@ impl Compiler {
             }
             DeclaredType::Function(ret, Params::Prototype(t, v, _), ..) => {
                 let types: Vec<i64> = t.iter().map(|s| self.spelled_ty(*s)).collect();
-                format_signature(self.spelled_ty(*ret), &types, *v, &self.structs)
+                self.quals
+                    .format_signature(self.spelled_ty(*ret), &types, *v, &self.structs)
             }
         }
     }

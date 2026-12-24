@@ -30,8 +30,8 @@ use crate::badc_codegen::target::CallConv;
 use crate::badc_codegen::types;
 use crate::badc_codegen::types::Ty;
 use crate::badc_codegen::types::{
-    CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
-    long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
+    CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, as_long_double, long_double_ty, ptr_depth_of,
+    remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
@@ -373,9 +373,9 @@ impl Compiler {
             Some("an array type")
         } else if name.names_function() {
             Some("a function type")
-        } else if crate::badc_codegen::types::is_atomic_object_ty(name.ty) {
+        } else if self.quals.is_atomic_object_ty(name.ty) {
             Some("an atomic type")
-        } else if crate::badc_codegen::types::unqualified_version_ty(name.ty) != name.ty {
+        } else if self.quals.unqualified_version_ty(name.ty) != name.ty {
             Some("a qualified type")
         } else {
             None
@@ -387,26 +387,18 @@ impl Compiler {
             ));
         }
         self.seed_type_name_carriers(&name)?;
-        let atomic = apply_qual_bits(name.ty, crate::badc_codegen::types::ATOMIC_BIT);
-        self.check_atomic_type(atomic)?;
+        let atomic = self
+            .quals
+            .apply_qual_bits(name.ty, crate::badc_codegen::types::ATOMIC_BIT);
+        self.record_atomic_type(atomic);
         Ok(Some(atomic))
     }
 
-    /// Record an `_Atomic` type the unit forms, refusing a qualifier past
-    /// the levels the tag records. TODO: those levels.
-    pub(super) fn check_atomic_type(&mut self, ty: i64) -> Result<(), C5Error> {
-        if crate::badc_codegen::types::is_atomic_object_ty(ty)
-            && !self.atomic_types_formed.contains(&ty)
-        {
+    /// Record an `_Atomic` type the unit forms.
+    pub(super) fn record_atomic_type(&mut self, ty: i64) {
+        if self.quals.is_atomic_object_ty(ty) && !self.atomic_types_formed.contains(&ty) {
             self.atomic_types_formed.push(ty);
         }
-        if crate::badc_codegen::types::atomic_unrecorded(ty) {
-            return Err(self.compile_err(
-                Code::UNSUPPORTED,
-                "an `_Atomic` qualifier on a pointer derivation past the fourth is not supported",
-            ));
-        }
-        Ok(())
     }
 
     /// C11 6.7.3p3: `_Atomic` does not qualify an array type or a function
@@ -483,9 +475,9 @@ impl Compiler {
             self.symbols[self.lex.curr_id_idx].name.as_str(),
             "typeof_unqual" | "__typeof_unqual__" | "__typeof_unqual"
         );
-        let finish = |ty: i64| {
+        let finish = |c: &Self, ty: i64| {
             if unqual {
-                types::unqualified_version_ty(ty)
+                c.quals.unqualified_version_ty(ty)
             } else {
                 ty
             }
@@ -511,7 +503,7 @@ impl Compiler {
                 self.pending.fn_ptr_type = Some(self.symbols[idx].fn_type.clone());
                 self.next()?; // identifier
                 self.next()?; // )
-                return Ok(finish(fty));
+                return Ok(finish(self, fty));
             }
             // `typeof(arr)` where `arr` names a multi-dimensional array: the
             // specifier is the array's full type (C99 6.7.6.2, no decay). The
@@ -530,7 +522,7 @@ impl Compiler {
                 self.symbols[idx].binding.was_referenced = true;
                 self.next()?; // identifier
                 self.next()?; // )
-                return Ok(finish(ty));
+                return Ok(finish(self, ty));
             }
         }
         let ty = if self.lex_is_type_start() {
@@ -541,7 +533,7 @@ impl Compiler {
             // The conservative volatile marker a dereference leaves on the
             // operand describes its accesses, not its type.
             let (operand_ty, designator) = self.parse_unevaluated_expr_ty(true)?;
-            let mut inner = types::exact_volatile_ty(operand_ty);
+            let mut inner = self.quals.exact_volatile_ty(operand_ty);
             // C99 6.5.3.2p4: `*` on a pointer to a function designates the
             // function, so `typeof(*p)` names a function type. Route it
             // through the function-TYPE carrier a `typedef RET F(args)`
@@ -613,7 +605,7 @@ impl Compiler {
             return Err(self.compile_err(Code::SYNTAX, "`)` expected after `typeof` operand"));
         }
         self.next()?; // )
-        Ok(finish(ty))
+        Ok(finish(self, ty))
     }
 
     /// Parse an unevaluated expression to learn its type, then discard
@@ -1945,10 +1937,8 @@ impl Compiler {
     }
 
     /// The type-tag qualifier bits contributed by the current
-    /// `Token::TypeQual`: `VOLATILE_BIT` for `volatile` and `CONST_BIT`
-    /// for `const` (C99 6.7.3), a segment bit for the x86
-    /// named-address-space qualifiers `__seg_gs` / `__seg_fs`, 0 for any
-    /// other spelling (`restrict`, calling-convention decorations).
+    /// `Token::TypeQual`: C17 6.7.3 qualifiers and named address spaces.
+    /// Calling-convention decorations contribute no qualifier bits.
     /// Qualifier identity lives on the interned keyword symbol; the
     /// caller consumes the token.
     pub(super) fn lex_qualifier_bits(&self) -> i64 {
@@ -1958,6 +1948,7 @@ impl Compiler {
         match self.symbols[self.lex.curr_id_idx].name.as_str() {
             "volatile" | "__volatile" | "__volatile__" => VOLATILE_BIT,
             "const" | "__const" | "__const__" => CONST_BIT,
+            "restrict" | "__restrict" | "__restrict__" => types::RESTRICT_BIT,
             "_Atomic" => crate::badc_codegen::types::ATOMIC_BIT,
             "__seg_gs" => SEG_GS_BIT,
             "__seg_fs" => SEG_FS_BIT,
@@ -1976,8 +1967,8 @@ impl Compiler {
         uptr: &mut bool,
     ) -> Result<i64, C5Error> {
         *uptr |= self.symbols[self.lex.curr_id_idx].name == "__uptr";
-        let ty = apply_qual_bits(ty, self.lex_qualifier_bits());
-        self.check_atomic_type(ty)?;
+        let ty = self.quals.apply_qual_bits(ty, self.lex_qualifier_bits());
+        self.record_atomic_type(ty);
         if *uptr && crate::badc_codegen::types::is_ptr32_ty(ty) {
             return Err(self.compile_err(
                 Code::UNSUPPORTED,
@@ -2269,8 +2260,8 @@ impl Compiler {
         self.pending.base_implicit_int = implicit_int;
 
         self.check_atomic_base(qual_bits, bt)?;
-        let ty = apply_qual_bits(bt, qual_bits);
-        self.check_atomic_type(ty)?;
+        let ty = self.quals.apply_qual_bits(bt, qual_bits);
+        self.record_atomic_type(ty);
         Ok(ty)
     }
 

@@ -36,7 +36,7 @@ impl Parser<'_> {
                 let mut sub = self.sub_parser(arg_tokens);
                 let scrutinee = sub.parse_expr()?;
                 let _ = sub.eat(&TokenKind::Comma);
-                let t_name = String::from("__ready_val");
+                let t_name = String::from("$ready_val");
                 let ready_pat = Pat {
                     kind: PatKind::tuple_struct(
                         vec![
@@ -370,7 +370,7 @@ impl Parser<'_> {
                 } else {
                     parse_fmt_args(&mut sub)?
                 };
-                let buf_ident = String::from("__fmt_args_buf");
+                let buf_ident = String::from("$fmt_args_buf");
                 let init_buf = Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(Expr {
@@ -474,7 +474,7 @@ impl Parser<'_> {
                                     span,
                                 },
                             ),
-                            (String::from("__lit"), lit_expr),
+                            (String::from("$lit"), lit_expr),
                             (
                                 String::from("_marker"),
                                 Expr {
@@ -563,7 +563,7 @@ impl Parser<'_> {
                 } else {
                     parse_fmt_args(&mut sub)?
                 };
-                let buf_ident = String::from("__fmt_string_buf");
+                let buf_ident = String::from("$fmt_string_buf");
                 let init_buf = Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(Expr {
@@ -688,10 +688,10 @@ impl Parser<'_> {
                     });
                     let count = sub.parse_expr()?;
                     let _ = sub.eat(&TokenKind::Comma);
-                    let n_id = String::from("__vec_n");
-                    let v_id = String::from("__vec_buf");
-                    let val_id = String::from("__vec_val");
-                    let i_id = String::from("__vec_i");
+                    let n_id = String::from("$vec_n");
+                    let v_id = String::from("$vec_buf");
+                    let val_id = String::from("$vec_val");
+                    let i_id = String::from("$vec_i");
                     let path_var = |s: &str| Expr {
                         kind: ExprKind::Path {
                             segs: vec![String::from(s)],
@@ -975,7 +975,7 @@ impl Parser<'_> {
                         span,
                     }));
                 }
-                let v_id = String::from("__vec_lit");
+                let v_id = String::from("$vec_lit");
                 let mut stmts = vec![Stmt {
                     kind: StmtKind::Let(Box::new(LetStmt {
                         pat: Pat {
@@ -1079,7 +1079,7 @@ impl Parser<'_> {
                 let mut items = Vec::new();
                 while !sub.at_eof() {
                     let e = sub.parse_expr()?;
-                    let tmp = format!("__dbg_val_{}", items.len());
+                    let tmp = format!("$dbg_val_{}", items.len());
                     items.push(Expr {
                         kind: ExprKind::Block {
                             label: None,

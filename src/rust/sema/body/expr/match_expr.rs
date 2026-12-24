@@ -445,9 +445,9 @@ impl<'a> BodyChecker<'a> {
                     }
                     ExprKind::Block { block, .. } => {
                         let is_vec_lit = block.tail.as_deref().is_some_and(|t| {
-                            super::super::ast_util::is_var_path(t, "__v")
-                                || super::super::ast_util::is_var_path(t, "__vec_lit")
-                                || super::super::ast_util::is_var_path(t, "__vec_buf")
+                            super::super::ast_util::is_var_path(t, "$v")
+                                || super::super::ast_util::is_var_path(t, "$vec_lit")
+                                || super::super::ast_util::is_var_path(t, "$vec_buf")
                         });
                         if !is_vec_lit {
                             return false;
@@ -484,7 +484,7 @@ impl<'a> BodyChecker<'a> {
                                     init: Some(vi),
                                     ..
                                 } = __ls.as_ref()
-                                && name == "__vec_val"
+                                && name == "$vec_val"
                             {
                                 has_push = true;
                                 if super::super::ast_util::expr_has_untyped_num_lit(vi)

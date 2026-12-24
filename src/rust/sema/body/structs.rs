@@ -249,7 +249,7 @@ impl<'a> BodyChecker<'a> {
         };
 
         let tmp_ty = hr.ty;
-        let tmp_lid = self.alloc_local(String::from("__destr_tmp"), tmp_ty, false, false, span);
+        let tmp_lid = self.alloc_local(LocalName::temp("destr_tmp"), tmp_ty, false, false, span);
         let mut stmts = vec![HirStmt::Let {
             pat: Box::new(HirPat {
                 kind: HirPatKind::Binding {
@@ -411,7 +411,7 @@ impl<'a> BodyChecker<'a> {
                     let mut pat_elems = Vec::with_capacity(n);
                     for i in 0..n {
                         let dlid = self.alloc_local(
-                            alloc::format!("__destr_elem_{i}"),
+                            LocalName::temp("destr_elem"),
                             elem_ty,
                             false,
                             false,
@@ -552,7 +552,7 @@ impl<'a> BodyChecker<'a> {
                                 ));
                             };
                             let tlid = self.alloc_local(
-                                String::from("__destr_vf"),
+                                LocalName::temp("destr_vf"),
                                 fi.ty,
                                 false,
                                 false,
@@ -694,7 +694,7 @@ impl<'a> BodyChecker<'a> {
                         for (i, a) in prefix.iter().enumerate() {
                             let fty = var.fields[i].ty;
                             let tlid = self.alloc_local(
-                                String::from("__destr_ef"),
+                                LocalName::temp("destr_ef"),
                                 fty,
                                 false,
                                 false,
@@ -719,7 +719,7 @@ impl<'a> BodyChecker<'a> {
                             let idx = suf_start + j;
                             let fty = var.fields[idx].ty;
                             let tlid = self.alloc_local(
-                                String::from("__destr_ef"),
+                                LocalName::temp("destr_ef"),
                                 fty,
                                 false,
                                 false,
@@ -1173,7 +1173,7 @@ impl<'a> BodyChecker<'a> {
                         }
                         for (lhs, tp, ta) in &imp_blk.where_trait_bounds {
                             if tp.len() == 1
-                                && tp[0] == "__fn_bound"
+                                && tp[0] == "$fn"
                                 && let TypeExprKind::Path { segs: ls, args: la } = &lhs.kind
                                 && ls.len() == 1
                                 && la.is_empty()
@@ -2412,7 +2412,7 @@ impl<'a> BodyChecker<'a> {
                         BaseSource::Place(hb)
                     } else {
                         let lid = self.alloc_local(
-                            String::from("__struct_base"),
+                            LocalName::temp("struct_base"),
                             ty,
                             false,
                             false,
@@ -2436,7 +2436,7 @@ impl<'a> BodyChecker<'a> {
                         let coerced = self.coerce_expr(hf, fi.ty)?;
                         if has_base {
                             let flid = self.alloc_local(
-                                format!("__sf_{idx}"),
+                                LocalName::temp("sf"),
                                 fi.ty,
                                 false,
                                 false,

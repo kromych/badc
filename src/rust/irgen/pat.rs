@@ -673,8 +673,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             let l = self.b.load(la, LoadKind::I64);
                             (p, l, elem)
                         } else if let (Some(pf), Some(lf)) = (
-                            st.fields.iter().find(|f| f.name == "__ptr"),
-                            st.fields.iter().find(|f| f.name == "__len"),
+                            st.fields.iter().find(|f| f.name == "$ptr"),
+                            st.fields.iter().find(|f| f.name == "$len"),
                         ) && let Some(elem) = self.types().deref_inner(pf.ty)
                         {
                             let pa = if pf.offset == 0 {

@@ -621,9 +621,9 @@ impl<'a> BodyChecker<'a> {
                                 &inner.kind,
                                 ExprKind::Block { block: vb, .. }
                                     if vb.tail.as_deref().is_some_and(|t| {
-                                        super::super::is_var_path(t, "__vec_buf")
-                                            || super::super::is_var_path(t, "__vec_lit")
-                                            || super::super::is_var_path(t, "__v")
+                                        super::super::is_var_path(t, "$vec_buf")
+                                            || super::super::is_var_path(t, "$vec_lit")
+                                            || super::super::is_var_path(t, "$v")
                                     })
                             );
                             let is_vec_collect = matches!(
@@ -1640,12 +1640,12 @@ impl<'a> BodyChecker<'a> {
     ) -> Result<HirExpr, RustError> {
         let half = self.sema.core_f16_ty();
         if half == Some(value.ty) {
-            let wide = self.convert_half("__to_f64", value, span)?;
+            let wide = self.convert_half("$to_f64", value, span)?;
             return self.primitive_cast(wide, target, span);
         }
         if half == Some(target) && self.sema.types.is_numeric(value.ty) {
             let wide = self.primitive_cast(value, TY_F64, span)?;
-            return self.convert_half("__from_f64", wide, span);
+            return self.convert_half("$from_f64", wide, span);
         }
         if value.ty != target && !self.sema.types.is_primitive_cast(value.ty, target) {
             let types = &self.sema.types;

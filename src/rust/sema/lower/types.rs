@@ -93,7 +93,7 @@ impl Sema {
         args: &Args,
     ) -> Res<Vec<StructFieldInfo>> {
         let mut fields = Vec::with_capacity(captures.len() + 1);
-        fields.extend(state.map(|ty| field((String::from("__state"), ty))));
+        fields.extend(state.map(|ty| field((String::from("$state"), ty))));
         for &ty in captures {
             let ty = self.instance_ty(ty, args)?;
             let name = format!("{}", fields.len());

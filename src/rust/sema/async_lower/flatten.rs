@@ -16,7 +16,7 @@ impl<'a> AwaitFlattener<'a> {
         let id = LocalId(self.locals.len() as u32);
         self.locals.push(HirLocal {
             id,
-            name: format!("__atmp_{}", id.0),
+            name: LocalName::temp("atmp"),
             ty,
             is_mut: false,
             is_param: false,
@@ -1265,7 +1265,7 @@ impl<'a> AwaitFlattener<'a> {
         let lid = LocalId(self.locals.len() as u32);
         self.locals.push(HirLocal {
             id: lid,
-            name: format!("__arval_{}", lid.0),
+            name: LocalName::temp("arval"),
             ty,
             is_mut: true,
             is_param: false,

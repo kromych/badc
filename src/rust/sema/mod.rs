@@ -44,7 +44,7 @@ use super::{CfgContext, CrateGraph, MacroNames, ParseEnv};
 use const_eval::ConstVal;
 use derive::PendingDerive;
 use generics::*;
-use resolve::{compute_link_name, has_attr, intrinsic_of, parse_inline_attrs, parse_repr_attrs};
+use resolve::{has_attr, intrinsic_of, parse_repr_attrs};
 pub(crate) use resolve::{
     has_derive, has_derive_const, strip_impl_trait_to_infer, type_expr_has_impl_trait,
 };
@@ -71,20 +71,37 @@ impl Default for SemaConfig {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FnSig {
-    pub name: String,
-    pub link_name: String,
-    pub is_exported: bool,
-    pub is_c_abi: bool,
-    pub is_inline: bool,
-    pub is_always_inline: bool,
-    pub is_noinline: bool,
-    pub is_cold: bool,
+    pub head: Rc<FnHead>,
     pub self_param: Option<(bool /*is_ref*/, bool /*is_mut*/)>,
     pub params: Vec<TypeId>,
     pub ret: TypeId,
     pub rpit_sig: Option<RpitFnSig>,
     pub is_rpit: bool,
     pub needs_rpit_body: bool,
+}
+
+impl FnSig {
+    pub fn new(head: FnHead, params: Vec<TypeId>, ret: TypeId) -> Self {
+        Self {
+            head: Rc::new(head),
+            self_param: None,
+            params,
+            ret,
+            rpit_sig: None,
+            is_rpit: false,
+            needs_rpit_body: false,
+        }
+    }
+
+    /// The signature of a function that only this program calls.
+    pub fn internal(name: &str, params: Vec<TypeId>, ret: TypeId) -> Self {
+        Self::new(FnHead::internal(name), params, ret)
+    }
+
+    pub fn inline(mut self, inline: Inline) -> Self {
+        Rc::make_mut(&mut self.head).inline = inline;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +133,8 @@ pub(crate) struct ModuleScope {
     pub generic_fns: HashMap<String, GenericFnId>,
     pub generic_enum_variants: HashMap<String, (GenericTypeId, usize)>,
     pub traits: HashMap<String, TraitId>,
+    /// The traits that `use Trait as _` imports, and whether other modules can import them.
+    pub unnamed_traits: HashSet<(TraitId, bool)>,
     pub private_consts: HashSet<String>,
     pub private_submodules: HashSet<String>,
     pub private_types: HashSet<String>,
@@ -142,6 +161,13 @@ impl ModuleScope {
             + self.generic_enum_variants.len()
             + self.submodules.len()
             + self.traits.len()
+            + self.unnamed_traits.len()
+    }
+
+    /// The traits that the module declares or imports.
+    pub(crate) fn trait_ids(&self) -> impl Iterator<Item = TraitId> {
+        let unnamed = self.unnamed_traits.iter().map(|&(id, _)| id);
+        self.traits.values().copied().chain(unnamed)
     }
 }
 
@@ -530,6 +556,8 @@ pub(crate) struct Sema {
     pub(crate) panic_handler: Option<FnId>,
     /// The functions of the library that report the failures of operators.
     pub(crate) checks: BTreeMap<Check, FnId>,
+    args: Option<[GlobalId; 2]>,
+    try_unwind: Option<FnId>,
     pub(crate) global_allocator_static: Option<GlobalId>,
     pub(crate) global_allocator: Option<HirGlobalAllocator>,
     pub(crate) file_asm: Vec<HirNakedAsm>,
@@ -701,6 +729,8 @@ impl Sema {
             pending_global_asms: Vec::new(),
             panic_handler: None,
             checks: BTreeMap::new(),
+            args: None,
+            try_unwind: None,
             global_allocator_static: None,
             global_allocator: None,
             file_asm: Vec::new(),
@@ -756,7 +786,7 @@ impl Sema {
         let mut out = Vec::new();
         let mut cur = mod_id;
         loop {
-            for &tid in self.modules[cur].traits.values() {
+            for tid in self.modules[cur].trait_ids() {
                 if !out.contains(&tid) {
                     out.push(tid);
                 }
@@ -776,7 +806,7 @@ impl Sema {
         let mut base = mod_id;
         let mut extra_tids: Vec<TraitId> = Vec::new();
         while self.modules[base].is_transparent_scope {
-            for &tid in self.modules[base].traits.values() {
+            for tid in self.modules[base].trait_ids() {
                 if !extra_tids.contains(&tid) {
                     extra_tids.push(tid);
                 }
@@ -798,9 +828,9 @@ impl Sema {
             alloc::rc::Rc::clone(cached)
         } else {
             let mut set = HashSet::new();
-            let mut seeds: Vec<TraitId> = self.modules[base].traits.values().copied().collect();
+            let mut seeds: Vec<TraitId> = self.modules[base].trait_ids().collect();
             if let Some(pmid) = self.prelude_mod_id {
-                seeds.extend(self.modules[pmid].traits.values().copied());
+                seeds.extend(self.modules[pmid].trait_ids());
             }
             for tid in seeds {
                 for stid in self.collect_supertraits(tid) {
@@ -1049,7 +1079,10 @@ impl Sema {
                     .file_asm
                     .iter()
                     .any(|ga| ga.sym_fns.contains(&pf.fn_id))
-                || self.fn_sigs[pf.fn_id.0 as usize].is_exported;
+                || self.fn_sigs[pf.fn_id.0 as usize]
+                    .head
+                    .link_name
+                    .is_exported();
             if is_root {
                 eager_pending.push(pf);
             } else {
@@ -1214,6 +1247,8 @@ impl Sema {
             sources: Rc::clone(&self.sources),
             overflow_checked,
             checks: core::mem::take(&mut self.checks),
+            args: self.args,
+            try_unwind: self.try_unwind,
             location_ty,
             tracked,
             native_links: core::mem::take(&mut self.native_links),
@@ -1221,6 +1256,17 @@ impl Sema {
     }
 
     /// Finds the functions of `core::panicking` that report the failures of operators.
+    /// Finds the items of the library that the start of a program and the test runner use.
+    fn find_runtime(&mut self) {
+        let statics = self.core_module("env").map(|m| &self.modules[m].statics);
+        self.args = statics.and_then(|s| {
+            let id = |name: &str| s.get(name).map(|&(id, _)| id);
+            Some([id("$badc_rs_argc")?, id("$badc_rs_argv")?])
+        });
+        let fns = self.core_module("panic").map(|m| &self.modules[m].fns);
+        self.try_unwind = fns.and_then(|f| f.get("$badc_try_unwind").copied());
+    }
+
     fn find_checks(&mut self) {
         let Some(m) = self.core_module("panicking") else {
             return;
@@ -1397,6 +1443,7 @@ impl Sema {
         self.log_phase("statics");
         self.declare_entry();
         self.find_checks();
+        self.find_runtime();
 
         // Lower module-level `core::arch::global_asm!` items after consts/statics/fns resolve.
         self.lower_global_asms();
@@ -1469,21 +1516,13 @@ impl Sema {
         let mut relocs = Vec::new();
         provisional.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
         let gid = GlobalId(self.globals.len() as u32);
-        let name = format!("__rs_async_const_{}", gid.0);
-        self.globals.push(HirGlobal {
-            id: gid,
-            name: name.clone(),
-            link_name: name,
+        self.globals.push(HirGlobal::constant(
+            gid,
+            "async_const",
             ty,
-            is_mut: false,
-            is_extern: false,
-            is_exported: false,
-            is_thread_local: false,
-            is_used: false,
-            link_section: None,
-            init: HirGlobalInit::Bytes { bytes, relocs },
+            HirGlobalInit::Bytes { bytes, relocs },
             span,
-        });
+        ));
         if let Some(key) = cache_key {
             self.deferred_async_const_cache.insert(key, gid);
         }
@@ -1498,16 +1537,47 @@ impl Sema {
         gid
     }
 
+    /// The function `id` with this body. The rest is in its signature.
+    pub(crate) fn hir_fn(
+        &self,
+        id: FnId,
+        params: Vec<LocalId>,
+        locals: Vec<HirLocal>,
+        body: HirBlock,
+        span: Span,
+    ) -> HirFn {
+        let sig = &self.fn_sigs[id.0 as usize];
+        let typed = |p: LocalId| (p, locals[p.0 as usize].ty);
+        HirFn {
+            params: params.into_iter().map(typed).collect(),
+            locals,
+            body,
+            ..HirFn::without_body(id, Rc::clone(&sig.head), sig.ret, span)
+        }
+    }
+
+    pub(crate) fn add_body(
+        &mut self,
+        id: FnId,
+        params: Vec<LocalId>,
+        locals: Vec<HirLocal>,
+        body: HirBlock,
+        span: Span,
+    ) {
+        let f = self.hir_fn(id, params, locals, body, span);
+        self.completed_hir_fns.push(f);
+    }
+
     pub(crate) fn push_discarded_hir_fn(&mut self, fid: FnId, span: Span) {
         let sig = &self.fn_sigs[fid.0 as usize];
         let mut params = Vec::with_capacity(sig.params.len());
         let mut locals = Vec::with_capacity(sig.params.len());
         for (i, &pty) in sig.params.iter().enumerate() {
             let lid = LocalId(i as u32);
-            params.push((lid, pty));
+            params.push(lid);
             locals.push(HirLocal {
                 id: lid,
-                name: format!("__p{i}"),
+                name: LocalName::temp("p"),
                 ty: pty,
                 is_mut: false,
                 is_param: true,
@@ -1515,26 +1585,17 @@ impl Sema {
                 span,
             });
         }
-        self.completed_hir_fns.push(HirFn {
-            id: fid,
-            name: sig.name.clone(),
-            link_name: format!("__rs_discarded_{}", fid.0),
-            is_exported: false,
-            is_c_abi: false,
-            is_inline: false,
-            is_always_inline: false,
-            is_noinline: false,
-            is_cold: false,
+        self.add_body(
+            fid,
             params,
-            ret: sig.ret,
             locals,
-            body: HirBlock {
+            HirBlock {
                 stmts: Vec::new(),
                 tail: Some(Box::new(HirExpr {
                     kind: HirExprKind::Panic(Box::new(HirPanic {
                         fmt: Some(format!(
                             "unreachable discarded mono fn: {} (id={})",
-                            sig.name, fid.0
+                            sig.head.name, fid.0
                         )),
                         args: Vec::new(),
                     })),
@@ -1544,9 +1605,8 @@ impl Sema {
                 ty: TY_NEVER,
                 span,
             },
-            async_meta: None,
             span,
-        });
+        );
     }
 
     pub(crate) fn discard_mono_worklist_from(&mut self, wl_snap: usize) {
@@ -1667,10 +1727,10 @@ impl Sema {
             {
                 extra_roots.push(cf);
             }
-            if let Some(&sf) = self.modules[panic_mid].fns.get("__badc_caller_loc_swap") {
+            if let Some(&sf) = self.modules[panic_mid].fns.get("$badc_caller_loc_swap") {
                 extra_roots.push(sf);
             }
-            if let Some(&gf) = self.modules[panic_mid].fns.get("__badc_caller_loc_get") {
+            if let Some(&gf) = self.modules[panic_mid].fns.get("$badc_caller_loc_get") {
                 extra_roots.push(gf);
             }
         }
@@ -1728,8 +1788,10 @@ impl Sema {
             }
         }
         for (gid, g) in self.globals.iter_mut().enumerate() {
-            if !g.is_extern && !visited_globals.get(gid).copied().unwrap_or(false) {
-                g.init = HirGlobalInit::Zero;
+            if !visited_globals.get(gid).copied().unwrap_or(false)
+                && let Some(init) = g.init_mut()
+            {
+                *init = HirGlobalInit::Missing;
             }
         }
         let total_vts = self.vtables.len();
@@ -1910,7 +1972,7 @@ impl Sema {
                 }
                 if let Some(g) = self.sema.globals.get(gid.0 as usize) {
                     self.visit_type(g.ty);
-                    if let HirGlobalInit::Bytes { relocs, .. } = &g.init {
+                    if let Some(HirGlobalInit::Bytes { relocs, .. }) = g.init() {
                         self.visit_relocs(relocs);
                     }
                 }
@@ -2201,7 +2263,7 @@ impl Sema {
                 } else {
                     for hf in &self.completed_hir_fns {
                         let is_builtin = || self.sources.origin(hf.span) == Origin::Library;
-                        if hf.is_exported || is_builtin() {
+                        if hf.head.link_name.is_exported() || is_builtin() {
                             r.enqueue_fn(hf.id);
                         }
                     }
@@ -2234,11 +2296,7 @@ impl Sema {
                     }
                 }
                 for (gid, g) in self.globals.iter().enumerate() {
-                    if g.is_exported
-                        || g.is_used
-                        || g.link_section.is_some()
-                        || (include_all_completed && in_primary(g.span))
-                    {
+                    if g.is_root() || (include_all_completed && in_primary(g.span)) {
                         r.visit_global(GlobalId(gid as u32));
                     }
                 }
@@ -2637,7 +2695,7 @@ fn parse_library(sources: &SourceMap, target: Target) -> Result<Vec<Crate>, Vec<
     let names = RefCell::new(MacroNames::new(sources)?);
     let cfg = CfgContext::for_target(target);
     let mut texts = Vec::new();
-    for name in [SourceMap::CORE, SourceMap::STD] {
+    for name in [SourceMap::CORE, SourceMap::ARCH, SourceMap::STD] {
         let Some(source) = sources.named(name) else {
             continue;
         };

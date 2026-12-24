@@ -27,6 +27,8 @@ const PRELUDE: &[&str] = &[
     "column",
     "compile_error",
     "concat",
+    "concat_bytes",
+    "const_format_args",
     "dbg",
     "debug_assert",
     "debug_assert_eq",
@@ -46,6 +48,7 @@ const PRELUDE: &[&str] = &[
     "module_path",
     "option_env",
     "panic",
+    "pattern_type",
     "print",
     "println",
     "stringify",
@@ -84,13 +87,7 @@ const PRELUDE_ITEM_MACROS: &[(&str, &str, MacroKind)] = &[
 const STD_MODULES: &[(&str, &[&str])] = &[
     (
         "",
-        &[
-            "assert_matches",
-            "const_format_args",
-            "debug_assert_matches",
-            "format_args_nl",
-            "pattern_type",
-        ],
+        &["assert_matches", "debug_assert_matches", "format_args_nl"],
     ),
     (
         "arch",

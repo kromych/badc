@@ -263,7 +263,7 @@ impl<'a> BodyChecker<'a> {
                             .unwrap_or_default();
                         let mut mcur = Some(self.mod_id);
                         while let Some(mid) = mcur {
-                            for &tid in self.sema.modules[mid].traits.values() {
+                            for tid in self.sema.modules[mid].trait_ids() {
                                 if !bound_tids.contains(&tid) {
                                     bound_tids.push(tid);
                                 }

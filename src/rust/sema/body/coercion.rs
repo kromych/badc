@@ -753,7 +753,7 @@ impl<'a> BodyChecker<'a> {
             } else {
                 let saved_locals_len = self.locals.len();
                 let tmp_lid =
-                    self.alloc_local(String::from("__tup_coerce"), src, false, false, span);
+                    self.alloc_local(LocalName::temp("tup_coerce"), src, false, false, span);
                 let tmp_expr = HirExpr {
                     kind: HirExprKind::Local(tmp_lid),
                     ty: src,
@@ -878,7 +878,7 @@ impl<'a> BodyChecker<'a> {
         let (src_leaf, dst_leaf) = self
             .sema
             .peel_matching_transparent_wrappers(src_box, dst_box);
-        let b_lid = self.alloc_local(String::from("__rc_unsize"), expr.ty, false, false, span);
+        let b_lid = self.alloc_local(LocalName::temp("rc_unsize"), expr.ty, false, false, span);
         let b_ptr = HirExpr {
             kind: HirExprKind::Field {
                 base: Box::new(HirExpr {
@@ -933,7 +933,7 @@ impl<'a> BodyChecker<'a> {
             },
             span,
         )?;
-        let out_lid = self.alloc_local(String::from("__rc_fat"), target_rc, false, false, span);
+        let out_lid = self.alloc_local(LocalName::temp("rc_fat"), target_rc, false, false, span);
         Ok(Some(HirExpr {
             kind: HirExprKind::Block {
                 label_id: None,
@@ -1004,7 +1004,7 @@ impl<'a> BodyChecker<'a> {
         }
         let src_ptr_ty = self.sema.types.intern_ptr(is_box, src_inner);
         let dst_ptr_ty = self.sema.types.intern_ptr(is_box, dst_inner);
-        let b_lid = self.alloc_local(String::from("__box_unsize"), expr.ty, false, false, span);
+        let b_lid = self.alloc_local(LocalName::temp("box_unsize"), expr.ty, false, false, span);
         let b_ptr = HirExpr {
             kind: HirExprKind::Field {
                 base: Box::new(HirExpr {
@@ -1064,7 +1064,7 @@ impl<'a> BodyChecker<'a> {
             },
             span,
         )?;
-        let out_lid = self.alloc_local(String::from("__box_fat"), target_box, false, false, span);
+        let out_lid = self.alloc_local(LocalName::temp("box_fat"), target_box, false, false, span);
         Ok(Some(HirExpr {
             kind: HirExprKind::Block {
                 label_id: None,
@@ -1386,7 +1386,7 @@ impl<'a> BodyChecker<'a> {
                 span,
             }
         };
-        let rlid = self.alloc_local(String::from("__cl_ref"), ref_ty, false, false, span);
+        let rlid = self.alloc_local(LocalName::temp("cl_ref"), ref_ty, false, false, span);
         let let_stmt = HirStmt::Let {
             pat: Box::new(HirPat {
                 kind: HirPatKind::Binding {
@@ -1552,13 +1552,8 @@ impl<'a> BodyChecker<'a> {
                     let mut init_fields = Vec::with_capacity(var.fields.len());
                     for (fidx, fi) in var.fields.iter().enumerate() {
                         let fref_ty = self.sema.types.intern_ref(false, fi.ty);
-                        let flid = self.alloc_local(
-                            format!("__cl_ev_{v_idx}_{fidx}"),
-                            fref_ty,
-                            false,
-                            false,
-                            span,
-                        );
+                        let flid =
+                            self.alloc_local(LocalName::temp("cl_ev"), fref_ty, false, false, span);
                         pat_fields.push((
                             fidx,
                             HirPat {
@@ -1781,14 +1776,14 @@ impl<'a> BodyChecker<'a> {
         let fmt_fid = self.instantiate_trait_method_direct(
             imp_idx, imp_subst, &fdecl, &fattrs, fn_mod, val.ty, "fmt", span,
         )?;
-        let s_lid = self.alloc_local(String::from("__to_str"), str_ty, true, false, span);
-        let f_lid = self.alloc_local(String::from("__to_str_f"), formatter_ty, true, false, span);
+        let s_lid = self.alloc_local(LocalName::temp("to_str"), str_ty, true, false, span);
+        let f_lid = self.alloc_local(LocalName::temp("to_str_f"), formatter_ty, true, false, span);
         let s_ref_ty = self.sema.types.intern_ref(true, str_ty);
         let f_ref_ty = self.sema.types.intern_ref(true, formatter_ty);
         let v_ref_ty = self.sema.types.intern_ref(false, val.ty);
         let mk_fmtr = self.emit_core_fmt_generic_call(
             core_fmt_mod,
-            "__make_formatter",
+            "$make_formatter",
             str_ty,
             vec![HirExpr {
                 kind: HirExprKind::Unary {
@@ -1976,7 +1971,7 @@ impl<'a> BodyChecker<'a> {
             e_subst,
             span,
         )?;
-        let vlid = self.alloc_local(String::from("__to_vec"), vec_ty, true, false, span);
+        let vlid = self.alloc_local(LocalName::temp("to_vec"), vec_ty, true, false, span);
         let vref_ty = self.sema.types.intern_ref(true, vec_ty);
         Ok(Some(HirExpr {
             kind: HirExprKind::Block {

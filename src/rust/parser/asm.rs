@@ -100,7 +100,7 @@ impl Parser<'_> {
         let mut name = None;
         if self.peek(1).kind == TokenKind::Eq {
             name = self.asm_word();
-            self.pos += 2;
+            self.cursor.skip(2);
         }
         let word = match self.cur().kind {
             TokenKind::Kw(Kw::In) => String::from("in"),

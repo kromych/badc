@@ -9,9 +9,8 @@ use alloc::vec::Vec;
 
 use super::generics::*;
 use super::resolve::{
-    attr_str, compute_link_name, extract_link_attrs, extract_link_lib_and_kind, has_attr,
-    has_export_attr, is_test_attr, normalize_extern_link_name, normalize_link_section,
-    parse_inline_attrs, type_expr_has_impl_trait,
+    attr_str, extract_link_attrs, extract_link_lib_and_kind, fn_head, has_attr, is_test_attr,
+    link_name, normalize_extern_link_name, normalize_link_section, type_expr_has_impl_trait,
 };
 use super::{
     ExternFnSig, FnSig, ModuleScope, PendingConst, PendingExternFn, PendingFn, PendingGlobalAsm,
@@ -20,6 +19,7 @@ use super::{
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::*;
+use crate::rust::names;
 use crate::rust::types::*;
 
 impl Sema {
@@ -29,8 +29,8 @@ impl Sema {
             let scope = self.modules.len();
             let outer = &self.modules[mod_id];
             let path_prefix = match outer.path_prefix.as_str() {
-                "" => format!("__block_{scope}"),
-                prefix => format!("{prefix}::__block_{scope}"),
+                "" => format!("$block_{scope}"),
+                prefix => format!("{prefix}::$block_{scope}"),
             };
             self.modules.push(ModuleScope {
                 path_prefix,
@@ -214,29 +214,21 @@ impl Sema {
                 }
                 ItemKind::Static(s) => {
                     let gid = GlobalId(self.globals.len() as u32);
-                    let link_name = compute_link_name(
-                        &self.modules[mod_id].path_prefix,
-                        &s.name,
-                        &item.attrs,
-                        false,
-                    );
-                    let is_exported = has_export_attr(&item.attrs);
-                    let is_thread_local = has_attr(&item.attrs, "thread_local");
-                    let is_used = has_attr(&item.attrs, "used");
-                    let link_section =
-                        attr_str(&item.attrs, "link_section").map(normalize_link_section);
+                    let path = &self.modules[mod_id].path_prefix;
+                    let section = attr_str(&item.attrs, "link_section");
+                    let def = HirGlobalDef::Here {
+                        link_name: link_name(path, &s.name, &item.attrs),
+                        is_used: has_attr(&item.attrs, "used"),
+                        link_section: section.map(normalize_link_section),
+                        init: HirGlobalInit::Missing,
+                    };
                     self.globals.push(HirGlobal {
                         id: gid,
                         name: s.name.clone(),
-                        link_name,
                         ty: TY_UNIT,
                         is_mut: s.is_mut,
-                        is_extern: false,
-                        is_exported,
-                        is_thread_local,
-                        is_used,
-                        link_section,
-                        init: HirGlobalInit::Zero,
+                        is_thread_local: has_attr(&item.attrs, "thread_local"),
+                        def,
                         span: s.span,
                     });
                     self.modules[mod_id]
@@ -301,7 +293,7 @@ impl Sema {
                                 let eid = ExternFnId(self.extern_fns.len() as u32);
                                 let link_name = attr_str(&eitem.attrs, "link_name")
                                     .map(normalize_extern_link_name)
-                                    .unwrap_or_else(|| ef.name.clone());
+                                    .unwrap_or_else(|| names::spelled(&ef.name).into_owned());
                                 let (link_lib, link_kind) =
                                     match extract_link_lib_and_kind(&item.attrs)
                                         .or_else(|| extract_link_lib_and_kind(&eitem.attrs))
@@ -332,19 +324,14 @@ impl Sema {
                                 let gid = GlobalId(self.globals.len() as u32);
                                 let link_name = attr_str(&eitem.attrs, "link_name")
                                     .map(normalize_extern_link_name)
-                                    .unwrap_or_else(|| es.name.clone());
+                                    .unwrap_or_else(|| names::spelled(&es.name).into_owned());
                                 self.globals.push(HirGlobal {
                                     id: gid,
                                     name: es.name.clone(),
-                                    link_name,
                                     ty: TY_UNIT,
                                     is_mut: es.is_mut,
-                                    is_extern: true,
-                                    is_exported: false,
                                     is_thread_local: has_attr(&eitem.attrs, "thread_local"),
-                                    is_used: false,
-                                    link_section: None,
-                                    init: HirGlobalInit::Zero,
+                                    def: HirGlobalDef::Extern(link_name),
                                     span: es.span,
                                 });
                                 self.modules[mod_id]
@@ -470,8 +457,6 @@ impl Sema {
         attrs: &[Attr],
     ) -> FnId {
         let fid = FnId(self.fn_sigs.len() as u32);
-        let is_c_abi = is_c_abi(f.abi.as_deref());
-        let is_exported = has_export_attr(attrs);
         let prefix = if let Some(st) = self_ty {
             let tn = self.types.type_name(st);
             if self.modules[mod_id].path_prefix.is_empty() {
@@ -482,34 +467,9 @@ impl Sema {
         } else {
             self.modules[mod_id].path_prefix.clone()
         };
-        let is_root_main = mod_id == 0 && self_ty.is_none() && f.name == "main";
-        let link_name = if is_exported {
-            compute_link_name(&prefix, &f.name, attrs, false)
-        } else if is_root_main {
-            String::from("__rs_user_main")
-        } else {
-            compute_link_name(&prefix, &f.name, attrs, true)
-        };
-        let (is_inline, is_always_inline, is_noinline) = parse_inline_attrs(attrs);
-        let is_cold = has_attr(attrs, "cold");
         self.record_fn_attrs(fid, &f.name, attrs);
-
-        self.fn_sigs.push(FnSig {
-            name: f.name.clone(),
-            link_name,
-            is_exported,
-            is_c_abi,
-            is_inline,
-            is_always_inline,
-            is_noinline,
-            is_cold,
-            self_param: None,
-            params: Vec::new(),
-            ret: TY_UNIT,
-            rpit_sig: None,
-            is_rpit: false,
-            needs_rpit_body: false,
-        });
+        let head = fn_head(&prefix, f, attrs);
+        self.fn_sigs.push(FnSig::new(head, Vec::new(), TY_UNIT));
         if f.is_const {
             self.const_fns
                 .insert(fid, (mod_id, self_ty, alloc::rc::Rc::new(f.clone())));
@@ -712,25 +672,6 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.traits {
-                        if k.starts_with("__anon_trait_") {
-                            if can_see_priv && dst.traits.get(k) != Some(&v) {
-                                dst.traits.insert(k.clone(), v);
-                                *changed = true;
-                            }
-                            continue;
-                        }
-                        if k.starts_with("__pub_anon_trait_") {
-                            let dst_key = if is_pub {
-                                k.clone()
-                            } else {
-                                format!("__anon_trait_{}", v.0)
-                            };
-                            if dst.traits.get(&dst_key) != Some(&v) {
-                                dst.traits.insert(dst_key, v);
-                                *changed = true;
-                            }
-                            continue;
-                        }
                         if !can_see_priv && src.private_traits.contains(k) {
                             continue;
                         }
@@ -740,6 +681,11 @@ impl Sema {
                                 dst.private_traits.insert(k.clone());
                             }
                             *changed = true;
+                        }
+                    }
+                    for &(id, is_visible) in &src.unnamed_traits {
+                        if is_visible || can_see_priv {
+                            *changed |= dst.unnamed_traits.insert((id, is_visible && is_pub));
                         }
                     }
                     self.glob_sync_lens
@@ -770,16 +716,8 @@ impl Sema {
                         if let Some(tm) = self.resolve_module_path(parent_segs, mod_id)
                             && let Some(v) = self.modules[tm].traits.get(last).copied()
                         {
-                            let anon_key = if is_pub {
-                                format!("__pub_anon_trait_{}", v.0)
-                            } else {
-                                format!("__anon_trait_{}", v.0)
-                            };
-                            let dst = &mut self.modules[mod_id];
-                            if dst.traits.get(&anon_key) != Some(&v) {
-                                dst.traits.insert(anon_key, v);
-                                *changed = true;
-                            }
+                            let unnamed = &mut self.modules[mod_id].unnamed_traits;
+                            *changed |= unnamed.insert((v, is_pub));
                         }
                     }
                     if pushed {
@@ -1642,12 +1580,9 @@ impl Sema {
                 resolved.push((ps, ty));
             }
         }
-        // Pass 2: evaluate initializers with fixed-point retry for out-of-order static reads.
+        // An initializer can read a static that follows it.
         let mut remaining = resolved;
-        for _ in 0..4 {
-            if remaining.is_empty() {
-                break;
-            }
+        while !remaining.is_empty() {
             let mut next_rem = Vec::new();
             let mut progressed = false;
             for (ps, ty) in remaining {
@@ -1661,12 +1596,9 @@ impl Sema {
                         let mut bytes = vec![0u8; sz];
                         let mut relocs = Vec::new();
                         cv.encode(&self.types, ty, 0, &mut bytes, &mut relocs);
-                        self.globals[ps.global_id.0 as usize].init =
-                            if bytes.iter().all(|&b| b == 0) && relocs.is_empty() {
-                                HirGlobalInit::Zero
-                            } else {
-                                HirGlobalInit::Bytes { bytes, relocs }
-                            };
+                        if let Some(init) = self.globals[ps.global_id.0 as usize].init_mut() {
+                            *init = HirGlobalInit::of(bytes, relocs);
+                        }
                         progressed = true;
                     }
                     Err(e) => {

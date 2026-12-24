@@ -1426,6 +1426,7 @@ impl<'a> BodyChecker<'a> {
                             } = __ls.as_ref()
                             && vn.starts_with('_')
                             && !vn.starts_with("__")
+                            && !vn.starts_with('$')
                             && ast_util::expr_mentions_ident(fie, name)
                         {
                             Some(vn.clone())
@@ -1465,6 +1466,7 @@ impl<'a> BodyChecker<'a> {
                                         } = __ls.as_ref()
                                         && vn.starts_with('_')
                                         && !vn.starts_with("__")
+                                        && !vn.starts_with('$')
                                         && ast_util::expr_mentions_ident(fie, name)
                                     {
                                         Some(vn.clone())

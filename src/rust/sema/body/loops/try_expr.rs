@@ -262,7 +262,7 @@ impl<'a> BodyChecker<'a> {
                         && matches!(
                             &arms[0].body.kind,
                             ExprKind::Path { segs, .. }
-                                if segs.len() == 1 && segs[0] == "__ready_val"
+                                if segs.len() == 1 && segs[0] == "$ready_val"
                         ))
                         || arms.iter().any(|a| {
                             matches!(
@@ -1128,8 +1128,8 @@ impl<'a> BodyChecker<'a> {
                     ),
                 ));
             };
-            let ok_lid = self.alloc_local(String::from("__try_ok"), ok_ty, false, false, span);
-            let err_lid = self.alloc_local(String::from("__try_err"), err_ty, false, false, span);
+            let ok_lid = self.alloc_local(LocalName::temp("try_ok"), ok_ty, false, false, span);
+            let err_lid = self.alloc_local(LocalName::temp("try_err"), err_ty, false, false, span);
             let err_local = HirExpr {
                 kind: HirExprKind::Local(err_lid),
                 ty: err_ty,
@@ -1301,7 +1301,7 @@ impl<'a> BodyChecker<'a> {
                 ));
             };
             let some_lid =
-                self.alloc_local(String::from("__try_some"), some_ty, false, false, span);
+                self.alloc_local(LocalName::temp("try_some"), some_ty, false, false, span);
             let none_val = HirExpr {
                 kind: HirExprKind::EnumInit(Box::new(HirEnumInit {
                     variant_idx: ret_none_idx,
@@ -1610,9 +1610,9 @@ impl<'a> BodyChecker<'a> {
                     .map(|(i, v)| (i, v.discriminant))
                     .unwrap();
 
-                let ok_lid = self.alloc_local(String::from("__try_ok"), ok_ty, false, false, span);
+                let ok_lid = self.alloc_local(LocalName::temp("try_ok"), ok_ty, false, false, span);
                 let err_lid =
-                    self.alloc_local(String::from("__try_err"), err_ty, false, false, span);
+                    self.alloc_local(LocalName::temp("try_err"), err_ty, false, false, span);
                 let err_local = HirExpr {
                     kind: HirExprKind::Local(err_lid),
                     ty: err_ty,
@@ -1694,7 +1694,7 @@ impl<'a> BodyChecker<'a> {
                     span,
                 };
                 let res_lid =
-                    self.alloc_local(String::from("__try_poll_res"), res_ty, false, false, span);
+                    self.alloc_local(LocalName::temp("try_poll_res"), res_ty, false, false, span);
                 let res_match = HirExpr {
                     kind: HirExprKind::Match(Box::new(HirMatch {
                         drop_before_else: false,
@@ -1764,7 +1764,7 @@ impl<'a> BodyChecker<'a> {
                         (opt_info, out_opt_meta)
                     {
                         let opt_lid = self.alloc_local(
-                            String::from("__try_poll_opt"),
+                            LocalName::temp("try_poll_opt"),
                             ready_ty,
                             false,
                             false,
@@ -2047,8 +2047,8 @@ impl<'a> BodyChecker<'a> {
         if fr_sig.params.len() != 1 {
             return Ok(None);
         }
-        let cont_lid = self.alloc_local(String::from("__try_cont"), out_ty, false, false, span);
-        let brk_lid = self.alloc_local(String::from("__try_brk"), res_ty, false, false, span);
+        let cont_lid = self.alloc_local(LocalName::temp("try_cont"), out_ty, false, false, span);
+        let brk_lid = self.alloc_local(LocalName::temp("try_brk"), res_ty, false, false, span);
         let brk_local = HirExpr {
             kind: HirExprKind::Local(brk_lid),
             ty: res_ty,

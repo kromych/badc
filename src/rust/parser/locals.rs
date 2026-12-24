@@ -19,8 +19,7 @@ impl Parser<'_> {
         names::unique(name, number)
     }
 
-    /// The name in the syntax tree of what `name` refers to. If that is not a local, no local
-    /// has this name.
+    /// The name in the syntax tree of what `name` refers to.
     fn local(&self, kind: LocalKind, name: &str, context: Context) -> String {
         if self.skip_macros {
             return name.into();
@@ -28,7 +27,7 @@ impl Parser<'_> {
         let contexts = self.env.contexts.borrow();
         match self.place.text.local(kind, name, context, &contexts) {
             FoundLocal::Alias(alias) => alias,
-            FoundLocal::Hidden => self.unique_name(name),
+            FoundLocal::Hidden => names::item(name),
             FoundLocal::None => name.into(),
         }
     }
@@ -60,7 +59,8 @@ impl Parser<'_> {
     /// The name in the syntax tree of a variable that a pattern binds. The alternatives of a
     /// pattern bind the same variables.
     pub(super) fn bind(&mut self, name: &str, context: Context) -> String {
-        if self.skip_macros {
+        // The prelude has the variant `None`, so a pattern does not bind it.
+        if self.skip_macros || name == "None" {
             return name.into();
         }
         let is_same = |local: &&Local| local.name == name && local.context == context;

@@ -15,7 +15,7 @@ macro_rules! inner { ($a:ident, $b:expr) => {{ let t = $a; let $a = $b; $a * 10 
 macro_rules! outer { ($e:expr) => {{ let t = 2; inner!(t, $e + t) }}; }
 macro_rules! call { ($e:expr) => { (|a: i32, b: i32| a * b + $e)(3, 4) }; }
 macro_rules! swap { ($a:ident, $b:ident) => { let tmp = $a; $a = $b; $b = tmp; }; }
-macro_rules! names { ($($n:ident),*) => {{ let ($($n,)*) = ($(stringify!($n),)*); [$($n),*].concat() }}; }
+macro_rules! names { ($($n:ident),*) => {{ let ($($n,)*) = ($(stringify!($n),)*); [$($n),*] }}; }
 macro_rules! or_else { ($o:expr, $d:expr) => { if let Some(v) = $o { v } else { $d } }; }
 
 fn main() {
@@ -29,7 +29,7 @@ fn main() {
         outer!(t), call!(a + b), tmp, other, or_else!(None::<i32>, v), or_else!(Some(3), v),
     ];
     let expected = [15, 1, 12, 125, 134, 92, 23, 2, 1, 8, 3];
-    if found != expected || names!(a, b, c) != "abc" { std::process::exit(1) }
+    if found != expected || names!(a, b, c) != ["a", "b", "c"] { std::process::exit(1) }
     std::process::exit(42)
 }
 "#;

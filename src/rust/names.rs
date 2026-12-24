@@ -2,6 +2,7 @@
 //!
 //! They contain `$`, which the lexer accepts in no identifier, so a source text cannot use them.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 
@@ -13,7 +14,12 @@ pub fn unique(written: &str, number: u32) -> String {
     format!("{written}{MARK}{number}")
 }
 
-/// The name in the source text of the result of `unique`. Items have only written names.
+/// The name of an item where a local with the written name is in scope that it does not mean.
+pub fn item(written: &str) -> String {
+    format!("{written}{MARK}")
+}
+
+/// The name in the source text of the result of `unique` or `item`.
 pub fn written(name: &str) -> &str {
     match name.rsplit_once(MARK) {
         Some((written, _)) if !written.is_empty() => written,
@@ -21,16 +27,22 @@ pub fn written(name: &str) -> &str {
     }
 }
 
-/// The path to the item that a single name stands for if it is not a local.
-pub fn item_path(path: &[String]) -> Option<[String; 1]> {
-    let [name] = path else {
-        return None;
-    };
-    let item = written(name);
-    (item != name).then(|| [item.into()])
+/// The name of a private item of the bundled library that is written `text` there. No other
+/// source text can have it.
+pub fn hidden(text: &str) -> Option<String> {
+    let name = text.strip_prefix("__")?;
+    Some(format!("{MARK}{name}"))
 }
 
-/// Whether the source text has the name, perhaps without its number.
-pub fn is_written(name: &str) -> bool {
-    !name.starts_with(MARK)
+/// The text for which `hidden` gives `name`, or `name` itself.
+pub fn spelled(name: &str) -> Cow<'_, str> {
+    match name.strip_prefix(MARK) {
+        Some(rest) => Cow::Owned(format!("__{rest}")),
+        None => Cow::Borrowed(name),
+    }
+}
+
+/// Whether the compiler made the whole name and not only added a number to a written one.
+pub fn is_made(name: &str) -> bool {
+    name.starts_with(MARK)
 }

@@ -793,9 +793,9 @@ impl<'a> BodyChecker<'a> {
                 }
                 ExprKind::Block { block, .. }
                     if block.tail.as_deref().is_some_and(|t| {
-                        super::super::is_var_path(t, "__vec_lit")
-                            || super::super::is_var_path(t, "__vec_buf")
-                            || super::super::is_var_path(t, "__v")
+                        super::super::is_var_path(t, "$vec_lit")
+                            || super::super::is_var_path(t, "$vec_buf")
+                            || super::super::is_var_path(t, "$v")
                     }) =>
                 {
                     self.sema.core_vec_gid().map(|g| (g, None))
@@ -1434,9 +1434,9 @@ impl<'a> BodyChecker<'a> {
                 }
                 ExprKind::Block { block, .. }
                     if block.tail.as_deref().is_some_and(|t| {
-                        super::super::is_var_path(t, "__vec_lit")
-                            || super::super::is_var_path(t, "__vec_buf")
-                            || super::super::is_var_path(t, "__v")
+                        super::super::is_var_path(t, "$vec_lit")
+                            || super::super::is_var_path(t, "$vec_buf")
+                            || super::super::is_var_path(t, "$v")
                     }) =>
                 {
                     if let Some(vgid) = self.sema.core_vec_gid()
@@ -1828,9 +1828,9 @@ impl<'a> BodyChecker<'a> {
                     &receiver.kind,
                     ExprKind::Block { block: vb, .. }
                         if vb.tail.as_deref().is_some_and(|t| {
-                            super::super::is_var_path(t, "__v")
-                                || super::super::is_var_path(t, "__vec_lit")
-                                || super::super::is_var_path(t, "__vec_buf")
+                            super::super::is_var_path(t, "$v")
+                                || super::super::is_var_path(t, "$vec_lit")
+                                || super::super::is_var_path(t, "$vec_buf")
                         })
                 ) || matches!(
                     &receiver.kind,

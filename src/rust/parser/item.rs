@@ -14,6 +14,7 @@ use super::expand::{Invoked, misplaced_macro};
 use super::scan::scan;
 use super::{Parser, Place};
 use crate::rust::ast::*;
+use crate::rust::cursor::{Cursor, Mark};
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::macro_names::{MacroRef, TextScope};
 use crate::rust::macros;
@@ -33,7 +34,7 @@ impl<'a> Parser<'a> {
 
     /// Parses one item, or a macro invocation, which stands for any number of items.
     pub(crate) fn parse_items_or_macro(&mut self) -> Result<Vec<Item>, RustError> {
-        let first = self.pos;
+        let first = self.cursor.mark();
         let attrs = self.parse_outer_attrs()?;
         self.parse_items_with_attrs(attrs, first)
     }
@@ -42,7 +43,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_items_with_attrs(
         &mut self,
         attrs: Vec<Attr>,
-        first: usize,
+        first: Mark,
     ) -> Result<Vec<Item>, RustError> {
         if self.skip_macros || !self.env.cfg.attrs_enabled(&attrs) {
             self.skip_item()?;
@@ -110,7 +111,7 @@ impl<'a> Parser<'a> {
         vis: Vis,
         start: Span,
     ) -> Result<Vec<Item>, RustError> {
-        let at = (self.stream, self.pos);
+        let at = (self.stream, self.cursor.mark());
         let (segs, _) = self.parse_simple_path()?;
         let (args, end) = self.parse_item_macro_args()?;
         let span = start.merge(end);
@@ -140,7 +141,7 @@ impl<'a> Parser<'a> {
                     return Err(misplaced_macro(&segs, "an item", span));
                 };
                 let sub = self.parser_of_items(items);
-                scan(self.env, sub.stream, &sub.tokens, sub.place.clone());
+                scan(self.env, sub.stream, sub.cursor.all(), sub.place.clone());
                 self.parse_expanded_items(sub)
             }
         }
@@ -154,7 +155,7 @@ impl<'a> Parser<'a> {
         element: fn(&mut Self, Vec<Attr>, &mut Vec<T>) -> Result<(), RustError>,
     ) -> Result<(), RustError> {
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let first = self.pos;
+            let first = self.cursor.mark();
             let attrs = self.parse_outer_attrs()?;
             if self.skip_macros || !self.env.cfg.attrs_enabled(&attrs) {
                 self.skip_item()?;
@@ -180,7 +181,7 @@ impl<'a> Parser<'a> {
 
     /// Skips an item, whose tokens need not form a valid one. Returns the positions of the
     /// `macro_rules!` items with attributes in its body: `#[macro_export]` exports them.
-    pub(super) fn skip_item(&mut self) -> Result<Vec<usize>, RustError> {
+    pub(super) fn skip_item(&mut self) -> Result<Vec<Mark>, RustError> {
         self.parse_vis()?;
         self.eat_default();
         let is_const_value = self.at_kw(Kw::Const)
@@ -194,55 +195,38 @@ impl<'a> Parser<'a> {
                 self.cur().kind,
                 TokenKind::Kw(Kw::Use | Kw::Static | Kw::Type)
             );
-        let mut angles = 0i32;
+        // The lists of generic arguments that are open.
+        let mut angles = 0usize;
         loop {
+            if self.eat_first(&TokenKind::Lt) {
+                angles += 1;
+                continue;
+            }
+            if angles > 0 && self.eat_first(&TokenKind::Gt) {
+                angles -= 1;
+                continue;
+            }
             match self.cur().kind {
                 TokenKind::Semi => {
-                    self.pos += 1;
+                    self.cursor.skip(1);
                     return Ok(Vec::new());
                 }
-                TokenKind::LBrace if !to_semi && angles <= 0 => {
-                    let body = self.pos + 1;
+                TokenKind::LBrace if !to_semi && angles == 0 => {
+                    let mut body = self.cursor.clone();
                     self.skip_delimited_group();
-                    return Ok(self.nested_macros(body, self.pos));
+                    return Ok(nested_macros(&mut body, self.cursor.mark()));
                 }
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
                     self.skip_delimited_group();
                     continue;
                 }
-                TokenKind::Lt => angles += 1,
-                TokenKind::Gt => angles -= 1,
-                TokenKind::Shr => angles -= 2,
                 TokenKind::Eof | TokenKind::RBrace => {
                     let message = "expected an item after the attributes";
                     return Err(RustError::new(Phase::Parse, self.cur().span, message));
                 }
-                _ => {}
+                _ => self.cursor.skip(1),
             }
-            self.pos += 1;
         }
-    }
-
-    /// The positions in `from..to` of the attributes of `macro_rules!` items.
-    fn nested_macros(&self, from: usize, to: usize) -> Vec<usize> {
-        let mut found = Vec::new();
-        let kind = |i: usize| self.tokens.get(i).map(|t| &t.kind);
-        let (mut i, mut attrs) = (from, None);
-        while i < to {
-            if kind(i) == Some(&TokenKind::Pound) && kind(i + 1) == Some(&TokenKind::LBracket) {
-                attrs.get_or_insert(i);
-                let close = (i..to).find(|&j| kind(j) == Some(&TokenKind::RBracket));
-                i = close.unwrap_or(to) + 1;
-                continue;
-            }
-            if let Some(first) = attrs.take()
-                && matches!(kind(i), Some(TokenKind::Ident(s)) if s == "macro_rules")
-            {
-                found.push(first);
-            }
-            i += 1;
-        }
-        found
     }
 
     pub(super) fn at_macro_rules(&self) -> bool {
@@ -661,7 +645,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else {
-                let (save_pos, bound) = (self.pos, self.bound.len());
+                let (save_pos, bound) = (self.cursor.mark(), self.bound.len());
                 let mut anon_ty: Option<TypeExpr> = None;
                 let mut parsed_pat: Option<Pat> = None;
                 match self.parse_pat() {
@@ -669,7 +653,7 @@ impl<'a> Parser<'a> {
                         if self.eat(&TokenKind::Colon) {
                             parsed_pat = Some(p);
                         } else if allow_anon_param {
-                            self.pos = save_pos;
+                            self.cursor.reset(save_pos);
                             self.bound.truncate(bound);
                             let rt = self.parse_type();
                             self.skip_macros = prev_skip;
@@ -682,7 +666,7 @@ impl<'a> Parser<'a> {
                     }
                     Err(e) => {
                         if allow_anon_param {
-                            self.pos = save_pos;
+                            self.cursor.reset(save_pos);
                             self.bound.truncate(bound);
                             let rt = self.parse_type();
                             self.skip_macros = prev_skip;
@@ -1328,13 +1312,13 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            open = self.pos;
+            open = self.cursor.mark();
             self.expect(&TokenKind::LBrace)?;
             let outer = self.enter_module(&name, path);
             let (attrs, mut items) = (self.parse_inner_attrs()?, Vec::new());
             if !self.env.cfg.attrs_enabled(&attrs) {
                 self.place = outer;
-                self.pos = open;
+                self.cursor.reset(open);
                 self.skip_delimited_group();
                 return Ok(Vec::new());
             }
@@ -1478,7 +1462,7 @@ fn desugar_arg_impl_trait(
     let span = ty.span;
     match ty.kind {
         TypeExprKind::ImplFn(fb) => {
-            let gname = format!("__impl_fn_{}", *counter);
+            let gname = format!("$impl_fn_{}", *counter);
             *counter += 1;
             generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                 name: gname.clone(),
@@ -1524,7 +1508,7 @@ fn desugar_arg_impl_trait(
                 .into_iter()
                 .map(|(p, n, t)| (p, n, desugar_arg_impl_trait(t, generics, counter, implied)))
                 .collect();
-            let gname = format!("__impl_tr_{}", *counter);
+            let gname = format!("$impl_tr_{}", *counter);
             *counter += 1;
             let subjects = where_bounds.assocs.iter_mut().map(|b| &mut b.0);
             for ty in subjects.chain(where_bounds.traits.iter_mut().map(|b| &mut b.0)) {
@@ -1639,4 +1623,27 @@ fn name_opaque_self(ty: &mut TypeExpr, name: &str) {
         TypeExprKind::Path { segs, .. } if segs[0] == OPAQUE_SELF => segs[0] = String::from(name),
         _ => {}
     }
+}
+
+/// The places before `end` of the attributes of `macro_rules!` items.
+fn nested_macros(c: &mut Cursor<'_>, end: Mark) -> Vec<Mark> {
+    let mut found = Vec::new();
+    let mut attrs = None;
+    c.skip(1);
+    while c.mark() < end {
+        let at = c.mark();
+        if c.cur().kind == TokenKind::Pound && c.peek(1).kind == TokenKind::LBracket {
+            attrs.get_or_insert(at);
+            c.skip(1);
+            c.eat_group(Delim::Bracket);
+            continue;
+        }
+        if let Some(first) = attrs.take()
+            && matches!(&c.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+        {
+            found.push(first);
+        }
+        c.skip(1);
+    }
+    found
 }

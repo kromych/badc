@@ -224,7 +224,7 @@ impl<'a> BodyChecker<'a> {
             && block
                 .tail
                 .as_deref()
-                .is_some_and(|t| is_var_path(t, "__vec_buf"))
+                .is_some_and(|t| is_var_path(t, "$vec_buf"))
             && let Some(val_init) = block.stmts.iter().find_map(|st| match &st.kind {
                 StmtKind::Let(__ls)
                     if let LetStmt {
@@ -236,7 +236,7 @@ impl<'a> BodyChecker<'a> {
                         init: Some(vi),
                         ..
                     } = __ls.as_ref()
-                        && vn == "__vec_val" =>
+                        && vn == "$vec_val" =>
                 {
                     Some(vi)
                 }
@@ -258,7 +258,7 @@ impl<'a> BodyChecker<'a> {
                             init: Some(vi),
                             ..
                         } = __ls.as_ref()
-                            && vn == "__vec_val" =>
+                            && vn == "$vec_val" =>
                     {
                         Some(vi)
                     }
@@ -282,7 +282,7 @@ impl<'a> BodyChecker<'a> {
             && let Some(vname) = match block.tail.as_deref().map(|t| &t.kind) {
                 Some(ExprKind::Path { segs, .. })
                     if segs.len() == 1
-                        && matches!(segs[0].as_str(), "__v" | "__vec_lit" | "__vec_buf") =>
+                        && matches!(segs[0].as_str(), "$v" | "$vec_lit" | "$vec_buf") =>
                 {
                     Some(segs[0].as_str())
                 }

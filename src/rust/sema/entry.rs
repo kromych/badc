@@ -18,7 +18,7 @@ impl Sema {
             return;
         };
         let sig = &self.fn_sigs[main.0 as usize];
-        self.entry_fn = if self.config.test_mode || sig.is_exported {
+        self.entry_fn = if self.config.test_mode || sig.head.link_name.is_exported() {
             Some(main)
         } else if sig.params.is_empty() {
             Some(self.started_by_library(main))
@@ -50,7 +50,7 @@ impl Sema {
         let mut call = call_expr(start, vec![argument]);
         call.span = span;
         let decl = FnDecl {
-            name: format!("__badc_start_{name}"),
+            name: format!("start_{name}"),
             generics: Vec::new(),
             where_assoc_bounds: Vec::new(),
             where_trait_bounds: Vec::new(),

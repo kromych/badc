@@ -122,7 +122,7 @@ impl InferCx {
         assoc_eqs: impl Iterator<Item = (&'e String, &'e TypeExpr)>,
         scope: Scope<'_>,
     ) {
-        if path == ["__fn_bound"] {
+        if path == ["$fn"] {
             if let Some(GenericArg::Type(TypeExpr {
                 kind: TypeExprKind::ImplFn(fb),
                 ..

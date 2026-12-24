@@ -108,13 +108,13 @@ impl<'a> Parser<'a> {
         if self.skip_macros {
             return;
         }
-        let start = self.pos;
+        let start = self.cursor.mark();
         let (mut items, mut attrs) = (Vec::new(), None);
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let at = self.pos;
+            let at = self.cursor.mark();
             if self.at(&TokenKind::Pound) && self.peek(1).kind == TokenKind::LBracket {
                 attrs.get_or_insert(at);
-                self.pos += 1;
+                self.cursor.skip(1);
                 self.skip_delimited_group();
                 continue;
             }
@@ -134,10 +134,10 @@ impl<'a> Parser<'a> {
             }
             match self.cur().kind.is_open_delim() {
                 Some(_) => self.skip_delimited_group(),
-                None => self.pos += 1,
+                None => self.cursor.skip(1),
             }
         }
-        self.pos = start;
+        self.cursor.reset(start);
         if !items.is_empty() {
             self.place.module = self.env.names.borrow_mut().block(self.place.module);
             self.place.dirs = Rc::new(self.place.dirs.body());
@@ -151,7 +151,7 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Semi) {
                 continue;
             }
-            let first = self.pos;
+            let first = self.cursor.mark();
             let attrs = self.parse_outer_attrs()?;
             if self.at_macro_rules() || self.is_stmt_item_start() {
                 let items = self.parse_items_with_attrs(attrs, first)?;
@@ -202,7 +202,7 @@ impl<'a> Parser<'a> {
     /// Parses a macro invocation that is a statement. Returns false, at its start, if it is
     /// only the first operand of an expression.
     fn parse_macro_stmt(&mut self, body: &mut BlockBody) -> Result<bool, RustError> {
-        let save = self.pos;
+        let save = self.cursor.mark();
         let (segs, start) = self.parse_simple_path()?;
         self.expect(&TokenKind::Bang)?;
         let (delim, args, end) = self.parse_delim_group()?;
@@ -214,7 +214,7 @@ impl<'a> Parser<'a> {
             _ => has_braces || is_last,
         };
         if !is_stmt {
-            self.pos = save;
+            self.cursor.reset(save);
             return Ok(false);
         }
         if self.skip_macros {
@@ -661,8 +661,8 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
-            TokenKind::And => {
-                self.bump();
+            TokenKind::And | TokenKind::AndAnd => {
+                self.eat_first(&TokenKind::And);
                 let op = if self.eat_kw(Kw::Mut) {
                     UnaryOp::AddrOfMut
                 } else {
@@ -687,30 +687,6 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Unary {
                         op,
                         expr: Box::new(inner),
-                    },
-                    span,
-                })
-            }
-            TokenKind::AndAnd => {
-                self.bump();
-                let inner_op = if self.eat_kw(Kw::Mut) {
-                    UnaryOp::AddrOfMut
-                } else {
-                    UnaryOp::AddrOf
-                };
-                let inner = self.parse_prefix_expr(allow_struct)?;
-                let span = start.merge(inner.span);
-                let first = Expr {
-                    kind: ExprKind::Unary {
-                        op: inner_op,
-                        expr: Box::new(inner),
-                    },
-                    span,
-                };
-                Ok(Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::AddrOf,
-                        expr: Box::new(first),
                     },
                     span,
                 })
@@ -845,7 +821,7 @@ impl<'a> Parser<'a> {
             return skipped.map(|_| None);
         }
         if !self.skip_macros && self.at_macro_call() {
-            let save = self.pos;
+            let save = self.cursor.mark();
             let (segs, start) = self.parse_simple_path()?;
             self.expect(&TokenKind::Bang)?;
             let (_, args, end) = self.parse_delim_group()?;
@@ -866,7 +842,7 @@ impl<'a> Parser<'a> {
                 };
                 return Ok(elem.map(|e| e.with_attrs(attrs)));
             }
-            self.pos = save;
+            self.cursor.reset(save);
         }
         Ok(Some(self.parse_expr()?.with_attrs(attrs)))
     }
@@ -1007,7 +983,7 @@ impl<'a> Parser<'a> {
         {
             self.bump();
             let _is_move = self.eat_kw(Kw::Move);
-            let buf_name = alloc::format!("__badc_gen_buf_{}", start.start);
+            let buf_name = alloc::format!("$gen_buf_{}", start.start);
             let prev_gen = self.gen_buf_name.replace(buf_name.clone());
             let blk_res = self.parse_block();
             self.gen_buf_name = prev_gen;
@@ -1388,7 +1364,7 @@ impl<'a> Parser<'a> {
             return None;
         };
         let label = self.label(name, self.cur().context);
-        self.pos += 1;
+        self.cursor.skip(1);
         Some(label)
     }
 
@@ -1576,32 +1552,28 @@ impl<'a> Parser<'a> {
         let start = self.cur().span;
         let outer = (self.place.text.clone(), core::mem::take(&mut self.bound));
         let mut params = Vec::new();
-        if self.eat(&TokenKind::OrOr) {
-            // Zero-parameter closure `|| ...`.
-        } else {
-            self.expect(&TokenKind::Or)?;
-            while !self.at(&TokenKind::Or) && !self.at_eof() {
-                let pstart = self.cur().span;
-                let pat = self.parse_pat_no_or()?;
-                let mut pend = pat.span;
-                let ty = if self.eat(&TokenKind::Colon) {
-                    let t = self.parse_type()?;
-                    pend = t.span;
-                    Some(t)
-                } else {
-                    None
-                };
-                params.push(ClosureParam {
-                    pat,
-                    ty,
-                    span: pstart.merge(pend),
-                });
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
+        self.expect_first(&TokenKind::Or)?;
+        while !self.at_first(&TokenKind::Or) && !self.at_eof() {
+            let pstart = self.cur().span;
+            let pat = self.parse_pat_no_or()?;
+            let mut pend = pat.span;
+            let ty = if self.eat(&TokenKind::Colon) {
+                let t = self.parse_type()?;
+                pend = t.span;
+                Some(t)
+            } else {
+                None
+            };
+            params.push(ClosureParam {
+                pat,
+                ty,
+                span: pstart.merge(pend),
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
             }
-            self.expect(&TokenKind::Or)?;
         }
+        self.expect_first(&TokenKind::Or)?;
         self.declare_bound();
         let (ret, body) = if self.eat(&TokenKind::Arrow) {
             let rty = self.parse_type()?;

@@ -70,11 +70,11 @@ pub(crate) struct Lowerer<'a> {
 }
 
 impl Locals {
-    pub fn add(&mut self, name: &str, ty: TypeId, is_mut: bool, span: Span) -> LocalId {
+    pub fn add(&mut self, name: LocalName, ty: TypeId, is_mut: bool, span: Span) -> LocalId {
         let id = LocalId(self.0.len() as u32);
         self.0.push(HirLocal {
             id,
-            name: String::from(name),
+            name,
             ty,
             is_mut,
             is_param: false,
@@ -84,7 +84,7 @@ impl Locals {
         id
     }
 
-    pub fn param(&mut self, name: &str, ty: TypeId, is_mut: bool, span: Span) -> LocalId {
+    pub fn param(&mut self, name: LocalName, ty: TypeId, is_mut: bool, span: Span) -> LocalId {
         let id = self.add(name, ty, is_mut, span);
         self.0[id.0 as usize].is_param = true;
         id
@@ -201,43 +201,15 @@ impl Sema {
             .collect();
         let (mut ids, stmts) = l.params(&pats, &params, decl.span)?;
         for &ty in &params[ids.len()..] {
-            ids.push(l.frame().locals.param("__caller", ty, false, decl.span));
+            ids.push(
+                l.frame()
+                    .locals
+                    .param(LocalName::temp("caller"), ty, false, decl.span),
+            );
         }
         let body = l.fn_body(&body, ret, stmts)?;
         let locals = l.frames.pop().map(|f| f.locals).unwrap_or_default();
-        Ok(self.hir_fn(pf.fn_id, ids, locals, body, decl.span))
-    }
-
-    /// The function `id` with this body. The rest is in its signature.
-    pub(super) fn hir_fn(
-        &self,
-        id: FnId,
-        params: Vec<LocalId>,
-        locals: Locals,
-        body: HirBlock,
-        span: Span,
-    ) -> HirFn {
-        let sig = &self.fn_sigs[id.0 as usize];
-        HirFn {
-            id,
-            name: sig.name.clone(),
-            link_name: sig.link_name.clone(),
-            is_exported: sig.is_exported,
-            is_c_abi: sig.is_c_abi,
-            is_inline: sig.is_inline,
-            is_always_inline: sig.is_always_inline,
-            is_noinline: sig.is_noinline,
-            is_cold: sig.is_cold,
-            params: params
-                .into_iter()
-                .map(|p| (p, locals.0[p.0 as usize].ty))
-                .collect(),
-            ret: sig.ret,
-            locals: locals.0,
-            body,
-            async_meta: None,
-            span,
-        }
+        Ok(self.hir_fn(pf.fn_id, ids, locals.0, body, decl.span))
     }
 }
 
@@ -303,8 +275,10 @@ impl Lowerer<'_> {
     }
 
     /// A new variable of the current function.
-    fn temp(&mut self, name: &str, ty: TypeId, span: Span) -> LocalId {
-        self.frame().locals.add(name, ty, true, span)
+    fn temp(&mut self, name: &'static str, ty: TypeId, span: Span) -> LocalId {
+        self.frame()
+            .locals
+            .add(LocalName::temp(name), ty, true, span)
     }
 
     /// Makes the variable for one of the checked body.
@@ -315,7 +289,10 @@ impl Lowerer<'_> {
         let types = Rc::clone(&self.types);
         let info = &types.locals[var.0 as usize];
         let ty = self.id_of(info.ty)?;
-        let id = self.frame().locals.add(&info.name, ty, is_mut, info.span);
+        let id = self
+            .frame()
+            .locals
+            .add(LocalName::of(&info.name), ty, is_mut, info.span);
         self.frame().vars.insert(var, id);
         Ok(id)
     }
@@ -330,7 +307,7 @@ impl Lowerer<'_> {
     ) -> Res<(Vec<LocalId>, Vec<HirStmt>)> {
         let mut ids = Vec::with_capacity(tys.len());
         let mut parts = Vec::new();
-        for (i, (p, &ty)) in pats.iter().zip(tys).enumerate() {
+        for (p, &ty) in pats.iter().zip(tys) {
             let var = match p {
                 None => Some((Var(0), false)),
                 Some(p) => self.plain_binding(p),
@@ -341,10 +318,10 @@ impl Lowerer<'_> {
                     self.frame().locals.0[id.0 as usize].is_param = true;
                     id
                 }
-                None => {
-                    let name = alloc::format!("__arg{i}");
-                    self.frame().locals.param(&name, ty, false, span)
-                }
+                None => self
+                    .frame()
+                    .locals
+                    .param(LocalName::temp("arg"), ty, false, span),
             };
             ids.push(id);
             if let (None, Some(p)) = (var, p) {

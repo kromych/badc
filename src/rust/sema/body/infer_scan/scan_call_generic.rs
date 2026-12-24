@@ -224,7 +224,7 @@ impl<'a> BodyChecker<'a> {
                                     .or_else(|| {
                                         tpl_where_traits.iter().find_map(|(lhs, tp, ta)| {
                                             if tp.len() == 1
-                                                && tp[0] == "__fn_bound"
+                                                && tp[0] == "$fn"
                                                 && matches!(
                                                     &lhs.kind,
                                                     TypeExprKind::Path { segs: ls, args: la }

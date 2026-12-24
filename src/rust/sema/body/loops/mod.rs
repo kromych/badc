@@ -1664,9 +1664,9 @@ impl<'a> BodyChecker<'a> {
             &iter.kind,
             ExprKind::Block { block: vb, .. }
                 if vb.tail.as_deref().is_some_and(|t| {
-                    is_var_path(t, "__v")
-                        || is_var_path(t, "__vec_lit")
-                        || is_var_path(t, "__vec_buf")
+                    is_var_path(t, "$v")
+                        || is_var_path(t, "$vec_lit")
+                        || is_var_path(t, "$vec_buf")
                 })
         ) || matches!(
             &iter.kind,
@@ -1895,7 +1895,7 @@ impl<'a> BodyChecker<'a> {
         {
             let inclusive = gname == "RangeInclusive";
             let has_end = gname != "RangeFrom";
-            let rng_lid = self.alloc_local(String::from("__for_rng"), iter_ty, false, false, span);
+            let rng_lid = self.alloc_local(LocalName::temp("for_rng"), iter_ty, false, false, span);
             let rng_expr = HirExpr {
                 kind: HirExprKind::Local(rng_lid),
                 ty: iter_ty,
@@ -1965,7 +1965,7 @@ impl<'a> BodyChecker<'a> {
             if self.sema.type_needs_drop(elem) {
                 return self.check_iterator_for_loop(label, lid, pat, hiter, body, span);
             }
-            let v_lid = self.alloc_local(String::from("__for_vec"), iter_ty, false, false, span);
+            let v_lid = self.alloc_local(LocalName::temp("for_vec"), iter_ty, false, false, span);
             let sl = self.make_vec_slice_expr(
                 HirExpr {
                     kind: HirExprKind::Local(v_lid),
@@ -1977,7 +1977,7 @@ impl<'a> BodyChecker<'a> {
                 span,
             );
             let sl_ty = sl.ty;
-            let sl_lid = self.alloc_local(String::from("__for_sl"), sl_ty, false, false, span);
+            let sl_lid = self.alloc_local(LocalName::temp("for_sl"), sl_ty, false, false, span);
             let le = HirExpr {
                 kind: HirExprKind::SliceLen(Box::new(HirExpr {
                     kind: HirExprKind::Local(sl_lid),
@@ -2046,7 +2046,7 @@ impl<'a> BodyChecker<'a> {
                 if self.sema.type_needs_drop(elem) {
                     return self.check_iterator_for_loop(label, lid, pat, hiter, body, span);
                 }
-                let sl = self.alloc_local(String::from("__for_arr"), iter_ty, false, false, span);
+                let sl = self.alloc_local(LocalName::temp("for_arr"), iter_ty, false, false, span);
                 (
                     elem,
                     false,
@@ -2061,7 +2061,7 @@ impl<'a> BodyChecker<'a> {
             TypeKind::Ref { mutable, inner } => match self.sema.types.get(inner).clone() {
                 TypeKind::Array { elem, len } => {
                     let sl =
-                        self.alloc_local(String::from("__for_arr"), iter_ty, false, false, span);
+                        self.alloc_local(LocalName::temp("for_arr"), iter_ty, false, false, span);
                     let ref_e = self.sema.types.intern_ref(mutable, elem);
                     (
                         ref_e,
@@ -2076,7 +2076,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 TypeKind::Slice(elem) => {
                     let sl =
-                        self.alloc_local(String::from("__for_sl"), iter_ty, false, false, span);
+                        self.alloc_local(LocalName::temp("for_sl"), iter_ty, false, false, span);
                     let ref_e = self.sema.types.intern_ref(mutable, elem);
                     let le = HirExpr {
                         kind: HirExprKind::SliceLen(Box::new(HirExpr {
@@ -2128,14 +2128,14 @@ impl<'a> BodyChecker<'a> {
         body: &Block,
         span: Span,
     ) -> Result<HirExpr, RustError> {
-        let idx_lid = self.alloc_local(String::from("__for_idx"), TY_USIZE, true, false, span);
+        let idx_lid = self.alloc_local(LocalName::temp("for_idx"), TY_USIZE, true, false, span);
         let index = || HirExpr {
             kind: HirExprKind::Local(idx_lid),
             ty: TY_USIZE,
             span,
         };
-        let len_lid = self.alloc_local(String::from("__for_len"), TY_USIZE, false, false, span);
-        let cur_idx_lid = self.alloc_local(String::from("__for_i"), TY_USIZE, false, false, span);
+        let len_lid = self.alloc_local(LocalName::temp("for_len"), TY_USIZE, false, false, span);
+        let cur_idx_lid = self.alloc_local(LocalName::temp("for_i"), TY_USIZE, false, false, span);
 
         self.loops.push(LoopCtx {
             label,
@@ -2363,12 +2363,12 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let lid = self.sema.fresh_label_id();
-        let cur_lid = self.alloc_local(String::from("__for_cur"), ity, true, false, span);
+        let cur_lid = self.alloc_local(LocalName::temp("for_cur"), ity, true, false, span);
         let end_lid = hhi
             .as_ref()
-            .map(|_| self.alloc_local(String::from("__for_end"), ity, false, false, span));
+            .map(|_| self.alloc_local(LocalName::temp("for_end"), ity, false, false, span));
         let done_lid = if hhi.is_some() && inclusive {
-            Some(self.alloc_local(String::from("__for_done"), TY_BOOL, true, false, span))
+            Some(self.alloc_local(LocalName::temp("for_done"), TY_BOOL, true, false, span))
         } else {
             None
         };
@@ -2385,7 +2385,7 @@ impl<'a> BodyChecker<'a> {
         self.pop_scope();
         self.loops.pop();
 
-        let val_lid = self.alloc_local(String::from("__for_val"), ity, false, false, span);
+        let val_lid = self.alloc_local(LocalName::temp("for_val"), ity, false, false, span);
         let mut loop_stmts = Vec::new();
         if let Some(elid) = end_lid {
             let cond_done = if let Some(dlid) = done_lid {
@@ -2679,7 +2679,7 @@ impl<'a> BodyChecker<'a> {
         let into_iter_tid = self.sema.core_trait_id("iter", "IntoIterator");
         let (iter_init, iter_lid, next_call) = {
             let probe_lid =
-                self.alloc_local(String::from("__for_iter"), orig_ty, true, false, span);
+                self.alloc_local(LocalName::temp("for_iter"), orig_ty, true, false, span);
             let probe_recv = HirExpr {
                 kind: HirExprKind::Local(probe_lid),
                 ty: orig_ty,
@@ -2701,7 +2701,7 @@ impl<'a> BodyChecker<'a> {
                 if let Some(Ok(into_it)) = into_res {
                     let it_ty = into_it.ty;
                     let it_lid =
-                        self.alloc_local(String::from("__for_iter"), it_ty, true, false, span);
+                        self.alloc_local(LocalName::temp("for_iter"), it_ty, true, false, span);
                     let it_recv = HirExpr {
                         kind: HirExprKind::Local(it_lid),
                         ty: it_ty,

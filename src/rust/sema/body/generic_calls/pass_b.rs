@@ -1329,7 +1329,7 @@ impl<'a> BodyChecker<'a> {
                                     if matches!(__tp.as_ref(), TypeGenericParam { name, fn_bound: Some(fb), .. } if name == &ps[0] && fb_matches(fb)))
                         }) || decl.where_trait_bounds.iter().any(|(lhs, tp, ta)| {
                             tp.len() == 1
-                                && tp[0] == "__fn_bound"
+                                && tp[0] == "$fn"
                                 && matches!(
                                     &lhs.kind,
                                     TypeExprKind::Path { segs: ls, args: la }
@@ -1691,7 +1691,7 @@ impl<'a> BodyChecker<'a> {
             && pargs.is_empty()
             && let Some(impl_fn_te) = decl.where_trait_bounds.iter().find_map(|(lhs, tp, ta)| {
                 if tp.len() == 1
-                    && tp[0] == "__fn_bound"
+                    && tp[0] == "$fn"
                     && matches!(
                         &lhs.kind,
                         TypeExprKind::Path { segs: ls, args: la }

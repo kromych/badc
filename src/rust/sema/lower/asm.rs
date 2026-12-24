@@ -67,7 +67,7 @@ impl Lowerer<'_> {
         if used.any(HirExpr::may_write) {
             for (value, place) in &mut parts {
                 if let Some(v) = value.take() {
-                    let id = self.temp("__asm_in", v.ty, v.span);
+                    let id = self.temp("asm_in", v.ty, v.span);
                     *value = Some(local(id, v.ty, v.span));
                     stmts.push(let_local(id, v));
                 }
@@ -122,7 +122,7 @@ impl Lowerer<'_> {
         }
         let (ty, span) = (p.ty, p.span);
         let p = self.addr_of(p, true);
-        let id = self.temp("__asm_place", p.ty, span);
+        let id = self.temp("asm_place", p.ty, span);
         let target = unary(UnaryOp::Deref, local(id, p.ty, span), ty);
         stmts.push(let_local(id, p));
         target
@@ -163,22 +163,24 @@ impl Lowerer<'_> {
         let types = Rc::clone(&self.types);
         let (item, link_name) = match types.values.get(&expr_key(e)) {
             Some(Value::Static(id)) => {
-                let link_name = &self.sema.globals[id.0 as usize].link_name;
+                let link_name = self.sema.globals[id.0 as usize].symbol();
                 (HirExprKind::Global(*id), link_name)
             }
             Some(Value::Fn(def, args)) => {
                 let args = self.concrete(args)?;
                 let item = self.fn_ref(*def, &args, TY_UNIT, e.span)?.kind;
                 let link_name = match &item {
-                    HirExprKind::FnRef(id) => &self.sema.fn_sigs[id.0 as usize].link_name,
-                    HirExprKind::ExternFnRef(id) => &self.sema.extern_fns[id.0 as usize].link_name,
+                    HirExprKind::FnRef(id) => self.sema.fn_sigs[id.0 as usize].head.symbol(*id),
+                    HirExprKind::ExternFnRef(id) => {
+                        self.sema.extern_fns[id.0 as usize].link_name.clone()
+                    }
                     _ => return self.err(e.span, "the function has no symbol"),
                 };
                 (item, link_name)
             }
             _ => return self.err(e.span, "the path was not checked"),
         };
-        asm.symbol(name, &item, link_name);
+        asm.symbol(name, &item, &link_name);
         Ok(())
     }
 }

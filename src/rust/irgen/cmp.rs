@@ -1,7 +1,6 @@
 //! Structural equality (`==` / `!=`) and lexicographical ordering lowering.
 
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -20,7 +19,7 @@ use super::{ModuleIrGen, load_kind_for};
 
 pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize) -> FunctionSsa {
     let mut b = SsaBuilder::new(ent_pc, 2, false);
-    b.set_name(alloc::format!("__rust_eq_ty_{}", ty.0));
+    b.set_name(alloc::format!("eq.{}", ty.0));
     let mut widths = ArgWidths::default();
     widths.set(0, 8);
     widths.set(1, 8);
@@ -29,28 +28,8 @@ pub(crate) fn lower_eq_helper(m: &mut ModuleIrGen<'_>, ty: TypeId, ent_pc: usize
     let _ = b.alloca_init(0);
     let la = b.param_ref(0, LoadKind::I64);
     let ra = b.param_ref(1, LoadKind::I64);
-    let dummy_fn = HirFn {
-        id: FnId(0),
-        name: String::new(),
-        link_name: String::new(),
-        is_exported: false,
-        is_c_abi: false,
-        is_inline: false,
-        is_always_inline: false,
-        is_noinline: false,
-        is_cold: false,
-        params: Vec::new(),
-        ret: TY_BOOL,
-        locals: Vec::new(),
-        body: HirBlock {
-            stmts: Vec::new(),
-            tail: None,
-            ty: TY_UNIT,
-            span: Span::DUMMY,
-        },
-        async_meta: None,
-        span: Span::DUMMY,
-    };
+    let head = FnHead::internal("eq");
+    let dummy_fn = HirFn::without_body(FnId(0), alloc::rc::Rc::new(head), TY_BOOL, Span::DUMMY);
     let mut ir = FnIrGen {
         m,
         f: &dummy_fn,
@@ -337,8 +316,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 // Value equality for heap-backed standard library containers & smart pointers.
                 if st.name.starts_with("Vec<")
                     && st.fields.len() == 3
-                    && st.fields[0].name == "__ptr"
-                    && st.fields[1].name == "__len"
+                    && st.fields[0].name == "$ptr"
+                    && st.fields[1].name == "$len"
                     && let Some(elem) = self.types().deref_inner(st.fields[0].ty)
                 {
                     let lp = self.b.load(la, LoadKind::I64);
@@ -351,7 +330,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 if st.name.starts_with("Box<")
                     && st.fields.len() == 1
-                    && st.fields[0].name == "__ptr"
+                    && st.fields[0].name == "$ptr"
                     && let Some(inner) = self.types().deref_inner(st.fields[0].ty)
                 {
                     if !self.types().is_unsized(inner) {
@@ -385,7 +364,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 if (st.name.starts_with("Rc<") || st.name.starts_with("Arc<"))
                     && st.fields.len() == 1
-                    && (st.fields[0].name == "__rc_ptr" || st.fields[0].name == "__arc_ptr")
+                    && (st.fields[0].name == "$rc_ptr" || st.fields[0].name == "$arc_ptr")
                     && let Some(ib_ty) = self.types().deref_inner(st.fields[0].ty)
                     && let TypeKind::Struct(ib) = self.types().get(ib_ty).clone()
                     && let Some(val_field) = ib.fields.iter().find(|f| f.name == "value")

@@ -518,8 +518,7 @@ impl<'a> BodyChecker<'a> {
                         let mut in_scope_iter_trait = false;
                         let mut cur_m = Some(self.mod_id);
                         while let Some(mid) = cur_m {
-                            let tids: Vec<_> =
-                                self.sema.modules[mid].traits.values().copied().collect();
+                            let tids: Vec<_> = self.sema.modules[mid].trait_ids().collect();
                             for tid in tids {
                                 if self.sema.traits[tid.0 as usize]
                                     .decl
@@ -1560,7 +1559,7 @@ impl<'a> BodyChecker<'a> {
                         BuiltinIntOp::WrappingAdd
                     };
                     let pid =
-                        self.alloc_local(String::from("__fat_ptr"), ptr_rty, false, false, span);
+                        self.alloc_local(LocalName::temp("fat_ptr"), ptr_rty, false, false, span);
                     let pref = HirExpr {
                         kind: HirExprKind::Local(pid),
                         ty: ptr_rty,
@@ -1769,8 +1768,13 @@ impl<'a> BodyChecker<'a> {
                         && let Some(none_idx) = et.variants.iter().position(|v| v.name == "None")
                         && let Some(some_idx) = et.variants.iter().position(|v| v.name == "Some")
                     {
-                        let lid =
-                            self.alloc_local(String::from("__ptr_ar"), ptr_rty, false, false, span);
+                        let lid = self.alloc_local(
+                            LocalName::temp("ptr_ar"),
+                            ptr_rty,
+                            false,
+                            false,
+                            span,
+                        );
                         let lref = HirExpr {
                             kind: HirExprKind::Local(lid),
                             ty: ptr_rty,
@@ -1984,7 +1988,7 @@ impl<'a> BodyChecker<'a> {
                             }
                         } else {
                             let tmp_lid = self.alloc_local(
-                                String::from("__closure_tmp"),
+                                LocalName::temp("closure_tmp"),
                                 cinfo.env_ty,
                                 true,
                                 false,
@@ -2343,9 +2347,9 @@ impl<'a> BodyChecker<'a> {
                 }
                 "copy_from" | "copy_from_nonoverlapping" if mutable && args.len() == 2 => {
                     let helper = if method == "copy_from_nonoverlapping" {
-                        "__copy_from_nonoverlapping"
+                        "$copy_from_nonoverlapping"
                     } else {
-                        "__copy_from"
+                        "$copy_from"
                     };
                     return self
                         .call_core_helper("ptr", helper, ty_args, recv, args, expected, span)
@@ -2367,7 +2371,7 @@ impl<'a> BodyChecker<'a> {
                     return self
                         .call_core_helper(
                             "ptr",
-                            "__align_offset",
+                            "$align_offset",
                             ty_args,
                             const_ptr,
                             args,

@@ -879,7 +879,18 @@ impl<'a> ModuleIrGen<'a> {
         self.layout_tls(&mut deferred_relocs);
         for g in &self.hir.globals {
             let i = g.id.0 as usize;
-            let (sz, al) = self.global_size_align(g);
+            let (sz, mut al) = self.global_size_align(g);
+            // Prefer a vector boundary for large, mutable array definitions
+            // without an explicit alignment. The pointee type keeps its ABI alignment.
+            if !g.is_extern
+                && !g.is_threadlocal
+                && !g.is_const
+                && g.align.is_none()
+                && sz >= 16
+                && matches!(self.hir.types.get(g.ty), TypeKind::Array(_))
+            {
+                al = al.max(16);
+            }
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
                 let mut sym = make_symbol(g.link_name.clone(), Token::Id as i64);

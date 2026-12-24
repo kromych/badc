@@ -684,6 +684,7 @@ impl TypeTable {
     }
 
     pub fn intern_ptr(&mut self, mut info: PtrTypeInfo) -> TypeId {
+        info.is_allowzero |= info.size == PtrSize::C;
         // A host as wide as the child is no host; a bit pointer states its alignment.
         if info.size != PtrSize::One {
             info.packed = None;

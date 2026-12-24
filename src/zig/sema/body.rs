@@ -11866,7 +11866,7 @@ impl<'a> FnAnalyzer<'a> {
                     None => v,
                 };
                 let kind = match self.sema.types.get(dst) {
-                    TypeKind::Struct(_) => HirCastKind::BitCast,
+                    TypeKind::Struct(_) | TypeKind::Union(_) => HirCastKind::BitCast,
                     TypeKind::Enum(_) => HirCastKind::EnumFromInt,
                     _ => HirCastKind::IntToInt,
                 };

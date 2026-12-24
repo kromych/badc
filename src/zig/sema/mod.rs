@@ -1781,7 +1781,11 @@ impl Sema {
                 let tag_ty = (einfo.backing_ty != TypeId::VOID).then_some(einfo.backing_ty);
                 let fields = self.tag_values(file, cid, tag_ty, &defs);
                 if einfo.backing_ty == TypeId::VOID {
-                    einfo.backing_ty = self.types.enum_backing_for_count(fields.len());
+                    einfo.backing_ty = if fields.is_empty() && !einfo.non_exhaustive {
+                        TypeId::NORETURN
+                    } else {
+                        self.types.enum_backing_for_count(fields.len())
+                    };
                 }
                 einfo.fields = fields;
                 *self.types.get_mut(ty) = TypeKind::Enum(einfo);

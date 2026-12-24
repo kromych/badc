@@ -1067,6 +1067,8 @@ jobs:
       # local gate's Linux lanes run it too.
       - name: every feature configuration
         run: python3 scripts/feature_combos.py
+      - name: code generation and backend without frontends
+        run: python3 scripts/backend_layers.py
       # `cargo publish` verifies the tarball with default features only;
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features

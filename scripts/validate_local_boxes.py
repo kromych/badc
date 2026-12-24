@@ -729,6 +729,7 @@ def posix_steps(
         # CI's `feature combos` job: every other build here is `full`, where
         # an item only a slimmer configuration leaves unused is still used.
         steps.append("step python3 scripts/feature_combos.py")
+        steps.append("step python3 scripts/backend_layers.py")
     # cargo passes a test binary that exits 0 before its last test, which a
     # test running C code in-process can make it do; cargo_test.py fails it.
     steps += [

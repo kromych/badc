@@ -32,6 +32,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     clippy and doc runs with the opt-in frontends' features, as CI's
     `frontends` job runs them on Linux (a broken link in a frontend's
     documentation passed every other local check and failed that job)
+  * on the Linux lanes, `scripts/backend_layers.py` checks code generation
+    alone and then with the backend, without the driver or any frontend.
+    CI runs the same check in the `feature combos` job.
   * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
     job runs it: the default build, no features, no default features with
     every feature that turns on no `std` (the frontends, the targets, the

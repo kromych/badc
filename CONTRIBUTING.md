@@ -72,12 +72,16 @@ python3 scripts/cargo_test.py --release --features full
 python3 scripts/snapshots.py --check
 ```
 
+Run `python3 scripts/backend_layers.py` to check that `badc_codegen` builds
+on its own and `badc_backend` builds with it. Both checks omit every frontend.
+
 The Modula-2, Hare, C3, Zig and Fortran frontends are features outside `full`,
 which CI's `frontends` job builds and tests on Linux, macOS and Windows:
 
 ```sh
 cargo clippy --all-targets --features "full modula2 hare c3 zig fortran" -- -D warnings
-python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::
+python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --lib -- \
+    m2:: hare:: c3:: zig:: fortran:: c5::tests::vm_debugger c5::tests::wasm::frontends_
 python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
 ```
 

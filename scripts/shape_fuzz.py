@@ -1324,10 +1324,13 @@ def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=Non
         want, failure = output_of("./ref", cwd)
         if want is None:
             return "skip", "reference: " + failure
+    # A contracted multiply-add rounds once (C17 6.5p8). A bitwise
+    # comparison needs the same contraction setting on both sides.
+    contract = [f for f in case.ref_flags if f.startswith("-ffp-contract=")]
     out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
-        built = run([badc, "-q", *tflags, *opt, "main.c", "-o", out_name], cwd)
+        built = run([badc, "-q", *tflags, *opt, *contract, "main.c", "-o", out_name], cwd)
         if built.returncode != 0:
             return "differ", f"badc {level}: " + first_error(built)
         got, failure = output_of(out_name if wasm else "./out", cwd, wasm=wasm)
@@ -1648,6 +1651,12 @@ def self_test():
             check(f"{name} balances its braces", all(t.count("{") == t.count("}") for t in first.files.values()))
         if name != "dropped":
             check(f"{name} varies with its seed", first.files != other.files)
+    compile_unit = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+    with mock.patch.dict(globals(), run=compile_unit, output_of=mock.Mock(return_value=("", None))):
+        check_run(generate("floats", 94149), "cc", "badc", ".")
+    builds = [call.args[0] for call in compile_unit.call_args_list]
+    check("floats disables contraction for the reference and both badc builds",
+          [argv[0] for argv in builds if "-ffp-contract=off" in argv], ["cc", "badc", "badc"])
     calls = generate("calls", 1)
     check("calls writes its three units", sorted(calls.files), ["abi.h", "callee.c", "caller.c"])
     check("calls declares what it defines", calls.files["abi.h"].count("callee"), 8)

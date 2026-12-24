@@ -159,7 +159,9 @@ impl Sema {
                 };
                 let attrs = arg(1)?;
                 let child = arg(2)?.val.as_type()?;
-                let sentinel = match arg(3)?.val {
+                let sent = arg(3)?;
+                let sentinel = match sent.val {
+                    v if sent.ty == child => Some(self.types.intern_sentinel(v)),
                     ComptimeVal::Optional(None) | ComptimeVal::Null => None,
                     ComptimeVal::Optional(Some(v)) => Some(self.types.intern_sentinel(*v)),
                     v => Some(self.types.intern_sentinel(v)),
@@ -177,7 +179,7 @@ impl Sema {
                     size,
                     is_const: flag(self, "const"),
                     is_volatile: flag(self, "volatile"),
-                    is_allowzero: flag(self, "allowzero") || size == PtrSize::C,
+                    is_allowzero: flag(self, "allowzero"),
                     align,
                     sentinel,
                     child,

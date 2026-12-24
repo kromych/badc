@@ -1098,6 +1098,60 @@ pub fn main() u8 {
 }
 
 #[test]
+fn from_backing_int_preserves_every_limb_of_a_packed_union() {
+    run_zig_both(
+        r#"
+const U = packed union(i200) { bits: u200 };
+fn check(bits: i200) u8 {
+    const u: U = @fromBackingInt(bits);
+    return @intFromBool(u == U{ .bits = (1 << 199) + 10 });
+}
+pub fn main() u8 {
+    const bits = @as(i200, @bitCast(@as(u200, (1 << 199) + 10)));
+    return check(bits) + comptime check(bits);
+}
+"#,
+        2,
+    );
+}
+
+#[test]
+fn a_large_global_buffer_preserves_alignment_through_a_packed_field() {
+    run_zig_both(
+        r#"
+var byte: u8 = 1;
+var data: [256]u8 = undefined;
+const S = packed struct { a: i32, b: u8 };
+pub fn main() u8 {
+    const p: *align(16) S = @alignCast(@as(*align(1) S, @ptrCast(&data[0])));
+    if (@intFromPtr(p) != @intFromPtr(&p.a)) return 0;
+    p.a = 25;
+    return @intCast(p.a + byte);
+}
+"#,
+        26,
+    );
+}
+
+#[test]
+fn reified_pointer_attributes_keep_the_c_null_address_and_typed_null_sentinel() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    const p = @typeInfo([*c]const u8).pointer;
+    if (!p.attrs.@"allowzero") return 1;
+    if ([*c]const u8 != @Pointer(.c, p.attrs, p.child, null)) return 2;
+    const S = @Pointer(.slice, .{}, ?*i32, @as(?*i32, null));
+    if (S != [:null]?*i32 or S == []?*i32) return 3;
+    if (@typeInfo(enum {}).@"enum".tag_type != noreturn) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
+#[test]
 fn defer_errdefer_lifo_and_while_err_union_opt_ptr() {
     run_zig_opt_verified(
         r#"

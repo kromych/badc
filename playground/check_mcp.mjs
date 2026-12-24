@@ -919,7 +919,7 @@ try {
   } finally {
     proc.kill();
     await new Promise((r) => (proc.exitCode !== null ? r() : proc.once("exit", r)));
-    await rm(profile, { recursive: true, force: true });
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   }
 } finally {
   await httpBridge.close();

@@ -298,8 +298,14 @@ class Cdp {
   async waitFor(expression, what, ms = 20000) {
     const start = Date.now();
     for (;;) {
-      const value = await this.eval(expression);
-      if (value) return value;
+      try {
+        const value = await this.eval(expression);
+        if (value) return value;
+      } catch (error) {
+        // A reload can discard a pending poll. Check the new document on
+        // the next poll, without repeating the action that caused the reload.
+        if (error.message !== "Runtime.evaluate: Inspected target navigated or closed") throw error;
+      }
       const waited = Date.now() - start;
       if (waited > ms) throw await this.timedOut(what, waited);
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -2090,18 +2096,24 @@ int main(void) { /* reads data */
   const ran = async (text, what) => {
     await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes(${q(text)}) && ${pill} === "exit 0" && !document.getElementById("run-btn").disabled`, what);
   };
+  // Stop between frames so pg_frame can return false. During a tick the
+  // page can only terminate the worker, which never reaches return 9.
+  const stopAtFrame = async (what) => {
+    await click("gfx-pause-btn");
+    await cdp.waitFor(`${pill} === "paused"`, "a pause before stopping");
+    await click("stop-btn");
+    await cdp.waitFor(`${pill} === "exit 9" && !document.getElementById("debug-btn").disabled`, what);
+  };
   // The example with data runs, is stopped, and is refused by the debugger;
   // the main button then runs it.
   const refuse = async () => {
     await cdp.waitFor(`${pill} === "running"`, "the example with data");
-    await click("stop-btn");
-    await cdp.waitFor(`${pill} === "exit 9" && !document.getElementById("debug-btn").disabled`, "its end");
+    await stopAtFrame("its end");
     await click("debug-btn");
     await cdp.waitFor(refused, "the debugger's refusal");
     await click("run-btn");
     await cdp.waitFor(`${pill} === "running" && !${refused}`, "a run from the main button");
-    await click("stop-btn");
-    await cdp.waitFor(`${pill} === "exit 9" && !document.getElementById("debug-btn").disabled`, "the end of that run");
+    await stopAtFrame("the end of that run");
     await click("debug-btn");
     await cdp.waitFor(refused, "the debugger's second refusal");
   };
@@ -2456,12 +2468,17 @@ try {
   await cdp.open();
   await run(cdp, `http://127.0.0.1:${server.address().port}`);
   console.log("all playground UI checks passed");
+} catch (error) {
+  // Report the original failure even if browser cleanup also fails.
+  console.error(error);
+  process.exitCode = 1;
 } finally {
   if (browser) {
     browser.proc.kill();
     await new Promise((resolve) => (browser.proc.exitCode !== null ? resolve() : browser.proc.once("exit", resolve)));
   }
   server.close();
-  await rm(profile, { recursive: true, force: true });
+  // Chrome's helpers can still write to Default just after the browser exits.
+  await rm(profile, { recursive: true, force: true, maxRetries: 5 });
 }
-process.exit(0);
+process.exit();

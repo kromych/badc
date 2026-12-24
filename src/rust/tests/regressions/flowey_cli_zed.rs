@@ -938,9 +938,8 @@ fn open_connection() -> Option<Connection> {
     Some(Connection(v))
 }
 
-// 4. Bare trait object `Box<Iterator<Item = PathBuf>>` with `iter::empty()`.
-#[allow(bare_trait_objects)]
-fn bare_iter(empty: bool) -> Box<Iterator<Item = PathBuf>> {
+// 4. `Box<dyn Iterator<Item = PathBuf>>` from `iter::empty()`.
+fn boxed_iter(empty: bool) -> Box<dyn Iterator<Item = PathBuf>> {
     if empty {
         return Box::new(core::iter::empty());
     }
@@ -1007,9 +1006,9 @@ fn status() -> i32 {
 
     assert_eq!(open_connection().unwrap().0, 7);
 
-    let names: Vec<PathBuf> = bare_iter(false).filter_map(|p| Some(p)).collect();
+    let names: Vec<PathBuf> = boxed_iter(false).filter_map(|p| Some(p)).collect();
     assert_eq!(names.len(), 2);
-    assert_eq!(bare_iter(true).count(), 0);
+    assert_eq!(boxed_iter(true).count(), 0);
 
     let t = find_tool().unwrap();
     assert_eq!(t.env.len(), 1);
@@ -1153,32 +1152,33 @@ fn status() -> i32 {
     set.insert(PathBuf::from("/x/y/"));
     assert!(set.contains(&PathBuf::from("/x/./y")));
 
-    // 6. proc_macro TokenStream trailing-dot float literal (`256.,`).
-    let ts: proc_macro::TokenStream = "x / 256., y".parse().unwrap();
-    let rendered = ts.to_string();
-    assert!(rendered.contains("256."));
-    assert!(!rendered.contains("256 ."));
-
-    // 7. x86_64 AVX2/SSE pure-Rust intrinsics used by zune-jpeg / moxcms.
-    unsafe {
-        use core::arch::x86_64::*;
-        let a = _mm256_set1_epi32(10);
-        let b = _mm256_set1_epi32(20);
-        let bl = _mm256_blend_epi32::<0b1010_1010>(a, b);
-        assert_eq!(_mm256_extract_epi32(bl, 0), 10);
-        assert_eq!(_mm256_extract_epi32(bl, 1), 20);
-        let sh = _mm256_srai_epi32::<2>(_mm256_set1_epi32(-16));
-        assert_eq!(_mm256_extract_epi32(sh, 0), -4);
-        let f = 3.5f32;
-        let bf = _mm_broadcast_ss(&f);
-        assert_eq!(f32::from_bits(_mm_extract_ps::<2>(bf) as u32), 3.5f32);
-        let lo = _mm256_unpacklo_epi16(_mm256_set1_epi16(1), _mm256_set1_epi16(2));
-        let packed = _mm256_packs_epi32(_mm256_set1_epi32(40000), _mm256_set1_epi32(-40000));
-        assert_eq!(_mm256_extract_epi32(lo, 0), 0x0002_0001);
-        assert_eq!(_mm256_extract_epi32(packed, 0), 0x7fff_7fff);
+    // 6. AVX2 and SSE4.1 intrinsics.
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        unsafe { avx2() }
     }
 
     0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,sse4.1")]
+unsafe fn avx2() {
+    use core::arch::x86_64::*;
+    let a = _mm256_set1_epi32(10);
+    let b = _mm256_set1_epi32(20);
+    let bl = _mm256_blend_epi32::<0b1010_1010>(a, b);
+    assert_eq!(_mm256_extract_epi32(bl, 0), 10);
+    assert_eq!(_mm256_extract_epi32(bl, 1), 20);
+    let sh = _mm256_srai_epi32::<2>(_mm256_set1_epi32(-16));
+    assert_eq!(_mm256_extract_epi32(sh, 0), -4);
+    let f = 3.5f32;
+    let bf = _mm_broadcast_ss(&f);
+    assert_eq!(f32::from_bits(_mm_extract_ps::<2>(bf) as u32), 3.5f32);
+    let lo = _mm256_unpacklo_epi16(_mm256_set1_epi16(1), _mm256_set1_epi16(2));
+    let packed = _mm256_packs_epi32(_mm256_set1_epi32(40000), _mm256_set1_epi32(-40000));
+    assert_eq!(_mm256_extract_epi32(lo, 0), 0x0002_0001);
+    assert_eq!(_mm256_extract_epi32(packed, 0), 0x7fff_7fff);
 }
 "#;
     run_rust_both(src, 0);
@@ -1339,14 +1339,16 @@ mod nom8 {
         _u: PhantomData<Uint>,
         _e: PhantomData<E>,
     }
-    impl<Uint: From<u8>, E> Parser<&[u8]> for BeUint<Uint, E> {
+    impl<'a, Uint: From<u8>, E> Parser<&'a [u8]> for BeUint<Uint, E> {
         type Output = Uint;
         type Error = E;
-        fn parse_complete(&mut self, input: &[u8]) -> IResult<&[u8], Uint, E> {
+        fn parse_complete(&mut self, input: &'a [u8]) -> IResult<&'a [u8], Uint, E> {
             Ok((&input[self.bound..], Uint::from(input[0])))
         }
     }
-    fn be_uint_inner<Uint: From<u8>, E>(bound: usize) -> impl Parser<&[u8], Output = Uint, Error = E> {
+    fn be_uint_inner<'a, Uint: From<u8>, E>(
+        bound: usize,
+    ) -> impl Parser<&'a [u8], Output = Uint, Error = E> {
         BeUint { bound, _u: PhantomData, _e: PhantomData }
     }
     pub fn be_u16_c(input: &[u8]) -> IResult<&[u8], u16, Error<&[u8]>> {
@@ -1666,7 +1668,7 @@ impl<A: Future, B: Future<Output = A::Output>> Future for OrFut<A, B> {
     }
 }
 
-async fn never_finishes() -> ! {
+async fn never_finishes<T>() -> T {
     loop {
         YieldOnce(false).await;
     }
@@ -1702,7 +1704,7 @@ fn status() -> i32 {
     };
     assert_eq!(n.val + n.next.unwrap().val, 30);
 
-    // Future<Output = !> satisfies Future<Output = i32>.
+    // The output of an `async fn` that never returns is inferred from the other future's.
     let v = block_on_simple(OrFut(async { 42i32 }, never_finishes()));
     assert_eq!(v, 42);
 
@@ -1876,10 +1878,10 @@ fn status() -> i32 {
     // 4. Reverse generic impl method scan respects impl trait bounds.
     assert!(decode_sample_fmt().unwrap() == SampleFmt::Uint);
 
-    // 5. Multi-impl generic trait disambiguation by expected return type.
+    // 5. Two impls of a generic trait, selected by the trait's argument.
     let p = Prov;
-    let a: i32 = p.load();
-    let b: u64 = p.load();
+    let a = DataProv::<M1>::load(&p);
+    let b = DataProv::<M2>::load(&p);
     assert_eq!(a, 11);
     assert_eq!(b, 22);
 
@@ -1907,12 +1909,11 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-// 1. `core::mem::transmute` used via fn-item / generic ref-cast wrapper.
+// 1. `core::mem::transmute` between references to a type and its transparent wrapper.
 #[repr(transparent)]
 struct WrapU32(u32);
 fn ref_cast_mut(x: &mut u32) -> &mut WrapU32 {
-    let f: unsafe fn(&mut u32) -> &mut WrapU32 = core::mem::transmute;
-    unsafe { f(x) }
+    unsafe { core::mem::transmute::<&mut u32, &mut WrapU32>(x) }
 }
 
 // 2. `Arc::new_cyclic` refcount invariant when `T` holds `Weak<T>` and another `Arc`.
@@ -2000,17 +2001,17 @@ fn __uncalled_ctor_holder() {
     const _: () = {
         #[cfg(target_os = "macos")]
         #[used]
-        #[link_section = "__DATA,__mod_init_func"]
+        #[unsafe(link_section = "__DATA,__mod_init_func")]
         static CTOR: extern "C" fn() = init_fn;
 
         #[cfg(target_os = "linux")]
         #[used]
-        #[link_section = ".init_array"]
+        #[unsafe(link_section = ".init_array")]
         static CTOR: extern "C" fn() = init_fn;
 
         #[cfg(target_os = "windows")]
         #[used]
-        #[link_section = ".CRT$XCU"]
+        #[unsafe(link_section = ".CRT$XCU")]
         static CTOR: extern "C" fn() = init_fn;
     };
 }

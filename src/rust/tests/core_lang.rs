@@ -612,7 +612,7 @@ enum Op {
     Neg(i32),
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn eval_op(tag: i32, a: i32, b: i32) -> i32 {
     let op = if tag == 0 { Op::Add(a, b) } else { Op::Neg(a) };
     match op {

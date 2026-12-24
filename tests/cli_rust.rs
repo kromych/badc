@@ -46,7 +46,11 @@ fn eval(e: Expr) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     let total = sum!(
         eval(Expr::Lit(5)),
         eval(Expr::Add(10, 7)),
@@ -101,7 +105,11 @@ fn fib(n: i32) -> i32 {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     fib(9)
 }
 "#,
@@ -149,7 +157,11 @@ pub fn add_extra(x: i32) -> i32 {
         r#"
 mod helper;
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     helper::add_extra(30)
 }
 "#,
@@ -251,16 +263,20 @@ int c_add_and_double(int a, int b) {
     std::fs::write(
         &rs_src,
         r#"
-extern "C" {
+unsafe extern "C" {
     fn c_add_and_double(a: i32, b: i32) -> i32;
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn rust_double(x: i32) -> i32 {
     x * 2
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     unsafe { c_add_and_double(10, 11) }
 }
 "#,
@@ -291,7 +307,7 @@ fn rust_compile_only_asm_and_syntax_only() {
     std::fs::write(
         &src,
         r#"
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn add(a: i32, b: i32) -> i32 {
     a + b
 }
@@ -339,7 +355,11 @@ fn rust_non_exhaustive_cli_error() {
         &src,
         r#"
 enum Dir { N, S, E, W }
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     let d = Dir::N;
     match d {
         Dir::N => 1,
@@ -391,7 +411,7 @@ struct FixedBuf<T, const N: usize> {
     data: [T; N],
 }
 
-impl<T, const N: usize> FixedBuf<T, N> {
+impl<T: Copy, const N: usize> FixedBuf<T, N> {
     fn fold<A, F: FnMut(A, T) -> A>(&self, mut acc: A, mut f: F) -> A {
         let mut i: usize = 0;
         while i < N {
@@ -406,7 +426,11 @@ fn make_adder(k: i32) -> impl Fn(i32) -> i32 {
     move |x| x + k
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     let buf = FixedBuf { data: [2, 4, 6, 8] };
     let sum = buf.fold(0, |a, x| a + x);
     let add = make_adder(2);
@@ -466,11 +490,19 @@ pub trait OpInfo {
 #![no_std]
 pub mod types;
 
-bitflags! {
-    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-    pub struct OpFlags: u32 {
-        const COND = 1 << 0;
-        const BRANCH = 1 << 1;
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OpFlags(u32);
+
+impl OpFlags {
+    pub const COND: OpFlags = OpFlags(1 << 0);
+    pub const BRANCH: OpFlags = OpFlags(1 << 1);
+
+    pub const fn union(self, other: OpFlags) -> OpFlags {
+        OpFlags(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: OpFlags) -> bool {
+        self.0 & other.0 == other.0
     }
 }
 
@@ -531,7 +563,7 @@ impl Write for StrBuf {
 
 const DESC_B: Desc = Desc {
     mnemonic: "b.eq",
-    flags: OpFlags::from_bits_retain(OpFlags::COND.bits() | OpFlags::BRANCH.bits()),
+    flags: OpFlags::COND.union(OpFlags::BRANCH),
 };
 
 struct Op {
@@ -554,7 +586,11 @@ impl Display for Op {
     }
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     let op = Op { desc: &DESC_B, raw: 0x54000000 };
     assert!(op.desc.flags.contains(OpFlags::COND));
     assert!(op.desc.flags.contains(OpFlags::BRANCH));
@@ -685,7 +721,11 @@ fn check_cross_crate_macros() {
     assert_eq!(a.get() + b.get(), 42);
 }
 
-fn main() -> i32 {
+fn main() -> std::process::ExitCode {
+    (status() as u8).into()
+}
+
+fn status() -> i32 {
     Alpha::new().get() + Beta::new().get()
 }
 "#,
@@ -1064,11 +1104,11 @@ static E2: Entry = Entry { tag: 2, handler: h2 };
 mod nested {
     use super::{Entry, h3};
     #[used]
-    #[link_section = "__DATA,__linkmeTest01,regular,no_dead_strip"]
+    #[unsafe(link_section = "__DATA,__linkmeTest01,regular,no_dead_strip")]
     static E3: Entry = Entry { tag: 3, handler: h3 };
 }
 
-extern "C" {
+unsafe extern "C" {
     #[link_name = "\x01section$start$__DATA$__linkmeTest01"]
     static SLICE_START: Entry;
     #[link_name = "\x01section$end$__DATA$__linkmeTest01"]
@@ -1081,7 +1121,7 @@ extern "C" {
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     static kCFAllocatorDefault: *const u8;
     fn CFStringCreateWithBytes(
         alloc: *const u8,
@@ -1095,12 +1135,12 @@ extern "C" {
 }
 
 #[link(name = "Hypervisor", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn hv_vm_config_get_max_ipa_size(ipa_size: *mut u32) -> i32;
 }
 
 #[link(name = "sqlite3")]
-extern "C" {
+unsafe extern "C" {
     fn sqlite3_libversion_number() -> i32;
 }
 
@@ -1581,6 +1621,11 @@ pub fn doc_str(input: TokenStream) -> TokenStream {
     let s = input.to_string();
     format!("\"generated: {}\"", s.trim()).parse().unwrap()
 }
+
+#[proc_macro]
+pub fn shown(input: TokenStream) -> TokenStream {
+    format!("{:?}", input.to_string()).parse().unwrap()
+}
 "#,
     )
     .unwrap();
@@ -1649,6 +1694,9 @@ fn main() {
         _ => 0,
     };
     assert_eq!(matched, 1);
+
+    // A float literal that ends in a dot stays one token.
+    assert_eq!(my_pm::shown!(x / 256., y), "x / 256., y");
 
     // Multi-version dep isolation: mid sees dep_v1 (1 + 101 = 102), main sees dep_v2 (2 + 202 = 204).
     let t2 = dep::Tag { v2_a: dep::version(), v2_b: dep::dep_ver!() };
@@ -1885,7 +1933,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     loop {}
 }
@@ -1933,26 +1981,26 @@ fn cli_rust_windows_pe_linkme_trycopy_raw_dylib_and_should_panic() {
         &pe_src,
         r#"
 #[link(name = "kernel32.dll", kind = "raw-dylib")]
-extern "system" {
+unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn __win_local_anchor() -> u32 {
     7
 }
 
-extern "C" {
+unsafe extern "C" {
     #[link_name = "__win_local_anchor"]
     fn call_anchor() -> u32;
 }
 
-#[link_section = ".linkme_PROBES$a"]
+#[unsafe(link_section = ".linkme_PROBES$a")]
 static PROBES_START: [u64; 0] = [];
 #[used]
-#[link_section = ".linkme_PROBES$b"]
+#[unsafe(link_section = ".linkme_PROBES$b")]
 static PROBE_ENTRY: u64 = 0x1122_3344_5566_7788;
-#[link_section = ".linkme_PROBES$c"]
+#[unsafe(link_section = ".linkme_PROBES$c")]
 static PROBES_END: [u64; 0] = [];
 
 fn emit_trycopy_entry() {
@@ -2442,7 +2490,11 @@ fn rust_library_files_are_read_from_an_installed_tree() {
     text.push_str("\npub mod installed { pub fn answer() -> i32 { 42 } }\n");
     std::fs::write(&misc, text).unwrap();
     let src = dir.join("prog.rs");
-    std::fs::write(&src, "fn main() -> i32 { core::installed::answer() }\n").unwrap();
+    std::fs::write(
+        &src,
+        "fn main() { std::process::exit(core::installed::answer()) }\n",
+    )
+    .unwrap();
     let exe = exe_path(&dir, "prog");
     let build = |home_flag: String| {
         let mut cmd = badc();

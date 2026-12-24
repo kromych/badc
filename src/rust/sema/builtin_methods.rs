@@ -7,7 +7,7 @@ use super::Sema;
 use crate::rust::ast::{FnDecl, GenericParam, ItemKind, TraitDecl, TraitItem};
 
 /// The primitive types that share a set of builtin methods.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinClass {
     Int,
     Float,

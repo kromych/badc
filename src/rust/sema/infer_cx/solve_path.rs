@@ -13,6 +13,7 @@ use super::super::body::ast_util::type_expr_mentions_ident;
 use super::super::builtin_methods::BuiltinClass;
 use super::super::generics::GenericTypeKind;
 use super::super::{FnId, GidNameRef, SubstEnv, TraitId};
+use super::callee::{Adjust, FnSource, SolvedCallee};
 use super::lower::ParamDecl;
 use super::solve_call::Callee;
 use super::solve_expr::{Env, ExprKey, LocalConstraintSolver, expr_key};
@@ -46,6 +47,7 @@ pub(super) enum Item {
     Fn(FnId),
     /// `subst` holds the parameters of the impl or trait; those in `own` are still open.
     Decl {
+        source: FnSource,
         own: Vec<GenericParam>,
         decl: FnDecl,
         mod_id: usize,
@@ -64,8 +66,15 @@ pub(super) struct Receiver<'s> {
     str_fn: &'s str,
 }
 
-fn method_item(decl: FnDecl, mod_id: usize, self_ty: Option<InferTyId>, subst: InferSubst) -> Item {
+fn method_item(
+    source: FnSource,
+    decl: FnDecl,
+    mod_id: usize,
+    self_ty: Option<InferTyId>,
+    subst: InferSubst,
+) -> Item {
     Item::Decl {
+        source,
         own: decl.generics.clone(),
         is_method: decl.has_self(),
         decl,
@@ -133,11 +142,13 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
     pub(super) fn item_sig(&mut self, item: Item, site: Site<'_>) -> (Vec<InferTyId>, InferTyId) {
         match item {
             Item::Fn(fid) => {
+                self.record_callee(site, FnSource::Fn(fid));
                 let sig = self.bc.sema.fn_sigs[fid.0 as usize].clone();
                 let params = sig.params.iter().map(|&p| self.cx.concrete(p)).collect();
                 (params, self.lower_fn_sig_ret(fid, &sig))
             }
             Item::Decl {
+                source,
                 own,
                 decl,
                 mod_id,
@@ -145,6 +156,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 mut subst,
                 ..
             } => {
+                self.record_callee(site, source);
                 self.instantiate_generics(&own, site.ty_args, &decl.where_trait_bounds, &mut subst);
                 self.cx.enqueue_generic_bounds(
                     self.bc.sema,
@@ -167,6 +179,16 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 self.record_call(site.key, site.span, subst, &decl.generics);
                 sig
             }
+        }
+    }
+
+    fn record_callee(&mut self, site: Site<'_>, source: FnSource) {
+        if self.whole_body {
+            let callee = SolvedCallee {
+                source,
+                adjust: None,
+            };
+            self.callees.insert(site.key, callee);
         }
     }
 
@@ -258,7 +280,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 let mut subst = InferSubst::from_env(&mut self.cx, &env);
                 let block = &self.bc.sema.generic_impls[imp].block;
                 subst.decls.push(ParamDecl::Impl(block.clone()));
-                let item = method_item(decl, mod_id, Some(self_ty), subst);
+                let item = method_item(FnSource::Inherent(imp), decl, mod_id, Some(self_ty), subst);
                 if self.accepts(&item, recv) {
                     return Some(item);
                 }
@@ -327,7 +349,8 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             }
             _ => {}
         }
-        Some(method_item(m.decl, mod_id, Some(ty), subst))
+        let source = FnSource::Builtin(class);
+        Some(method_item(source, m.decl, mod_id, Some(ty), subst))
     }
 
     /// The function at `item_idx` of an inherent impl, if the impl applies to `ty`.
@@ -353,7 +376,9 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         let imp_self =
             self.cx
                 .lower_type_expr(self.bc.sema, &imp.block.target, imp.mod_id, None, &subst);
-        let item = method_item(decl.as_ref().clone(), imp.mod_id, Some(imp_self), subst);
+        let source = FnSource::Inherent(imp_idx);
+        let decl = decl.as_ref().clone();
+        let item = method_item(source, decl, imp.mod_id, Some(imp_self), subst);
         if !self.try_unify(imp_self, ty) || !self.sized_args(&vars) || !self.accepts(&item, recv) {
             self.cx.rollback_light(snap);
             return None;
@@ -417,6 +442,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         let mut subst = InferSubst::default();
         self.instantiate_generics(&class, &[], &tpl.decl.where_trait_bounds, &mut subst);
         let item = Item::Decl {
+            source: FnSource::Free(gfid),
             own,
             decl: tpl.decl,
             mod_id: tpl.mod_id,
@@ -559,7 +585,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             TraitItem::Fn(f) if f.name == name => Some(f.clone()),
             _ => None,
         })?;
-        let item = method_item(decl, tr.mod_id, Some(self_ty), subst);
+        let item = method_item(FnSource::Trait(tid), decl, tr.mod_id, Some(self_ty), subst);
         self.accepts(&item, recv).then_some(item)
     }
 
@@ -639,6 +665,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         let item = if let Some(gfid) = self.bc.sema.resolve_generic_fn_path(segs, mod_id) {
             let tpl = self.bc.sema.generic_fns[gfid.0 as usize].clone();
             Some(method_item(
+                FnSource::Free(gfid),
                 tpl.decl,
                 tpl.mod_id,
                 None,
@@ -658,6 +685,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             return Some(self.fn_sig_ty(params, ret));
         }
         let eid = self.bc.sema.resolve_extern_fn_path(segs, mod_id)?;
+        self.record_callee(site, FnSource::Extern(eid));
         let sig = self.bc.sema.extern_fns[eid.0 as usize].clone();
         let params = sig.params.iter().map(|&p| self.cx.concrete(p)).collect();
         let ret = self.cx.concrete(sig.ret);
@@ -835,6 +863,15 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
         Some(self.fn_sig_ty(params, ret))
     }
 
+    fn is_array(&self, ty: InferTyId) -> bool {
+        matches!(
+            self.cx.node(self.cx.resolve_shallow(ty)),
+            InferTy::Array { .. }
+        ) || self
+            .concrete_of(ty)
+            .is_some_and(|ct| matches!(self.bc.sema.types.get(ct), TypeKind::Array { .. }))
+    }
+
     /// The types `ty` dereferences to, itself first. An array ends the chain as a slice.
     pub(super) fn autoderef_steps(&mut self, ty: InferTyId) -> Vec<InferTyId> {
         let mut steps = vec![self.cx.resolve_shallow(ty)];
@@ -911,6 +948,14 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
                 if let Some(item) = item {
                     let (mut params, ret) = self.item_sig(item, site);
                     params.remove(0);
+                    let unsize = i > 0 && self.is_array(steps[i - 1]);
+                    if let Some(callee) = self.callees.get_mut(&site.key) {
+                        callee.adjust = Some(Adjust {
+                            derefs: i - usize::from(unsize),
+                            autoref,
+                            unsize,
+                        });
+                    }
                     return Some((params, ret));
                 }
             }

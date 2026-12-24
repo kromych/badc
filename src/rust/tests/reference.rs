@@ -38,7 +38,7 @@ fn rustc(src: &str, dir: &Path, flags: &[&str]) -> Result<PathBuf, String> {
     let run = Command::new(env::var_os("BADC_RUST_REFERENCE").unwrap())
         // The tests also cover features that need a nightly compiler.
         .env("RUSTC_BOOTSTRAP", "1")
-        .args(["--edition", "2024", "--cap-lints", "allow"])
+        .args(["--edition", "2024", "--cap-lints", "allow", "--cfg", "badc"])
         .args(flags)
         .arg("-o")
         .args([&output, &input])

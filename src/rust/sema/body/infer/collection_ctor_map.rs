@@ -1016,7 +1016,6 @@ impl<'a> BodyChecker<'a> {
                                     return Some(r);
                                 }
                             }
-                            _ => {}
                         }
                     }
                     let r = tail.and_then(|t| {
@@ -1424,7 +1423,6 @@ impl<'a> BodyChecker<'a> {
                                     return;
                                 }
                             }
-                            _ => {}
                         }
                         if k_out.is_some() && v_out.is_some() {
                             return;
@@ -1744,7 +1742,6 @@ impl<'a> BodyChecker<'a> {
                                         this.push_pat_shadow_none(pat, var);
                                     }
                                 }
-                                _ => {}
                             }
                         }
                         if out.is_none()
@@ -2020,7 +2017,6 @@ impl<'a> BodyChecker<'a> {
                                         this.push_pat_shadow_none(pat, var);
                                     }
                                 }
-                                _ => {}
                             }
                         }
                         if (k_ty.is_none() || v_ty.is_none())

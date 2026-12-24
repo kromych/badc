@@ -114,11 +114,11 @@ pub(super) fn try_collect_attr_item(
     idx: usize,
     item: &Item,
     src: &str,
-    imported: &BTreeMap<String, (String, String)>,
+    imported: &Imports,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
-    ast_path: &[AstStep],
+    path: &[ItemStep],
     out: &mut Vec<PendingCall>,
 ) -> bool {
     let mut matched: Option<(usize, usize)> = None;
@@ -201,7 +201,7 @@ pub(super) fn try_collect_attr_item(
             item_src.push_str(body_slice);
             out.push(PendingCall {
                 fid,
-                ast_path: ast_path.to_vec(),
+                path: path.to_vec(),
                 item_idx: idx,
                 entry_idx: eidx,
                 attr_idx: Some(ai),
@@ -215,406 +215,54 @@ pub(super) fn try_collect_attr_item(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_attr_calls_in_item_children(
-    fid: usize,
-    owner: Option<&str>,
-    item: &Item,
-    src: &str,
-    imported: &BTreeMap<String, (String, String)>,
-    dep_map: &DepMap,
-    attr_qual: &BTreeMap<(String, String), usize>,
-    attr_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
-    idx: usize,
-    in_stmt: bool,
-    out: &mut Vec<PendingCall>,
+/// Visits the items of `list` and of the lists inside them, except for those of an item for which
+/// `visit` returns false. `imported` holds the names that `use` declarations around the list bind.
+fn walk_items(
+    list: &[Item],
+    path: &mut Vec<ItemStep>,
+    imported: &Imports,
+    visit: &mut dyn FnMut(&Item, usize, &[ItemStep], &Imports) -> bool,
 ) {
-    match &item.kind {
-        ItemKind::Mod(__md)
-            if let ModDecl {
-                items: Some(inner), ..
-            } = __md.as_ref() =>
-        {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
-            } else {
-                AstStep::Mod(idx)
-            });
-            let mut sub_imp = imported.clone();
-            sub_imp.extend(collect_imported_names(inner));
-            collect_attr_calls(
-                fid, owner, inner, src, &sub_imp, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
+    for (idx, item) in list.iter().enumerate() {
+        if !visit(item, idx, path, imported) {
+            continue;
         }
-        ItemKind::Const(c) => {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
+        if let Some(inner) = item_list(item) {
+            path.push(ItemStep::Items(idx));
+            if matches!(item.kind, ItemKind::Mod(_)) {
+                walk_items(inner, path, &with_imports(imported, inner), visit);
             } else {
-                AstStep::Const(idx)
-            });
-            collect_attr_calls_in_expr(
-                fid, owner, &c.init, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ItemKind::Fn(f) => {
-            if let Some(body) = &f.body {
-                ast_path.push(if in_stmt {
-                    AstStep::StmtItem(idx)
-                } else {
-                    AstStep::Fn(idx)
-                });
-                collect_attr_calls_in_block(
-                    fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
+                walk_items(inner, path, imported, visit);
             }
+            path.pop();
         }
-        ItemKind::Impl(imp) => {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
-            } else {
-                AstStep::Impl(idx)
-            });
-            collect_attr_calls(
-                fid, owner, &imp.items, src, imported, dep_map, attr_qual, attr_short, ast_path,
-                out,
-            );
-            ast_path.pop();
+        for (n, block) in item.blocks.iter().enumerate() {
+            path.push(ItemStep::Block(idx, n));
+            walk_block(block, path, imported, visit);
+            path.pop();
         }
-        ItemKind::ExternBlock(eb) => {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
-            } else {
-                AstStep::ExternBlock(idx)
-            });
-            collect_attr_calls(
-                fid, owner, &eb.items, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ItemKind::Trait(tr) if !in_stmt => {
-            for (ti, titem) in tr.items.iter().enumerate() {
-                if let TraitItem::Fn(f) = titem
-                    && let Some(body) = &f.body
-                {
-                    ast_path.push(AstStep::TraitFn(idx, ti));
-                    collect_attr_calls_in_block(
-                        fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path,
-                        out,
-                    );
-                    ast_path.pop();
-                }
-            }
-        }
-        _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_attr_calls_in_block(
-    fid: usize,
-    owner: Option<&str>,
-    block: &Block,
-    src: &str,
-    imported: &BTreeMap<String, (String, String)>,
-    dep_map: &DepMap,
-    attr_qual: &BTreeMap<(String, String), usize>,
-    attr_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
-    out: &mut Vec<PendingCall>,
+fn walk_block(
+    block: &BlockItems,
+    path: &mut Vec<ItemStep>,
+    imported: &Imports,
+    visit: &mut dyn FnMut(&Item, usize, &[ItemStep], &Imports) -> bool,
 ) {
-    let local_imp = collect_imported_names_in_stmts(&block.stmts);
-    let sub_imp_owned;
-    let eff_imp = if local_imp.is_empty() {
-        imported
-    } else {
-        let mut m = imported.clone();
-        m.extend(local_imp);
-        sub_imp_owned = m;
-        &sub_imp_owned
-    };
-    for (si, st) in block.stmts.iter().enumerate() {
-        match &st.kind {
-            StmtKind::Item(item) => {
-                if try_collect_attr_item(
-                    fid, owner, si, item, src, eff_imp, dep_map, attr_qual, attr_short, ast_path,
-                    out,
-                ) {
-                    continue;
-                }
-                collect_attr_calls_in_item_children(
-                    fid, owner, item, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, si,
-                    true, out,
-                );
-            }
-            StmtKind::Expr { expr, .. } => {
-                ast_path.push(AstStep::StmtExpr(si));
-                collect_attr_calls_in_expr(
-                    fid, owner, expr, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-            StmtKind::Let(__ls) => {
-                let LetStmt { init, else_blk, .. } = __ls.as_ref();
-                if let Some(ie) = init {
-                    ast_path.push(AstStep::StmtLetInit(si));
-                    collect_attr_calls_in_expr(
-                        fid, owner, ie, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
-                    );
-                    ast_path.pop();
-                }
-                if let Some(eb) = else_blk {
-                    ast_path.push(AstStep::StmtLetElse(si));
-                    collect_attr_calls_in_block(
-                        fid, owner, eb, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
-                    );
-                    ast_path.pop();
-                }
-            }
-        }
-    }
-    if let Some(tail) = &block.tail {
-        ast_path.push(AstStep::BlockTail);
-        collect_attr_calls_in_expr(
-            fid, owner, tail, src, eff_imp, dep_map, attr_qual, attr_short, ast_path, out,
-        );
-        ast_path.pop();
+    let imported = with_imports(imported, &block.items);
+    walk_items(&block.items, path, &imported, visit);
+    for (n, inner) in block.blocks.iter().enumerate() {
+        path.push(ItemStep::Inner(n));
+        walk_block(inner, path, &imported, visit);
+        path.pop();
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_attr_calls_in_expr(
-    fid: usize,
-    owner: Option<&str>,
-    expr: &Expr,
-    src: &str,
-    imported: &BTreeMap<String, (String, String)>,
-    dep_map: &DepMap,
-    attr_qual: &BTreeMap<(String, String), usize>,
-    attr_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
-    out: &mut Vec<PendingCall>,
-) {
-    match &expr.kind {
-        ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
-            ast_path.push(AstStep::ExprBlock);
-            collect_attr_calls_in_block(
-                fid, owner, block, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        } => {
-            ast_path.push(AstStep::ExprIfCond);
-            collect_attr_calls_in_expr(
-                fid, owner, cond, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            ast_path.push(AstStep::ExprIfThen);
-            collect_attr_calls_in_block(
-                fid, owner, then_blk, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            if let Some(ee) = else_expr {
-                ast_path.push(AstStep::ExprIfElse);
-                collect_attr_calls_in_expr(
-                    fid, owner, ee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::IfLet(__il) => {
-            let IfLetExpr {
-                scrutinee,
-                then_blk,
-                else_expr,
-                ..
-            } = __il.as_ref();
-            ast_path.push(AstStep::ExprLetScrutinee);
-            collect_attr_calls_in_expr(
-                fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            ast_path.push(AstStep::ExprIfThen);
-            collect_attr_calls_in_block(
-                fid, owner, then_blk, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            if let Some(ee) = else_expr {
-                ast_path.push(AstStep::ExprIfElse);
-                collect_attr_calls_in_expr(
-                    fid, owner, ee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            ast_path.push(AstStep::ExprMatchScrutinee);
-            collect_attr_calls_in_expr(
-                fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            for (ai, arm) in arms.iter().enumerate() {
-                ast_path.push(AstStep::ExprMatchArm(ai));
-                collect_attr_calls_in_expr(
-                    fid, owner, &arm.body, src, imported, dep_map, attr_qual, attr_short, ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Loop { body, .. } => {
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_attr_calls_in_block(
-                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::While(__wh) => {
-            let WhileExpr { body, .. } = __wh.as_ref();
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_attr_calls_in_block(
-                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::WhileLet(__wl) => {
-            let WhileLetExpr { body, .. } = __wl.as_ref();
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_attr_calls_in_block(
-                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::For(__fe) => {
-            let ForExpr { body, .. } = __fe.as_ref();
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_attr_calls_in_block(
-                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Call { args, .. } => {
-            for (ai, a) in args.iter().enumerate() {
-                ast_path.push(AstStep::ExprCallArg(ai));
-                collect_attr_calls_in_expr(
-                    fid, owner, a, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::MethodCall(__mc) => {
-            let MethodCallExpr { receiver, args, .. } = __mc.as_ref();
-            ast_path.push(AstStep::ExprMethodRecv);
-            collect_attr_calls_in_expr(
-                fid, owner, receiver, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            for (ai, a) in args.iter().enumerate() {
-                ast_path.push(AstStep::ExprMethodArg(ai));
-                collect_attr_calls_in_expr(
-                    fid, owner, a, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Closure { body, .. } => {
-            ast_path.push(AstStep::ExprClosureBody);
-            collect_attr_calls_in_expr(
-                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Async(__ae) => {
-            let AsyncExpr { body, .. } = __ae.as_ref();
-            ast_path.push(AstStep::ExprAsyncBody);
-            collect_attr_calls_in_block(
-                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. } => {
-            ast_path.push(AstStep::ExprUnary);
-            collect_attr_calls_in_expr(
-                fid, owner, inner, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Field { base, .. } => {
-            ast_path.push(AstStep::ExprFieldBase);
-            collect_attr_calls_in_expr(
-                fid, owner, base, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Binary { lhs, rhs, .. } => {
-            ast_path.push(AstStep::ExprBinaryLhs);
-            collect_attr_calls_in_expr(
-                fid, owner, lhs, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-            ast_path.push(AstStep::ExprBinaryRhs);
-            collect_attr_calls_in_expr(
-                fid, owner, rhs, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Tuple(elems) => {
-            for (ei, el) in elems.iter().enumerate() {
-                ast_path.push(AstStep::ExprTupleElem(ei));
-                collect_attr_calls_in_expr(
-                    fid, owner, el, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Array(elems) => {
-            for (ei, el) in elems.iter().enumerate() {
-                ast_path.push(AstStep::ExprArrayElem(ei));
-                collect_attr_calls_in_expr(
-                    fid, owner, el, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Return { value: Some(v) } => {
-            ast_path.push(AstStep::ExprReturnVal);
-            collect_attr_calls_in_expr(
-                fid, owner, v, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Break { value: Some(v), .. } => {
-            ast_path.push(AstStep::ExprBreakVal);
-            collect_attr_calls_in_expr(
-                fid, owner, v, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Let { scrutinee, .. } => {
-            ast_path.push(AstStep::ExprLetScrutinee);
-            collect_attr_calls_in_expr(
-                fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
-            ast_path.push(AstStep::ExprAssignRhs);
-            collect_attr_calls_in_expr(
-                fid, owner, rhs, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-            );
-            ast_path.pop();
-        }
-        _ => {}
-    }
+fn with_imports(outer: &Imports, items: &[Item]) -> Imports {
+    let mut imported = outer.clone();
+    imported.extend(collect_imported_names(items));
+    imported
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -623,24 +271,22 @@ pub(super) fn collect_attr_calls(
     owner: Option<&str>,
     items: &[Item],
     src: &str,
-    imported: &BTreeMap<String, (String, String)>,
+    imported: &Imports,
     dep_map: &DepMap,
     attr_qual: &BTreeMap<(String, String), usize>,
     attr_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
     out: &mut Vec<PendingCall>,
 ) {
-    for (idx, item) in items.iter().enumerate() {
-        if try_collect_attr_item(
-            fid, owner, idx, item, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
-        ) {
-            continue;
-        }
-        collect_attr_calls_in_item_children(
-            fid, owner, item, src, imported, dep_map, attr_qual, attr_short, ast_path, idx, false,
-            out,
-        );
-    }
+    walk_items(
+        items,
+        &mut Vec::new(),
+        imported,
+        &mut |item, idx, path, imported| {
+            !try_collect_attr_item(
+                fid, owner, idx, item, src, imported, dep_map, attr_qual, attr_short, path, out,
+            )
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -650,16 +296,16 @@ pub(super) fn try_collect_derive_item(
     idx: usize,
     item: &Item,
     src: &str,
-    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, (String, String)>,
+    pass1_slices: &BTreeMap<(usize, Vec<ItemStep>, String), String>,
+    imported: &Imports,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
-    ast_path: &[AstStep],
+    path: &[ItemStep],
     out: &mut Vec<PendingCall>,
 ) {
     let override_slice = item_type_name(item)
-        .and_then(|nm| pass1_slices.get(&(fid, ast_path.to_vec(), String::from(nm))))
+        .and_then(|nm| pass1_slices.get(&(fid, path.to_vec(), String::from(nm))))
         .map(String::as_str);
     let synth_slice;
     let mut used_src_slice = false;
@@ -752,7 +398,7 @@ pub(super) fn try_collect_derive_item(
             for ei in matched_entries {
                 out.push(PendingCall {
                     fid,
-                    ast_path: ast_path.to_vec(),
+                    path: path.to_vec(),
                     item_idx: idx,
                     entry_idx: ei,
                     attr_idx: None,
@@ -766,828 +412,38 @@ pub(super) fn try_collect_derive_item(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn collect_derive_calls_in_item_children(
-    fid: usize,
-    owner: Option<&str>,
-    item: &Item,
-    src: &str,
-    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, (String, String)>,
-    dep_map: &DepMap,
-    derive_qual: &BTreeMap<(String, String), usize>,
-    derive_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
-    idx: usize,
-    in_stmt: bool,
-    out: &mut Vec<PendingCall>,
-) {
-    match &item.kind {
-        ItemKind::Mod(__md)
-            if let ModDecl {
-                items: Some(inner), ..
-            } = __md.as_ref() =>
-        {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
-            } else {
-                AstStep::Mod(idx)
-            });
-            let mut sub_imp = imported.clone();
-            sub_imp.extend(collect_imported_names(inner));
-            collect_derive_calls(
-                fid,
-                owner,
-                inner,
-                src,
-                pass1_slices,
-                &sub_imp,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ItemKind::Const(c) => {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
-            } else {
-                AstStep::Const(idx)
-            });
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                &c.init,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ItemKind::Fn(f) => {
-            if let Some(body) = &f.body {
-                ast_path.push(if in_stmt {
-                    AstStep::StmtItem(idx)
-                } else {
-                    AstStep::Fn(idx)
-                });
-                collect_derive_calls_in_block(
-                    fid,
-                    owner,
-                    body,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ItemKind::Impl(imp) => {
-            ast_path.push(if in_stmt {
-                AstStep::StmtItem(idx)
-            } else {
-                AstStep::Impl(idx)
-            });
-            collect_derive_calls(
-                fid,
-                owner,
-                &imp.items,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ItemKind::Trait(tr) if !in_stmt => {
-            for (ti, titem) in tr.items.iter().enumerate() {
-                if let TraitItem::Fn(f) = titem
-                    && let Some(body) = &f.body
-                {
-                    ast_path.push(AstStep::TraitFn(idx, ti));
-                    collect_derive_calls_in_block(
-                        fid,
-                        owner,
-                        body,
-                        src,
-                        pass1_slices,
-                        imported,
-                        dep_map,
-                        derive_qual,
-                        derive_short,
-                        ast_path,
-                        out,
-                    );
-                    ast_path.pop();
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_derive_calls_in_block(
-    fid: usize,
-    owner: Option<&str>,
-    block: &Block,
-    src: &str,
-    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, (String, String)>,
-    dep_map: &DepMap,
-    derive_qual: &BTreeMap<(String, String), usize>,
-    derive_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
-    out: &mut Vec<PendingCall>,
-) {
-    let local_imp = collect_imported_names_in_stmts(&block.stmts);
-    let sub_imp_owned;
-    let eff_imp = if local_imp.is_empty() {
-        imported
-    } else {
-        let mut m = imported.clone();
-        m.extend(local_imp);
-        sub_imp_owned = m;
-        &sub_imp_owned
-    };
-    for (si, st) in block.stmts.iter().enumerate() {
-        match &st.kind {
-            StmtKind::Item(item) => {
-                try_collect_derive_item(
-                    fid,
-                    owner,
-                    si,
-                    item,
-                    src,
-                    pass1_slices,
-                    eff_imp,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                collect_derive_calls_in_item_children(
-                    fid,
-                    owner,
-                    item,
-                    src,
-                    pass1_slices,
-                    eff_imp,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    si,
-                    true,
-                    out,
-                );
-            }
-            StmtKind::Expr { expr, .. } => {
-                ast_path.push(AstStep::StmtExpr(si));
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    expr,
-                    src,
-                    pass1_slices,
-                    eff_imp,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-            StmtKind::Let(__ls) => {
-                let LetStmt { init, else_blk, .. } = __ls.as_ref();
-                if let Some(ie) = init {
-                    ast_path.push(AstStep::StmtLetInit(si));
-                    collect_derive_calls_in_expr(
-                        fid,
-                        owner,
-                        ie,
-                        src,
-                        pass1_slices,
-                        eff_imp,
-                        dep_map,
-                        derive_qual,
-                        derive_short,
-                        ast_path,
-                        out,
-                    );
-                    ast_path.pop();
-                }
-                if let Some(eb) = else_blk {
-                    ast_path.push(AstStep::StmtLetElse(si));
-                    collect_derive_calls_in_block(
-                        fid,
-                        owner,
-                        eb,
-                        src,
-                        pass1_slices,
-                        eff_imp,
-                        dep_map,
-                        derive_qual,
-                        derive_short,
-                        ast_path,
-                        out,
-                    );
-                    ast_path.pop();
-                }
-            }
-        }
-    }
-    if let Some(tail) = &block.tail {
-        ast_path.push(AstStep::BlockTail);
-        collect_derive_calls_in_expr(
-            fid,
-            owner,
-            tail,
-            src,
-            pass1_slices,
-            eff_imp,
-            dep_map,
-            derive_qual,
-            derive_short,
-            ast_path,
-            out,
-        );
-        ast_path.pop();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_derive_calls_in_expr(
-    fid: usize,
-    owner: Option<&str>,
-    expr: &Expr,
-    src: &str,
-    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, (String, String)>,
-    dep_map: &DepMap,
-    derive_qual: &BTreeMap<(String, String), usize>,
-    derive_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
-    out: &mut Vec<PendingCall>,
-) {
-    match &expr.kind {
-        ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
-            ast_path.push(AstStep::ExprBlock);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                block,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::If {
-            cond,
-            then_blk,
-            else_expr,
-        } => {
-            ast_path.push(AstStep::ExprIfCond);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                cond,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            ast_path.push(AstStep::ExprIfThen);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                then_blk,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            if let Some(ee) = else_expr {
-                ast_path.push(AstStep::ExprIfElse);
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    ee,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::IfLet(__il) => {
-            let IfLetExpr {
-                scrutinee,
-                then_blk,
-                else_expr,
-                ..
-            } = __il.as_ref();
-            ast_path.push(AstStep::ExprLetScrutinee);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                scrutinee,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            ast_path.push(AstStep::ExprIfThen);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                then_blk,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            if let Some(ee) = else_expr {
-                ast_path.push(AstStep::ExprIfElse);
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    ee,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            ast_path.push(AstStep::ExprMatchScrutinee);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                scrutinee,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            for (ai, arm) in arms.iter().enumerate() {
-                ast_path.push(AstStep::ExprMatchArm(ai));
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    &arm.body,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Loop { body, .. } => {
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                body,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::While(__wh) => {
-            let WhileExpr { body, .. } = __wh.as_ref();
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                body,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::WhileLet(__wl) => {
-            let WhileLetExpr { body, .. } = __wl.as_ref();
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                body,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::For(__fe) => {
-            let ForExpr { body, .. } = __fe.as_ref();
-            ast_path.push(AstStep::ExprLoopBody);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                body,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Call { args, .. } => {
-            for (ai, a) in args.iter().enumerate() {
-                ast_path.push(AstStep::ExprCallArg(ai));
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    a,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::MethodCall(__mc) => {
-            let MethodCallExpr { receiver, args, .. } = __mc.as_ref();
-            ast_path.push(AstStep::ExprMethodRecv);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                receiver,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            for (ai, a) in args.iter().enumerate() {
-                ast_path.push(AstStep::ExprMethodArg(ai));
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    a,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Closure { body, .. } => {
-            ast_path.push(AstStep::ExprClosureBody);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                body,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Async(__ae) => {
-            let AsyncExpr { body, .. } = __ae.as_ref();
-            ast_path.push(AstStep::ExprAsyncBody);
-            collect_derive_calls_in_block(
-                fid,
-                owner,
-                body,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. } => {
-            ast_path.push(AstStep::ExprUnary);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                inner,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Field { base, .. } => {
-            ast_path.push(AstStep::ExprFieldBase);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                base,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Binary { lhs, rhs, .. } => {
-            ast_path.push(AstStep::ExprBinaryLhs);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                lhs,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-            ast_path.push(AstStep::ExprBinaryRhs);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                rhs,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Tuple(elems) => {
-            for (ei, el) in elems.iter().enumerate() {
-                ast_path.push(AstStep::ExprTupleElem(ei));
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    el,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Array(elems) => {
-            for (ei, el) in elems.iter().enumerate() {
-                ast_path.push(AstStep::ExprArrayElem(ei));
-                collect_derive_calls_in_expr(
-                    fid,
-                    owner,
-                    el,
-                    src,
-                    pass1_slices,
-                    imported,
-                    dep_map,
-                    derive_qual,
-                    derive_short,
-                    ast_path,
-                    out,
-                );
-                ast_path.pop();
-            }
-        }
-        ExprKind::Return { value: Some(v) } => {
-            ast_path.push(AstStep::ExprReturnVal);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                v,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Break { value: Some(v), .. } => {
-            ast_path.push(AstStep::ExprBreakVal);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                v,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Let { scrutinee, .. } => {
-            ast_path.push(AstStep::ExprLetScrutinee);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                scrutinee,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
-            ast_path.push(AstStep::ExprAssignRhs);
-            collect_derive_calls_in_expr(
-                fid,
-                owner,
-                rhs,
-                src,
-                pass1_slices,
-                imported,
-                dep_map,
-                derive_qual,
-                derive_short,
-                ast_path,
-                out,
-            );
-            ast_path.pop();
-        }
-        _ => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_derive_calls(
     fid: usize,
     owner: Option<&str>,
     items: &[Item],
     src: &str,
-    pass1_slices: &BTreeMap<(usize, Vec<AstStep>, String), String>,
-    imported: &BTreeMap<String, (String, String)>,
+    pass1_slices: &BTreeMap<(usize, Vec<ItemStep>, String), String>,
+    imported: &Imports,
     dep_map: &DepMap,
     derive_qual: &BTreeMap<(String, String), usize>,
     derive_short: &BTreeMap<String, usize>,
-    ast_path: &mut Vec<AstStep>,
     out: &mut Vec<PendingCall>,
 ) {
-    for (idx, item) in items.iter().enumerate() {
-        try_collect_derive_item(
-            fid,
-            owner,
-            idx,
-            item,
-            src,
-            pass1_slices,
-            imported,
-            dep_map,
-            derive_qual,
-            derive_short,
-            ast_path,
-            out,
-        );
-        collect_derive_calls_in_item_children(
-            fid,
-            owner,
-            item,
-            src,
-            pass1_slices,
-            imported,
-            dep_map,
-            derive_qual,
-            derive_short,
-            ast_path,
-            idx,
-            false,
-            out,
-        );
-    }
+    walk_items(
+        items,
+        &mut Vec::new(),
+        imported,
+        &mut |item, idx, path, imported| {
+            try_collect_derive_item(
+                fid,
+                owner,
+                idx,
+                item,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                path,
+                out,
+            );
+            true
+        },
+    );
 }

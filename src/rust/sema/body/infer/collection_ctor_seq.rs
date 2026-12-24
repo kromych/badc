@@ -509,7 +509,6 @@ impl<'a> BodyChecker<'a> {
                                             break;
                                         }
                                     }
-                                    StmtKind::Item(_) => {}
                                 }
                             }
                             if found.is_none()
@@ -718,7 +717,6 @@ impl<'a> BodyChecker<'a> {
                                     return Some(t);
                                 }
                             }
-                            StmtKind::Item(_) => {}
                         }
                     }
                     tail.and_then(|t| scan_once_init(this, name, t, default_nums))
@@ -1363,7 +1361,6 @@ impl<'a> BodyChecker<'a> {
                                             return None;
                                         }
                                     }
-                                    StmtKind::Item(_) => {}
                                 }
                             }
                             tail.and_then(|t| scan_append_e(this, var, t, default_nums))
@@ -1607,7 +1604,6 @@ impl<'a> BodyChecker<'a> {
                                                 break;
                                             }
                                         }
-                                        StmtKind::Item(_) => {}
                                     }
                                 }
                                 if found.is_none()
@@ -2004,7 +2000,6 @@ impl<'a> BodyChecker<'a> {
                             this.push_pat_shadow_none(pat, var);
                         }
                     }
-                    _ => {}
                 }
             }
             if let Some(t) = tail {

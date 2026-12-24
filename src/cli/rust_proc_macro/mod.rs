@@ -475,47 +475,54 @@ struct ProcMacroEntry {
     kind: ProcMacroKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum AstStep {
-    Mod(usize),
-    Const(usize),
-    Fn(usize),
-    Impl(usize),
-    ExternBlock(usize),
-    TraitFn(usize, usize),
-    StmtExpr(usize),
-    StmtLetInit(usize),
-    StmtLetElse(usize),
-    StmtItem(usize),
-    BlockTail,
-    ExprBlock,
-    ExprIfCond,
-    ExprIfThen,
-    ExprIfElse,
-    ExprMatchScrutinee,
-    ExprMatchArm(usize),
-    ExprLoopBody,
-    ExprCallArg(usize),
-    ExprMethodRecv,
-    ExprMethodArg(usize),
-    ExprClosureBody,
-    ExprAsyncBody,
-    ExprUnary,
-    ExprFieldBase,
-    ExprBinaryLhs,
-    ExprBinaryRhs,
-    ExprTupleElem(usize),
-    ExprArrayElem(usize),
-    ExprReturnVal,
-    ExprBreakVal,
-    ExprLetScrutinee,
-    ExprAssignRhs,
+/// One step from a list of items to a list inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ItemStep {
+    /// To the items of the module, `impl`, or `extern` block at this index.
+    Items(usize),
+    /// To a block of the item at this index, by the number of the block.
+    Block(usize, usize),
+    /// To a block inside the current one, by its number.
+    Inner(usize),
+}
+
+/// Names bound by `use` declarations: the crate and the item that each one stands for.
+type Imports = BTreeMap<String, (String, String)>;
+
+/// The items inside a module, an `impl`, or an `extern` block.
+fn item_list(item: &Item) -> Option<&[Item]> {
+    match &item.kind {
+        ItemKind::Mod(md) => md.items.as_deref(),
+        ItemKind::Impl(imp) => Some(&imp.items),
+        ItemKind::ExternBlock(eb) => Some(&eb.items),
+        _ => None,
+    }
+}
+
+fn item_list_mut(item: &mut Item) -> Option<&mut Vec<Item>> {
+    match &mut item.kind {
+        ItemKind::Mod(md) => md.items.as_mut(),
+        ItemKind::Impl(imp) => Some(&mut imp.items),
+        ItemKind::ExternBlock(eb) => Some(&mut eb.items),
+        _ => None,
+    }
+}
+
+/// Calls `f` with every item of `items` and of the lists inside them.
+fn for_each_item(items: &mut [Item], f: &mut dyn FnMut(&mut Item)) {
+    for item in items {
+        f(item);
+        if let Some(inner) = item_list_mut(item) {
+            for_each_item(inner, f);
+        }
+        BlockItems::visit_mut(&mut item.blocks, &mut |inner| for_each_item(inner, f));
+    }
 }
 
 #[derive(Clone, Debug)]
 struct PendingCall {
     fid: usize,
-    ast_path: Vec<AstStep>,
+    path: Vec<ItemStep>,
     item_idx: usize,
     entry_idx: usize,
     attr_idx: Option<usize>,
@@ -615,9 +622,9 @@ pub(crate) fn expand_proc_macros(
     // Pass 1: expand `#[proc_macro_attribute]` invocations (replaces item).
     // Run multiple rounds so stacked attribute macros on the same item (e.g.
     // multiple `#[optfield::optfield(...)]` on one struct) all expand in order.
-    let mut pass1_slices: BTreeMap<(usize, Vec<AstStep>, String), String> = BTreeMap::new();
+    let mut pass1_slices: BTreeMap<(usize, Vec<ItemStep>, String), String> = BTreeMap::new();
     let mut pass1_extern_macros: Option<BTreeMap<String, BTreeMap<String, MacroDef>>> = None;
-    let mut expanded_attrs: BTreeSet<(usize, Vec<AstStep>, usize, String, String)> =
+    let mut expanded_attrs: BTreeSet<(usize, Vec<ItemStep>, usize, String, String)> =
         BTreeSet::new();
     let mut extra_pm_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for _round in 0..4 {
@@ -631,7 +638,6 @@ pub(crate) fn expand_proc_macros(
                 &attr_qual,
                 crate_macro_use_attrs.get(&file_crates[fid]),
             );
-            let mut ast_path = Vec::new();
             collect_attr_calls(
                 fid,
                 owner,
@@ -641,7 +647,6 @@ pub(crate) fn expand_proc_macros(
                 dep_map,
                 &attr_qual,
                 &attr_short,
-                &mut ast_path,
                 &mut attr_calls,
             );
         }
@@ -649,7 +654,7 @@ pub(crate) fn expand_proc_macros(
             file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str())
                 && !expanded_attrs.contains(&(
                     c.fid,
-                    c.ast_path.clone(),
+                    c.path.clone(),
                     c.entry_idx,
                     c.attr_src.clone(),
                     c.item_src.clone(),
@@ -658,7 +663,7 @@ pub(crate) fn expand_proc_macros(
         for c in &attr_calls {
             expanded_attrs.insert((
                 c.fid,
-                c.ast_path.clone(),
+                c.path.clone(),
                 c.entry_idx,
                 c.attr_src.clone(),
                 c.item_src.clone(),
@@ -728,7 +733,6 @@ pub(crate) fn expand_proc_macros(
                 &derive_qual,
                 crate_macro_use_derives.get(&file_crates[fid]),
             );
-            let mut ast_path = Vec::new();
             collect_derive_calls(
                 fid,
                 owner,
@@ -739,7 +743,6 @@ pub(crate) fn expand_proc_macros(
                 dep_map,
                 &derive_qual,
                 &derive_short,
-                &mut ast_path,
                 &mut derive_calls,
             );
         }
@@ -748,7 +751,7 @@ pub(crate) fn expand_proc_macros(
         });
         derive_calls.retain(|c| {
             let (scope, nm, sp_s, sp_e) =
-                stable_derive_key(&files[c.fid].ast.items, &c.ast_path, c.item_idx);
+                stable_derive_key(&files[c.fid].ast.items, &c.path, c.item_idx);
             expanded_derives.insert((c.fid, scope, nm, sp_s, sp_e, c.entry_idx))
         });
         if derive_calls.is_empty() {
@@ -810,7 +813,6 @@ pub(crate) fn expand_proc_macros(
                     &dist_qual,
                     crate_macro_use_attrs.get(&file_crates[fid]),
                 );
-                let mut ast_path = Vec::new();
                 collect_attr_calls(
                     fid,
                     owner,
@@ -820,7 +822,6 @@ pub(crate) fn expand_proc_macros(
                     dep_map,
                     &dist_qual,
                     &dist_short,
-                    &mut ast_path,
                     &mut post_attr_calls,
                 );
             }
@@ -848,52 +849,19 @@ pub(crate) fn expand_proc_macros(
 }
 
 fn rewrite_macro_pinned_drop_items(items: &mut [Item], pp_crate: &str) {
-    for item in items.iter_mut() {
-        match &mut item.kind {
-            ItemKind::Impl(imp) => {
-                if item
-                    .attrs
-                    .iter()
-                    .any(|a| a.path.last().map(String::as_str) == Some("pinned_drop"))
-                    && let Some((segs, _)) = &mut imp.trait_path
-                    && segs.last().map(String::as_str) == Some("PinnedDrop")
-                {
-                    item.attrs
-                        .retain(|a| a.path.last().map(String::as_str) != Some("pinned_drop"));
-                    *segs = vec![
-                        String::new(),
-                        String::from(pp_crate),
-                        String::from("__private"),
-                        String::from("PinnedDrop"),
-                    ];
-                }
-            }
-            ItemKind::Mod(md) => {
-                if let Some(inner) = &mut md.items {
-                    rewrite_macro_pinned_drop_items(inner, pp_crate);
-                }
-            }
-            ItemKind::Fn(f) => {
-                if let Some(body) = &mut f.body {
-                    rewrite_macro_pinned_drop_block(std::rc::Rc::make_mut(body), pp_crate);
-                }
-            }
-            ItemKind::Const(c) => {
-                if let ExprKind::Block { block, .. } = &mut c.init.kind {
-                    rewrite_macro_pinned_drop_block(block, pp_crate);
-                }
-            }
-            _ => {}
+    let is_pinned_drop = |a: &Attr| a.path.last().map(String::as_str) == Some("pinned_drop");
+    for_each_item(items, &mut |item| {
+        if let ItemKind::Impl(imp) = &mut item.kind
+            && item.attrs.iter().any(is_pinned_drop)
+            && let Some((segs, _)) = &mut imp.trait_path
+            && segs.last().map(String::as_str) == Some("PinnedDrop")
+        {
+            item.attrs.retain(|a| !is_pinned_drop(a));
+            *segs = ["", pp_crate, "__private", "PinnedDrop"]
+                .map(String::from)
+                .to_vec();
         }
-    }
-}
-
-fn rewrite_macro_pinned_drop_block(block: &mut Block, pp_crate: &str) {
-    for st in &mut block.stmts {
-        if let StmtKind::Item(item) = &mut st.kind {
-            rewrite_macro_pinned_drop_items(core::slice::from_mut(item), pp_crate);
-        }
-    }
+    });
 }
 
 fn discover_proc_macros(
@@ -1257,23 +1225,15 @@ fn collect_imported_names(items: &[Item]) -> BTreeMap<String, (String, String)> 
     map
 }
 
-fn collect_imported_names_in_stmts(stmts: &[Stmt]) -> BTreeMap<String, (String, String)> {
-    let mut map = BTreeMap::new();
-    let mut raw = Vec::new();
-    for st in stmts {
-        if let StmtKind::Item(item) = &st.kind
-            && let ItemKind::Use(tree) = &item.kind
-        {
-            collect_use_reexports(&[], tree, &mut raw);
-        }
+fn item_name(item: &Item) -> Option<&str> {
+    match &item.kind {
+        ItemKind::Mod(m) => Some(&m.name),
+        ItemKind::Fn(f) => Some(&f.name),
+        ItemKind::Const(c) => Some(&c.name),
+        ItemKind::Static(s) => Some(&s.name),
+        ItemKind::Trait(t) => Some(&t.name),
+        _ => item_type_name(item),
     }
-    for (src_crate, src_item, alias) in raw {
-        if !src_crate.is_empty() && src_item != "*" {
-            let local = alias.unwrap_or_else(|| src_item.clone());
-            map.insert(local, (src_crate, src_item));
-        }
-    }
-    map
 }
 
 fn item_type_name(item: &Item) -> Option<&str> {
@@ -1285,406 +1245,46 @@ fn item_type_name(item: &Item) -> Option<&str> {
     }
 }
 
+/// Names the item at `item_idx` of the list that `path` leads to independently of the number of
+/// items before it, which grows as macros add items.
 fn stable_derive_key(
-    items: &[Item],
-    ast_path: &[AstStep],
+    mut items: &[Item],
+    path: &[ItemStep],
     item_idx: usize,
 ) -> (Vec<String>, String, u32, u32) {
-    enum RefCursor<'a> {
-        Items(&'a [Item]),
-        Block(&'a Block),
-        Expr(&'a Expr),
-    }
-    let mut scope = Vec::with_capacity(ast_path.len());
-    let mut cur = RefCursor::Items(items);
-    for step in ast_path {
-        cur = match (cur, step) {
-            (RefCursor::Items(list), AstStep::Mod(i)) => match list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Mod(__md),
-                    ..
-                }) if let ModDecl {
-                    name,
-                    items: Some(inner),
-                    ..
-                } = __md.as_ref() =>
-                {
-                    scope.push(format!("mod:{name}"));
-                    RefCursor::Items(inner)
+    let mut scope = Vec::with_capacity(path.len());
+    let mut blocks: &[BlockItems] = &[];
+    for step in path {
+        let block = match *step {
+            ItemStep::Items(i) | ItemStep::Block(i, _) => {
+                let Some(item) = items.get(i) else {
+                    return (scope, String::new(), 0, 0);
+                };
+                let name = item_name(item).unwrap_or_default();
+                let mut key = format!("{name}:{}:{}", item.span.start, item.span.end);
+                if let ItemStep::Block(_, n) = *step {
+                    key.push_str(&format!("#{n}"));
+                    scope.push(key);
+                    item.blocks.get(n)
+                } else {
+                    scope.push(key);
+                    items = item_list(item).unwrap_or_default();
+                    continue;
                 }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Items(list), AstStep::Const(i)) => match list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Const(c),
-                    span,
-                    ..
-                }) => {
-                    scope.push(format!("const:{}:{}:{}", c.name, span.start, span.end));
-                    RefCursor::Expr(&c.init)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Items(list), AstStep::Fn(i)) => match list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Fn(f),
-                    ..
-                }) => match f.body.as_ref() {
-                    Some(b) => {
-                        scope.push(format!("fn:{}", f.name));
-                        RefCursor::Block(b)
-                    }
-                    None => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Items(list), AstStep::Impl(i)) => match list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Impl(imp),
-                    span,
-                    ..
-                }) => {
-                    scope.push(format!("impl:{}:{}", span.start, span.end));
-                    RefCursor::Items(&imp.items)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Items(list), AstStep::ExternBlock(i)) => match list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::ExternBlock(eb),
-                    span,
-                    ..
-                }) => {
-                    scope.push(format!("extern:{}:{}", span.start, span.end));
-                    RefCursor::Items(&eb.items)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Items(list), AstStep::TraitFn(ti, fi)) => match list.get(*ti) {
-                Some(Item {
-                    kind: ItemKind::Trait(tr),
-                    ..
-                }) => match tr.items.get(*fi) {
-                    Some(TraitItem::Fn(f)) => match f.body.as_ref() {
-                        Some(b) => {
-                            scope.push(format!("trait_fn:{}::{}", tr.name, f.name));
-                            RefCursor::Block(b)
-                        }
-                        None => return (scope, String::new(), 0, 0),
-                    },
-                    _ => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Block(blk), AstStep::StmtExpr(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Expr { expr, .. },
-                    ..
-                }) => {
-                    scope.push(format!("se:{si}"));
-                    RefCursor::Expr(expr)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Block(blk), AstStep::StmtLetInit(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Let(__ls),
-                    ..
-                }) if let LetStmt { init: Some(e), .. } = __ls.as_ref() => {
-                    scope.push(format!("sli:{si}"));
-                    RefCursor::Expr(e)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Block(blk), AstStep::StmtLetElse(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Let(__ls),
-                    ..
-                }) if let LetStmt {
-                    else_blk: Some(b), ..
-                } = __ls.as_ref() =>
-                {
-                    scope.push(format!("sle:{si}"));
-                    RefCursor::Block(b)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Block(blk), AstStep::StmtItem(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Item(item),
-                    span,
-                    ..
-                }) => match &item.kind {
-                    ItemKind::Mod(__md)
-                        if let ModDecl {
-                            name,
-                            items: Some(inner),
-                            ..
-                        } = __md.as_ref() =>
-                    {
-                        scope.push(format!("smod:{name}"));
-                        RefCursor::Items(inner)
-                    }
-                    ItemKind::Const(c) => {
-                        scope.push(format!("sconst:{}:{}:{}", c.name, span.start, span.end));
-                        RefCursor::Expr(&c.init)
-                    }
-                    ItemKind::Fn(f) => match f.body.as_ref() {
-                        Some(b) => {
-                            scope.push(format!("sfn:{}", f.name));
-                            RefCursor::Block(b)
-                        }
-                        None => return (scope, String::new(), 0, 0),
-                    },
-                    ItemKind::Impl(imp) => {
-                        scope.push(format!("simpl:{}:{}", span.start, span.end));
-                        RefCursor::Items(&imp.items)
-                    }
-                    ItemKind::ExternBlock(eb) => {
-                        scope.push(format!("sextern:{}:{}", span.start, span.end));
-                        RefCursor::Items(&eb.items)
-                    }
-                    _ => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Block(blk), AstStep::BlockTail) => match blk.tail.as_deref() {
-                Some(t) => {
-                    scope.push(String::from("tail"));
-                    RefCursor::Expr(t)
-                }
-                None => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprBlock) => match &e.kind {
-                ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
-                    scope.push(String::from("eblk"));
-                    RefCursor::Block(block)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprIfCond) => match &e.kind {
-                ExprKind::If { cond, .. } => {
-                    scope.push(String::from("ifc"));
-                    RefCursor::Expr(cond)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprIfThen) => match &e.kind {
-                ExprKind::If { then_blk, .. } => {
-                    scope.push(String::from("ift"));
-                    RefCursor::Block(then_blk)
-                }
-                ExprKind::IfLet(__il) => {
-                    let IfLetExpr { then_blk, .. } = __il.as_ref();
-                    scope.push(String::from("ift"));
-                    RefCursor::Block(then_blk)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprIfElse) => match &e.kind {
-                ExprKind::If {
-                    else_expr: Some(ee),
-                    ..
-                } => {
-                    scope.push(String::from("ife"));
-                    RefCursor::Expr(ee)
-                }
-                ExprKind::IfLet(__il)
-                    if let IfLetExpr {
-                        else_expr: Some(ee),
-                        ..
-                    } = __il.as_ref() =>
-                {
-                    scope.push(String::from("ife"));
-                    RefCursor::Expr(ee)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprMatchScrutinee) => match &e.kind {
-                ExprKind::Match { scrutinee, .. } => {
-                    scope.push(String::from("ms"));
-                    RefCursor::Expr(scrutinee)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprMatchArm(ai)) => match &e.kind {
-                ExprKind::Match { arms, .. } => match arms.get(*ai) {
-                    Some(arm) => {
-                        scope.push(format!("ma:{ai}"));
-                        RefCursor::Expr(&arm.body)
-                    }
-                    None => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprLoopBody) => match &e.kind {
-                ExprKind::Loop { body, .. } => {
-                    scope.push(String::from("lp"));
-                    RefCursor::Block(body)
-                }
-                ExprKind::For(__fe) => {
-                    let ForExpr { body, .. } = __fe.as_ref();
-                    scope.push(String::from("lp"));
-                    RefCursor::Block(body)
-                }
-                ExprKind::While(__wh) => {
-                    let WhileExpr { body, .. } = __wh.as_ref();
-                    scope.push(String::from("lp"));
-                    RefCursor::Block(body)
-                }
-                ExprKind::WhileLet(__wl) => {
-                    let WhileLetExpr { body, .. } = __wl.as_ref();
-                    scope.push(String::from("lp"));
-                    RefCursor::Block(body)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprCallArg(ai)) => match &e.kind {
-                ExprKind::Call { args, .. } => match args.get(*ai) {
-                    Some(a) => {
-                        scope.push(format!("ca:{ai}"));
-                        RefCursor::Expr(a)
-                    }
-                    None => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprMethodRecv) => match &e.kind {
-                ExprKind::MethodCall(__mc) => {
-                    let MethodCallExpr { receiver, .. } = __mc.as_ref();
-                    scope.push(String::from("mr"));
-                    RefCursor::Expr(receiver)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprMethodArg(ai)) => match &e.kind {
-                ExprKind::MethodCall(__mc) => {
-                    let MethodCallExpr { args, .. } = __mc.as_ref();
-                    match args.get(*ai) {
-                        Some(a) => {
-                            scope.push(format!("mta:{ai}"));
-                            RefCursor::Expr(a)
-                        }
-                        None => return (scope, String::new(), 0, 0),
-                    }
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprClosureBody) => match &e.kind {
-                ExprKind::Closure { body, .. } => {
-                    scope.push(String::from("cl"));
-                    RefCursor::Expr(body)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprAsyncBody) => match &e.kind {
-                ExprKind::Async(__ae) => {
-                    let AsyncExpr { body, .. } = __ae.as_ref();
-                    scope.push(String::from("async"));
-                    RefCursor::Block(body)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprUnary) => match &e.kind {
-                ExprKind::Unary { expr: inner, .. }
-                | ExprKind::Try(inner)
-                | ExprKind::Cast { expr: inner, .. } => {
-                    scope.push(String::from("un"));
-                    RefCursor::Expr(inner)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprFieldBase) => match &e.kind {
-                ExprKind::Field { base, .. } => {
-                    scope.push(String::from("fb"));
-                    RefCursor::Expr(base)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprBinaryLhs) => match &e.kind {
-                ExprKind::Binary { lhs, .. } => {
-                    scope.push(String::from("bl"));
-                    RefCursor::Expr(lhs)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprBinaryRhs) => match &e.kind {
-                ExprKind::Binary { rhs, .. } => {
-                    scope.push(String::from("br"));
-                    RefCursor::Expr(rhs)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprTupleElem(ei)) => match &e.kind {
-                ExprKind::Tuple(elems) => match elems.get(*ei) {
-                    Some(el) => {
-                        scope.push(format!("te:{ei}"));
-                        RefCursor::Expr(el)
-                    }
-                    None => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprArrayElem(ei)) => match &e.kind {
-                ExprKind::Array(elems) => match elems.get(*ei) {
-                    Some(el) => {
-                        scope.push(format!("ae:{ei}"));
-                        RefCursor::Expr(el)
-                    }
-                    None => return (scope, String::new(), 0, 0),
-                },
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprReturnVal) => match &e.kind {
-                ExprKind::Return { value: Some(v) } => {
-                    scope.push(String::from("ret"));
-                    RefCursor::Expr(v)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprBreakVal) => match &e.kind {
-                ExprKind::Break { value: Some(v), .. } => {
-                    scope.push(String::from("brk"));
-                    RefCursor::Expr(v)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprLetScrutinee) => match &e.kind {
-                ExprKind::Let { scrutinee, .. } => {
-                    scope.push(String::from("ls"));
-                    RefCursor::Expr(scrutinee)
-                }
-                ExprKind::IfLet(__il) => {
-                    let IfLetExpr { scrutinee, .. } = __il.as_ref();
-                    scope.push(String::from("ls"));
-                    RefCursor::Expr(scrutinee)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            (RefCursor::Expr(e), AstStep::ExprAssignRhs) => match &e.kind {
-                ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
-                    scope.push(String::from("ar"));
-                    RefCursor::Expr(rhs)
-                }
-                _ => return (scope, String::new(), 0, 0),
-            },
-            _ => return (scope, String::new(), 0, 0),
+            }
+            ItemStep::Inner(n) => {
+                scope.push(format!("#{n}"));
+                blocks.get(n)
+            }
         };
+        let Some(block) = block else {
+            return (scope, String::new(), 0, 0);
+        };
+        (items, blocks) = (&block.items, &block.blocks);
     }
-    let item = match cur {
-        RefCursor::Items(list) => match list.get(item_idx) {
-            Some(it) => it,
-            None => return (scope, String::new(), 0, 0),
-        },
-        RefCursor::Block(blk) => match blk.stmts.get(item_idx) {
-            Some(Stmt {
-                kind: StmtKind::Item(it),
-                ..
-            }) => it,
-            _ => return (scope, String::new(), 0, 0),
-        },
-        RefCursor::Expr(_) => return (scope, String::new(), 0, 0),
+    let Some(item) = items.get(item_idx) else {
+        return (scope, String::new(), 0, 0);
     };
-    let nm = item_type_name(item).map(String::from).unwrap_or_default();
-    (scope, nm, item.span.start, item.span.end)
+    let name = item_type_name(item).map(String::from).unwrap_or_default();
+    (scope, name, item.span.start, item.span.end)
 }

@@ -419,9 +419,6 @@ impl<'a> BodyChecker<'a> {
                     if let Some(t) = self.capturable_var_ty(&segs[0]) {
                         return Some(t);
                     }
-                    if let Some((_, t)) = self.lookup_local_const(&segs[0]) {
-                        return Some(t);
-                    }
                 }
                 if let Some((_, t)) = self
                     .sema
@@ -2023,27 +2020,14 @@ impl<'a> BodyChecker<'a> {
                                 None
                             }
                         })?;
-                        block.stmts.iter().find_map(|st| {
-                            if let StmtKind::Item(item) = &st.kind
-                                && let ItemKind::Struct(sd) = &item.kind
-                                && sd.name == sname
-                                && sd.generics.is_empty()
-                                && let StructKind::Named(nfs) = &sd.kind
-                                && let Some(nf) = nfs.iter().find(|f| f.name == *fname)
-                            {
-                                self.sema
-                                    .resolve_type(&nf.ty, self.mod_id, self.self_ty)
-                                    .ok()
-                            } else {
-                                None
-                            }
-                        })
+                        let scope = self.sema.block_scope(self.mod_id, block);
+                        let ty = *self.sema.modules[scope].types.get(sname)?;
+                        let TypeKind::Struct(st) = self.sema.types.get(ty) else {
+                            return None;
+                        };
+                        st.fields.iter().find(|f| f.name == *fname).map(|f| f.ty)
                     })
                 } else {
-                    let has_local_item = block
-                        .stmts
-                        .iter()
-                        .any(|st| matches!(st.kind, StmtKind::Item(_)));
                     let diverges = block.stmts.last().is_some_and(|st| match &st.kind {
                         StmtKind::Expr { expr: last_e, .. } => {
                             matches!(
@@ -2056,7 +2040,7 @@ impl<'a> BodyChecker<'a> {
                             ) || {
                                 let lt = self.quick_infer_expr_ty(last_e);
                                 lt == Some(TY_NEVER)
-                                    || (has_local_item
+                                    || (block.items.is_some()
                                         && lt.is_none()
                                         && matches!(last_e.kind, ExprKind::Call { .. }))
                             }
@@ -2375,7 +2359,6 @@ impl<'a> BodyChecker<'a> {
                                     this.push_pat_shadow_none(pat, "");
                                 }
                             }
-                            StmtKind::Item(_) => {}
                         }
                     }
                     if found.is_none()

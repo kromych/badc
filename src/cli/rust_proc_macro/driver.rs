@@ -334,6 +334,9 @@ pub(super) fn collect_ast_crate_refs(
     out: &mut BTreeSet<String>,
 ) {
     for item in items {
+        BlockItems::visit(&item.blocks, &mut |inner| {
+            collect_ast_crate_refs(inner, all_names, locals, out);
+        });
         for attr in &item.attrs {
             record_path_root(&attr.path, all_names, locals, out);
             if let AttrArgs::List(metas) = &attr.args {
@@ -550,9 +553,6 @@ pub(super) fn collect_block_crate_refs(
                 }
             }
             StmtKind::Expr { expr, .. } => collect_expr_crate_refs(expr, all_names, locals, out),
-            StmtKind::Item(it) => {
-                collect_ast_crate_refs(core::slice::from_ref(it), all_names, locals, out)
-            }
         }
     }
     if let Some(t) = &b.tail {
@@ -1417,7 +1417,7 @@ pub(super) fn run_and_splice(
     entries: &[ProcMacroEntry],
     calls: &[PendingCall],
     replace_item: bool,
-    pass1_slices: &mut BTreeMap<(usize, Vec<AstStep>, String), String>,
+    pass1_slices: &mut BTreeMap<(usize, Vec<ItemStep>, String), String>,
     extra_pm_deps: &BTreeMap<String, BTreeSet<String>>,
     extra_file_meta: &mut Vec<(String, String, LineMap)>,
 ) -> Option<BTreeMap<String, BTreeMap<String, MacroDef>>> {
@@ -1561,11 +1561,11 @@ pub(super) fn run_and_splice(
         }
     }
 
-    // Group parsed expansions by `(fid, ast_path, item_idx)` so we splice in
+    // Group parsed expansions by `(fid, path, item_idx)` so we splice in
     // reverse index order within each container without shifting earlier indices.
     // Re-try calls that failed to parse whenever earlier proc-macro outputs
     // define new macros (e.g. `linkme::distributed_slice` declaration -> element).
-    let mut by_slot: BTreeMap<(usize, Vec<AstStep>, usize), Vec<Item>> = BTreeMap::new();
+    let mut by_slot: BTreeMap<(usize, Vec<ItemStep>, usize), Vec<Item>> = BTreeMap::new();
     let mut extra_local_macros: BTreeMap<Option<String>, BTreeMap<String, MacroDef>> =
         BTreeMap::new();
     let mut extra_file_macros: BTreeMap<usize, BTreeMap<String, MacroDef>> = BTreeMap::new();
@@ -1698,6 +1698,7 @@ pub(super) fn run_and_splice(
             let eff_local_macros = local_macros_owned
                 .as_ref()
                 .unwrap_or(&file_scope_macros[call.fid]);
+            let in_extern_blk = is_path_in_extern_block(&mut files[call.fid].ast.items, &call.path);
             let pm_expander = |segs: &[String], arg_src: &str| {
                 func_pm.expand(crate_name, segs, arg_src, cli, files, file_crates)
             };
@@ -1715,11 +1716,6 @@ pub(super) fn run_and_splice(
                 } else {
                     Some(&pm_expander)
                 },
-                disable_builtin_bitfield: cli
-                    .front
-                    .rust_externs
-                    .iter()
-                    .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
                 macro_recursion_limit: super::super::rust::crate_recursion_limit(
                     files,
                     file_crates,
@@ -1728,7 +1724,6 @@ pub(super) fn run_and_splice(
             };
             let e = &entries[call.entry_idx];
             let vpath = format!("<proc-macro {}::{} #{ci}>", e.pm_crate, e.fn_name);
-            let in_extern_blk = is_path_in_extern_block(&files[call.fid].ast.items, &call.ast_path);
             let wrapped_extern;
             let parse_src = if in_extern_blk {
                 wrapped_extern = format!("extern \"C\" {{\n{out_src}\n}}");
@@ -1787,7 +1782,7 @@ pub(super) fn run_and_splice(
                             if let Some(nm) = item_type_name(it)
                                 && let Some(sl) = valid_item_slice(out_src, it)
                             {
-                                let key = (call.fid, call.ast_path.clone(), String::from(nm));
+                                let key = (call.fid, call.path.clone(), String::from(nm));
                                 if replace_item {
                                     pass1_slices.insert(key, String::from(sl));
                                 } else {
@@ -1795,52 +1790,22 @@ pub(super) fn run_and_splice(
                                 }
                             }
                         }
-                        fn tag_origin_file_items(items: &mut [Item], vpath: &str) {
-                            for it in items.iter_mut() {
-                                if matches!(it.kind, ItemKind::Fn(_))
-                                    && !it.attrs.iter().any(|a| {
-                                        a.path.len() == 1 && a.path[0] == "__badc_origin_file"
-                                    })
-                                {
-                                    it.attrs.push(Attr {
-                                        path: vec![String::from("__badc_origin_file")],
-                                        args: AttrArgs::EqStr(String::from(vpath)),
-                                        span: it.span,
-                                    });
-                                }
-                                match &mut it.kind {
-                                    ItemKind::Mod(md) => {
-                                        if let Some(sub) = &mut md.items {
-                                            tag_origin_file_items(sub, vpath);
-                                        }
-                                    }
-                                    ItemKind::Impl(imp) => {
-                                        tag_origin_file_items(&mut imp.items, vpath);
-                                    }
-                                    ItemKind::Fn(f) => {
-                                        if let Some(body) = &mut f.body
-                                            && let Some(blk) = std::rc::Rc::get_mut(body)
-                                        {
-                                            for st in &mut blk.stmts {
-                                                if let StmtKind::Item(sub_it) = &mut st.kind {
-                                                    tag_origin_file_items(
-                                                        std::slice::from_mut(sub_it),
-                                                        vpath,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                    _ => {}
-                                }
+                        for_each_item(&mut parsed.ast.items, &mut |it| {
+                            let is_origin = |a: &Attr| a.path == ["__badc_origin_file"];
+                            if matches!(it.kind, ItemKind::Fn(_)) && !it.attrs.iter().any(is_origin)
+                            {
+                                it.attrs.push(Attr {
+                                    path: vec![String::from("__badc_origin_file")],
+                                    args: AttrArgs::EqStr(vpath.clone()),
+                                    span: it.span,
+                                });
                             }
-                        }
-                        tag_origin_file_items(&mut parsed.ast.items, &vpath);
+                        });
                         let owned_src = String::from(out_src);
                         let map = LineMap::new(&owned_src);
                         extra_file_meta.push((vpath, owned_src, map));
                         by_slot
-                            .entry((call.fid, call.ast_path.clone(), call.item_idx))
+                            .entry((call.fid, call.path.clone(), call.item_idx))
                             .or_default()
                             .extend(parsed.ast.items);
                     }
@@ -1869,384 +1834,49 @@ pub(super) fn run_and_splice(
         pending = next_pending.into_iter().map(|(ci, _)| ci).collect();
     }
 
-    // Apply edits in reverse `(fid, ast_path, item_idx)` order so indices stay valid.
-    for ((fid, ast_path, item_idx), new_items) in by_slot.into_iter().rev() {
-        let Some(target) = resolve_target_mut(&mut files[fid].ast.items, &ast_path) else {
+    // Apply edits in reverse `(fid, path, item_idx)` order so indices stay valid.
+    for ((fid, path, item_idx), new_items) in by_slot.into_iter().rev() {
+        let Some(target) = resolve_target_mut(&mut files[fid].ast.items, &path) else {
             continue;
         };
-        match target {
-            TargetList::Items(target_vec) => {
-                if item_idx >= target_vec.len() {
-                    continue;
-                }
-                if replace_item {
-                    target_vec.splice(item_idx..=item_idx, new_items);
-                } else {
-                    let insert_at = item_idx + 1;
-                    target_vec.splice(insert_at..insert_at, new_items);
-                }
-            }
-            TargetList::Stmts(stmts) => {
-                if item_idx >= stmts.len() {
-                    continue;
-                }
-                let new_stmts: Vec<Stmt> = new_items
-                    .into_iter()
-                    .map(|it| {
-                        let sp = it.span;
-                        Stmt {
-                            kind: StmtKind::Item(Box::new(it)),
-                            span: sp,
-                        }
-                    })
-                    .collect();
-                if replace_item {
-                    stmts.splice(item_idx..=item_idx, new_stmts);
-                } else {
-                    let insert_at = item_idx + 1;
-                    stmts.splice(insert_at..insert_at, new_stmts);
-                }
-            }
+        if item_idx < target.len() {
+            let at = if replace_item {
+                item_idx..item_idx + 1
+            } else {
+                item_idx + 1..item_idx + 1
+            };
+            target.splice(at, new_items);
         }
     }
     let _ = calls.first().and_then(|c| c.attr_idx);
     merged_extern_macros
 }
 
-pub(super) enum TargetList<'a> {
-    Items(&'a mut Vec<Item>),
-    Stmts(&'a mut Vec<Stmt>),
-}
-
-pub(super) fn is_path_in_extern_block(root_items: &[Item], ast_path: &[AstStep]) -> bool {
-    let Some(last) = ast_path.last() else {
+pub(super) fn is_path_in_extern_block(items: &mut Vec<Item>, path: &[ItemStep]) -> bool {
+    let Some((&ItemStep::Items(i), outer)) = path.split_last() else {
         return false;
     };
-    if matches!(last, AstStep::ExternBlock(_)) {
-        return true;
-    }
-    let AstStep::StmtItem(last_si) = *last else {
-        return false;
-    };
-    enum RefCur<'a> {
-        Items(&'a [Item]),
-        Block(&'a Block),
-        Expr(&'a Expr),
-    }
-    let mut cur = RefCur::Items(root_items);
-    for step in &ast_path[..ast_path.len() - 1] {
-        cur = match (cur, step) {
-            (RefCur::Items(list), AstStep::Mod(i)) => match &list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Mod(__md),
-                    ..
-                }) if let ModDecl {
-                    items: Some(inner), ..
-                } = __md.as_ref() =>
-                {
-                    RefCur::Items(inner)
-                }
-                _ => return false,
-            },
-            (RefCur::Items(list), AstStep::Const(i)) => match &list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Const(c),
-                    ..
-                }) => RefCur::Expr(&c.init),
-                _ => return false,
-            },
-            (RefCur::Items(list), AstStep::Fn(i)) => match &list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Fn(f),
-                    ..
-                }) => match f.body.as_deref() {
-                    Some(b) => RefCur::Block(b),
-                    None => return false,
-                },
-                _ => return false,
-            },
-            (RefCur::Items(list), AstStep::Impl(i)) => match &list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::Impl(imp),
-                    ..
-                }) => RefCur::Items(&imp.items),
-                _ => return false,
-            },
-            (RefCur::Items(list), AstStep::ExternBlock(i)) => match &list.get(*i) {
-                Some(Item {
-                    kind: ItemKind::ExternBlock(eb),
-                    ..
-                }) => RefCur::Items(&eb.items),
-                _ => return false,
-            },
-            (RefCur::Items(list), AstStep::TraitFn(ti, fi)) => match &list.get(*ti) {
-                Some(Item {
-                    kind: ItemKind::Trait(tr),
-                    ..
-                }) => match tr.items.get(*fi) {
-                    Some(TraitItem::Fn(f)) => match f.body.as_deref() {
-                        Some(b) => RefCur::Block(b),
-                        None => return false,
-                    },
-                    _ => return false,
-                },
-                _ => return false,
-            },
-            (RefCur::Block(blk), AstStep::StmtItem(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Item(it),
-                    ..
-                }) => match &it.kind {
-                    ItemKind::Mod(__md)
-                        if let ModDecl {
-                            items: Some(inner), ..
-                        } = __md.as_ref() =>
-                    {
-                        RefCur::Items(inner)
-                    }
-                    ItemKind::Const(c) => RefCur::Expr(&c.init),
-                    ItemKind::Fn(f) => match f.body.as_deref() {
-                        Some(b) => RefCur::Block(b),
-                        None => return false,
-                    },
-                    ItemKind::Impl(imp) => RefCur::Items(&imp.items),
-                    ItemKind::ExternBlock(eb) => RefCur::Items(&eb.items),
-                    _ => return false,
-                },
-                _ => return false,
-            },
-            (RefCur::Block(blk), AstStep::StmtExpr(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Expr { expr, .. },
-                    ..
-                }) => RefCur::Expr(expr),
-                _ => return false,
-            },
-            (RefCur::Block(blk), AstStep::StmtLetInit(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Let(__ls),
-                    ..
-                }) if let LetStmt { init: Some(e), .. } = __ls.as_ref() => RefCur::Expr(e),
-                _ => return false,
-            },
-            (RefCur::Block(blk), AstStep::StmtLetElse(si)) => match blk.stmts.get(*si) {
-                Some(Stmt {
-                    kind: StmtKind::Let(__ls),
-                    ..
-                }) if let LetStmt {
-                    else_blk: Some(b), ..
-                } = __ls.as_ref() =>
-                {
-                    RefCur::Block(b)
-                }
-                _ => return false,
-            },
-            (RefCur::Block(blk), AstStep::BlockTail) => match blk.tail.as_deref() {
-                Some(t) => RefCur::Expr(t),
-                None => return false,
-            },
-            (RefCur::Expr(e), AstStep::ExprBlock) => match &e.kind {
-                ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => RefCur::Block(block),
-                _ => return false,
-            },
-            _ => return false,
-        };
-    }
-    matches!(
-        cur,
-        RefCur::Block(blk)
-            if matches!(
-                blk.stmts.get(last_si),
-                Some(Stmt {
-                    kind: StmtKind::Item(it),
-                    ..
-                }) if matches!(it.kind, ItemKind::ExternBlock(_))
-            )
-    )
+    resolve_target_mut(items, outer)
+        .and_then(|list| list.get(i))
+        .is_some_and(|item| matches!(item.kind, ItemKind::ExternBlock(_)))
 }
 
+/// The list of items that `path` leads to from `items`.
 pub(super) fn resolve_target_mut<'a>(
-    root_items: &'a mut Vec<Item>,
-    ast_path: &[AstStep],
-) -> Option<TargetList<'a>> {
-    enum Cursor<'a> {
-        Items(&'a mut Vec<Item>),
-        Block(&'a mut Block),
-        Expr(&'a mut Expr),
-    }
-    let mut cur = Cursor::Items(root_items);
-    for step in ast_path {
-        cur = match (cur, step) {
-            (Cursor::Items(items), AstStep::Mod(idx)) => match &mut items.get_mut(*idx)?.kind {
-                ItemKind::Mod(md) => Cursor::Items(md.items.as_mut()?),
-                _ => return None,
-            },
-            (Cursor::Items(items), AstStep::Const(idx)) => match &mut items.get_mut(*idx)?.kind {
-                ItemKind::Const(c) => Cursor::Expr(&mut c.init),
-                _ => return None,
-            },
-            (Cursor::Items(items), AstStep::Fn(idx)) => match &mut items.get_mut(*idx)?.kind {
-                ItemKind::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
-                _ => return None,
-            },
-            (Cursor::Items(items), AstStep::Impl(idx)) => match &mut items.get_mut(*idx)?.kind {
-                ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
-                _ => return None,
-            },
-            (Cursor::Items(items), AstStep::ExternBlock(idx)) => {
-                match &mut items.get_mut(*idx)?.kind {
-                    ItemKind::ExternBlock(eb) => Cursor::Items(&mut eb.items),
-                    _ => return None,
-                }
+    mut items: &'a mut Vec<Item>,
+    path: &[ItemStep],
+) -> Option<&'a mut Vec<Item>> {
+    let mut blocks: &mut [BlockItems] = &mut [];
+    for step in path {
+        let block = match *step {
+            ItemStep::Items(i) => {
+                items = item_list_mut(items.get_mut(i)?)?;
+                continue;
             }
-            (Cursor::Items(items), AstStep::TraitFn(idx, ti)) => {
-                match &mut items.get_mut(*idx)?.kind {
-                    ItemKind::Trait(tr) => match tr.items.get_mut(*ti)? {
-                        TraitItem::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
-                        _ => return None,
-                    },
-                    _ => return None,
-                }
-            }
-            (Cursor::Block(block), AstStep::StmtItem(si)) => {
-                match &mut block.stmts.get_mut(*si)?.kind {
-                    StmtKind::Item(item) => match &mut item.kind {
-                        ItemKind::Mod(md) => Cursor::Items(md.items.as_mut()?),
-                        ItemKind::Const(c) => Cursor::Expr(&mut c.init),
-                        ItemKind::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
-                        ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
-                        ItemKind::ExternBlock(eb) => Cursor::Items(&mut eb.items),
-                        _ => return None,
-                    },
-                    _ => return None,
-                }
-            }
-            (Cursor::Block(block), AstStep::StmtExpr(si)) => {
-                match &mut block.stmts.get_mut(*si)?.kind {
-                    StmtKind::Expr { expr, .. } => Cursor::Expr(expr),
-                    _ => return None,
-                }
-            }
-            (Cursor::Block(block), AstStep::StmtLetInit(si)) => {
-                match &mut block.stmts.get_mut(*si)?.kind {
-                    StmtKind::Let(ls) => Cursor::Expr(ls.init.as_mut()?),
-                    _ => return None,
-                }
-            }
-            (Cursor::Block(block), AstStep::StmtLetElse(si)) => {
-                match &mut block.stmts.get_mut(*si)?.kind {
-                    StmtKind::Let(ls) => Cursor::Block(ls.else_blk.as_mut()?),
-                    _ => return None,
-                }
-            }
-            (Cursor::Block(block), AstStep::BlockTail) => Cursor::Expr(block.tail.as_deref_mut()?),
-            (Cursor::Expr(expr), AstStep::ExprBlock) => match &mut expr.kind {
-                ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => Cursor::Block(block),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprIfCond) => match &mut expr.kind {
-                ExprKind::If { cond, .. } => Cursor::Expr(cond),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprIfThen) => match &mut expr.kind {
-                ExprKind::If { then_blk, .. } => Cursor::Block(then_blk),
-                ExprKind::IfLet(il) => Cursor::Block(&mut il.then_blk),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprIfElse) => match &mut expr.kind {
-                ExprKind::If {
-                    else_expr: Some(ee),
-                    ..
-                } => Cursor::Expr(ee),
-                ExprKind::IfLet(il) => Cursor::Expr(il.else_expr.as_deref_mut()?),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprMatchScrutinee) => match &mut expr.kind {
-                ExprKind::Match { scrutinee, .. } => Cursor::Expr(scrutinee),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprMatchArm(ai)) => match &mut expr.kind {
-                ExprKind::Match { arms, .. } => Cursor::Expr(&mut arms.get_mut(*ai)?.body),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprLoopBody) => match &mut expr.kind {
-                ExprKind::Loop { body, .. } => Cursor::Block(body),
-                ExprKind::For(fe) => Cursor::Block(&mut fe.body),
-                ExprKind::While(wh) => Cursor::Block(&mut wh.body),
-                ExprKind::WhileLet(wl) => Cursor::Block(&mut wl.body),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprCallArg(ai)) => match &mut expr.kind {
-                ExprKind::Call { args, .. } => Cursor::Expr(args.get_mut(*ai)?),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprMethodRecv) => match &mut expr.kind {
-                ExprKind::MethodCall(mc) => Cursor::Expr(&mut mc.receiver),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprMethodArg(ai)) => match &mut expr.kind {
-                ExprKind::MethodCall(mc) => Cursor::Expr(mc.args.get_mut(*ai)?),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprClosureBody) => match &mut expr.kind {
-                ExprKind::Closure { body, .. } => Cursor::Expr(body),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprAsyncBody) => match &mut expr.kind {
-                ExprKind::Async(ae) => Cursor::Block(&mut ae.body),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprUnary) => match &mut expr.kind {
-                ExprKind::Unary { expr: inner, .. }
-                | ExprKind::Try(inner)
-                | ExprKind::Cast { expr: inner, .. } => Cursor::Expr(inner),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprFieldBase) => match &mut expr.kind {
-                ExprKind::Field { base, .. } => Cursor::Expr(base),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprBinaryLhs) => match &mut expr.kind {
-                ExprKind::Binary { lhs, .. } => Cursor::Expr(lhs),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprBinaryRhs) => match &mut expr.kind {
-                ExprKind::Binary { rhs, .. } => Cursor::Expr(rhs),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprTupleElem(ei)) => match &mut expr.kind {
-                ExprKind::Tuple(elems) => Cursor::Expr(elems.get_mut(*ei)?),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprArrayElem(ei)) => match &mut expr.kind {
-                ExprKind::Array(elems) => Cursor::Expr(elems.get_mut(*ei)?),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprReturnVal) => match &mut expr.kind {
-                ExprKind::Return { value: Some(v) } => Cursor::Expr(v),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprBreakVal) => match &mut expr.kind {
-                ExprKind::Break { value: Some(v), .. } => Cursor::Expr(v),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprLetScrutinee) => match &mut expr.kind {
-                ExprKind::Let { scrutinee, .. } => Cursor::Expr(scrutinee),
-                ExprKind::IfLet(il) => Cursor::Expr(&mut il.scrutinee),
-                _ => return None,
-            },
-            (Cursor::Expr(expr), AstStep::ExprAssignRhs) => match &mut expr.kind {
-                ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
-                    Cursor::Expr(rhs)
-                }
-                _ => return None,
-            },
-            _ => return None,
+            ItemStep::Block(i, n) => items.get_mut(i)?.blocks.get_mut(n)?,
+            ItemStep::Inner(n) => blocks.get_mut(n)?,
         };
+        (items, blocks) = (&mut block.items, &mut block.blocks);
     }
-    match cur {
-        Cursor::Items(items) => Some(TargetList::Items(items)),
-        Cursor::Block(block) => Some(TargetList::Stmts(&mut block.stmts)),
-        Cursor::Expr(_) => None,
-    }
+    Some(items)
 }

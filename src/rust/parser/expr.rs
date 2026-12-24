@@ -14,6 +14,58 @@ use crate::rust::macros;
 use crate::rust::span::Span;
 use crate::rust::token::{Delim, FragGroup, Kw, TokenKind};
 
+/// The statements of a block and, apart from them, the items that it declares.
+#[derive(Default)]
+struct BlockBody {
+    stmts: Vec<Stmt>,
+    items: Vec<Item>,
+    /// An item follows the last statement.
+    ends_with_item: bool,
+}
+
+impl BlockBody {
+    fn push(&mut self, kind: StmtKind, span: Span) {
+        self.stmts.push(Stmt { kind, span });
+        self.ends_with_item = false;
+    }
+
+    fn push_items(&mut self, items: Vec<Item>) {
+        self.ends_with_item |= !items.is_empty();
+        self.items.extend(items);
+    }
+
+    /// Appends the expansion of a macro invocation, which a `;` follows if `has_semi`.
+    fn splice(&mut self, mut part: BlockBody, has_semi: bool) {
+        if let Some(value) = part.take_value() {
+            let span = value.span;
+            let expr = *value;
+            part.push(StmtKind::Expr { expr, has_semi }, span);
+        }
+        self.items.append(&mut part.items);
+        if part.stmts.is_empty() {
+            self.ends_with_item |= part.ends_with_item;
+        } else {
+            self.stmts.append(&mut part.stmts);
+            self.ends_with_item = part.ends_with_item;
+        }
+    }
+
+    /// Removes the last expression without `;`, which is the value of the block.
+    fn take_value(&mut self) -> Option<Box<Expr>> {
+        let is_value = |st: &mut Stmt| {
+            let kind = &st.kind;
+            matches!(kind, StmtKind::Expr { has_semi, .. } if !has_semi)
+        };
+        if self.ends_with_item {
+            return None;
+        }
+        match self.stmts.pop_if(is_value)?.kind {
+            StmtKind::Expr { expr, .. } => Some(Box::new(expr)),
+            StmtKind::Let(_) => None,
+        }
+    }
+}
+
 impl<'a> Parser<'a> {
     pub(crate) fn parse_block(&mut self) -> Result<Block, RustError> {
         let start = self.expect(&TokenKind::LBrace)?;
@@ -27,21 +79,31 @@ impl<'a> Parser<'a> {
 
     fn parse_block_body(&mut self, start: Span) -> Result<Block, RustError> {
         let _ = self.parse_inner_attrs()?;
-        let (stmts, tail) = self.parse_block_stmts_until(true)?;
+        let outer = self.blocks.borrow().len();
+        let mut body = self.parse_block_stmts_until(true)?;
         let end = self.expect(&TokenKind::RBrace)?;
+        let tail = body.take_value();
+        // The items of a disabled block do not exist.
+        let items = (!body.items.is_empty() && !self.skip_macros).then(BlockId::fresh);
+        if let Some(id) = items {
+            let mut blocks = self.blocks.borrow_mut();
+            let inner = blocks.split_off(outer);
+            blocks.push(BlockItems {
+                id,
+                items: body.items,
+                blocks: inner,
+            });
+        }
         Ok(Block {
-            stmts,
+            stmts: body.stmts,
             tail,
+            items,
             span: start.merge(end),
         })
     }
 
-    fn parse_block_stmts_until(
-        &mut self,
-        stop_at_rbrace: bool,
-    ) -> Result<(Vec<Stmt>, Option<Box<Expr>>), RustError> {
-        let mut stmts = Vec::new();
-        let mut tail = None;
+    fn parse_block_stmts_until(&mut self, stop_at_rbrace: bool) -> Result<BlockBody, RustError> {
+        let mut body = BlockBody::default();
 
         while (!stop_at_rbrace || !self.at(&TokenKind::RBrace)) && !self.at_eof() {
             if self.eat(&TokenKind::Semi) {
@@ -108,7 +170,7 @@ impl<'a> Parser<'a> {
                 self.skip_macros = prev_skip;
                 let st = st?;
                 if stmt_enabled {
-                    stmts.push(st);
+                    body.push(st.kind, st.span);
                 }
                 continue;
             }
@@ -119,13 +181,7 @@ impl<'a> Parser<'a> {
                 self.skip_macros = prev_skip;
                 let items = items?;
                 if stmt_enabled {
-                    for it in items {
-                        let sp = it.span;
-                        stmts.push(Stmt {
-                            kind: StmtKind::Item(Box::new(it)),
-                            span: sp,
-                        });
-                    }
+                    body.push_items(items);
                 }
                 continue;
             }
@@ -162,27 +218,8 @@ impl<'a> Parser<'a> {
                             let selected = self.eval_cfg_select_tokens(arg_toks, full_span)?;
                             if !selected.is_empty() {
                                 let mut sub = self.sub_parser(selected, self.macro_depth + 1);
-                                let (sub_stmts, sub_tail) = sub.parse_block_stmts_until(false)?;
-                                stmts.extend(sub_stmts);
-                                if let Some(t) = sub_tail {
-                                    let at_end = if stop_at_rbrace {
-                                        self.at(&TokenKind::RBrace)
-                                    } else {
-                                        self.at_eof()
-                                    };
-                                    if !has_semi && at_end {
-                                        tail = Some(t);
-                                        break;
-                                    }
-                                    let sp = t.span;
-                                    stmts.push(Stmt {
-                                        kind: StmtKind::Expr {
-                                            expr: *t,
-                                            has_semi: true,
-                                        },
-                                        span: sp,
-                                    });
-                                }
+                                let part = sub.parse_block_stmts_until(false)?;
+                                body.splice(part, has_semi);
                             }
                             continue;
                         }
@@ -198,13 +235,7 @@ impl<'a> Parser<'a> {
                             let full_span = mspan.merge(grp_span);
                             self.skip_macros = prev_skip;
                             let items = self.expand_thread_local_macro(arg_toks, full_span)?;
-                            for it in items {
-                                let sp = it.span;
-                                stmts.push(Stmt {
-                                    kind: StmtKind::Item(Box::new(it)),
-                                    span: sp,
-                                });
-                            }
+                            body.push_items(items);
                             continue;
                         }
                     } else if let Some(def) = self.lookup_macro_path(&segs) {
@@ -225,29 +256,9 @@ impl<'a> Parser<'a> {
                                     continue;
                                 }
                                 let mut sub = self.sub_parser_for_macro(expanded, &def);
-                                let (sub_stmts, sub_tail) = sub.parse_block_stmts_until(false)?;
+                                let part = sub.parse_block_stmts_until(false)?;
                                 self.merge_sub_macros(sub);
-                                stmts.extend(sub_stmts);
-                                if let Some(te) = sub_tail {
-                                    let at_end = if stop_at_rbrace {
-                                        self.at(&TokenKind::RBrace)
-                                    } else {
-                                        self.at_eof()
-                                    };
-                                    if !has_semi && at_end {
-                                        tail = Some(te);
-                                        break;
-                                    } else {
-                                        let sp = te.span;
-                                        stmts.push(Stmt {
-                                            kind: StmtKind::Expr {
-                                                expr: *te,
-                                                has_semi,
-                                            },
-                                            span: sp,
-                                        });
-                                    }
-                                }
+                                body.splice(part, has_semi);
                                 continue;
                             }
                         }
@@ -272,30 +283,9 @@ impl<'a> Parser<'a> {
                                         continue;
                                     }
                                     let mut sub = self.sub_parser_for_proc_macro(expanded);
-                                    let (sub_stmts, sub_tail) =
-                                        sub.parse_block_stmts_until(false)?;
+                                    let part = sub.parse_block_stmts_until(false)?;
                                     self.merge_sub_macros(sub);
-                                    stmts.extend(sub_stmts);
-                                    if let Some(te) = sub_tail {
-                                        let at_end = if stop_at_rbrace {
-                                            self.at(&TokenKind::RBrace)
-                                        } else {
-                                            self.at_eof()
-                                        };
-                                        if !has_semi && at_end {
-                                            tail = Some(te);
-                                            break;
-                                        } else {
-                                            let sp = te.span;
-                                            stmts.push(Stmt {
-                                                kind: StmtKind::Expr {
-                                                    expr: *te,
-                                                    has_semi,
-                                                },
-                                                span: sp,
-                                            });
-                                        }
-                                    }
+                                    body.splice(part, has_semi);
                                     continue;
                                 }
                             }
@@ -315,32 +305,11 @@ impl<'a> Parser<'a> {
             } else {
                 self.at_eof()
             };
-            if self.eat(&TokenKind::Semi) {
+            let has_semi = self.eat(&TokenKind::Semi);
+            if has_semi || at_end || block_like {
                 if stmt_enabled {
-                    let sp = expr.span;
-                    stmts.push(Stmt {
-                        kind: StmtKind::Expr {
-                            expr,
-                            has_semi: true,
-                        },
-                        span: sp,
-                    });
-                }
-            } else if at_end {
-                if stmt_enabled {
-                    tail = Some(Box::new(expr));
-                }
-                break;
-            } else if block_like {
-                if stmt_enabled {
-                    let sp = expr.span;
-                    stmts.push(Stmt {
-                        kind: StmtKind::Expr {
-                            expr,
-                            has_semi: false,
-                        },
-                        span: sp,
-                    });
+                    let span = expr.span;
+                    body.push(StmtKind::Expr { expr, has_semi }, span);
                 }
             } else {
                 return Err(RustError::new(
@@ -354,48 +323,20 @@ impl<'a> Parser<'a> {
             }
         }
 
-        if tail.is_none()
-            && matches!(
-                stmts.last().map(|s| &s.kind),
-                Some(StmtKind::Expr {
-                    has_semi: false,
-                    ..
-                })
-            )
-            && let Some(Stmt {
-                kind: StmtKind::Expr { expr, .. },
-                ..
-            }) = stmts.pop()
-        {
-            tail = Some(Box::new(expr));
-        }
-
-        Ok((stmts, tail))
+        Ok(body)
     }
 
     /// Parse a single statement fragment for `macro_rules!` `$s:stmt` probing
     /// (does not consume a trailing `;`).
-    pub(crate) fn parse_stmt_fragment(&mut self) -> Result<Stmt, RustError> {
+    pub(crate) fn parse_stmt_fragment(&mut self) -> Result<(), RustError> {
         if self.at_kw(Kw::Let) {
-            return self.parse_let_stmt(false);
+            self.parse_let_stmt(false)?;
+        } else if self.is_stmt_item_start() {
+            self.parse_item()?;
+        } else {
+            self.parse_expr()?;
         }
-        if self.is_stmt_item_start() {
-            let it = self.parse_item()?;
-            let sp = it.span;
-            return Ok(Stmt {
-                kind: StmtKind::Item(Box::new(it)),
-                span: sp,
-            });
-        }
-        let expr = self.parse_expr()?;
-        let sp = expr.span;
-        Ok(Stmt {
-            kind: StmtKind::Expr {
-                expr,
-                has_semi: false,
-            },
-            span: sp,
-        })
+        Ok(())
     }
 
     fn parse_let_stmt(&mut self, require_semi: bool) -> Result<Stmt, RustError> {
@@ -1536,6 +1477,7 @@ impl<'a> Parser<'a> {
                 let async_body = match body.kind {
                     ExprKind::Block { block, .. } => *block,
                     _ => Block {
+                        items: None,
                         stmts: Vec::new(),
                         tail: Some(body),
                         span: bspan,
@@ -2528,6 +2470,7 @@ impl<'a> Parser<'a> {
                 label: None,
                 is_unsafe: false,
                 block: Box::new(Block {
+                    items: None,
                     stmts: vec![let_stmt, run_stmt],
                     tail: Some(Box::new(tail)),
                     span,

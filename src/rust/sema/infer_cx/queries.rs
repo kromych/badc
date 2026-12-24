@@ -341,7 +341,6 @@ pub(super) fn expr_mentions_env(
                     .init
                     .as_ref()
                     .is_some_and(|ie| expr_mentions_env(ie, env)),
-                StmtKind::Item(_) => false,
             }) || block
                 .tail
                 .as_deref()
@@ -354,7 +353,6 @@ pub(super) fn expr_mentions_env(
                     .init
                     .as_ref()
                     .is_some_and(|ie| expr_mentions_env(ie, env)),
-                StmtKind::Item(_) => false,
             }) || ae
                 .body
                 .tail
@@ -377,7 +375,6 @@ pub(super) fn expr_mentions_env(
                         .init
                         .as_ref()
                         .is_some_and(|ie| expr_mentions_env(ie, env)),
-                    StmtKind::Item(_) => false,
                 })
                 || else_expr
                     .as_deref()
@@ -396,7 +393,6 @@ pub(super) fn expr_mentions_env(
                         .init
                         .as_ref()
                         .is_some_and(|ie| expr_mentions_env(ie, env)),
-                    StmtKind::Item(_) => false,
                 })
                 || il
                     .else_expr
@@ -415,7 +411,6 @@ pub(super) fn expr_mentions_env(
                         .init
                         .as_ref()
                         .is_some_and(|ie| expr_mentions_env(ie, env)),
-                    StmtKind::Item(_) => false,
                 })
         }
         ExprKind::AssertEq(ae) => {
@@ -578,7 +573,6 @@ pub(super) fn stmts_mention_names(
                     return true;
                 }
             }
-            StmtKind::Item(_) => {}
         }
     }
     tail.is_some_and(|t| expr_mentions_names(t, names, depth + 1))

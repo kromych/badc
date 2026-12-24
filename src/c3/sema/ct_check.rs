@@ -188,7 +188,9 @@ impl Analyzer {
                 Some(t) => super::eval::short_type_display(&self.types, t),
                 None => format!("{raw:#x}"),
             },
-            (ConstVal::Fault(id), _) => (self.faults.get(*id as usize))
+            (ConstVal::Fault(id), _) => id
+                .checked_sub(1)
+                .and_then(|i| self.faults.get(i as usize))
                 .map_or_else(|| String::from("null"), |f| f.name.clone()),
             (ConstVal::List(items), _) if items.is_empty() => String::from("{}"),
             (ConstVal::List(items), _) => {
@@ -241,6 +243,19 @@ impl Analyzer {
         self.coerce_expr(r, TypeId::BOOL)
     }
 
+    pub(super) fn check_const_input(
+        &mut self,
+        e: &Expr,
+        expected: Option<TypeId>,
+    ) -> Option<TypedExpr> {
+        let mark = self.errors.len();
+        let mut te = self.check_expr(e, expected);
+        if let Some(ty) = expected {
+            te = self.coerce_expr(te, ty);
+        }
+        (self.errors.len() == mark).then_some(te)
+    }
+
     /// The type and value of `e` checked as run-time code is and folded,
     /// converted to `expected` when given; None after an error, and without
     /// one when `e` has no value.
@@ -249,14 +264,7 @@ impl Analyzer {
         e: &Expr,
         expected: Option<TypeId>,
     ) -> Option<(TypeId, ConstVal)> {
-        let mark = self.errors.len();
-        let mut te = self.check_expr(e, expected);
-        if let Some(ty) = expected {
-            te = self.coerce_expr(te, ty);
-        }
-        if self.errors.len() > mark {
-            return None;
-        }
+        let te = self.check_const_input(e, expected)?;
         Some((te.ty, self.fold_const(&te)?))
     }
 
@@ -267,14 +275,7 @@ impl Analyzer {
         expected: Option<TypeId>,
         refusal: &str,
     ) -> Option<(TypeId, ConstVal)> {
-        let mark = self.errors.len();
-        let mut te = self.check_expr(e, expected);
-        if let Some(ty) = expected {
-            te = self.coerce_expr(te, ty);
-        }
-        if self.errors.len() > mark {
-            return None;
-        }
+        let te = self.check_const_input(e, expected)?;
         let v = self.ct_fold(&te, refusal)?;
         Some((te.ty, v))
     }

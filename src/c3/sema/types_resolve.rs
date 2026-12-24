@@ -17,6 +17,18 @@ use crate::c3::types::{
     StructLayout, TypeId, TypeKind, align_up,
 };
 
+/// How to lower an implicit conversion permitted by the type-group rules.
+enum Implicit {
+    Cast,
+    Numeric,
+    Member(u64),
+    ArrayToVector(TypeId, u64),
+    SequenceToSlice(TypeId, u64),
+    PointerToSlice(TypeId, u64),
+    Object(TypeId),
+    Upcast(u64),
+}
+
 impl Analyzer {
     pub(crate) fn resolve_type(&mut self, te: &TypeExpr) -> TypeId {
         match &te.kind {
@@ -1512,6 +1524,28 @@ impl Analyzer {
         }
     }
 
+    /// Only declaration initializers and vector operators broadcast a scalar.
+    pub(super) fn coerce_vector_operand(
+        &mut self,
+        expr: TypedExpr,
+        target_ty: TypeId,
+    ) -> TypedExpr {
+        if let Some((elem_ty, _)) = self.types.vector_info(target_ty)
+            && (!self.types.is_aggregate(expr.ty) || self.types.is_int128(expr.ty))
+            && !self.is_diverging_expr(&expr)
+            && self.conversion(expr.ty, target_ty) == super::validate_casts::Conversion::Explicit
+        {
+            let span = expr.span;
+            let scalar = self.coerce_expr(expr, elem_ty);
+            return TypedExpr {
+                kind: TypedExprKind::VectorSplat(Box::new(scalar)),
+                ty: target_ty,
+                span,
+            };
+        }
+        self.coerce_expr(expr, target_ty)
+    }
+
     pub(crate) fn coerce_expr(&mut self, expr: TypedExpr, target_ty: TypeId) -> TypedExpr {
         if expr.ty == target_ty || target_ty == TypeId::VOID {
             return expr;
@@ -1662,42 +1696,6 @@ impl Analyzer {
             }
         }
 
-        // Struct with `inline` member implicitly converts to the inline member's type (recursively).
-        if let Some((off, _)) = self.find_inline_struct_offset(expr.ty, target_ty) {
-            return TypedExpr {
-                kind: TypedExprKind::Field {
-                    base: Box::new(expr),
-                    offset: off,
-                    bitfield: None,
-                    member: None,
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // Vector <-> fixed-size Array of identical length & compatible element type, or `bool[<N>]` -> `Int[<N>]`.
-        if let (Some((fe, fl)), Some((te, tl))) = (
-            self.types.vector_info(expr.ty),
-            self.types.array_info(target_ty),
-        ) && fl == tl
-            && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
-        {
-            return self.cast_internal(expr, target_ty);
-        }
-        if let (Some((fe, fl)), Some((te, tl))) = (
-            self.types.array_info(expr.ty),
-            self.types.vector_info(target_ty),
-        ) && fl == tl
-            && (fe == te || self.can_implicitly_convert(fe, te))
-        {
-            if self.types.underlying_repr(fe) == self.types.underlying_repr(te) {
-                return self.cast_internal(expr, target_ty);
-            }
-            let src_vec_ty = self.types.make_vector(fe, fl);
-            let as_vec = self.cast_internal(expr, src_vec_ty);
-            return self.cast_internal(as_vec, target_ty);
-        }
         if let (Some(fe), Some((te, tl))) = (
             self.types.slice_elem(expr.ty),
             self.types.vector_info(target_ty),
@@ -1726,39 +1724,6 @@ impl Analyzer {
                 span,
             };
         }
-        if let (Some((fe, fl)), Some((te, tl))) = (
-            self.types.vector_info(expr.ty),
-            self.types.vector_info(target_ty),
-        ) && fl == tl
-            && self.types.is_bool(self.types.underlying_repr(fe))
-            && self.types.is_int(self.types.underlying_repr(te))
-        {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // `Child = inline Parent` implicitly converts to any `inline` typedef ancestor (e.g. `PathPosix -> String`).
-        if self.types.is_inline_distinct_subtype(expr.ty, target_ty) {
-            let from = expr.ty;
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
         // `@constinit` typedef accepts constant expressions convertible to its underlying type.
         if self.types.is_constinit_distinct(target_ty) && is_const_typed_expr(&expr) {
             let inner = self.types.unwrap_distinct(target_ty);
@@ -1775,21 +1740,6 @@ impl Analyzer {
                     span,
                 };
             }
-        }
-
-        // Reject implicit conversions across non-inline `distinct` boundaries or into any `distinct`.
-        if self.types.is_non_inline_distinct(expr.ty)
-            || matches!(self.types.get(target_ty).kind, TypeKind::Distinct { .. })
-        {
-            self.err(
-                span,
-                format!(
-                    "cannot implicitly convert `{}` to `{}`",
-                    self.canonical_type_qname(expr.ty),
-                    self.canonical_type_qname(target_ty)
-                ),
-            );
-            return expr;
         }
 
         // `null` -> `any` or `Interface` produces `{ ptr: null, typeid: 0 }`.
@@ -1814,165 +1764,110 @@ impl Analyzer {
             };
         }
 
-        // Fixed array `T[N]` (or vector `T[<N>]`) -> slice `T[]` (c3c's `rule_vecarr_to_slice`: only on constant arrays!).
-        if let Some(slice_elem) = self.types.slice_elem(target_ty)
-            && let Some((arr_elem, len)) = self
-                .types
-                .array_info(expr.ty)
-                .or_else(|| self.types.vector_info(expr.ty))
-            && self.types.underlying_repr(arr_elem) == self.types.underlying_repr(slice_elem)
-        {
-            if !self.is_runtime_const_typed_expr(&expr, None) {
-                self.err(
+        let from = expr.ty;
+        match self.implicit_conversion(from, target_ty, true, 0) {
+            Some(Implicit::Cast) => self.cast_internal(expr, target_ty),
+            Some(Implicit::Numeric) => {
+                self.check_implicit_numeric_cast(&expr, target_ty);
+                self.cast_internal(expr, target_ty)
+            }
+            Some(Implicit::Member(offset)) => TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(expr),
+                    offset,
+                    bitfield: None,
+                    member: None,
+                },
+                ty: target_ty,
+                span,
+            },
+            Some(Implicit::ArrayToVector(elem, len)) => {
+                let src_vec_ty = self.types.make_vector(elem, len);
+                let as_vec = self.cast_internal(expr, src_vec_ty);
+                self.cast_internal(as_vec, target_ty)
+            }
+            Some(Implicit::SequenceToSlice(slice_elem, len)) => {
+                if !self.is_runtime_const_typed_expr(&expr, None) {
+                    self.err(
                     span,
                     "Conversions from arrays or vectors to slices are only permitted on constant arrays, use `&arr` or `arr[..]` instead.",
                 );
+                }
+                self.coerce_seq_to_slice(expr, slice_elem, len, target_ty, span)
             }
-            return self.coerce_seq_to_slice(expr, slice_elem, len, target_ty, span);
-        }
 
-        // Pointer to fixed array `T[N]*` -> slice `T[]`
-        if let Some(slice_elem) = self.types.slice_elem(target_ty)
-            && let Some(pe) = self.types.ptr_elem(expr.ty)
-            && let Some((arr_elem, len)) = self.types.array_info(pe)
-            && (self.types.underlying_repr(arr_elem) == self.types.underlying_repr(slice_elem)
-                || self.can_ptr_compat_no_align_increase(arr_elem, slice_elem))
-            && self.types.align_of(arr_elem) >= self.types.align_of(slice_elem)
-        {
-            let ptr_ty = self.types.make_ptr(slice_elem);
-            let ptr_expr = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(expr),
-                    from: ptr_ty,
-                    to: ptr_ty,
-                },
-                ty: ptr_ty,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::SliceMake {
-                    ptr: Box::new(ptr_expr),
-                    len: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
-                        ty: TypeId::USZ,
-                        span,
-                    }),
-                },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // Pointer `T*` -> `any` or `Interface` (`{ ptr, T::typeid }`)
-        if (target_ty == TypeId::ANY || self.types.is_interface(target_ty))
-            && self.types.is_ptr(expr.ty)
-        {
-            let pointee = self.types.ptr_elem(expr.ty).unwrap_or(TypeId::VOID);
-            if self.types.is_interface(target_ty) {
-                if let Err(msg) = self.type_implements_interface(pointee, target_ty) {
-                    self.err(span, msg);
-                } else {
-                    self.used_iface_impls.insert((pointee, target_ty));
+            Some(Implicit::PointerToSlice(slice_elem, len)) => {
+                let ptr_ty = self.types.make_ptr(slice_elem);
+                let ptr_expr = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(expr),
+                        from,
+                        to: ptr_ty,
+                    },
+                    ty: ptr_ty,
+                    span,
+                };
+                TypedExpr {
+                    kind: TypedExprKind::SliceMake {
+                        ptr: Box::new(ptr_expr),
+                        len: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
+                            ty: TypeId::USZ,
+                            span,
+                        }),
+                    },
+                    ty: target_ty,
+                    span,
                 }
             }
-            let tid_val = self.types.stable_typeid(pointee);
-            let void_ptr = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: expr.ty,
-                    to: TypeId::VOID_PTR,
-                    expr: Box::new(expr),
-                },
-                ty: TypeId::VOID_PTR,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::AnyMake {
-                    ptr: Box::new(void_ptr),
-                    typeid: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Typeid(tid_val)),
-                        ty: TypeId::TYPEID,
-                        span,
-                    }),
-                },
-                ty: target_ty,
-                span,
-            };
-        }
 
-        // `Interface` -> `any` or `ChildInterface` -> `ParentInterface` (identical 16-byte layout)
-        if self.types.is_interface(expr.ty)
-            && (target_ty == TypeId::ANY
-                || (self.types.is_interface(target_ty)
-                    && self.types.interface_inherits(expr.ty, target_ty)))
-        {
-            return TypedExpr {
-                kind: TypedExprKind::Cast {
-                    from: expr.ty,
-                    to: target_ty,
-                    expr: Box::new(expr),
-                },
-                ty: target_ty,
-                span,
-            };
-        }
+            Some(Implicit::Object(pointee)) => {
+                if self.types.is_interface(target_ty) {
+                    if let Err(msg) = self.type_implements_interface(pointee, target_ty) {
+                        self.err(span, msg);
+                    } else {
+                        self.used_iface_impls.insert((pointee, target_ty));
+                    }
+                }
+                let tid_val = self.types.stable_typeid(pointee);
+                let void_ptr = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        from: expr.ty,
+                        to: TypeId::VOID_PTR,
+                        expr: Box::new(expr),
+                    },
+                    ty: TypeId::VOID_PTR,
+                    span,
+                };
+                TypedExpr {
+                    kind: TypedExprKind::AnyMake {
+                        ptr: Box::new(void_ptr),
+                        typeid: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Typeid(tid_val)),
+                            ty: TypeId::TYPEID,
+                            span,
+                        }),
+                    },
+                    ty: target_ty,
+                    span,
+                }
+            }
 
-        // Scalar -> SIMD vector broadcast (`float[<4>] v = 2.0f;`, `int128[<2>] v = (int128)10;`)
-        if let Some((elem_ty, _)) = self.types.vector_info(target_ty)
-            && (!self.types.is_aggregate(expr.ty) || self.types.is_int128(expr.ty))
-        {
-            let scalar = self.coerce_expr(expr, elem_ty);
-            return TypedExpr {
-                kind: TypedExprKind::VectorSplat(Box::new(scalar)),
-                ty: target_ty,
-                span,
-            };
+            Some(Implicit::Upcast(offset)) => {
+                self.coerce_ptr_inline_upcast(expr, target_ty, offset, span)
+            }
+            None => {
+                self.err(
+                    span,
+                    format!(
+                        "cannot implicitly convert `{}` to `{}`",
+                        self.canonical_type_qname(from),
+                        self.canonical_type_qname(target_ty)
+                    ),
+                );
+                expr
+            }
         }
-
-        // Vector -> Vector element-wise conversion (same lane count and implicitly convertible elements)
-        if let (Some((e1, l1)), Some((e2, l2))) = (
-            self.types.vector_info(expr.ty),
-            self.types.vector_info(target_ty),
-        ) && l1 == l2
-            && self.can_implicitly_convert(e1, e2)
-        {
-            return self.cast_internal(expr, target_ty);
-        }
-
-        // Pointer to derived struct `Child*` -> `Parent*` via `inline` field upcast.
-        if let (Some(c_elem), Some(p_elem)) =
-            (self.types.ptr_elem(expr.ty), self.types.ptr_elem(target_ty))
-            && let Some(off) = self.types.inline_substruct_offset(c_elem, p_elem)
-        {
-            return self.coerce_ptr_inline_upcast(expr, target_ty, off, span);
-        }
-
-        // Strict C3 numeric (`Int` / `Float`) implicit conversions (`rule_widen_narrow` + `rule_int_to_float`).
-        let from = expr.ty;
-        let uf_num = super::validate_casts::unwrap_inline_numeric(&self.types, from);
-        if matches!(
-            self.types.get(uf_num).kind,
-            TypeKind::Int { .. } | TypeKind::Float { .. }
-        ) && matches!(
-            self.types.get(target_ty).kind,
-            TypeKind::Int { .. } | TypeKind::Float { .. }
-        ) {
-            self.check_implicit_numeric_cast(&expr, target_ty);
-            return self.cast_internal(expr, target_ty);
-        }
-
-        // Pointer / bool / inline-distinct conversions.
-        if self.can_implicitly_convert(from, target_ty) {
-            return self.cast_internal(expr, target_ty);
-        }
-        self.err(
-            span,
-            format!(
-                "cannot implicitly convert `{}` to `{}`",
-                self.canonical_type_qname(from),
-                self.canonical_type_qname(target_ty)
-            ),
-        );
-        expr
     }
 
     pub(crate) fn is_diverging_expr(&self, expr: &TypedExpr) -> bool {
@@ -2317,51 +2212,65 @@ impl Analyzer {
     }
 
     pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
-        self.can_implicitly_convert_rec(from, to, 0)
+        self.implicit_conversion(from, to, false, 0).is_some()
     }
 
-    fn can_implicitly_convert_rec(&self, from: TypeId, to: TypeId, depth: u32) -> bool {
-        if depth as usize >= self.types.len() {
-            return false;
+    /// Type queries require an unconditional conversion. With a value in hand
+    /// the lowering step can also check narrowing and report missing methods.
+    fn implicit_conversion(
+        &self,
+        from: TypeId,
+        to: TypeId,
+        with_value: bool,
+        depth: usize,
+    ) -> Option<Implicit> {
+        if depth >= self.types.len() {
+            return None;
         }
         if from == to || self.types.is_inline_distinct_subtype(from, to) {
-            return true;
+            return Some(Implicit::Cast);
         }
         if self.conversion(from, to) != super::validate_casts::Conversion::Check {
-            return false;
+            return None;
         }
-        if self.find_inline_struct_offset(from, to).is_some() {
-            return true;
+        if let Some((offset, _)) = self.find_inline_struct_offset(from, to) {
+            return Some(Implicit::Member(offset));
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.vector_info(from), self.types.array_info(to))
             && fl == tl
             && (fe == te || self.types.is_inline_distinct_subtype(fe, te))
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.array_info(from), self.types.vector_info(to))
             && fl == tl
-            && (fe == te || self.can_implicitly_convert_rec(fe, te, depth + 1))
+            && self.implicit_conversion(fe, te, false, depth + 1).is_some()
         {
-            return true;
+            return Some(
+                if self.types.underlying_repr(fe) == self.types.underlying_repr(te) {
+                    Implicit::Cast
+                } else {
+                    Implicit::ArrayToVector(fe, fl)
+                },
+            );
         }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.vector_info(from), self.types.vector_info(to))
             && fl == tl
             && ((self.types.is_bool(self.types.underlying_repr(fe))
                 && self.types.is_int(self.types.underlying_repr(te)))
-                || self.can_implicitly_convert_rec(fe, te, depth + 1))
+                || self.implicit_conversion(fe, te, false, depth + 1).is_some())
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         // Non-inline `distinct` (`typedef`) types never convert implicitly across boundaries,
         // and no distinct target accepts an implicit conversion from another type.
         if self.types.is_non_inline_distinct(from)
             || matches!(self.types.get(to).kind, TypeKind::Distinct { .. })
         {
-            return false;
+            return None;
         }
         // Optional values must be explicitly unwrapped (`!`, `!!`, `??`, `try`),
         // except `T?` -> `U?` when `T` implicitly converts to `U`.
@@ -2369,29 +2278,30 @@ impl Analyzer {
             if self.types.is_optional(from) && self.types.is_optional(to) {
                 let fi = self.types.unwrap_optional(from);
                 let ti = self.types.unwrap_optional(to);
-                return fi != TypeId::VOID
+                return (fi != TypeId::VOID
                     && ti != TypeId::VOID
-                    && self.can_implicitly_convert_rec(fi, ti, depth + 1);
+                    && self.implicit_conversion(fi, ti, false, depth + 1).is_some())
+                .then_some(Implicit::Cast);
             }
-            return false;
+            return None;
         }
         // Fixed array `T[N]` / vector `T[<N>]` / array pointer `T[N]*` -> slice `T[]`.
         if let Some(se) = self.types.slice_elem(to) {
-            if let Some((ae, _)) = self
+            if let Some((ae, len)) = self
                 .types
                 .array_info(from)
                 .or_else(|| self.types.vector_info(from))
                 && self.types.underlying_repr(ae) == self.types.underlying_repr(se)
             {
-                return true;
+                return Some(Implicit::SequenceToSlice(se, len));
             }
             if let Some(pe) = self.types.ptr_elem(from)
-                && let Some((ae, _)) = self.types.array_info(pe)
+                && let Some((ae, len)) = self.types.array_info(pe)
                 && (self.types.underlying_repr(ae) == self.types.underlying_repr(se)
                     || self.can_ptr_compat_no_align_increase(ae, se))
                 && self.types.align_of(ae) >= self.types.align_of(se)
             {
-                return true;
+                return Some(Implicit::PointerToSlice(se, len));
             }
         }
         // Unwrap only `inline` distinct on the source (`typedef Foo = inline int;` -> `int`).
@@ -2399,15 +2309,15 @@ impl Analyzer {
         let uf = self.types.unwrap_inline_distinct(from);
         let ut = to;
         if uf == ut {
-            return true;
+            return Some(Implicit::Cast);
         }
         // Enums / bitstructs only match themselves or their explicit cast target,
         // except `constset : inline T` / `enum : inline T` which implicitly converts to its backing type.
         if let TypeKind::Enum(ref el) = self.types.get(uf).kind {
-            if el.is_inline_backing && self.can_implicitly_convert_rec(el.backing, ut, depth + 1) {
-                return true;
+            if el.is_inline_backing {
+                return self.implicit_conversion(el.backing, ut, with_value, depth + 1);
             }
-            return false;
+            return None;
         }
         if matches!(self.types.get(uf).kind, TypeKind::Bitstruct(_))
             || matches!(
@@ -2415,42 +2325,28 @@ impl Analyzer {
                 TypeKind::Enum(_) | TypeKind::Bitstruct(_)
             )
         {
-            return false;
+            return None;
         }
         // Strict C3 numeric widening (`may_convert_int_float`).
         if (self.types.is_int(uf) || self.types.is_float(uf))
             && (self.types.is_int(ut) || self.types.is_float(ut))
         {
-            return super::validate_casts::may_convert_int_float(&self.types, uf, ut);
-        }
-        if let (
-            TypeKind::FnPtr {
-                ret: r1,
-                params: p1,
-                variadic: v1,
-            },
-            TypeKind::FnPtr {
-                ret: r2,
-                params: p2,
-                variadic: v2,
-            },
-        ) = (&self.types.get(uf).kind, &self.types.get(ut).kind)
-            && *r1 == *r2
-            && *p1 == *p2
-            && *v1 == *v2
-        {
-            return true;
+            return (with_value
+                || super::validate_casts::may_convert_int_float(&self.types, uf, ut))
+            .then_some(Implicit::Numeric);
         }
         // Pointer conversions: `void*` <-> `T*`, `T**..*` <-> `void**..*` (matching depth),
         // `T[N]*` -> `T*`, inline subtype/substruct, or same pointee.
         if let (Some(pe_f), Some(pe_t)) = (self.types.ptr_elem(uf), self.types.ptr_elem(ut)) {
+            if let Some(offset) = self.types.inline_substruct_offset(pe_f, pe_t) {
+                return Some(Implicit::Upcast(offset));
+            }
             if pe_f == pe_t
                 || pe_f == TypeId::VOID
                 || pe_t == TypeId::VOID
                 || self.types.is_inline_distinct_subtype(pe_f, pe_t)
-                || self.types.inline_substruct_offset(pe_f, pe_t).is_some()
             {
-                return true;
+                return Some(Implicit::Cast);
             }
             {
                 let mut df = 0u32;
@@ -2466,7 +2362,7 @@ impl Analyzer {
                     lt = inner;
                 }
                 if df >= 2 && df == dt && (lf == TypeId::VOID || lt == TypeId::VOID) {
-                    return true;
+                    return Some(Implicit::Cast);
                 }
             }
             if self.types.align_of(pe_f) >= self.types.align_of(pe_t) {
@@ -2482,31 +2378,31 @@ impl Analyzer {
                     && lf == lt
                     && self.types.underlying_repr(ef) == self.types.underlying_repr(et)
                 {
-                    return true;
+                    return Some(Implicit::Cast);
                 }
             }
             let mut cur_arr = pe_f;
             while let Some((arr_elem, _)) = self.types.array_info(cur_arr) {
                 if arr_elem == pe_t || self.types.is_inline_distinct_subtype(arr_elem, pe_t) {
-                    return true;
+                    return Some(Implicit::Cast);
                 }
                 cur_arr = arr_elem;
             }
-            return false;
+            return None;
         }
-        if self.types.is_ptr(uf) && (ut == TypeId::ANY || self.types.is_interface(ut)) {
-            if ut == TypeId::ANY {
-                return true;
-            }
-            if let Some(pe) = self.types.ptr_elem(uf) {
-                return self.type_implements_interface(pe, ut).is_ok();
-            }
+        if let Some(pointee) = self.types.ptr_elem(uf)
+            && (ut == TypeId::ANY || self.types.is_interface(ut))
+            && (with_value
+                || ut == TypeId::ANY
+                || self.type_implements_interface(pointee, ut).is_ok())
+        {
+            return Some(Implicit::Object(pointee));
         }
         if self.types.is_interface(uf)
             && (ut == TypeId::ANY
                 || (self.types.is_interface(ut) && self.types.interface_inherits(uf, ut)))
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         // C3: `T[] -> void*`, `T[] -> T*`, `T[] -> T[N]*`, `void[] <-> T[]`, `any -> void*`, `Interface -> void*`.
         if let Some(se) = self.types.slice_elem(uf)
@@ -2517,17 +2413,17 @@ impl Analyzer {
                     || self.can_ptr_compat_no_align_increase(se, pe))
                     && self.types.align_of(se) >= self.types.align_of(pe)))
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         if let (Some(se_f), Some(se_t)) = (self.types.slice_elem(uf), self.types.slice_elem(ut))
             && (se_f == TypeId::VOID
                 || se_t == TypeId::VOID
                 || self.types.unwrap_inline_distinct(se_f) == se_t)
         {
-            return true;
+            return Some(Implicit::Cast);
         }
         if (uf == TypeId::ANY || self.types.is_interface(uf)) && ut == TypeId::VOID_PTR {
-            return true;
+            return Some(Implicit::Cast);
         }
         if let TypeKind::FnPtr {
             ret: r1,
@@ -2541,18 +2437,19 @@ impl Analyzer {
                 variadic: v2,
             } = &self.types.get(ut).kind
             {
-                return r1 == r2 && p1 == p2 && v1 == v2;
+                return (r1 == r2 && p1 == p2 && v1 == v2).then_some(Implicit::Cast);
             }
-            return ut == TypeId::VOID_PTR;
+            return (ut == TypeId::VOID_PTR).then_some(Implicit::Cast);
         }
         if let (TypeKind::Vector { elem: e1, len: l1 }, TypeKind::Vector { elem: e2, len: 0 }) =
             (&self.types.get(uf).kind, &self.types.get(ut).kind)
             && *l1 > 0
             && e1 == e2
         {
-            return true;
+            return Some(Implicit::Cast);
         }
-        uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. })
+        (uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. }))
+            .then_some(Implicit::Cast)
     }
 
     /// Find the nearest common `inline` distinct ancestor of `a` and `b` (C3:

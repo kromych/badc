@@ -1484,7 +1484,6 @@ impl Analyzer {
             | (Any, Any | VoidPointer)
             | (Slice, Pointer | VoidPointer | Slice | Array | Vector)
             | (Array | Vector, Array | Vector | Slice)
-            | (Bool | Integer | Float, Vector)
             | (List, Record | Bitstruct | Array | Vector | Slice)
             | (Record, Record)
             | (Enum, Integer) => Check,
@@ -1495,6 +1494,7 @@ impl Analyzer {
             | (Any, Interface)
             | (Slice | Enum, Bool)
             | (Bitstruct, Bool | Integer | Array)
+            | (Bool | Integer | Float, Vector)
             | (Array, Bitstruct) => Explicit,
             _ => Invalid,
         }

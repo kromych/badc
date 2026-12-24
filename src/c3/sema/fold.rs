@@ -1151,6 +1151,9 @@ impl Analyzer {
         ty: TypeId,
     ) -> Option<ConstVal> {
         let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+        if is_eq && let Some(equal) = self.eval_const_global_val_eq(&l, &r) {
+            return Some(ConstVal::Bool(equal == (op == BinaryOp::Eq)));
+        }
         // A pointer plus or minus a byte offset, as pointer arithmetic is checked.
         if let (ConstVal::GlobalAddr { gid, offset }, Some(Num::Int(n))) = (&l, num_of(&r))
             && matches!(op, BinaryOp::Add | BinaryOp::Sub)

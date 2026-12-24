@@ -149,7 +149,7 @@ impl Analyzer {
                 span: init_expr.span,
             }
         } else {
-            self.coerce_expr(checked, ty)
+            self.coerce_vector_operand(checked, ty)
         };
         // A constant of an optional type that is not a fault has the type of its value.
         let (coerced, ty) = match coerced {
@@ -300,7 +300,7 @@ impl Analyzer {
     ) -> TypedExpr {
         let checked = self.check_expr(init, Some(decl));
         let ty = self.inferred_init_type(decl, &checked, init, init.span);
-        self.coerce_expr(checked, ty)
+        self.coerce_vector_operand(checked, ty)
     }
 
     /// The declared type `decl` of an initializer, with the length of the
@@ -1446,42 +1446,6 @@ impl Analyzer {
                     span: vd.span,
                 };
             }
-            if let Some(dt) = declared_ty
-                && let Some((elem_ty, arr_len)) = self
-                    .types
-                    .array_info(dt)
-                    .or_else(|| self.types.vector_info(dt))
-                && let crate::c3::ast::ExprKind::InitList(elems) = &init_e.kind
-                && elems
-                    .iter()
-                    .all(|el| el.designator.is_none() && !el.is_splat)
-                && arr_len <= 65_536
-            {
-                let mut items = Vec::with_capacity(arr_len as usize);
-                let mut ok = true;
-                for el in elems {
-                    if let Some(cv) = self.eval_const_expr(&el.value) {
-                        items.push(cv);
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok
-                    && (items.len() as u64) <= arr_len
-                    && items.iter().all(|x| self.holds_form(x, elem_ty))
-                {
-                    let zero = self.ct_zero_elem(elem_ty);
-                    items.resize(arr_len as usize, zero);
-                    self.ct_var_env
-                        .insert(vd.name.clone(), ConstVal::List(items));
-                    self.ct_var_types.insert(vd.name.clone(), dt);
-                    return TypedStmt {
-                        kind: TypedStmtKind::Nop,
-                        span: vd.span,
-                    };
-                }
-            }
             if declared_ty.is_none()
                 && matches!(init_e.kind, crate::c3::ast::ExprKind::InitList(_))
                 && let Some(val) = self.eval_const_expr(init_e)
@@ -1489,27 +1453,6 @@ impl Analyzer {
                 self.ct_var_env.insert(vd.name.clone(), val);
                 self.ct_var_types.remove(&vd.name);
                 self.ct_untyped_vars.insert(vd.name.clone());
-                return TypedStmt {
-                    kind: TypedStmtKind::Nop,
-                    span: vd.span,
-                };
-            }
-            // Keep the declared representation of a list, including a
-            // bitstruct's backing integer and a slice's editable elements.
-            if let Some(ty) = declared_ty
-                && (matches!(
-                    init_e.kind,
-                    ExprKind::InitList(_) | ExprKind::BytesLit(_) | ExprKind::TypedInit { .. }
-                ) || matches!(
-                    self.types.get(self.types.unwrap_distinct(ty)).kind,
-                    TypeKind::FnPtr { .. }
-                ))
-                && let Some(val) = self.eval_const_for_type(init_e, ty)
-                && self.holds_form(&val, ty)
-            {
-                self.ct_var_env.insert(vd.name.clone(), val);
-                self.ct_var_types.insert(vd.name.clone(), ty);
-                self.ct_untyped_vars.remove(&vd.name);
                 return TypedStmt {
                     kind: TypedStmtKind::Nop,
                     span: vd.span,
@@ -1532,8 +1475,10 @@ impl Analyzer {
             ) && declared_ty.is_none()
             {
                 self.eval_const_typed(init_e)
+            } else if let Some(ty) = declared_ty {
+                self.checked_ct_initializer(init_e, ty).map(|v| (ty, v))
             } else {
-                self.checked_const(init_e, declared_ty)
+                self.checked_const(init_e, None)
             };
             self.in_const_init = in_const;
             if let Some((ty, val)) = checked

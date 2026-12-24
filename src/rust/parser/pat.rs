@@ -13,6 +13,22 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::span::Span;
 use crate::rust::token::{FragGroup, Kw, TokenKind};
 
+/// An element of a tuple or slice pattern.
+pub(super) enum PatElem {
+    Pat(Pat),
+    Rest(Option<RestBinding>),
+}
+
+/// `x @ ..`
+pub(super) struct RestBinding {
+    name: String,
+    /// `ref` or `ref mut`.
+    by_ref: Option<bool>,
+}
+
+/// The number of patterns before `..`, and its binding.
+type Rest = (usize, Option<RestBinding>);
+
 impl<'a> Parser<'a> {
     /// Parse a top-level pattern, allowing a leading `|` and `p1 | p2` OR-patterns.
     pub(crate) fn parse_pat(&mut self) -> Result<Pat, RustError> {
@@ -21,6 +37,72 @@ impl<'a> Parser<'a> {
         let res = self.parse_pat_or();
         self.leave_nesting();
         res
+    }
+
+    /// The patterns before `close` with the position of `..` among them, and whether a comma
+    /// follows one.
+    fn parse_pat_list(
+        &mut self,
+        close: &TokenKind,
+    ) -> Result<(Vec<Pat>, Option<Rest>, bool), RustError> {
+        let (mut pats, mut rest, mut has_comma) = (Vec::new(), None, false);
+        while !self.at(close) && !self.at_eof() {
+            let span = self.cur().span;
+            match self.parse_pat_elem()? {
+                PatElem::Pat(p) => pats.push(p),
+                PatElem::Rest(_) if rest.is_some() => {
+                    let msg = "`..` can only be used once per pattern";
+                    return Err(RustError::new(Phase::Parse, span, msg));
+                }
+                PatElem::Rest(b) => rest = Some((pats.len(), b)),
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            has_comma = true;
+        }
+        Ok((pats, rest, has_comma))
+    }
+
+    /// The position of `..` in a pattern that cannot bind what it stands for.
+    fn unnamed_rest(&self, rest: Option<Rest>, span: Span) -> Result<Option<usize>, RustError> {
+        match rest {
+            Some((_, Some(b))) => {
+                let msg = format!("`{} @ ..` is only allowed in a slice pattern", b.name);
+                Err(RustError::new(Phase::Parse, span, msg))
+            }
+            Some((at, None)) => Ok(Some(at)),
+            None => Ok(None),
+        }
+    }
+
+    /// A pattern, or `..` with an optional binding.
+    pub(super) fn parse_pat_elem(&mut self) -> Result<PatElem, RustError> {
+        let start = self.pos;
+        let frag = self.eat(&TokenKind::FragOpen(FragGroup::Pat));
+        let by_ref = self.eat_kw(Kw::Ref);
+        let is_mut = self.eat_kw(Kw::Mut);
+        let mut binding = None;
+        if let TokenKind::Ident(name) = &self.cur().kind
+            && self.peek(1).kind == TokenKind::At
+        {
+            let name = name.clone();
+            self.pos += 2;
+            binding = Some(RestBinding {
+                name,
+                by_ref: by_ref.then_some(is_mut),
+            });
+        }
+        let is_binding = by_ref || is_mut || binding.is_some();
+        if self.eat(&TokenKind::DotDot)
+            && !self.is_pat_range_bound_start()
+            && is_binding == binding.is_some()
+            && (!frag || self.eat(&TokenKind::FragClose(FragGroup::Pat)))
+        {
+            return Ok(PatElem::Rest(binding));
+        }
+        self.pos = start;
+        self.parse_pat().map(PatElem::Pat)
     }
 
     fn parse_pat_or(&mut self) -> Result<Pat, RustError> {
@@ -121,10 +203,8 @@ impl<'a> Parser<'a> {
                     span,
                 });
             }
-            return Ok(Pat {
-                kind: PatKind::Wildcard,
-                span: start,
-            });
+            let msg = "`..` patterns are not allowed here";
+            return Err(RustError::new(Phase::Parse, start, msg));
         }
 
         // Wildcard `_`.
@@ -287,111 +367,32 @@ impl<'a> Parser<'a> {
 
         // Tuple pattern `(a, b)` or grouped `(a | b)` or `(a, .., z)`.
         if self.eat(&TokenKind::LParen) {
-            if self.at(&TokenKind::RParen) {
-                let end = self.bump().span;
-                return Ok(Pat {
-                    kind: PatKind::Tuple {
-                        elems: Vec::new(),
-                        rest_pos: None,
-                    },
-                    span: start.merge(end),
-                });
-            }
-            if self.eat(&TokenKind::DotDot) {
-                let mut elems = Vec::new();
-                if self.eat(&TokenKind::Comma) {
-                    while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                        elems.push(self.parse_pat()?);
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                }
-                let end = self.expect(&TokenKind::RParen)?;
-                return Ok(Pat {
-                    kind: PatKind::Tuple {
-                        elems,
-                        rest_pos: Some(0),
-                    },
-                    span: start.merge(end),
-                });
-            }
-            let first = self.parse_pat()?;
-            if self.eat(&TokenKind::Comma) {
-                let mut elems = vec![first];
-                let mut rest_pos = None;
-                while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    if self.eat(&TokenKind::DotDot) {
-                        if rest_pos.is_none() {
-                            rest_pos = Some(elems.len() as u32);
-                        }
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                        continue;
-                    }
-                    elems.push(self.parse_pat()?);
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
-                    }
-                }
-                let end = self.expect(&TokenKind::RParen)?;
-                return Ok(Pat {
-                    kind: PatKind::Tuple { elems, rest_pos },
-                    span: start.merge(end),
-                });
-            }
+            let (mut elems, rest, has_comma) = self.parse_pat_list(&TokenKind::RParen)?;
             let end = self.expect(&TokenKind::RParen)?;
-            return Ok(Pat {
-                kind: first.kind,
-                span: start.merge(end),
-            });
+            let span = start.merge(end);
+            let rest_pos = self.unnamed_rest(rest, span)?.map(|r| r as u32);
+            if elems.len() == 1 && !has_comma && rest_pos.is_none() {
+                let kind = elems.remove(0).kind;
+                return Ok(Pat { kind, span });
+            }
+            let kind = PatKind::Tuple { elems, rest_pos };
+            return Ok(Pat { kind, span });
         }
 
         // Slice / array pattern `[a, rest @ .., b]`.
         if self.eat(&TokenKind::LBracket) {
-            let mut prefix = Vec::new();
-            let mut rest: Option<Option<String>> = None;
-            let mut suffix = Vec::new();
-            while !self.at(&TokenKind::RBracket) && !self.at_eof() {
-                if self.eat(&TokenKind::DotDot) {
-                    rest = Some(None);
-                } else {
-                    let mut off = 0usize;
-                    if self.peek(off).kind == TokenKind::Kw(Kw::Ref) {
-                        off += 1;
-                    }
-                    if self.peek(off).kind == TokenKind::Kw(Kw::Mut) {
-                        off += 1;
-                    }
-                    if matches!(self.peek(off).kind, TokenKind::Ident(_))
-                        && self.peek(off + 1).kind == TokenKind::At
-                        && self.peek(off + 2).kind == TokenKind::DotDot
-                    {
-                        let _ = self.eat_kw(Kw::Ref);
-                        let _ = self.eat_kw(Kw::Mut);
-                        let (bname, _) = self.expect_ident()?;
-                        self.bump(); // `@`
-                        self.bump(); // `..`
-                        rest = Some(Some(bname));
-                    } else {
-                        let p = self.parse_pat()?;
-                        if rest.is_some() {
-                            suffix.push(p);
-                        } else {
-                            prefix.push(p);
-                        }
-                    }
-                }
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
+            let (mut prefix, rest, _) = self.parse_pat_list(&TokenKind::RBracket)?;
             let end = self.expect(&TokenKind::RBracket)?;
+            let (suffix, rest, rest_ref) = match rest {
+                Some((at, Some(b))) => (prefix.split_off(at), Some(Some(b.name)), b.by_ref),
+                Some((at, None)) => (prefix.split_off(at), Some(None), None),
+                None => (Vec::new(), None, None),
+            };
             return Ok(Pat {
                 kind: PatKind::Slice(Box::new(SlicePat {
                     prefix,
                     rest,
+                    rest_ref,
                     suffix,
                 })),
                 span: start.merge(end),
@@ -567,24 +568,9 @@ impl<'a> Parser<'a> {
 
             // Tuple struct / tuple variant pattern: `Some(x)`, `Pair(a, .., z)`.
             if self.eat(&TokenKind::LParen) {
-                let mut elems = Vec::new();
-                let mut rest_pos = None;
-                while !self.at(&TokenKind::RParen) && !self.at_eof() {
-                    if self.eat(&TokenKind::DotDot) {
-                        if rest_pos.is_none() {
-                            rest_pos = Some(elems.len());
-                        }
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                        continue;
-                    }
-                    elems.push(self.parse_pat()?);
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
-                    }
-                }
+                let (elems, rest, _) = self.parse_pat_list(&TokenKind::RParen)?;
                 let end = self.expect(&TokenKind::RParen)?;
+                let rest_pos = self.unnamed_rest(rest, pspan.merge(end))?;
                 return Ok(Pat {
                     kind: PatKind::TupleStruct(Box::new(TupleStructPat {
                         path: segs,

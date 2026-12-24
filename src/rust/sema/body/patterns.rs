@@ -815,6 +815,7 @@ impl<'a> BodyChecker<'a> {
                     prefix,
                     rest,
                     suffix,
+                    ..
                 } = __sl.as_ref();
                 if let TypeKind::Array { elem, len } = self.sema.types.get(ty).clone() {
                     if rest.is_none() {

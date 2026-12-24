@@ -300,7 +300,8 @@ impl Sema {
         {
             return None;
         }
-        let cv = self.eval_hir_const(expr)?;
+        // A call outside of a constant runs at run time.
+        let cv = self.eval_hir(expr, !crate::rust::next())?;
         let sz = self.types.size_of(expr.ty) as usize;
         let mut bytes = vec![0u8; sz.max(1)];
         let mut relocs = Vec::new();
@@ -325,7 +326,13 @@ impl Sema {
         Some(gid)
     }
 
+    /// The value of a constant expression.
     pub(crate) fn eval_hir_const(&mut self, e: &HirExpr) -> Option<ConstVal> {
+        self.eval_hir(e, true)
+    }
+
+    /// The value of `e` if it is known; calls are evaluated if `calls`.
+    fn eval_hir(&mut self, e: &HirExpr, calls: bool) -> Option<ConstVal> {
         match &e.kind {
             HirExprKind::Unit => Some(ConstVal::Unit),
             HirExprKind::BoolLit(b) => Some(ConstVal::Bool(*b)),
@@ -346,15 +353,15 @@ impl Sema {
                 offset,
                 ..
             } => match &base.kind {
-                HirExprKind::TupleInit(elems) => {
-                    elems.get(*field_idx).and_then(|el| self.eval_hir_const(el))
-                }
+                HirExprKind::TupleInit(elems) => elems
+                    .get(*field_idx)
+                    .and_then(|el| self.eval_hir(el, calls)),
                 HirExprKind::StructInit { fields } => fields
                     .iter()
                     .find(|(idx, _)| idx == field_idx)
-                    .and_then(|(_, fe)| self.eval_hir_const(fe)),
+                    .and_then(|(_, fe)| self.eval_hir(fe, calls)),
                 _ => {
-                    let bv = self.eval_hir_const(base)?;
+                    let bv = self.eval_hir(base, calls)?;
                     let ConstVal::Aggregate { bytes, relocs } = bv else {
                         return None;
                     };
@@ -376,7 +383,7 @@ impl Sema {
                 }
             },
             HirExprKind::UnionField { base, .. } => {
-                let bv = self.eval_hir_const(base)?;
+                let bv = self.eval_hir(base, calls)?;
                 let ConstVal::Aggregate { bytes, relocs } = bv else {
                     return None;
                 };
@@ -396,7 +403,7 @@ impl Sema {
                 ))
             }
             HirExprKind::Index { base, index } => {
-                let ConstVal::Int(idx) = self.eval_hir_const(index)? else {
+                let ConstVal::Int(idx) = self.eval_hir(index, calls)? else {
                     return None;
                 };
                 if idx < 0 {
@@ -405,10 +412,10 @@ impl Sema {
                 match &base.kind {
                     HirExprKind::ArrayInit(elems) => elems
                         .get(idx as usize)
-                        .and_then(|el| self.eval_hir_const(el)),
+                        .and_then(|el| self.eval_hir(el, calls)),
                     HirExprKind::ArrayRepeat { value, len } => {
                         if (idx as u64) < *len {
-                            self.eval_hir_const(value)
+                            self.eval_hir(value, calls)
                         } else {
                             None
                         }
@@ -420,7 +427,7 @@ impl Sema {
                         if (idx as u64) >= len {
                             return None;
                         }
-                        let ConstVal::Aggregate { bytes, relocs } = self.eval_hir_const(base)?
+                        let ConstVal::Aggregate { bytes, relocs } = self.eval_hir(base, calls)?
                         else {
                             return None;
                         };
@@ -449,7 +456,7 @@ impl Sema {
                 let mut bytes = vec![0u8; tt.size as usize];
                 let mut relocs = Vec::new();
                 for (i, el) in elems.iter().enumerate() {
-                    let cv = self.eval_hir_const(el)?;
+                    let cv = self.eval_hir(el, calls)?;
                     let off = tt.offsets[i] as usize;
                     let esz = self.types.size_of(el.ty) as usize;
                     if off + esz <= bytes.len() {
@@ -473,7 +480,7 @@ impl Sema {
                 let mut bytes = vec![0u8; total];
                 let mut relocs = Vec::new();
                 for (i, el) in elems.iter().enumerate() {
-                    let cv = self.eval_hir_const(el)?;
+                    let cv = self.eval_hir(el, calls)?;
                     let off = i * esz;
                     if off + esz <= bytes.len() {
                         cv.encode(
@@ -491,7 +498,7 @@ impl Sema {
                 let TypeKind::Array { elem, .. } = self.types.get(e.ty).clone() else {
                     return None;
                 };
-                let cv = self.eval_hir_const(value)?;
+                let cv = self.eval_hir(value, calls)?;
                 let esz = self.types.size_of(elem) as usize;
                 let total = self.types.size_of(e.ty) as usize;
                 if esz == 0 {
@@ -526,7 +533,7 @@ impl Sema {
                 let mut bytes = vec![0u8; st.size as usize];
                 let mut relocs = Vec::new();
                 for (fidx, fe) in fields {
-                    let cv = self.eval_hir_const(fe)?;
+                    let cv = self.eval_hir(fe, calls)?;
                     let fi = st.fields.get(*fidx)?;
                     let off = fi.offset as usize;
                     let fsz = self.types.size_of(fi.ty) as usize;
@@ -584,7 +591,7 @@ impl Sema {
                     }
                 }
                 for (fidx, fe) in fields {
-                    let cv = self.eval_hir_const(fe)?;
+                    let cv = self.eval_hir(fe, calls)?;
                     let fi = v.fields.get(*fidx)?;
                     let off = (et.payload_offset + fi.offset) as usize;
                     let fsz = self.types.size_of(fi.ty) as usize;
@@ -613,7 +620,7 @@ impl Sema {
                 {
                     return None;
                 }
-                let cv = self.eval_hir_const(inner)?;
+                let cv = self.eval_hir(inner, calls)?;
                 let isz = self.types.size_of(inner.ty) as usize;
                 let align = self.types.align_of(inner.ty).max(1) as usize;
                 let mut sub_bytes = vec![0u8; isz.max(1)];
@@ -638,7 +645,7 @@ impl Sema {
                 })
             }
             HirExprKind::ArrayToSlice { array_ptr, len } => {
-                let ptr_cv = self.eval_hir_const(array_ptr)?;
+                let ptr_cv = self.eval_hir(array_ptr, calls)?;
                 let mut bytes = vec![0u8; 16];
                 let mut relocs = Vec::new();
                 ptr_cv.encode(&self.types, array_ptr.ty, 0, &mut bytes[..8], &mut relocs);
@@ -646,8 +653,8 @@ impl Sema {
                 Some(ConstVal::Aggregate { bytes, relocs })
             }
             HirExprKind::MakeSlice { ptr, len } => {
-                let ptr_cv = self.eval_hir_const(ptr)?;
-                let ConstVal::Int(n) = self.eval_hir_const(len)? else {
+                let ptr_cv = self.eval_hir(ptr, calls)?;
+                let ConstVal::Int(n) = self.eval_hir(len, calls)? else {
                     return None;
                 };
                 let mut bytes = vec![0u8; 16];
@@ -657,7 +664,7 @@ impl Sema {
                 Some(ConstVal::Aggregate { bytes, relocs })
             }
             HirExprKind::UnsizeToDyn { expr, vtable } => {
-                let ptr_cv = self.eval_hir_const(expr)?;
+                let ptr_cv = self.eval_hir(expr, calls)?;
                 let mut bytes = vec![0u8; 16];
                 let mut relocs = Vec::new();
                 ptr_cv.encode(&self.types, expr.ty, 0, &mut bytes[..8], &mut relocs);
@@ -668,7 +675,7 @@ impl Sema {
                 Some(ConstVal::Aggregate { bytes, relocs })
             }
             HirExprKind::Transmute(inner) => {
-                let iv = self.eval_hir_const(inner)?;
+                let iv = self.eval_hir(inner, calls)?;
                 let isz = self.types.size_of(inner.ty) as usize;
                 let osz = self.types.size_of(e.ty) as usize;
                 if isz != osz {
@@ -692,7 +699,7 @@ impl Sema {
                 op: UnaryOp::Deref,
                 expr: inner,
             } => {
-                let ConstVal::Aggregate { relocs, .. } = self.eval_hir_const(inner)? else {
+                let ConstVal::Aggregate { relocs, .. } = self.eval_hir(inner, calls)? else {
                     return None;
                 };
                 if relocs.len() != 1 {
@@ -741,12 +748,12 @@ impl Sema {
                 Some(ConstVal::Int(self.types.align_of(*tid) as i128))
             }
             HirExprKind::CallDirect { callee, args } => {
-                if !self.const_fns.contains_key(callee) {
+                if !calls || !self.const_fns.contains_key(callee) {
                     return None;
                 }
                 let mut arg_vals = Vec::with_capacity(args.len());
                 for a in args {
-                    arg_vals.push((self.eval_hir_const(a)?, a.ty));
+                    arg_vals.push((self.eval_hir(a, calls)?, a.ty));
                 }
                 let prev_touched = self.const_eval_touched_async;
                 self.const_eval_touched_async = false;
@@ -762,7 +769,7 @@ impl Sema {
                 let TypeKind::Union(ut) = self.types.get(e.ty).clone() else {
                     return None;
                 };
-                let cv = self.eval_hir_const(value)?;
+                let cv = self.eval_hir(value, calls)?;
                 let fi = ut.fields.get(*field_idx)?;
                 let mut bytes = vec![0u8; ut.size as usize];
                 let mut relocs = Vec::new();
@@ -777,7 +784,7 @@ impl Sema {
                     return None;
                 }
                 match &block.tail {
-                    Some(t) => self.eval_hir_const(t),
+                    Some(t) => self.eval_hir(t, calls),
                     None => Some(ConstVal::Unit),
                 }
             }
@@ -785,24 +792,24 @@ impl Sema {
                 cond,
                 then_blk,
                 else_expr,
-            } => match self.eval_hir_const(cond)? {
+            } => match self.eval_hir(cond, calls)? {
                 ConstVal::Bool(true) => {
                     if !then_blk.stmts.is_empty() {
                         return None;
                     }
                     match &then_blk.tail {
-                        Some(t) => self.eval_hir_const(t),
+                        Some(t) => self.eval_hir(t, calls),
                         None => Some(ConstVal::Unit),
                     }
                 }
                 ConstVal::Bool(false) => match else_expr {
-                    Some(ee) => self.eval_hir_const(ee),
+                    Some(ee) => self.eval_hir(ee, calls),
                     None => Some(ConstVal::Unit),
                 },
                 _ => None,
             },
             HirExprKind::Binary { op, lhs, rhs } => {
-                let lv = self.eval_hir_const(lhs)?;
+                let lv = self.eval_hir(lhs, calls)?;
                 match (*op, &lv) {
                     (BinOpKind::LogAnd, ConstVal::Bool(false)) => {
                         return Some(ConstVal::Bool(false));
@@ -810,7 +817,7 @@ impl Sema {
                     (BinOpKind::LogOr, ConstVal::Bool(true)) => return Some(ConstVal::Bool(true)),
                     _ => {}
                 }
-                let rv = self.eval_hir_const(rhs)?;
+                let rv = self.eval_hir(rhs, calls)?;
                 match (lv, rv) {
                     (ConstVal::Int(a), ConstVal::Int(b)) => {
                         let signed = self.types.is_signed_int(lhs.ty);
@@ -847,23 +854,9 @@ impl Sema {
                 }
             }
             HirExprKind::Cast { expr: inner } => {
-                let iv = self.eval_hir_const(inner)?;
-                if self.types.is_int(e.ty) {
-                    let raw = match iv {
-                        ConstVal::Int(v) => v,
-                        ConstVal::Bool(b) => i128::from(b),
-                        ConstVal::Char(c) => i128::from(c),
-                        ConstVal::Float(f) => f as i128,
-                        _ => return None,
-                    };
-                    return Some(ConstVal::Int(const_eval::mask_int(&self.types, e.ty, raw)));
-                }
-                if self.types.is_float(e.ty) {
-                    return match iv {
-                        ConstVal::Int(v) => Some(ConstVal::Float(v as f64)),
-                        ConstVal::Float(f) => Some(ConstVal::Float(f)),
-                        _ => None,
-                    };
+                let iv = self.eval_hir(inner, calls)?;
+                if let Some(v) = const_eval::cast_scalar(&self.types, &iv, inner.ty, e.ty) {
+                    return Some(v);
                 }
                 if matches!(
                     self.types.get(e.ty),
@@ -882,7 +875,7 @@ impl Sema {
             HirExprKind::Unary {
                 op: UnaryOp::Neg,
                 expr: inner,
-            } => match self.eval_hir_const(inner)? {
+            } => match self.eval_hir(inner, calls)? {
                 ConstVal::Int(v) => Some(ConstVal::Int(const_eval::mask_int(
                     &self.types,
                     e.ty,
@@ -894,7 +887,7 @@ impl Sema {
             HirExprKind::Unary {
                 op: UnaryOp::Not,
                 expr: inner,
-            } => match self.eval_hir_const(inner)? {
+            } => match self.eval_hir(inner, calls)? {
                 ConstVal::Bool(b) => Some(ConstVal::Bool(!b)),
                 ConstVal::Int(v) => {
                     Some(ConstVal::Int(const_eval::mask_int(&self.types, e.ty, !v)))

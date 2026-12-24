@@ -713,7 +713,7 @@ impl<'a> BodyChecker<'a> {
                                 self.scan_expr_captures(in_expr, bound, out, indices, field_modes);
                             }
                         }
-                        AsmOperandKind::Sym { .. } => {}
+                        AsmOperandKind::Sym(_) => {}
                         AsmOperandKind::Label(blk) => {
                             let mut inner_bound = bound.clone();
                             self.scan_block_captures(
@@ -924,6 +924,7 @@ impl<'a> BodyChecker<'a> {
                     prefix,
                     rest,
                     suffix,
+                    ..
                 } = __sl.as_ref();
                 if let TypeKind::Array { elem, .. } | TypeKind::Slice(elem) =
                     *self.sema.types.get(ty)
@@ -964,6 +965,7 @@ pub(super) fn pat_moves_value(pat: &Pat) -> bool {
                 prefix,
                 rest,
                 suffix,
+                ..
             } = __sl.as_ref();
             prefix.iter().any(pat_moves_value)
                 || rest.as_ref().is_some_and(|r| r.is_some())
@@ -1040,6 +1042,7 @@ pub(crate) fn collect_pat_bindings(pat: &Pat, out: &mut BTreeSet<String>) {
                 prefix,
                 rest,
                 suffix,
+                ..
             } = __sl.as_ref();
             for p in prefix {
                 collect_pat_bindings(p, out);

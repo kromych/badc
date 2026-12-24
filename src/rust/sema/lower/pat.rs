@@ -2,8 +2,31 @@
 
 use super::super::const_eval::ConstVal;
 use super::super::typeck::capture::{binds_mut, positions};
-use super::place::Outer;
+use super::place::{Outer, as_value};
 use super::*;
+
+/// The pattern of the first and the last elements of an array of `len` elements or of a slice.
+pub(super) fn sequence(
+    len: Option<usize>,
+    prefix: Vec<HirPat>,
+    suffix: Vec<HirPat>,
+    has_rest: bool,
+    rest_binding: Option<LocalId>,
+) -> HirPatKind {
+    if let (Some(len), None) = (len, rest_binding) {
+        let first = len - suffix.len();
+        let suffix = suffix.into_iter().enumerate();
+        let suffix = suffix.map(|(i, p)| (first + i, p));
+        let elems = prefix.into_iter().enumerate().chain(suffix).collect();
+        return HirPatKind::Array { elems };
+    }
+    HirPatKind::Slice(Box::new(HirSlicePat {
+        prefix,
+        has_rest,
+        rest_binding,
+        suffix,
+    }))
+}
 
 /// What `let`, `match`, and the like take apart.
 pub(super) struct Scrutinee {
@@ -39,7 +62,7 @@ impl Lowerer<'_> {
         let to = to.unwrap_or(from);
         let is_reborrow = self.types.reborrows.contains_key(&expr_key(e));
         if from != to || is_reborrow || !self.is_place(e) {
-            let place = self.expr_to(e, to)?;
+            let place = as_value(self.expr_to(e, to)?);
             return Ok(Scrutinee { place, parts: None });
         }
         let (mut ty, mut through) = (from, None);
@@ -410,6 +433,15 @@ impl Lowerer<'_> {
         Ok(pat(kind, ty, span))
     }
 
+    /// The type of the elements of an array or a slice, and the length of an array.
+    pub(super) fn elem_and_len(&self, ty: TypeId, span: Span) -> Res<(TypeId, Option<usize>)> {
+        match self.sema.types.get(ty) {
+            TypeKind::Array { elem, len } => Ok((*elem, Some(*len as usize))),
+            TypeKind::Slice(elem) => Ok((*elem, None)),
+            _ => self.err(span, "the value is not an array or a slice"),
+        }
+    }
+
     fn slice_pat(
         &mut self,
         key: Key,
@@ -418,11 +450,7 @@ impl Lowerer<'_> {
         mode: Option<bool>,
         span: Span,
     ) -> Res<HirPatKind> {
-        let (elem, len) = match self.sema.types.get(ty) {
-            TypeKind::Array { elem, len } => (*elem, Some(*len as usize)),
-            TypeKind::Slice(elem) => (*elem, None),
-            _ => return self.err(span, "the value is not an array or a slice"),
-        };
+        let (elem, len) = self.elem_and_len(ty, span)?;
         let mut all = |ps: &[Pat]| -> Res<Vec<HirPat>> {
             ps.iter().map(|p| self.pat(p, elem, mode)).collect()
         };
@@ -431,18 +459,8 @@ impl Lowerer<'_> {
             Some(var) => Some(self.declare(var, false)?),
             None => None,
         };
-        if let (Some(len), None) = (len, rest_binding) {
-            let first = len - suffix.len();
-            let suffix = suffix.into_iter().enumerate().map(|(i, p)| (first + i, p));
-            let elems = prefix.into_iter().enumerate().chain(suffix).collect();
-            return Ok(HirPatKind::Array { elems });
-        }
-        Ok(HirPatKind::Slice(Box::new(HirSlicePat {
-            prefix,
-            has_rest: s.rest.is_some(),
-            rest_binding,
-            suffix,
-        })))
+        let has_rest = s.rest.is_some();
+        Ok(sequence(len, prefix, suffix, has_rest, rest_binding))
     }
 
     fn range_pat(

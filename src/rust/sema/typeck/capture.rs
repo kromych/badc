@@ -530,7 +530,7 @@ impl Uses<'_, '_> {
                     self.pat(p, place.clone().cut().step(Step::Deref, elem), mode)?;
                 }
                 if let Some(Some(_)) = &s.rest {
-                    match mode {
+                    match s.rest_ref.or(mode) {
                         Some(m) => {
                             self.record(Some(place), if m { Mode::Mut } else { Mode::Ref });
                         }
@@ -818,7 +818,7 @@ impl Uses<'_, '_> {
                     self.borrow(out_expr.as_ref().unwrap_or(in_expr), true)?;
                 }
                 AsmOperandKind::Label(b) => self.block(b)?,
-                AsmOperandKind::Const(_) | AsmOperandKind::Sym { .. } => {}
+                AsmOperandKind::Const(_) | AsmOperandKind::Sym(_) => {}
             }
         }
         Ok(())

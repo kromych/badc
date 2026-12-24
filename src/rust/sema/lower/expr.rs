@@ -3,6 +3,7 @@
 use super::super::typeck::body::Value;
 use super::super::typeck::expr::{is_rest, takes_apart};
 use super::super::typeck::ty::{Arg, Const, TyKind};
+use super::pat::sequence;
 use super::*;
 
 impl Lowerer<'_> {
@@ -215,9 +216,8 @@ impl Lowerer<'_> {
                 HirExprKind::IntLit(i128::from(self.sema.offset_of(of, fields, span)?))
             }
             ExprKind::Index { .. } => return self.err(span, "an index is a place"),
-            ExprKind::InlineAsm(_) | ExprKind::NakedAsm(_) => {
-                return self.err(span, "inline assembly is not lowered yet");
-            }
+            ExprKind::InlineAsm(a) => return self.inline_asm(a, span),
+            ExprKind::NakedAsm(a) => HirExprKind::NakedAsm(Box::new(self.naked_asm(a, span)?)),
             // TODO: the macro expands to a call that formats the message.
             ExprKind::Panic(p) => {
                 let text = p.fmt.as_deref().unwrap_or("explicit panic");
@@ -599,24 +599,31 @@ impl Lowerer<'_> {
             out.push((lhs, local(id, ty, span)));
             return Ok(binding(id, false, ty, span));
         }
+        let variant = match &lhs.kind {
+            ExprKind::Call { .. } | ExprKind::StructLit(_) => {
+                self.variant(expr_key(lhs), span)? as usize
+            }
+            _ => 0,
+        };
         let fields: Vec<(usize, &'e Expr)> = match &lhs.kind {
             ExprKind::Tuple(es) | ExprKind::Call { args: es, .. } => {
-                assigned(es, self.field_tys(ty, 0).len())
+                assigned(es, self.field_tys(ty, variant).len())
             }
             ExprKind::Array(es) => {
-                let TypeKind::Array { elem, len } = *self.sema.types.get(ty) else {
-                    return self.err(span, "the value is not an array");
-                };
+                let (elem, len) = self.elem_and_len(ty, span)?;
+                let rest = es.iter().position(is_rest);
                 let mut elems = Vec::with_capacity(es.len());
-                for (i, x) in assigned(es, len as usize) {
-                    elems.push((i, self.targets(x, elem, out)?));
+                for x in es.iter().filter(|e| !is_rest(e)) {
+                    elems.push(self.targets(x, elem, out)?);
                 }
-                return Ok(pat(HirPatKind::Array { elems }, ty, span));
+                let suffix = elems.split_off(rest.unwrap_or(elems.len()));
+                let kind = sequence(len, elems, suffix, rest.is_some(), None);
+                return Ok(pat(kind, ty, span));
             }
             ExprKind::StructLit(s) => {
                 let mut fields = Vec::with_capacity(s.fields.len());
                 for (name, x) in &s.fields {
-                    match self.sema.field_named(ty, 0, name) {
+                    match self.sema.field_named(ty, variant, name) {
                         Some(i) => fields.push((i, x)),
                         None => return self.err(span, alloc::format!("no field `{name}`")),
                     }
@@ -625,7 +632,7 @@ impl Lowerer<'_> {
             }
             _ => return Ok(pat(HirPatKind::Wildcard, ty, span)),
         };
-        let tys = self.field_tys(ty, 0);
+        let tys = self.field_tys(ty, variant);
         let mut parts = Vec::with_capacity(fields.len());
         for (i, x) in fields {
             parts.push((i, self.targets(x, tys[i], out)?));
@@ -633,8 +640,8 @@ impl Lowerer<'_> {
         let kind = match self.sema.types.get(ty) {
             TypeKind::Tuple(_) => HirPatKind::Tuple { elems: parts },
             TypeKind::Enum(e) => HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
-                variant_idx: 0,
-                discriminant: e.variants[0].discriminant,
+                variant_idx: variant,
+                discriminant: e.variants[variant].discriminant,
                 fields: parts,
             })),
             _ => HirPatKind::Struct { fields: parts },

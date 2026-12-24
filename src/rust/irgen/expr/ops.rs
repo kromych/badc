@@ -1051,25 +1051,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if src_128 && dst_fp {
             let a = self.materialize_addr(v, src_ty);
             let (lo, hi) = load_i128(&mut self.b, a);
-            let two64 = self.f64_const(18446744073709551616.0_f64);
+            let to_f32 = target == TY_F32;
             let f64_res = if self.types().is_signed_int(src_ty) {
                 let is_neg = self.b.binop_imm(BinOp::Lt, hi, 0);
                 let (nlo, nhi) = neg128(&mut self.b, lo, hi);
                 let alo = choose_i64(&mut self.b, is_neg, nlo, lo);
                 let ahi = choose_i64(&mut self.b, is_neg, nhi, hi);
-                let f_hi = self.b.fp_cast(FpCastKind::UIntToFp, ahi);
-                let f_lo = self.b.fp_cast(FpCastKind::UIntToFp, alo);
-                let hi_scaled = self.b.binop(BinOp::Fmul, f_hi, two64);
-                let mag = self.b.binop(BinOp::Fadd, hi_scaled, f_lo);
+                let mag = self.u128_to_float(alo, ahi, to_f32);
                 let neg_mag = self.b.fneg(mag);
                 self.choose_f64(is_neg, neg_mag, mag)
             } else {
-                let f_hi = self.b.fp_cast(FpCastKind::UIntToFp, hi);
-                let f_lo = self.b.fp_cast(FpCastKind::UIntToFp, lo);
-                let hi_scaled = self.b.binop(BinOp::Fmul, f_hi, two64);
-                self.b.binop(BinOp::Fadd, hi_scaled, f_lo)
+                self.u128_to_float(lo, hi, to_f32)
             };
-            let out = if target == TY_F32 {
+            let out = if to_f32 {
                 self.b.fp_narrow_to_f32(f64_res)
             } else {
                 f64_res
@@ -1090,8 +1084,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let abs_f = if signed {
                 self.choose_f64(is_neg, neg_f, f)
             } else {
-                self.choose_f64(is_neg, zero_f, f)
+                f
             };
+            // Zero for NaN, and for a negative value of an unsigned type.
+            let is_positive = self.b.binop(BinOp::FgtQuiet, abs_f, zero_f);
+            let abs_f = self.choose_f64(is_positive, abs_f, zero_f);
             let two64 = self.f64_const(18446744073709551616.0_f64);
             let inv_two64 = self.f64_const(1.0_f64 / 18446744073709551616.0_f64);
             let sat_lim = if signed {
@@ -1188,13 +1185,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             } else {
                 s
             };
-            let kind = if self.types().is_signed_int(target) {
-                FpCastKind::FpToInt
-            } else {
-                FpCastKind::UFpToInt
-            };
-            let iv = self.b.fp_cast(kind, f64_v);
-            return IrVal::Scalar(self.normalize_int(iv, target));
+            let kind = self.types().int_kind(target).unwrap_or(IntKind::I64);
+            return IrVal::Scalar(self.float_to_int(f64_v, kind));
         }
         if !src_fp && dst_fp {
             let kind = if self.types().is_signed_int(src_ty) {
@@ -1588,21 +1580,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             IrVal::Void
         }
     }
-}
-
-pub(crate) fn is_place_expr(expr: &HirExpr) -> bool {
-    matches!(
-        expr.kind,
-        HirExprKind::Local(_)
-            | HirExprKind::Global(_)
-            | HirExprKind::Unary {
-                op: UnaryOp::Deref,
-                ..
-            }
-            | HirExprKind::Field { .. }
-            | HirExprKind::UnionField { .. }
-            | HirExprKind::Index { .. }
-    )
 }
 
 pub(super) fn const_bool_expr(expr: &HirExpr) -> Option<bool> {

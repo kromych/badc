@@ -171,7 +171,10 @@ impl Checker<'_> {
                                 self.cx.infer.unify_const(len, n);
                                 n
                             }
-                            _ => return self.err("the length of the array must be known"),
+                            _ => {
+                                let msg = "cannot pattern-match on an array without a fixed length";
+                                return self.err(msg);
+                            }
                         };
                         (t, self.sema.tys.mk(TyKind::Array(t, rest)))
                     }
@@ -184,7 +187,7 @@ impl Checker<'_> {
                     self.pat(q, elem, mode, out)?;
                 }
                 if let Some(Some(name)) = &p.rest {
-                    let bound = match mode {
+                    let bound = match p.rest_ref.or(mode) {
                         Some(m) => self.sema.tys.reference(m, rest),
                         None => rest,
                     };
@@ -421,14 +424,7 @@ impl Checker<'_> {
 
     /// The type `core::<module>::<name>`.
     pub(super) fn core_adt(&mut self, module: &str, name: &str) -> Res<AdtId> {
-        let found = self.sema.core_mod_id.and_then(|c| {
-            let m = *self.sema.modules[c].submodules.get(module)?;
-            let m = &self.sema.modules[m];
-            let plain: Option<TypeId> = m.types.get(name).copied();
-            let generic = m.generic_types.get(name).copied();
-            generic.map(AdtId::Generic).or(plain.map(AdtId::Plain))
-        });
-        match found {
+        match self.sema.core_adt(module, name) {
             Some(id) => Ok(id),
             None => self.err(alloc::format!("cannot find `core::{module}::{name}`")),
         }
@@ -436,6 +432,14 @@ impl Checker<'_> {
 }
 
 impl super::super::Sema {
+    /// The type `core::<module>::<name>`.
+    pub(crate) fn core_adt(&self, module: &str, name: &str) -> Option<AdtId> {
+        let m = &self.modules[self.core_module(module)?];
+        let plain: Option<TypeId> = m.types.get(name).copied();
+        let generic = m.generic_types.get(name).copied();
+        generic.map(AdtId::Generic).or(plain.map(AdtId::Plain))
+    }
+
     /// Whether `name` is a value in the module `m`, one that encloses it, or the prelude.
     fn names_value(&self, m: usize, name: &str) -> bool {
         let mut cur = Some(m);

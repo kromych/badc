@@ -1525,6 +1525,7 @@ pub mod cell {
         value: UnsafeCell<T>,
     }
 
+    #[non_exhaustive]
     #[derive(Debug)]
     pub struct BorrowError {}
     impl crate::fmt::Display for BorrowError {
@@ -1534,6 +1535,7 @@ pub mod cell {
     }
     impl crate::error::Error for BorrowError {}
 
+    #[non_exhaustive]
     #[derive(Debug)]
     pub struct BorrowMutError {}
     impl crate::fmt::Display for BorrowMutError {

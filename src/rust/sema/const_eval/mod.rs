@@ -508,6 +508,45 @@ pub(super) fn coerce_const_val(
     }
 }
 
+/// The scalar `cv` of the type `from` cast with `as` to the scalar type `to`.
+pub(crate) fn cast_scalar(
+    types: &TypeTable,
+    cv: &ConstVal,
+    from: TypeId,
+    to: TypeId,
+) -> Option<ConstVal> {
+    let int = match cv {
+        ConstVal::Int(v) => Some(*v),
+        ConstVal::Bool(b) => Some(i128::from(*b)),
+        ConstVal::Char(c) => Some(i128::from(*c)),
+        _ => None,
+    };
+    Some(match (types.get(to), int, cv) {
+        (TypeKind::Int(_), Some(v), _) => ConstVal::Int(mask_int(types, to, v)),
+        (TypeKind::Char, Some(v), _) => ConstVal::Char(v as u32),
+        (TypeKind::Ptr { .. }, Some(v), _) => ConstVal::Int(v),
+        (TypeKind::Float(kind), Some(v), _) => {
+            let is_f32 = *kind == FloatKind::F32;
+            ConstVal::Float(match (types.is_signed_int(from), is_f32) {
+                (true, true) => f64::from(v as f32),
+                (true, false) => v as f64,
+                (false, true) => f64::from(v as u128 as f32),
+                (false, false) => v as u128 as f64,
+            })
+        }
+        (TypeKind::Int(IntKind::U128), _, ConstVal::Float(f)) => ConstVal::Int(*f as u128 as i128),
+        (TypeKind::Int(kind), _, ConstVal::Float(f)) => {
+            let (min, max) = kind.limits();
+            ConstVal::Int((*f as i128).clamp(min, max))
+        }
+        (TypeKind::Float(FloatKind::F32), _, ConstVal::Float(f)) => {
+            ConstVal::Float(f64::from(*f as f32))
+        }
+        (TypeKind::Float(_), _, ConstVal::Float(f)) => ConstVal::Float(*f),
+        _ => return None,
+    })
+}
+
 pub(crate) fn mask_int(types: &TypeTable, ty: TypeId, v: i128) -> i128 {
     let Some(k) = types.int_kind(ty) else {
         return v;

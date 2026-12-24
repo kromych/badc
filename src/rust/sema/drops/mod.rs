@@ -66,7 +66,7 @@ impl Sema {
         {
             return true;
         }
-        self.type_implements_trait(ty, drop_tid)
+        !self.declared_impls(drop_tid, ty).is_empty()
     }
 
     pub(crate) fn type_needs_drop(&mut self, ty: TypeId) -> bool {
@@ -165,12 +165,8 @@ impl Sema {
         {
             return false;
         }
-        let Some((impl_idx, _, _, _, _, _)) =
-            self.find_trait_impl_method(ty, "clone", Some(clone_tid))
-        else {
-            return false;
-        };
-        self.derived_clone_impls.contains(&impl_idx)
+        let impls = self.declared_impls(clone_tid, ty);
+        impls.iter().any(|&idx| self.trait_impls[idx].is_derived)
     }
 
     pub(crate) fn type_is_bitwise_clone(&mut self, ty: TypeId) -> bool {
@@ -322,6 +318,12 @@ impl Sema {
         {
             return Ok(Some(fid));
         }
+        if crate::rust::next() {
+            if self.declared_impls(drop_tid, ty).is_empty() {
+                return Ok(None);
+            }
+            return self.core_method_of(("ops", "Drop", "drop"), ty).map(Some);
+        }
         let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
             self.find_trait_impl_method(ty, "drop", Some(drop_tid))
         else {
@@ -382,6 +384,10 @@ impl Sema {
             return;
         }
         let mut resolve_method = |mname: &str| -> Option<FnId> {
+            if crate::rust::next() {
+                let method = ("alloc", "GlobalAlloc", mname);
+                return self.core_method_of(method, ty).ok();
+            }
             let (impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file) =
                 self.find_trait_impl_method(ty, mname, Some(ga_tid))?;
             let impl_generics = self.trait_impls[impl_idx].block.generics.clone();

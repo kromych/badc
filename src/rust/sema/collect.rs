@@ -554,7 +554,11 @@ impl Sema {
                         file,
                         decl: alloc::rc::Rc::new(tr.as_ref().clone()),
                     });
-                    self.modules[mod_id].traits.insert(tr.name.clone(), tid);
+                    let scope = &mut self.modules[mod_id];
+                    scope.traits.insert(tr.name.clone(), tid);
+                    if matches!(item.vis, Vis::Private) {
+                        scope.private_traits.insert(tr.name.clone());
+                    }
                 }
                 ItemKind::ExternCrate(__ec) => {
                     let ExternCrateDecl { name, alias } = __ec.as_ref();
@@ -981,8 +985,14 @@ impl Sema {
                             }
                             continue;
                         }
+                        if !can_see_priv && src.private_traits.contains(k) {
+                            continue;
+                        }
                         if !dst.traits.contains_key(k) {
                             dst.traits.insert(k.clone(), v);
+                            if !is_pub {
+                                dst.private_traits.insert(k.clone());
+                            }
                             *changed = true;
                         }
                     }
@@ -1108,11 +1118,18 @@ impl Sema {
                                 *changed = true;
                             }
                         }
-                        if let Some(v) = tid
-                            && dst.traits.get(bind_name) != Some(&v)
-                        {
-                            dst.traits.insert(String::from(bind_name), v);
-                            *changed = true;
+                        if let Some(v) = tid {
+                            if dst.traits.get(bind_name) != Some(&v) {
+                                dst.traits.insert(String::from(bind_name), v);
+                                if !is_pub {
+                                    dst.private_traits.insert(String::from(bind_name));
+                                } else {
+                                    dst.private_traits.remove(bind_name);
+                                }
+                                *changed = true;
+                            } else if is_pub && dst.private_traits.remove(bind_name) {
+                                *changed = true;
+                            }
                         }
                         if let Some(v) = fid
                             && dst.fns.get(bind_name) != Some(&v)
@@ -1939,6 +1956,7 @@ impl Sema {
                     trait_id,
                     resolved_target: None,
                     block: alloc::rc::Rc::new(imp.block),
+                    is_derived: false,
                 });
             } else if !imp.block.generics.is_empty() {
                 // Register generic inherent impls early so associated constants on
@@ -1953,40 +1971,19 @@ impl Sema {
                 remaining.push(imp);
             }
         }
+        self.synthesize_all_derived_impls();
         // Prioritize specialized (non-default) trait impls ahead of `default` impls.
         self.trait_impls.sort_by_key(|ti| ti.block.is_default);
         self.pending_impls = remaining;
     }
 
+    /// Registers the items of the inherent impls without parameters, the only impls that
+    /// `register_trait_impls` leaves.
     pub(super) fn resolve_impl_headers(&mut self) {
         let impls = core::mem::take(&mut self.pending_impls);
         self.pending_impl_const_fns.clear();
         self.pending_impl_const_fns_len = 0;
-        let mut added_trait_impl = false;
         for imp in impls {
-            if imp.block.is_negative {
-                continue;
-            }
-            if let Some((ref tpath, _)) = imp.block.trait_path {
-                let trait_id = self.resolve_trait_path(tpath, imp.mod_id);
-                self.trait_impls.push(TraitImplTemplate {
-                    mod_id: imp.mod_id,
-                    file: imp.file,
-                    trait_id,
-                    resolved_target: None,
-                    block: alloc::rc::Rc::new(imp.block),
-                });
-                added_trait_impl = true;
-                continue;
-            }
-            if !imp.block.generics.is_empty() {
-                self.generic_impls.push(GenericImplTemplate {
-                    mod_id: imp.mod_id,
-                    file: imp.file,
-                    block: alloc::rc::Rc::new(imp.block),
-                });
-                continue;
-            }
             let target_ty = match self.resolve_type(&imp.block.target, imp.mod_id, None) {
                 Ok(t) => t,
                 Err(e) => {
@@ -2034,9 +2031,6 @@ impl Sema {
                     }),
                 });
             }
-        }
-        if added_trait_impl {
-            self.trait_impls.sort_by_key(|ti| ti.block.is_default);
         }
     }
 

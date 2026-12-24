@@ -133,6 +133,7 @@ pub(crate) struct ModuleScope {
     pub private_submodules: HashSet<String>,
     pub private_types: HashSet<String>,
     pub private_generic_types: HashSet<String>,
+    pub private_traits: HashSet<String>,
     pub explicit_types: HashSet<String>,
     pub explicit_generic_types: HashSet<String>,
     /// The types and the variants that only glob imports provide. Other names take precedence.
@@ -491,7 +492,6 @@ pub(crate) struct Sema {
     /// The scope of the items of a block, by the scope around the block.
     pub(crate) block_mods: HashMap<(usize, BlockId), usize>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
-    pub(crate) derived_clone_impls: BTreeSet<usize>,
     pub(crate) tait_types: HashSet<TypeId>,
     /// The default values of fields by the variant that declares them, and their modules.
     pub(crate) field_defaults: HashMap<(TypeId, usize, String), (Expr, usize)>,
@@ -564,7 +564,8 @@ pub(crate) struct Sema {
     pending_impls: Vec<PendingImpl>,
     pending_impl_const_fns: HashMap<String, Vec<usize>>,
     pending_impl_const_fns_len: usize,
-    pub(crate) traits_by_method: HashMap<String, Vec<TraitId>>,
+    /// The traits that declare a function or a constant of the name.
+    pub(crate) traits_by_item: HashMap<String, Vec<TraitId>>,
     pub(crate) traits_by_assoc_type: HashMap<String, Vec<TraitId>>,
     traits_item_index_len: usize,
     mod_in_scope_traits_cache: HashMap<usize, (usize, usize, alloc::rc::Rc<HashSet<TraitId>>)>,
@@ -676,7 +677,6 @@ impl Sema {
             static_vals: BTreeMap::new(),
             block_mods: HashMap::new(),
             derived_partial_eq: BTreeSet::new(),
-            derived_clone_impls: BTreeSet::new(),
             tait_types: HashSet::new(),
             field_defaults: HashMap::new(),
             allow_tait: false,
@@ -741,7 +741,7 @@ impl Sema {
             pending_impls: Vec::new(),
             pending_impl_const_fns: HashMap::new(),
             pending_impl_const_fns_len: 0,
-            traits_by_method: HashMap::new(),
+            traits_by_item: HashMap::new(),
             traits_by_assoc_type: HashMap::new(),
             traits_item_index_len: 0,
             mod_in_scope_traits_cache: HashMap::new(),
@@ -779,7 +779,7 @@ impl Sema {
     #[inline]
     pub(crate) fn sync_trait_item_indices(&mut self) {
         if self.traits.len() < self.traits_item_index_len {
-            self.traits_by_method.clear();
+            self.traits_by_item.clear();
             self.traits_by_assoc_type.clear();
             self.traits_item_index_len = 0;
             self.mod_in_scope_traits_cache.clear();
@@ -789,20 +789,14 @@ impl Sema {
             self.traits_item_index_len += 1;
             let tid = TraitId(idx as u32);
             for it in &self.traits[idx].decl.items {
-                match it {
-                    TraitItem::Fn(f) => {
-                        let list = self.traits_by_method.entry(f.name.clone()).or_default();
-                        if !list.contains(&tid) {
-                            list.push(tid);
-                        }
-                    }
-                    TraitItem::Type { name, .. } => {
-                        let list = self.traits_by_assoc_type.entry(name.clone()).or_default();
-                        if !list.contains(&tid) {
-                            list.push(tid);
-                        }
-                    }
-                    TraitItem::Const { .. } => {}
+                let (index, name) = match it {
+                    TraitItem::Fn(f) => (&mut self.traits_by_item, &f.name),
+                    TraitItem::Const { name, .. } => (&mut self.traits_by_item, name),
+                    TraitItem::Type { name, .. } => (&mut self.traits_by_assoc_type, name),
+                };
+                let list = index.entry(name.clone()).or_default();
+                if !list.contains(&tid) {
+                    list.push(tid);
                 }
             }
         }
@@ -1431,9 +1425,8 @@ impl Sema {
         self.resolve_uses();
         self.populate_core_ids();
 
-        // Pass 1b: register trait impl templates early so associated types like
-        // `<MyFlags as PublicFlags>::Internal` can be projected during type-alias
-        // and struct-layout resolution.
+        // Pass 1b: register the trait impls, derived ones included, before any type is
+        // resolved, because types may contain projections.
         self.register_trait_impls();
 
         // Pass 1c: resolve simple type aliases before evaluating prelim consts so
@@ -1508,10 +1501,6 @@ impl Sema {
         // `Group::WIDTH = size_of::<Self>()`) before Pass 5 resolves fn signatures.
         self.resolve_consts_prelim();
         self.resolve_uses();
-
-        // Synthesize `#[derive(...)]` trait impls for derived structs/enums.
-        self.synthesize_all_derived_impls();
-        self.log_phase("derives");
 
         // Pass 5: resolve function & extern function signatures.
         self.resolve_fn_sigs();
@@ -2669,7 +2658,6 @@ impl Sema {
         self.ctor_fn_cache = HashMap::new();
         self.static_vals = BTreeMap::new();
         self.derived_partial_eq = BTreeSet::new();
-        self.derived_clone_impls = BTreeSet::new();
         self.tait_types = HashSet::new();
         self.resolved_layouts = HashSet::new();
         self.unit_struct_tys = HashSet::new();

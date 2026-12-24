@@ -367,7 +367,7 @@ impl Checker<'_> {
         };
         match item {
             AssocItem::Fn(def) => {
-                self.complete_args(def, &args, own)?;
+                self.complete_assoc(def, &args, own)?;
                 Ok(self.fn_value(def, args))
             }
             AssocItem::PlainConst(of) => {

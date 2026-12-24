@@ -2,6 +2,7 @@
 
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::hash::{Hash, Hasher};
 
 use hashbrown::HashMap;
 
@@ -12,11 +13,26 @@ use super::defs::*;
 use crate::rust::ast::*;
 use crate::rust::diag::RustError;
 
-/// The address of a body, which all instances of its function share.
-type BodyKey = usize;
+/// The body itself, which all instances of its function share, and not an equal one. The types
+/// of its expressions are found by their addresses, so it must live as long as they do.
+struct BodyKey(Rc<Block>);
+
+impl PartialEq for BodyKey {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for BodyKey {}
+
+impl Hash for BodyKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Rc::as_ptr(&self.0).hash(state);
+    }
+}
 
 fn body_key(body: &Rc<Block>) -> BodyKey {
-    Rc::as_ptr(body) as usize
+    BodyKey(Rc::clone(body))
 }
 
 #[derive(Default)]

@@ -2122,9 +2122,9 @@ impl<'a> Varargs<'a> {
         Varargs::Values(args, 0)
     }
 
-    /// The arguments a `va_list` argument `ap` holds: on the Linux targets
-    /// `va_list` is an array, passed as its address, whose first eightbyte
-    /// the interpreter keeps the cursor in; elsewhere it is the cursor.
+    /// On Linux, `ap` points to the decayed System V AMD64 array or the
+    /// AAPCS64 record copy. Both store the interpreter's cursor in the
+    /// first eightbyte. Elsewhere `ap` is the cursor.
     fn list(mem: &Memory, ap: i64) -> Result<Self, C5Error> {
         let cursor = if mem.target.is_windows()
             || mem.target == crate::badc_codegen::target::Target::MacOSAarch64

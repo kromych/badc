@@ -211,20 +211,4 @@ impl Compiler {
             Ty::Long as i64
         }
     }
-
-    /// `__builtin_va_list` adjusted as a parameter (C99 6.7.5.3p7), leaving
-    /// the array noted for a declaration in progress.
-    fn va_list_param_ty(&mut self) -> i64 {
-        let p = &mut self.pending;
-        let size = p.typedef_base_array_size;
-        let dims = core::mem::take(&mut p.typedef_base_array_dims);
-        let zero_len = p.typedef_base_zero_len;
-        let tag = self.builtin_va_list_tag();
-        self.pending.set_base_array(size, dims, zero_len);
-        if is_struct_value_ty(tag) {
-            self.ptr_level(tag)
-        } else {
-            tag
-        }
-    }
 }

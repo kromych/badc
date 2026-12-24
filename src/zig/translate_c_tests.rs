@@ -659,6 +659,13 @@ fn implicit_typedefs_are_named_where_spelled() {
            pub const u128_t = __uint128_t;\npub export var d: u128 = 0;\n",
         ],
     );
+    has(
+        &translate_for(Target::LinuxAarch64, src),
+        &[
+            "pub const __builtin_va_list = struct___va_list_1;\n",
+            "pub extern fn f(x: my_va) void;\npub extern fn g(y: __builtin_va_list) void;\n",
+        ],
+    );
     let out = translate_for(Target::MacOSAarch64, src);
     has(
         &out,

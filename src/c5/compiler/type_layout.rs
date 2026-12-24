@@ -386,21 +386,32 @@ impl Compiler {
         self.lex.tk == Token::Id && self.symbols[self.lex.curr_id_idx].name == "__builtin_va_list"
     }
 
-    /// Base type for `__builtin_va_list`, resolving to the same
-    /// per-target representation `<stdarg.h>` documents, so the two
-    /// spellings are interchangeable:
-    ///
-    ///   * System V AMD64 (Linux x86_64): the `__va_list_tag` record
-    ///     (System V AMD64 ABI 3.5.7) as an array of one element.
-    ///   * AAPCS64 (Linux aarch64): the `__va_list` record (AAPCS64
-    ///     Appendix B) as an array of one element.
-    ///   * Every other target: a `char *` cursor, the type Microsoft's
-    ///     x64 and ARM64 conventions and Apple's arm64 ABI give it.
-    ///
-    /// The record is registered once, on first use; the one-element
-    /// array dimension rides `pending.typedef_base_array_size`, the
-    /// same carrier an array-typedef base uses.
+    /// System V AMD64 3.5.7 defines `va_list` as an array of one record.
+    /// AAPCS64 Appendix B defines it as the record itself.
+    pub(super) fn va_list_is_array(&self) -> bool {
+        self.target == Target::LinuxX64
+    }
+
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
+        if self.va_list_is_array() {
+            self.pending.set_base_array(1, Vec::new(), false);
+        }
+        self.va_list_base_tag()
+    }
+
+    /// A library builtin takes the adjusted parameter type (C17 6.7.6.3p7)
+    /// without setting the array bound on a declaration in progress.
+    pub(super) fn va_list_param_ty(&mut self) -> i64 {
+        let tag = self.va_list_base_tag();
+        if self.va_list_is_array() {
+            self.ptr_level(tag)
+        } else {
+            tag
+        }
+    }
+
+    /// The record or pointer cursor underlying `__builtin_va_list`.
+    fn va_list_base_tag(&mut self) -> i64 {
         let ptr = self.ptr_level(crate::badc_codegen::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
         let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
@@ -431,7 +442,6 @@ impl Compiler {
                 ));
             }
         };
-        self.pending.set_base_array(1, Vec::new(), false);
         if let Some(id) = self.va_list_record {
             return struct_ty_for(id);
         }

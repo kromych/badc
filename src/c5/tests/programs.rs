@@ -6879,6 +6879,36 @@ fn builtin_va_list_type_and_gcc_builtin_shapes() {
 }
 
 #[test]
+fn linux_va_list_parameter_adjusts_only_on_amd64() {
+    let src = "#include <stdarg.h>\n\
+        int size(va_list ap) { return sizeof ap; }\n\
+        va_list list;\n\
+        int main(void) { return size(list); }";
+    assert_eq!(super::run_str_for(src, crate::Target::LinuxAarch64), 32);
+    assert_eq!(super::run_str_for(src, crate::Target::LinuxX64), 8);
+}
+
+#[test]
+fn aapcs64_va_list_is_an_assignable_record_passed_by_value() {
+    let src = r#"
+        #include <stdarg.h>
+        _Static_assert(sizeof(va_list) == 32 && _Alignof(va_list) == 8, "layout");
+        _Static_assert(__builtin_offsetof(va_list, __vr_offs) == 28, "last offset");
+        __attribute__((noinline)) int adjust(va_list ap) {
+            va_list *p = &ap;
+            return p->__gr_offs += 8;
+        }
+        int main(void) {
+            va_list ap = {0}, copy;
+            ap.__gr_offs = -16;
+            copy = ap;
+            return adjust(copy) != -8 || copy.__gr_offs != -16;
+        }
+    "#;
+    assert_eq!(super::run_str_for(src, crate::Target::LinuxAarch64), 0);
+}
+
+#[test]
 fn vsnprintf_and_the_va_list_forms_are_declared_with_prototypes() {
     // `<stdio.h>` declares the `v*printf` family with prototypes, so a
     // call through a forwarded `va_list` raises no diagnostic under every

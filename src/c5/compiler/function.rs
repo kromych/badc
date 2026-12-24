@@ -730,7 +730,7 @@ impl Compiler {
         }
         self.next()?;
         // A parameter whose type is an array typedef (`va_list` is
-        // `__va_list_tag[1]` on the SysV/AAPCS ABIs) leaves the typedef-array
+        // `__va_list_tag[1]` on System V AMD64) leaves the typedef-array
         // carrier set; it describes the parameter, not the enclosing object
         // (a function / function pointer, which cannot be an array), so clear
         // it before the enclosing declarator binds.

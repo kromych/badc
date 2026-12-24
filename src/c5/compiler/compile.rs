@@ -642,8 +642,10 @@ impl Compiler {
         // A copy of the registry whose entries to rename carry a placeholder
         // tag, replaced in the spelling by the typedef name.
         let mut structs = self.structs.clone();
-        let va_list =
-            (self.va_list_record).map(|id| alloc::format!("struct {}*", structs[id].name));
+        let va_list = self.va_list_record.map(|id| {
+            let suffix = if self.va_list_is_array() { "*" } else { "" };
+            alloc::format!("struct {}{suffix}", structs[id].name)
+        });
         let name_va_list = |text: String| match &va_list {
             Some(record) => replace_word(&text, record, "va_list"),
             None => text,
@@ -673,6 +675,11 @@ impl Compiler {
                 None if types::is_struct_ty(ty) => types::struct_id_of(ty),
                 None => continue,
             };
+            // Spell the builtin record as va_list even if the first
+            // typedef to name it is __gnuc_va_list.
+            if self.va_list_record == Some(id) {
+                continue;
+            }
             let bare = s.array_size == 0
                 && if types::enum_id_of(ty).is_some() {
                     types::ptr_depth_of(ty) == 0

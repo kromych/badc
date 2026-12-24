@@ -11,9 +11,9 @@
 //     on use, so passing a `va_list` argument passes a pointer to
 //     the record -- byte-identical to libc's.
 //   * AAPCS64 (Linux aarch64): the documented `__va_list` record
-//     (AAPCS64 Appendix B) as an array of one element: `__stack`,
-//     `__gr_top`, `__vr_top` pointers plus the `__gr_offs` /
-//     `__vr_offs` negative offsets into the register save areas.
+//     (AAPCS64 Appendix B), passed by value. Its three pointers
+//     `__stack`, `__gr_top`, `__vr_top` and two offsets `__gr_offs`,
+//     `__vr_offs` locate arguments on the stack and in the save areas.
 //   * Every other target: a single-pointer cursor over the incoming
 //     stack / home area at 8-byte stride (Win64 / Win-arm64 home
 //     area + stack, macOS arm64 stack).

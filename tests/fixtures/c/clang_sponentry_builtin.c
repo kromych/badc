@@ -8,12 +8,15 @@
 // from the entry stack pointer (AAPCS64, Apple and Windows arm64 alike).
 // After `va_start`, a va_list's first word is the next one's address: the
 // pointer itself on Apple and Windows, `__stack` on AAPCS64.
-// TODO(#2958): `ap.__stack` once the AAPCS64 va_list is a structure.
 __attribute__((noinline)) int first_on_stack(long a1, long a2, long a3, long a4, long a5,
                                              long a6, long a7, long a8, ...) {
     va_list ap;
     va_start(ap, a8);
-    char *next = *(char **)&ap;
+#ifdef __linux__
+    char *next = ap.__stack;
+#else
+    char *next = ap;
+#endif
     long x = va_arg(ap, long);
     va_end(ap);
     return next == (char *)__builtin_sponentry() ? (int)(a1 + a8 + x) : -1;

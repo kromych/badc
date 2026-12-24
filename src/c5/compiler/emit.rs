@@ -732,11 +732,9 @@ impl Compiler {
 
     /// Reduce the just-parsed va_* intrinsic operand to the address of
     /// the `va_list` storage it names (the builtins take the `va_list`
-    /// by reference). The record-form `va_list` (System V
-    /// x86_64 / AAPCS64) reaches here already decayed to the record
-    /// address; the cursor-form lvalue (a plain pointer object) drops
-    /// its trailing load; anything else (an explicit `&ap`) already
-    /// carries the address and passes through.
+    /// by reference). An AAPCS64 record expression already carries its
+    /// address, as does the decayed array on System V AMD64. For a cursor
+    /// lvalue (a plain pointer object), drop its trailing scalar load.
     pub(super) fn va_list_operand_address(&mut self) {
         if is_struct_ty(self.ty) {
             return;

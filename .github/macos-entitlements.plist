@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- --jit maps its code with MAP_JIT (src/badc_backend/jit.rs). -->
+	<!-- The JIT maps its code with MAP_JIT (src/badc_backend/jit/jit_impl.rs). -->
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 	<!-- --jit opens the dylibs a program's bindings and -l name, which need

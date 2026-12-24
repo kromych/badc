@@ -476,7 +476,7 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The enum value `expr` as the union `dst_ty`, by [`Sema::enum_to_union`].
+    /// The enum value `expr` as the union `dst_ty`, by [`Sema::enum_to_union`](super::super::Sema::enum_to_union).
     fn coerce_enum_to_union(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         let span = expr.span;
         let val = self.const_value(&expr);

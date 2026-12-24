@@ -405,7 +405,7 @@ impl Sema {
     }
 
     /// Runs `f`, a comptime call or an instantiation, one level deeper;
-    /// past the bound [`fit_comptime_depth_to_stack`] sets it is an error,
+    /// past the bound [`fit_comptime_depth_to_stack`](super::fit_comptime_depth_to_stack) sets it is an error,
     /// not a stack the compiler runs out of.
     pub fn nested<T>(
         &mut self,

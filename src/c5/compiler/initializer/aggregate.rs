@@ -383,7 +383,7 @@ impl Compiler {
     /// so a positional member, a `.<fam> =` designator, brace elision,
     /// and string / struct element forms are all counted exactly as the
     /// real fill lays them out. Every speculative write is rolled back
-    /// through [`ParseMark`]. The lexer must be at the struct
+    /// through [`ParseMark`](super::ParseMark). The lexer must be at the struct
     /// initializer's opening `{`; it is restored before returning.
     /// Returns 0 when the struct has no FAM or the initializer does not
     /// reach it.

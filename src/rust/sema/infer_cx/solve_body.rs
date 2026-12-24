@@ -12,8 +12,9 @@ use crate::rust::ast::*;
 use crate::rust::types::*;
 
 use super::super::body::BodyChecker;
+use super::env::Env;
 use super::solve_expr::{
-    Env, LocalConstraintSolver, SolvedCallMap, expr_key, pat_key, vec_macro_buffer,
+    LocalConstraintSolver, SolvedCallMap, expr_key, pat_key, vec_macro_buffer,
 };
 use super::solve_path::Site;
 use super::traits::{Obligation, TraitPredicate};
@@ -82,7 +83,7 @@ pub(in crate::rust::sema) fn solve_body_types(
     solver.start_whole_body();
     let ret_ty = solver.declared_ret(ret);
     solver.current_fn_ret = Some(ret_ty);
-    let ty = solver.infer_block(None, body, &Env::new(), Some(ret_ty));
+    let ty = solver.infer_block(None, body, &Env::default(), Some(ret_ty));
     solver.coerce(ty, ret_ty);
     solver.settle();
     solver.finalize_call_map()
@@ -519,7 +520,7 @@ impl<'a, 'b> LocalConstraintSolver<'a, 'b> {
             diverges |= self.infer_stmt(st, &mut env);
             // The elements of `vec!` coerce to the element type expected of the vector.
             if let Some((name, want)) = buffer
-                && let Some(&ty) = env.get(name)
+                && let Some(ty) = env.get(name)
             {
                 self.try_unify(ty, want);
                 buffer = None;

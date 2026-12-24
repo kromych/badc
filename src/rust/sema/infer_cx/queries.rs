@@ -13,6 +13,7 @@ use crate::rust::types::TypeId;
 
 use super::super::body::BodyChecker;
 use super::super::generics::{GenericTypeId, GenericTypeKind};
+use super::env::Env;
 use super::traits::{Obligation, TraitPredicate};
 use super::{InferArg, InferCx, InferSubst, InferTy, InferTyId};
 
@@ -291,10 +292,7 @@ pub(in crate::rust::sema) fn solve_collect_arg_against_param_te(
     }
 }
 
-pub(super) fn expr_mentions_env(
-    expr: &Expr,
-    env: &alloc::collections::BTreeMap<String, InferTyId>,
-) -> bool {
+pub(super) fn expr_mentions_env(expr: &Expr, env: &Env) -> bool {
     if env.is_empty() {
         return false;
     }
@@ -303,7 +301,7 @@ pub(super) fn expr_mentions_env(
             segs.len() == 1
                 && args.parent_ty_args().is_empty()
                 && args.ty_args().is_empty()
-                && env.contains_key(&segs[0])
+                && env.contains(&segs[0])
         }
         ExprKind::Field { base, .. }
         | ExprKind::Unary { expr: base, .. }

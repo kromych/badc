@@ -621,6 +621,9 @@ impl Sema {
                     }
                 }
                 ItemKind::Impl(imp) => {
+                    for member in &imp.items {
+                        self.collect_blocks(mod_id, file, &member.blocks, inline_prefix);
+                    }
                     self.pending_impls.push(PendingImpl {
                         mod_id,
                         file,

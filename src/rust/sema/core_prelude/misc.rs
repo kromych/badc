@@ -1244,73 +1244,66 @@ impl f16 {
     pub const fn from_bits(v: u16) -> f16 { f16(v) }
     #[inline]
     pub const fn to_bits(self) -> u16 { self.0 }
-    pub fn to_f32(self) -> f32 {
-        let bits = self.0 as u32;
-        let sign = (bits & 0x8000) << 16;
+    /// `self as f64`.
+    pub const fn __to_f64(self) -> f64 {
+        let bits = self.0 as u64;
+        let sign = (bits & 0x8000) << 48;
         let exp = (bits >> 10) & 0x1F;
         let frac = bits & 0x03FF;
-        let f32_bits = if exp == 0 {
-            if frac == 0 {
-                sign
-            } else {
-                let mut e: u32 = 127 - 14;
-                let mut m = frac;
-                while (m & 0x0400) == 0 {
-                    m <<= 1;
-                    e -= 1;
-                }
-                m &= 0x03FF;
-                sign | (e << 23) | (m << 13)
-            }
-        } else if exp == 31 {
-            sign | 0x7F80_0000 | (frac << 13)
-        } else {
-            sign | ((exp + (127 - 15)) << 23) | (frac << 13)
-        };
-        f32::from_bits(f32_bits)
-    }
-    pub fn from_f32(v: f32) -> f16 {
-        let bits = v.to_bits();
-        let sign = ((bits >> 16) & 0x8000) as u16;
-        let exp = ((bits >> 23) & 0xFF) as i32;
-        let frac = bits & 0x007F_FFFF;
-        if exp == 255 {
-            if frac == 0 {
-                return f16(sign | 0x7C00);
-            }
-            return f16(sign | 0x7E00 | ((frac >> 13) as u16));
+        if exp == 0 {
+            // A subnormal is a multiple of 2^-24.
+            let magnitude = frac as f64 / 16777216.0;
+            return f64::from_bits(sign | magnitude.to_bits());
         }
-        let new_exp = exp - 127 + 15;
-        if new_exp >= 31 {
+        let exp = if exp == 31 { 0x7FF } else { exp + (1023 - 15) };
+        f64::from_bits(sign | (exp << 52) | (frac << 42))
+    }
+    /// `v as f16`, rounded to nearest with ties to even.
+    pub const fn __from_f64(v: f64) -> f16 {
+        let bits = v.to_bits();
+        let sign = ((bits >> 48) & 0x8000) as u16;
+        let exp = ((bits >> 52) & 0x7FF) as i32;
+        let frac = bits & 0x000F_FFFF_FFFF_FFFF;
+        if exp == 0x7FF {
+            let quiet = if frac == 0 { 0 } else { 0x0200 | ((frac >> 42) as u16) };
+            return f16(sign | 0x7C00 | quiet);
+        }
+        let exp = exp - (1023 - 15);
+        if exp >= 31 {
             return f16(sign | 0x7C00);
         }
-        if new_exp <= 0 {
-            if new_exp < -10 {
-                return f16(sign);
-            }
-            let mant = (frac | 0x0080_0000) >> (14 - new_exp);
-            return f16(sign | (mant as u16));
+        // The dropped bits of the significand; a subnormal result drops more.
+        let shift = if exp > 0 { 42 } else { 43 - exp };
+        if shift > 53 {
+            return f16(sign);
         }
-        f16(sign | ((new_exp as u16) << 10) | ((frac >> 13) as u16))
+        let significand = if exp > 0 {
+            ((exp as u64) << 52) | frac
+        } else {
+            (1 << 52) | frac
+        };
+        let kept = significand >> shift;
+        let rest = significand & ((1 << shift) - 1);
+        let half = 1 << (shift - 1);
+        let up = rest > half || (rest == half && (kept & 1) == 1);
+        f16(sign | (kept as u16 + up as u16))
     }
 }
 impl crate::str::FromStr for f16 {
     type Err = crate::num::ParseFloatError;
     fn from_str(s: &str) -> crate::result::Result<f16, crate::num::ParseFloatError> {
-        match <f32 as crate::str::FromStr>::from_str(s) {
-            crate::result::Result::Ok(v) => crate::result::Result::Ok(f16::from_f32(v)),
-            crate::result::Result::Err(e) => crate::result::Result::Err(e),
-        }
+        // TODO: a decimal is rounded to `f64` first.
+        <f64 as crate::str::FromStr>::from_str(s).map(f16::__from_f64)
     }
 }
 impl crate::fmt::Debug for f16 {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::Debug::fmt(&self.to_f32(), f)
+        crate::fmt::Debug::fmt(&(self.__to_f64() as f32), f)
     }
 }
 impl crate::fmt::Display for f16 {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
-        crate::fmt::Display::fmt(&self.to_f32(), f)
+        crate::fmt::Display::fmt(&(self.__to_f64() as f32), f)
     }
 }
 
